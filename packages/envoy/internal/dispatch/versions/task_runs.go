@@ -157,28 +157,38 @@ type TaskRunStartsCursor struct {
 }
 
 func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string) (TaskRunStartsCursor, int64, error) {
-	const batchSize = 128
 	if after.ArtifactID == "" {
 		after.ArtifactID = artifactID
 		if after.ArtifactID == "" {
 			after.ArtifactID = "00000000-0000-0000-0000-000000000000"
 		}
 	}
-	statement := `
-		select v.artifact_id::text, v.number, v.id::text, coalesce(f.schema_version, 0), ` + TextOf("v") + `,
-		       (select pf.task_run_starts from artifact_versions p
-		          join public.artifact_version_forms pf on pf.version_id = p.id
-		         where p.artifact_id = v.artifact_id and p.number = v.number - 1)
-		from artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
-		where (v.artifact_id, v.number) > ($1::uuid, $2)
-		  and f.task_run_starts is null
-		  and (v.markdown is not null or f.text_form is not null)`
-	args := []any{after.ArtifactID, after.Number, batchSize}
+	page := `
+		with page as materialized (
+			select v.id, v.artifact_id, v.number, v.markdown
+			from artifact_versions v where (v.artifact_id, v.number) > ($1::uuid, $2)`
+	args := []any{after.ArtifactID, after.Number}
 	if artifactID != "" {
-		statement += ` and v.artifact_id = $4`
+		page += ` and v.artifact_id = $3`
 		args = append(args, artifactID)
 	}
-	statement += ` order by v.artifact_id, v.number limit $3 for key share of v`
+	statement := page + `
+			order by v.artifact_id, v.number limit 128 for key share of v
+		)
+		select v.artifact_id::text, v.number, v.id::text, coalesce(f.schema_version, 0),
+		       case when f.task_run_starts is null and (v.markdown is not null or f.text_form is not null)
+		            then ` + TextOf("v") + ` end,
+		       case when v.markdown is not null or f.text_form is not null then f.task_run_starts end,
+		       case when v.artifact_id = $1 and v.number = $2 + 1 then (
+		           select pf.task_run_starts from artifact_versions p
+		           join public.artifact_version_forms pf on pf.version_id = p.id
+		           where p.artifact_id = $1 and p.number = $2
+		       ) end
+		from page v left join lateral (
+			select schema_version, text_form, task_run_starts from public.artifact_version_forms
+			where version_id = v.id limit 1
+		) f on true
+		order by v.artifact_id, v.number`
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
 		return TaskRunStartsCursor{}, 0, err
@@ -190,20 +200,25 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 	var lastStarts map[string]int
 	for rows.Next() {
 		var next TaskRunStartsCursor
-		var id, markdown string
+		var id string
+		var markdown *string
 		var schemaVersion int
-		var previous map[string]int
-		if err := rows.Scan(&next.ArtifactID, &next.Number, &id, &schemaVersion, &markdown, &previous); err != nil {
+		var stored, previous map[string]int
+		if err := rows.Scan(&next.ArtifactID, &next.Number, &id, &schemaVersion, &markdown, &stored, &previous); err != nil {
 			return TaskRunStartsCursor{}, 0, err
+		}
+		if markdown == nil {
+			last, lastStarts = next, stored
+			continue
 		}
 		if next.ArtifactID == last.ArtifactID && next.Number == last.Number+1 {
 			previous = lastStarts
 		}
-		version := Stored{Number: next.Number, Text: markdown, SchemaVersion: schemaVersion}
+		version := Stored{Number: next.Number, Text: *markdown, SchemaVersion: schemaVersion}
 		if err := version.Admit(); err != nil {
 			return TaskRunStartsCursor{}, 0, fmt.Errorf("admit version %d of %s: %w", next.Number, next.ArtifactID, err)
 		}
-		starts, err := TaskRunStarts(next.Number, markdown, previous)
+		starts, err := TaskRunStarts(next.Number, *markdown, previous)
 		if err != nil {
 			return TaskRunStartsCursor{}, 0, fmt.Errorf("parse version %d of %s: %w", next.Number, next.ArtifactID, err)
 		}
@@ -217,6 +232,9 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 	}
 	if err := rows.Err(); err != nil || last.ArtifactID == "" {
 		return TaskRunStartsCursor{}, 0, err
+	}
+	if len(versionIDs) == 0 {
+		return last, 0, nil
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into public.artifact_version_forms (version_id, task_run_starts)
