@@ -393,7 +393,8 @@
 //
 // envoy_dispatch_job_log_reads_total{result} counts the workflow job logs the job-log reader
 // (joblogrefusals.Reader) read once each, for a job the CI lane delivered completed with the
-// conclusion failure or with a run of the refusal mark step: refused, clean, gone (GitHub holds no
+// conclusion failure or timed_out, cancelled after a step ran, or with a run of the refusal mark
+// step: refused, clean, gone (GitHub holds no
 // log), too_large (only the first 64 MiB read) or unread. Each result's series starts at zero. For
 // each class of GitHub rate refusal a log holds, the reader writes one JSON line on stderr,
 // msg github_job_log_refusal, with repo, job_id, run_id, run_attempt, class (primary, secondary,

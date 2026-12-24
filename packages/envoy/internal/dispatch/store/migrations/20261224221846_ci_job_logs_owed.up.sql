@@ -1,7 +1,8 @@
 -- 20261224221846_ci_job_logs_owed.up.sql
 -- The workflow jobs whose log Dispatch reads once for GitHub's rate refusals: each job the CI lane
--- delivers completed with the conclusion failure, or with a run of the step that marks a refusal a
--- script met and carried on from (cievents.JobLogOwedHandler). A GitHub refusal of an Actions job's
+-- delivers completed with the conclusion failure or timed_out, cancelled after one of its steps
+-- ran, or with a run of the step that marks a refusal a script met and carried on from
+-- (cievents.JobLogOwedHandler). A GitHub refusal of an Actions job's
 -- token, or of an App token a job mints, lives only in the job's log.
 --
 -- One row a job, keyed by its id, so a second delivery of the same completion owes nothing more.
