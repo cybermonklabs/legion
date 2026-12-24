@@ -785,7 +785,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		if issue.FlowRestartOwed {
+		if owesRankedRestart(issue) {
 			root := byKey[issue.Tree]
 			_, running := live[issue.Tree]
 			if running && !root.Lingers() && !root.AwaitingPerson() && facts.Gates[issue.Tree].Open() && InWorkflow(issue) {
@@ -842,7 +842,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
-		if issue.FlowRestartOwed {
+		if owesRankedRestart(issue) {
 			continue
 		}
 		if _, waits := releasedForWait[issue.Key]; waits {
@@ -856,7 +856,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		gate := facts.Gates[issue.Tree]
 		_, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
-		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.FlowRestartOwed {
 			returned = append(returned, timed{entry: entry, at: gate.OpenedAt()})
 			continue
 		}
@@ -897,6 +897,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		line = append(line, entry)
 	}
 	return line, heldRows
+}
+
+func owesRankedRestart(issue Issue) bool {
+	return issue.FlowRestartOwed && StandsAt(issue) != phase.Admitted
 }
 
 func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{}, line HeldFacts) bool {

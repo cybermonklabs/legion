@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -241,9 +240,6 @@ func (a *Admission) deferFlowRoot(ctx context.Context, tx pgx.Tx, gate *flowPass
 	if !gate.ranksMemberRestart(root) {
 		return false, nil
 	}
-	if record.StandsAt(root) == phase.Admitted {
-		return true, nil
-	}
 	return true, a.store.SetFlowRestartOwed(ctx, tx, root.Key, true)
 }
 
@@ -252,12 +248,16 @@ func (a *Admission) returnUntargetedRestarts(ctx context.Context, tx pgx.Tx, lin
 ) (bool, error) {
 	wrote := false
 	for _, entry := range line {
-		if entry.Kind != record.LineMemberRestart || gate.targets(entry.Issue) {
+		owed := entry.Kind == record.LineMemberRestart || (entry.Kind == record.LineFirstPhase && entry.Issue.FlowRestartOwed)
+		if !owed || gate.targets(entry.Issue) {
 			continue
 		}
 		wrote = true
 		if err := a.store.SetFlowRestartOwed(ctx, tx, entry.Issue.Key, false); err != nil {
 			return wrote, err
+		}
+		if entry.Kind != record.LineMemberRestart {
+			continue
 		}
 		entry.Issue.FlowRestartOwed = false
 		if err := a.startRankedMember(ctx, tx, gate, entry.Issue, issues, facts, a.now()); err != nil {
