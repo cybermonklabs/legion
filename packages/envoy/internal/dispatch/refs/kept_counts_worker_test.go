@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -38,6 +39,52 @@ func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	if transaction != keptCountTransactionBound.Milliseconds() || statement != keptCountStatementBound.Milliseconds() {
 		t.Fatalf("the worker's transaction runs under transaction_timeout %d ms and statement_timeout %d ms, want %d and %d",
 			transaction, statement, keptCountTransactionBound.Milliseconds(), keptCountStatementBound.Milliseconds())
+	}
+}
+
+// A fill holds the advisory key of each ask it counts and of no other ask. Its batch, taken off the
+// list before the unit began, names one ask with no count and two that another process has counted
+// since, which its select drops; as the unit is about to commit, its backend holds the key of the
+// one ask it counts alone. Control: with the try beside the select's not exists, Postgres runs it
+// on each ask of the batch below the anti join that drops the counted ones, and the backend holds
+// the keys of all three.
+func TestAFillHoldsTheKeysOfOnlyTheAsksItCounts(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	unfilled := w.ids.ask
+	batch := []string{unfilled, w.ids.other, w.ids.source}
+	w.asWorker(`delete from backlink_counts where target_kind = 'ask' and target_id = $1`, unfilled)
+	worker := &KeptCounts{Pool: w.pools[0], fill: slices.Clone(batch)}
+	var counted, held []string
+	var read error
+	worker.BeforeCommit = func(asks []string) {
+		counted = asks
+		rows, err := w.pools[1].Query(w.ctx, `
+			select coalesce(b.ask, l.classid || '/' || l.objid || '/' || l.objsubid)
+			from pg_locks l
+			left join unnest($2::text[]) b (ask)
+				on l.classid = hashtext('backlink_counts')::oid and l.objid = hashtext(b.ask)::oid and l.objsubid = 2
+			where l.locktype = 'advisory' and l.pid = (
+				select pid from pg_locks
+				where locktype = 'advisory' and granted and database = (select oid from pg_database where datname = current_database())
+					and classid = hashtext('backlink_counts')::oid and objid = hashtext($1)::oid and objsubid = 2)
+			order by 1`, asks[0], batch)
+		if err == nil {
+			held, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		read = err
+	}
+	if worked, err := worker.fillNext(w.ctx); err != nil || !worked {
+		t.Fatalf("the fill answered worked=%t, error=%v, want a unit that counted", worked, err)
+	}
+	if read != nil {
+		t.Fatalf("read the advisory locks of the fill's backend: %v", read)
+	}
+	if !slices.Equal(counted, []string{unfilled}) {
+		t.Fatalf("the fill counted %v, want %s alone, the one ask of its batch %v with no count", counted, unfilled, batch)
+	}
+	if !slices.Equal(held, []string{unfilled}) {
+		t.Fatalf("before its commit the fill's backend holds the advisory locks %v, want the key of %s alone, the one ask it counts of its batch %v", held, unfilled, batch)
 	}
 }
 

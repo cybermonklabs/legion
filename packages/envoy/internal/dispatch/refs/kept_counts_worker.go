@@ -334,16 +334,20 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Another process can have filled an ask of the batch since the list was read.
+	// Another process can have filled an ask of the batch since the list was read. The offset 0
+	// keeps the try above the anti join that drops such an ask: Postgres would otherwise run it on
+	// every ask of the batch below that join, and hold each key it granted to the commit.
 	lock := advisorystore.TryBacklinkCountsAsksToFill()
 	try, _ := lock.Fragment()
 	rows, err := lock.Embed(`
-		select a from unnest($1::text[]) a
-		where not exists (
-			select 1 from backlink_counts c
-			where c.target_kind = 'ask' and c.target_id = a and c.storage = `+keptCountStorage+`
-				and (c.definition = $2 or c.counted_at > now() - $3::interval))
-		and `+try, batch, keptAskCountDefinition(), keptCountRoll.String()).Query(ctx, tx)
+		select a from (
+			select a from unnest($1::text[]) a
+			where not exists (
+				select 1 from backlink_counts c
+				where c.target_kind = 'ask' and c.target_id = a and c.storage = `+keptCountStorage+`
+					and (c.definition = $2 or c.counted_at > now() - $3::interval))
+			offset 0
+		) f where `+try, batch, keptAskCountDefinition(), keptCountRoll.String()).Query(ctx, tx)
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}
