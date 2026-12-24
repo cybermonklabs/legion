@@ -67,8 +67,25 @@ func curlrcOf(t *testing.T, files airlockFiles) (string, bool) {
 	return string(data), true
 }
 
-func proxyCACertLine(bundle string) string {
-	return `proxy-cacert = "` + bundle + `"` + "\n"
+func proxyTrustLines(files airlockFiles) string {
+	return `proxy-cacert = "` + files.proxyRoots + `"` + "\n" + `proxy-capath = "` + files.proxyCAPath + `"` + "\n"
+}
+
+func hashedCADirectory(t *testing.T, pem []byte) string {
+	t.Helper()
+	dir := t.TempDir()
+	file := filepath.Join(t.TempDir(), "root.pem")
+	if err := os.WriteFile(file, pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := exec.Command("openssl", "x509", "-hash", "-noout", "-in", file).Output()
+	if err != nil {
+		t.Fatalf("openssl x509 -hash: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, strings.TrimSpace(string(hash))+".0"), pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func TestTheAirlockTLSURLTakesTheReleasesPlaceInEveryProxySetting(t *testing.T) {
@@ -86,8 +103,8 @@ func TestTheAirlockTLSURLTakesTheReleasesPlaceInEveryProxySetting(t *testing.T) 
 			requireNoChildKey(t, child, "http_proxy")
 			requireChildValue(t, child, "GIT_PROXY_SSL_CAINFO", files.proxyRoots)
 			requireChildValue(t, child, "CURL_HOME", filepath.Dir(files.proxyRoots))
-			if curlrc, ok := curlrcOf(t, files); !ok || curlrc != proxyCACertLine(files.proxyRoots) {
-				t.Errorf("the curlrc CURL_HOME names holds %q (written %v), want %q", curlrc, ok, proxyCACertLine(files.proxyRoots))
+			if curlrc, ok := curlrcOf(t, files); !ok || curlrc != proxyTrustLines(files) {
+				t.Errorf("the curlrc CURL_HOME names holds %q (written %v), want %q", curlrc, ok, proxyTrustLines(files))
 			}
 			requireAirlockRootsAlone(t, files, testAirlockCertificate)
 		})
@@ -140,6 +157,12 @@ func requireAirlockRootsAlone(t *testing.T, files airlockFiles, roots string) {
 	}
 	if got, err := os.ReadFile(files.proxyRoots); err != nil || string(got) != roots {
 		t.Errorf("the TLS port's roots file holds %q (read error %v), want the release's roots alone, %q", got, err, roots)
+	}
+	if filepath.Dir(files.proxyCAPath) != filepath.Dir(files.proxyRoots) {
+		t.Fatalf("the TLS port's CA directory is %q, want one in the grant directory %q", files.proxyCAPath, filepath.Dir(files.proxyRoots))
+	}
+	if entries, err := os.ReadDir(files.proxyCAPath); err != nil || len(entries) != 0 {
+		t.Errorf("the TLS port's CA directory %s holds %d entries (read error %v), want an empty directory", files.proxyCAPath, len(entries), err)
 	}
 }
 
@@ -251,7 +274,7 @@ func TestTheTLSPortsCurlrcReadsTheOneCurlWouldRead(t *testing.T) {
 			environ, read := row.plan(t, t.TempDir(), t.TempDir(), t.TempDir())
 			environ = append(environ, "XDG_RUNTIME_DIR="+t.TempDir(), tlsURLVar+"="+tlsTestOrigin)
 			_, files := tlsTestChild(t, environ, tlsTestRelease())
-			want := proxyCACertLine(files.proxyRoots)
+			want := proxyTrustLines(files)
 			if read != "" {
 				want += `config = "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(read) + `"` + "\n" + want
 			}
@@ -649,6 +672,103 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
 				t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want curl to drop the TLS port before any CONNECT", exit, stdout, stderr, seen)
 			}
+		})
+	})
+	t.Run("CA directories", func(t *testing.T) {
+		t.Parallel()
+		for _, program := range []string{"curl", "git", "openssl"} {
+			if _, err := exec.LookPath(program); err != nil {
+				t.Skipf("%s is not on PATH: %v", program, err)
+			}
+		}
+		releaseRoots := filepath.Join(t.TempDir(), "release-roots.pem")
+		if err := os.WriteFile(releaseRoots, release.CertificatePEM(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		otherDir, emptyDir := hashedCADirectory(t, other.CertificatePEM()), t.TempDir()
+		curl := []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}
+		git := []string{"git", "ls-remote", "https://" + origin + "/x/y"}
+		curlAlone := func(t *testing.T, p *tlsAirlockStandIn, home string, wrap ...string) (stdout, stderr string, err error) {
+			t.Helper()
+			words := slices.Concat(wrap, []string{"curl", "-sS", "--max-time", "30", "--proxy", p.url(), "--proxy-cacert", releaseRoots, "--cacert", releaseRoots, "https://" + origin + "/curl"})
+			cmd := exec.Command(words[0], words[1:]...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+			var out, errOut strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &errOut
+			err = cmd.Run()
+			return out.String(), errOut.String(), err
+		}
+		requireDropped := func(t *testing.T, p *tlsAirlockStandIn, stdout, stderr string, exit int) {
+			t.Helper()
+			if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
+				t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to drop the TLS port before any CONNECT", exit, stdout, stderr, seen)
+			}
+		}
+		requireReached := func(t *testing.T, p *tlsAirlockStandIn, what string) {
+			t.Helper()
+			if seen := p.take(); !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || len(seen.calls) == 0 {
+				t.Errorf("%s: TLS port %+v; want one CONNECT %s:443 and a call at the origin", what, seen, origin)
+			}
+		}
+		capathCurlrc := "capath = " + curlQuoted(otherDir) + "\n" + keptCurlrc
+		t.Run("curl refuses a port signed by a root in a capath of the command's curlrc", func(t *testing.T) {
+			p := newTLSAirlockStandIn(t, other, release, origin)
+			stdout, stderr, exit := run(t, direct(p), "", curl, capathCurlrc)
+			requireDropped(t, p, stdout, stderr, exit)
+		})
+		t.Run("the control: curl alone, given the release's roots as proxy-cacert, trusts that port through the capath", func(t *testing.T) {
+			p := newTLSAirlockStandIn(t, other, release, origin)
+			home := t.TempDir()
+			if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte(capathCurlrc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, err := curlAlone(t, p, home)
+			if err != nil || stdout != "reached-origin\n" {
+				t.Errorf("curl alone: %v, stdout %q, stderr %q; want the origin's answer", err, stdout, stderr)
+			}
+			requireReached(t, p, "curl alone")
+		})
+		t.Run("the machine's CA directory", func(t *testing.T) {
+			machine := func(dir string, command ...string) []string {
+				return slices.Concat([]string{"bwrap", "--dev-bind", "/", "/", "--bind", dir, "/etc/ssl/certs", "--"}, command)
+			}
+			if _, err := exec.LookPath("bwrap"); err != nil {
+				t.Skipf("bwrap is not on PATH, so no row can give a command its own /etc/ssl/certs: %v", err)
+			}
+			if out, err := exec.Command("bwrap", "--dev-bind", "/", "/", "--bind", emptyDir, "/etc/ssl/certs", "--", "true").CombinedOutput(); err != nil {
+				t.Skipf("bwrap cannot bind a directory over /etc/ssl/certs here: %v: %s", err, out)
+			}
+			t.Run("curl refuses a port signed by a root in the machine's CA directory", func(t *testing.T) {
+				p := newTLSAirlockStandIn(t, other, release, origin)
+				stdout, stderr, exit := run(t, direct(p), "", machine(otherDir, curl...), keptCurlrc)
+				requireDropped(t, p, stdout, stderr, exit)
+			})
+			t.Run("the control: curl alone, given the release's roots as proxy-cacert, trusts that port through the machine's CA directory", func(t *testing.T) {
+				p := newTLSAirlockStandIn(t, other, release, origin)
+				stdout, stderr, err := curlAlone(t, p, t.TempDir(), machine(otherDir)...)
+				if err != nil || stdout != "reached-origin\n" {
+					t.Errorf("curl alone: %v, stdout %q, stderr %q; want the origin's answer", err, stdout, stderr)
+				}
+				requireReached(t, p, "curl alone")
+			})
+			t.Run("the control: curl reaches a port the release's authority signed under the same bwrap", func(t *testing.T) {
+				p := newTLSAirlockStandIn(t, release, release, origin)
+				stdout, stderr, exit := run(t, direct(p), "", machine(otherDir, curl...), keptCurlrc)
+				if exit != 0 || stdout != "reached-origin\n" {
+					t.Errorf("exit %d, stdout %q, stderr %q; want the origin's answer", exit, stdout, stderr)
+				}
+				requireReached(t, p, "curl under agent-secrets")
+			})
+			t.Run("the limit, not the trust rule: git trusts a port signed by a root in the machine's CA directory", func(t *testing.T) {
+				p := newTLSAirlockStandIn(t, other, release, origin)
+				run(t, direct(p), "", machine(otherDir, git...), keptCurlrc)
+				requireReached(t, p, "git under agent-secrets")
+			})
+			t.Run("the control of the limit: git refuses the same port with the machine's CA directory empty", func(t *testing.T) {
+				p := newTLSAirlockStandIn(t, other, release, origin)
+				stdout, stderr, exit := run(t, direct(p), "", machine(emptyDir, git...), keptCurlrc)
+				requireDropped(t, p, stdout, stderr, exit)
+			})
 		})
 	})
 	t.Run("a value that is no https origin refuses the release", func(t *testing.T) {

@@ -132,6 +132,7 @@ func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 	}
 	wgetrcLines := bytes.TrimSuffix(written(direct.wgetrc), []byte("ca_certificate = "+direct.bundle+"\n"))
 	curlrcForm := bytes.ReplaceAll(written(direct.curlrc), []byte(`"`+direct.proxyRoots+`"`), []byte(`""`))
+	curlrcForm = bytes.ReplaceAll(curlrcForm, []byte(`"`+direct.proxyCAPath+`"`), []byte(`""`))
 	wantDirect := proxyTrustDirName(planted, "grant-one", written(direct.bundle), wgetrcLines, curlrcForm, written(direct.proxyRoots))
 	if got := filepath.Base(filepath.Dir(direct.bundle)); got != wantDirect {
 		t.Errorf("the TLS port's directory is %s, want %s, the name the root's key gives the files the run wrote there", got, wantDirect)

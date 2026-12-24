@@ -2922,11 +2922,13 @@ and port other than the ones its grant binds), before anything is dialled. So th
 stays its only allowlist, and a client that proxies through this port reaches through it only
 grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)). An actor names the port to
 `agent-secrets` in `CIPHER_AIRLOCK_TLS_URL`: `https://`, the name the certificate carries, and the
-port. A command released behind the airlock then proxies through it directly. curl and git verify
-its certificate by the airlock's roots alone, the ones the release carries; a Go program by those
-and its own trusted roots, since Go has one root set for the proxy and the origin. So sign the
-certificate with the airlock's authority. A client that cannot use a TLS proxy, such as Python's
-`urllib` or GNU Wget, cannot use the port.
+port. A command released behind the airlock then proxies through it directly. curl verifies its
+certificate by the airlock's roots alone, the ones the release carries. git verifies it by those and
+by libcurl's built-in CA directory (the machine's roots, `/etc/ssl/certs` on Debian), since git has
+no proxy CA directory setting; a Go program by those, its own trusted roots and its CA directories
+(`/etc/ssl/certs`, or `SSL_CERT_DIR`), since Go has one root set for the proxy and the origin. So
+sign the certificate with the airlock's authority. A client that cannot use a TLS proxy, such as
+Python's `urllib` or GNU Wget, cannot use the port.
 
 ## The edge: device login from outside the private network
 

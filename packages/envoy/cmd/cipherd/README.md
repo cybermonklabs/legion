@@ -56,11 +56,12 @@ and every plain-HTTP request are refused 403 (`HOST_NOT_BOUND`, or
 other than the ones its grant binds). The existing proxy URL stays unchanged.
 Clients reach this port directly, as a proxy they speak TLS to: an Agent
 Substrate actor sets `CIPHER_AIRLOCK_TLS_URL` to its origin, and `agent-secrets`
-points a released command's `HTTPS_PROXY` there. curl and git trust the port by
-the airlock's roots alone, the ones the release carries; a Go program by those
-and its own trusted roots. So the port's certificate must chain to the airlock's
-authority. A client that cannot use a TLS proxy, such as Python's `urllib` or
-GNU Wget, cannot use it.
+points a released command's `HTTPS_PROXY` there. curl trusts the port by the
+airlock's roots alone, the ones the release carries; git by those and the
+machine's CA directory; a Go program by those, its own trusted roots and its CA
+directories. So the port's certificate must chain to the airlock's authority. A
+client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget,
+cannot use it.
 
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
