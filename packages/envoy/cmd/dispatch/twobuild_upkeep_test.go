@@ -455,7 +455,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	holdHeadUpkeepRecount(t, db)
 	recordUpkeepStores(t, db)
 	olderModel := heldUpkeepModel(t)
-	older := b.startPrevious(t, olderModel.env)
+	older := startTaggedPrevious(t, b, olderModel.env, releaseBeforeTag)
 	requireEarlierUpkeep(t, db)
 	heads := make([]upkeepHead, 2)
 	for i := range heads {
@@ -477,6 +477,12 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	prepareUpkeepProjectWithoutGate(t, older)
 	x := createUpkeepIssue(t, older, "X, held by the release before's scanner, "+heldUpkeepWord)
 	olderModel.awaitHeld(t, "the release before's scanner to call the model for "+x.Key, x.Title)
+	upkeepExec(t, db, `create function test_skip_older_claims() returns trigger language plpgsql as $$
+		begin return null; end $$;
+		create trigger test_skip_older_claims before update on embeddings for each row
+		when (current_setting('`+upkeepProcessSetting+`', true) = `+store.QuoteLiteral(releaseBeforeTag)+` and new.id <> `+store.QuoteLiteral(x.Key)+`
+			and new.next_attempt_at > old.next_attempt_at + interval '1 minute')
+		execute function test_skip_older_claims()`)
 
 	var instance string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from `+releaseBeforeProcesses).Scan(&instance))
@@ -1278,11 +1284,22 @@ func startTaggedCurrent(t *testing.T, b *twoBuilds, env map[string]string, tag s
 	return b.executable.start(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, b.options(env))
 }
 
+const releaseBeforeTag = "release-before"
+
+func startTaggedPrevious(t *testing.T, b *twoBuilds, env map[string]string, tag string) *dispatchProcess {
+	t.Helper()
+	options := b.options(env)
+	options.WebDist = b.build.path("web")
+	b.a = b.build.executable().start(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, options)
+	waitTwoBuildHealthy(t, b.a)
+	return b.a
+}
+
 func recordUpkeepStores(t *testing.T, db *store.Store) {
 	t.Helper()
 	upkeepExec(t, db, `create table test_upkeep_stores (kind text, id text, content_hash text,
 			stored_at timestamptz not null default clock_timestamp(),
-			stored_by text not null default coalesce(nullif(current_setting('`+upkeepProcessSetting+`', true), ''), 'the release before'));
+			stored_by text not null default coalesce(nullif(current_setting('`+upkeepProcessSetting+`', true), ''), 'an untagged session'));
 		create function test_record_upkeep_store() returns trigger language plpgsql as $$ begin
 			if new.embedding is not null and new.embedded_hash = new.content_hash
 			and (tg_op='INSERT' or new.embedded_at is distinct from old.embedded_at) then
