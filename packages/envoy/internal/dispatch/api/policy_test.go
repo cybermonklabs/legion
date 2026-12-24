@@ -105,7 +105,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	}
 }
 
-// routeFieldsOf is the name of each field of an apiRoute, its routeRow's fields in its place.
 func routeFieldsOf(route reflect.Type) []string {
 	var fields []string
 	for field := range route.Fields() {

@@ -797,8 +797,6 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 		if p.Read.Writes == ReadWritesNothing && p.Read.AsOf == AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
-		// A route that admits a delegated token for a text answer operation still refuses one
-		// outside the token's project or thread, in the delegation checks.
 		if !p.admitsDelegation(facts.Method) || p.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
@@ -1401,8 +1399,6 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	// The decoder's refusal of an undeclared query key is appended to a clipped copy, so that the
-	// set's own slice is never written.
 	refusals := set.Refusals
 	if facts.Decoded {
 		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
@@ -1424,15 +1420,11 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 	return sorted
 }
 
-// responses are every answer the row gives (ResponseSet), each body reflected into its schema,
-// and the default answer every other refusal writes.
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts RouteFacts) (*openapi31.Responses, error) {
 	if shape.Opaque != "" && len(shape.OpaqueContentTypes) == 0 {
 		return nil, fmt.Errorf("%s %s answers bytes Dispatch does not model and names no "+
 			"content type for them (routeShape.OpaqueContentTypes)", route.Method, route.Pattern)
 	}
-	// The zero value names the type alone: only writeVersionedError builds an errorBody (the
-	// code-rule analyzer errorbody).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {
@@ -1453,9 +1445,6 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 	return responses, nil
 }
 
-// response renders one status (StatusResponse), each of its bodies reflected into its schema:
-// advised, the first that body or the JSON null where the entry is Nullable, and then naming its
-// write's recipients where the status does. plain is errorBody's schema.
 func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*openapi31.Response, error) {
 	bodies := make([]map[string]any, 0, len(entry.Bodies))
 	for index, body := range entry.Bodies {
@@ -1559,11 +1548,6 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 	return response, nil
 }
 
-// openAPIResponse is a response object StatusResponse wrote, as the document's type. Its schemas
-// stay the maps the emitter built: components change after an operation is built
-// (writeItemUnions, a later route's recipientAnswer), and a response that holds a component's own
-// map shows those changes. A response with headers is decoded through JSON whole, which builds
-// its Header Objects.
 func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
 	if _, headed := object["headers"]; headed {
 		encoded, err := json.Marshal(object)

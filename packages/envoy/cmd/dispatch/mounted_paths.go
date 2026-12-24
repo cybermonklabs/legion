@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// appModule is the module whose code serves the process mux's mounts.
 const appModule = "app"
 
 var healthzPath = routing.Mount(appModule, routing.ProcessMux, http.MethodGet, "/healthz", "Reports whether Dispatch can serve requests.")

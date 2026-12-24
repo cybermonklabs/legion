@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-// composedWritesAtV1 is the going exemption each write the composed server serves at /api/v1
-// states on its declaration, by "<method> <pattern>" and empty where it states none, with the
-// routes the composition composed.
 func composedWritesAtV1(t *testing.T) (map[string]string, []api.Route) {
 	t.Helper()
 	server := apptest.New(t, apptest.WithoutTestHooks())

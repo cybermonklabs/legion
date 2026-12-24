@@ -457,9 +457,6 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	})
 }
 
-// theV2GoingTableIsTheSuccessorsOfTheV1Table is TestTheV2GoingTableIsTheSuccessorsOfTheV1Table's
-// walk of routes, the composed routes: the /api/v2 catalogue builds on them, and a /api/v2 row
-// naming a route of /api/v1, or fixing a body member the tool takes as an argument, fails the build.
 func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute) {
 	v2 := goingtools.WritesV2()
 	if _, err := buildGoingCatalogue(routes, apiV2); err != nil {

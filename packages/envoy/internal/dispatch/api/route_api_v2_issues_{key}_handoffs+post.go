@@ -43,8 +43,6 @@ var routePostIssuesKeyHandoffs = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 		},
-		// The same write as POST /api/v1/issues/{key}/handoffs/{phase}, with the phase in the
-		// body, left alone for the same reason.
 		DecisionBlockExempt: handoffExemption,
 	}
 })

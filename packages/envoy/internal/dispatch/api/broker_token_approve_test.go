@@ -213,9 +213,6 @@ var credentialCreationRows = map[string][]string{
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
-// everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is
-// TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken's walk of routes, the
-// composed routes: each row credentialCreationRows lists is sent to the rig.
 func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []apiRoute) {
 	broker, rig := newCredentialRelayRig(t)
 	caller := newBrokerCaller(t)

@@ -354,8 +354,6 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	}
 }
 
-// bodyLimit is the bound the declaration's body is held to: the one it names, or else a JSON
-// body's.
 func (declaration routeDecl) bodyLimit() routeBodyLimit {
 	if !declaration.BodyLimit.Code.IsZero() {
 		return declaration.BodyLimit

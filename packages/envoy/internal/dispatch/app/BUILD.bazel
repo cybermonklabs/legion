@@ -19,8 +19,6 @@ go_test(
         "modules_test.go",
         "one_module_test.go",
     ],
-    # The route files and the three mounted_paths.go files the tests parse, and the absent-fields
-    # fixture the composed declarations are held to.
     data = [
         "//packages/envoy/cmd/dispatch:go_files",  # keep
         "//packages/envoy/internal/dispatch/api:go_files",  # keep

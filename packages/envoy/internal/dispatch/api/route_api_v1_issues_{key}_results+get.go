@@ -330,7 +330,6 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueCheckResults{}, Params: issueResultsQuery{},
 	},
-	// A check names no ask.
 	AbsentFields: []asof.AbsentField{
 		{Pointer: "/checks/*/compared_with", Reason: asof.ReasonGitHub},
 		{Pointer: "/checks/*/compared_nothing", Reason: asof.ReasonGitHub},

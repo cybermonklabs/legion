@@ -40,16 +40,11 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: meInbox{},
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
-		// The one Inbox read answers each ask entry as GET /api/v1/inbox answers it, under
-		// /items/<n>/ask, and no thread entry at a cut: user_threads and the agent marks keep no history
-		// (inbox.AbsentAtACut).
 		AbsentFields: slices.Concat([]asof.AbsentField{
 			{Pointer: "/items/*/ask/snoozed_until", Reason: asof.ReasonNoEvent},
 			{Pointer: "/items/*/priority_rank", Reason: asof.ReasonPriorityRank},
 			{Pointer: "/items/*/thread", Reason: asof.ReasonThreadMarks},
 			{Pointer: "/total", Reason: asof.ReasonThreadMarks},
-			// The ask counts count only asks the reader has not snoozed past now, and snoozes keep no
-			// history; the thread counts rest on the thread marks.
 			{Pointer: "/counts/asks_waiting", Reason: asof.ReasonNoEvent},
 			{Pointer: "/counts/threads_unread", Reason: asof.ReasonThreadMarks},
 			{Pointer: "/counts/needs_you", Reason: asof.ReasonThreadMarks},

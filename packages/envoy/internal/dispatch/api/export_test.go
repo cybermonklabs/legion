@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// The lists and helpers of this package's tests that its external test package walks over the
-// composed routes, and the checkers it runs over them. A checker is its test's walk over the routes
-// the composition composed, every module's, which the test hands it: served are those of a server
-// composed without the test hooks, and hooked those of one composed with them in. The walk's body
-// stays beside the lists and the unexported types it reads, and reports each fault through t.
-
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
 func GoingExempt(route Route) string { return route.route.GoingExempt }
@@ -55,9 +49,6 @@ func GoingBoundWrites(routes []Route) (bound map[string][]string, unresolved []s
 	return bound, unresolved
 }
 
-// declarationsOf is the route file declaration each route of routes was mounted from, a test
-// hook's among them, each once and in the order of routes: the declarations a walk reads, of the
-// routes the composition composed.
 func declarationsOf(routes []apiRoute) []routeDecl {
 	var declared []routeDecl
 	seen := map[RouteRef]bool{}

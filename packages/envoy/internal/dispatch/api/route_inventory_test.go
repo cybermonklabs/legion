@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-// The route walks: each test drives the routes of its kind, so each walks the routes the composed
-// server composed, every module's, which package api's own table does not hold once a module serves
-// routes of its own. Each test's walk is package api's (its checker in export_test.go names the
-// function that holds it).
-
-// composed is the routes the composed server composed, every module's, with the test hooks in
-// unless options leave them out (apptest.WithoutTestHooks).
 func composed(t *testing.T, options ...apptest.Option) []api.Route {
 	t.Helper()
 	server := apptest.New(t, options...)

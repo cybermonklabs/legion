@@ -416,9 +416,6 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 	return buildGoingCatalogueWith(routes, version, table, refusals)
 }
 
-// resolveGoingToolRoutes is table with each row's route resolved, from the value its declaration
-// answered (RouteRef), to the method and pattern routes serves at version, and a refusal for each
-// row that names no route served there.
 func resolveGoingToolRoutes(routes []apiRoute, version apiVersion, table map[string][]goingToolRoute) (map[string][]goingtools.Route, []string) {
 	served := make(map[RouteRef]apiRoute, len(routes))
 	for _, route := range routes {
@@ -450,8 +447,6 @@ func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[st
 	return buildGoingCatalogueWith(routes, version, table, nil)
 }
 
-// buildGoingCatalogueWith builds the catalogue of table, beside the refusals already found for
-// it (resolveGoingToolRoutes).
 func buildGoingCatalogueWith(routes []apiRoute, version apiVersion, table map[string][]goingtools.Route, refusals []string) (GoingCatalogue, error) {
 	mutating := mutatingRoutes(routes, version)
 	served := make(map[string]bool, len(routes))
