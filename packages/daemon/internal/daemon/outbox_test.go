@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -3002,12 +3003,18 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress"}
+	issue := runningRoot("LEGION-208", phase.Implementing)
+	const entry, head = 1, "952c3514"
 	putOutboxIssue(t, pool, records, issue)
+	openTree(t, pool, issue.Project, issue.Tree)
+	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 114, Branch: "legion/LEGION-208", HeadSHA: "f8f30933", Failing: []string{}, State: record.PullRequestOpen})
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."}, time.Time{}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 114, Branch: "legion/LEGION-208", HeadSHA: head, Failing: []string{}, State: record.PullRequestOpen})
 	}); err != nil {
-		t.Fatalf("put the pull request: %v", err)
+		t.Fatalf("seed the implementing entry and its pull request: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -3017,12 +3024,14 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
+		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Implement the change.", QueuedAt: time.Now(),
+			Generation: issue.Generation, Phase: issue.Phase, Role: claim.RoleImplementer, Entry: entry, PlanTask: "default"},
 	}, "")
 	if err != nil {
-		t.Fatalf("create the held implementer: %v", err)
+		t.Fatalf("create the failed implementer: %v", err)
 	}
 	conn := fake.NewConn()
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
@@ -3037,12 +3046,19 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 
-	if _, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208", intake.RetryOrEscalate{Issue: issue.Key, Decision: intake.RetryDecision}, engine); err != nil {
-		t.Fatalf("apply the retry: %v", err)
+	result, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208",
+		intake.RestartPhase{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	holdSlot(t, pool, issue.Key)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the retry's start: %v", err)
+	starts := entryStartRows(t, pool, issue.Key)
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleImplementer ||
+		starts[0].request.Entry != entry || !starts[0].request.ResendEntry {
+		t.Fatalf("the retry's starts = %+v, want one implementer start resending entry %d", starts, entry)
+	}
+	retry := claimedRow(t, runner, starts[0].row.ID)
+	if err := runner.execute(ctx, retry); err != nil {
+		t.Fatalf("execute the retry's start: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateLaunching {
 		t.Fatalf("the retried implementer is %s, want launching", got)
@@ -3060,15 +3076,22 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	testwait.Eventually(t, "the relaunched implementer's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
+		return p != nil && p.ID == "outbox:60" && p.Entry == entry && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: "outbox:60"}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
-	result, err := complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: "952c3514", HandoffRecord: "implement-1", HandoffVersion: 1},
+	result, err = complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: issue.Generation, Entry: entry, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1},
 		engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("complete implementing = %+v, %v", result.Refusal, err)
+	}
+	var current phase.Phase
+	if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, issue.Key).Scan(&current); err != nil || current != phase.Testing {
+		t.Fatalf("the issue after implementing = %s, %v; want testing", current, err)
+	}
+	if _, kept := outboxRowOf(t, pool, retry.ID); !kept {
+		t.Fatalf("the unacknowledged retry row %d disappeared before its replay", retry.ID)
 	}
 	endTurn(ctx, t, machine, token)
 	implementerLaunches := func() int {
@@ -3446,7 +3469,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1)}
+	logged := &testlog.Buffer{}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil))}
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
 		controller.State = state
@@ -3458,10 +3482,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	if got := handler.facts(); len(got) != 0 {
 		t.Fatalf("workflow facts = %#v, want none for the controller", got)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("the workflow failed on the controller's terminal state: %v", err)
-	default:
+	if unapplied := jsonLines(t, logged, terminalUnappliedLine); len(unapplied) != 0 {
+		t.Fatalf("the controller's terminal states were left unapplied as workflow facts: %+v", unapplied)
 	}
 }
 

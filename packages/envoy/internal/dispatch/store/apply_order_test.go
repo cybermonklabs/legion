@@ -556,6 +556,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"file_text.state": {meets: "file_text_state_check and file_text_text_in_state_text, a row in state text with the text the seed writes", literal: "'text'"},
 	"github_connections": {
 		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
 			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",
