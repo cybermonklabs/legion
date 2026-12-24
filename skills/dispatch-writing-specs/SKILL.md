@@ -61,7 +61,7 @@ Part | Content
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.
   After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
-  Open a new issue only for work a person must see or decide separately.
+  A new issue is only for work a person must see or decide separately.
   Resolve circular release conditions with a recorded decision.
   If a release condition follows from a person's decision, get that person's decision before changing it.
 
