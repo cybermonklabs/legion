@@ -4,10 +4,10 @@ def _dispatch_lint_roots_impl(ctx):
     for marker in markers.readdir(watch = "yes"):
         if marker.is_dir:
             fail("Dispatch lint marker is a directory: %s" % marker)
-        fields = ctx.read(marker).split()
-        if len(fields) != 1 or not fields[0].startswith("./"):
-            fail("Expected one relative Dispatch lint pattern in %s" % marker)
-        root = fields[0][2:].partition("...")[0].rstrip("/")
+        pattern = ctx.read(marker).strip()
+        if not pattern.startswith("./"):
+            fail("Expected a relative Dispatch lint pattern in %s" % marker)
+        root = pattern[2:].partition("...")[0].rstrip("/")
         if not root:
             fail("Dispatch module order cannot take the entire Envoy tree: %s" % marker)
         roots["packages/envoy/" + root] = True
