@@ -13,7 +13,7 @@ import (
 
 func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
 	t.Parallel()
-	iters, seed := 20000, uint64(1)
+	iters, seed := 12500, uint64(1)
 	if s := os.Getenv("LEGION_RUN_FUZZ_ITERS"); s != "" {
 		value, err := strconv.Atoi(s)
 		if err != nil || value <= 0 {

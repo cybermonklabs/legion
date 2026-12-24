@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,66 +19,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			pr.Repo, pr.Number, pr.Issue, pr.readBy)
 	}
 	describe := fmt.Sprintf("put pull request %s#%d of %s", pr.Repo, pr.Number, pr.Issue)
-	failing, err := json.Marshal(pr.Failing)
+	cols, err := encodePullRequestJSON(pr, describe)
 	if err != nil {
-		return fmt.Errorf("%s: encode failing checks: %w", describe, err)
-	}
-	cancelled, err := json.Marshal(append([]string{}, pr.Cancelled...))
-	if err != nil {
-		return fmt.Errorf("%s: encode cancelled checks: %w", describe, err)
-	}
-	checkRuns, err := json.Marshal(pr.CheckRuns)
-	if err != nil {
-		return fmt.Errorf("%s: encode check runs: %w", describe, err)
-	}
-	statuses, err := json.Marshal(append([]CommitStatus{}, pr.Statuses...))
-	if err != nil {
-		return fmt.Errorf("%s: encode commit statuses: %w", describe, err)
-	}
-	pushes, err := json.Marshal(append([]ClassifiedPush{}, pr.Pushes...))
-	if err != nil {
-		return fmt.Errorf("%s: encode pushes: %w", describe, err)
-	}
-	moves, err := json.Marshal(append([]Move{}, pr.Moves...))
-	if err != nil {
-		return fmt.Errorf("%s: encode moves: %w", describe, err)
-	}
-	var run []byte
-	if pr.Run != nil {
-		if run, err = json.Marshal(pr.Run); err != nil {
-			return fmt.Errorf("%s: encode the head run: %w", describe, err)
-		}
-	}
-	var conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
-	if pr.ConflictRead != nil {
-		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
-			return fmt.Errorf("%s: encode the first conflicting read: %w", describe, err)
-		}
-	}
-	if pr.ForwardRead != nil {
-		if forwardRead, err = json.Marshal(pr.ForwardRead); err != nil {
-			return fmt.Errorf("put pull request for %s: encode the forward-merge read: %w", pr.Issue, err)
-		}
-	}
-	if pr.ConflictNotice != nil {
-		if conflictNotice, err = json.Marshal(pr.ConflictNotice); err != nil {
-			return fmt.Errorf("%s: encode the conflict notice: %w", describe, err)
-		}
-	}
-	if pr.ReviewDecision != nil {
-		if reviewDecision, err = json.Marshal(pr.ReviewDecision); err != nil {
-			return fmt.Errorf("%s: encode the review decision: %w", describe, err)
-		}
-	}
-	if pr.DirectReview != nil {
-		if directReview, err = json.Marshal(pr.DirectReview); err != nil {
-			return fmt.Errorf("%s: encode the direct review: %w", describe, err)
-		}
-	}
-	if len(pr.ReviewFences) > 0 {
-		if reviewFences, err = json.Marshal(pr.ReviewFences); err != nil {
-			return fmt.Errorf("%s: encode the review fences: %w", describe, err)
-		}
+		return err
 	}
 	var mergedAt *time.Time
 	if !pr.MergedAt.IsZero() {
@@ -118,13 +60,13 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		where pull_requests.state <> 'merged' or excluded.state = 'merged'
 		returning issue`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
-		failing, cancelled, checkRuns,
-		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
+		cols.failing, cols.cancelled, cols.checkRuns,
+		pr.Generation, pr.Snapshot, cols.statuses, cols.pushes, cols.moves, cols.run,
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, forwardRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
-		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
+		pr.ConflictingHead, pr.MergeSHA, cols.conflictRead, cols.forwardRead, cols.conflictNotice, mergedAt, pr.MergedAsOwn, cols.reviewDecision,
+		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, cols.directReview, cols.reviewFences,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

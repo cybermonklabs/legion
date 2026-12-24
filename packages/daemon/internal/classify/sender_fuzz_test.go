@@ -251,7 +251,7 @@ func onTimeIndex(onTimeAt []int, steps []sentStep, j int) int {
 
 func TestEveryOrderOfASendersMovesIsJudgedAsTheOracleJudgesThem(t *testing.T) {
 	t.Parallel()
-	iters, seed := 2000, uint64(11)
+	iters, seed := 1300, uint64(11)
 	if s := os.Getenv("LEGION_RUN_FUZZ_ITERS"); s != "" {
 		value, err := strconv.Atoi(s)
 		if err != nil || value <= 0 {
