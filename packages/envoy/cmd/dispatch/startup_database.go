@@ -133,6 +133,7 @@ func (startup *startupState) openDatabase() {
 	releaseEnv := releasePassEnv{
 		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
 		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
+		BlockerPolicyKeys: boot.BlockerPolicyKeys,
 	}
 	if !boot.MigrateStep {
 		for _, pass := range [...]struct {

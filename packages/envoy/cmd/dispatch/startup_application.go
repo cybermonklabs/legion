@@ -68,9 +68,9 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: build app context", "error", err)
 		startup.exitBoot()
 	}
+	releaseEnv := startup.releaseEnv
+	releaseEnv.Database = database
 	if !boot.MigrateStep {
-		releaseEnv := startup.releaseEnv
-		releaseEnv.Database = database
 		releaseEnv.ParentStatusDeps = appCtx.APIDeps()
 		err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv)
 		if ctx.Err() != nil {
@@ -81,6 +81,15 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 			slog.Error("dispatch: run the parent status repair", "error", err)
 			os.Exit(1)
 		}
+	}
+	if err := releasePasses[blockerPolicyReleasePass].run(ctx, releaseEnv); err != nil {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		slog.Error("dispatch: reconcile the blocker policy", "error", err)
+		startup.exitBoot()
+	}
+	if !boot.MigrateStep {
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)

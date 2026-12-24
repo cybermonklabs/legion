@@ -259,10 +259,12 @@ if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
 fi
 
-parent_status_rule_env=()
-if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
-  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
-fi
+project_policy_env=()
+for name in DISPATCH_PARENT_STATUS_RULE_PROJECTS DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS; do
+  if [ -n "${!name+set}" ]; then
+    project_policy_env+=("$name=${!name}")
+  fi
+done
 
 served_origins_env=()
 for name in DISPATCH_SERVED_ORIGINS DISPATCH_FORMER_ORIGINS; do
@@ -331,7 +333,7 @@ if [ "$migrate_step" = "1" ]; then
     export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
     export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
     export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
-    [ "${#parent_status_rule_env[@]}" -eq 0 ] || export "${parent_status_rule_env[@]}"
+    [ "${#project_policy_env[@]}" -eq 0 ] || export "${project_policy_env[@]}"
     exec "$server_bin" migrate
   )
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
@@ -367,7 +369,7 @@ exec "${listen[@]}" env \
   "${delivery_reconcile_env[@]}" \
   "${ci_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
-  "${parent_status_rule_env[@]}" \
+  "${project_policy_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \

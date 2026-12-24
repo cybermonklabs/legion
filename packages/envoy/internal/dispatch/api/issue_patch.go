@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -341,12 +342,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 
 	mayStop := input.Status != nil && isWorkStopStatus(status) ||
 		input.Labels != nil && !carriesLegion(*input.Labels)
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren || mayStop
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren ||
+		held == nil && (mayStop || input.Labels != nil || input.LabelsAdd != nil)
 	ruleStatus := held == nil && input.Status != nil && s.deps.ParentStatusRule.On()
 	planParentBasis := s.deps.ParentStatusRule.On() && (parentProvided || held != nil)
 	var checkStatusRights bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil {
+	if dependencyWrite || ruleStatus || input.Rank != nil || held == nil && input.Status != nil {
 		var wasClosed bool
 		if err := tx.QueryRow(ctx, `select project_key, status = 'done' from issues where key = $1`, key).Scan(&project, &wasClosed); err != nil {
 			return issueWriteResult{}, err
@@ -355,6 +357,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		statusBoundary := ruleStatus && (wasClosed != closes || call.forceStatusBoundary)
 		dependencyWrite = dependencyWrite || statusBoundary
 		planParentBasis = planParentBasis || statusBoundary
+		dependencyWrite = dependencyWrite || held == nil && wasClosed && input.Status != nil
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
@@ -431,7 +434,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		named = append(named, below.Key)
 	}
 	var stopChildren []refs.IssueDescendant
-	if mayStop {
+	if mayStop && held != nil {
+		stopChildren = held.fact.issue.Descendants
+	} else if mayStop {
 		stopChildren, err = refs.IssueDescendantRows(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -577,6 +582,38 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	statusChanged := input.Status != nil && before.Status != status
 	stopping := statusChanged && isWorkStopStatus(status) ||
 		input.Labels != nil && carriesLegion(before.Labels) && !carriesLegion(labels)
+	if parentChanged && !personOrStatusRepair(call.writer) {
+		managed, err := legionManagedStatus(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if managed || before.Mode == "a2" {
+			controller, err := lockStatusControllerForIssueWrite(ctx, tx, call.writer, before.Project)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			if !controller {
+				var refusal string
+				if afterParent == nil {
+					refusal = "only a person or its project controller can detach a Legion child"
+				} else {
+					receives, err := currentStatusArchitect(ctx, tx, call.writer, *afterParent)
+					if err != nil {
+						return issueWriteResult{}, err
+					}
+					if !receives {
+						refusal = "only the receiving architect, a person or the project's controller can reparent Legion work"
+					}
+				}
+				if refusal != "" {
+					if statusChanged {
+						refusal += fmt.Sprintf(". The request also asks to move %s to %s. Neither change was applied.", key, status)
+					}
+					return issueWriteResult{}, statusWriteRefusal(refusal)
+				}
+			}
+		}
+	}
 	if adoption.receiving && !closing {
 		if err := adoption.adoptWork(ctx, tx, call.writer.actor, &before, *parent, repoProvided); err != nil {
 			return issueWriteResult{}, err
@@ -670,13 +707,37 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		args = append(args, status)
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
+		if closes {
+			set("engine_cancelled_close", held != nil && held.fact.reason == "cancelled_by_parent")
+		}
 	}
+	var rankBefore engineevent.EngineSnapshotRank
 	var rankPlaced boardrank.Placed
 	if input.Rank != nil {
 		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
 			return issueWriteResult{}, err
 		}
+		rankChanged := rankPlaced.Rank != before.Rank || len(rankPlaced.Rewritten) != 0
+		if rankChanged {
+			rankBefore, err = projectAdmissionRank(ctx, tx, before.Project)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 		set("rank", rankPlaced.Rank)
+	}
+	if rankBefore.OrderedKeys == nil && (statusChanged && (before.Status == "done" || status == "done") ||
+		waitsProvided || changesBlockers || labelsAfter != nil && carriesLegion(before.Labels) != carriesLegion(*labelsAfter)) {
+		var committedRank bool
+		if err := tx.QueryRow(ctx, `select exists(select from project_engine_rank where project_key=$1)`, before.Project).Scan(&committedRank); err != nil {
+			return issueWriteResult{}, err
+		}
+		if committedRank {
+			rankBefore, err = projectAdmissionRank(ctx, tx, before.Project)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 	}
 	if priorityProvided {
 		set("priority", priority)
@@ -1014,7 +1075,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			}
 		}
 	}
-	if err := queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact, nil); err != nil {
+	if err := queueIssueEngineEvents(ledger, call.writer, engineController, statusAuthority.architect, before, after, changedFields, call.writeID, closeFact, nil); err != nil {
 		return issueWriteResult{}, err
 	}
 	if previousClaim != nil {
@@ -1079,6 +1140,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	if appended, err = s.appendRankRunEvents(ctx, tx, ledger, actor, key, rankPlaced.Rewritten, appended); err != nil {
 		return issueWriteResult{}, err
+	}
+	if rankBefore.OrderedKeys != nil {
+		rank, err := s.queueCommittedRank(ctx, tx, ledger, after.Project, rankBefore, actor)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if rank != nil {
+			appended = append(appended, rank)
+		}
 	}
 	if call.comment != nil {
 		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, call.comment.author, commentBody)

@@ -367,6 +367,11 @@ type headWritten struct {
 }
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+	if broker != nil && head.State != "open" {
+		if err := store.LockIssueDependencies(ctx, tx); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {

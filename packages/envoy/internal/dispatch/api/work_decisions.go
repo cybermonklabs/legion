@@ -52,7 +52,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, head.TargetIssue)
 			verify[head.TargetIssue] = verify[head.TargetIssue] || head.Result == "verified"
 		}
-		locksWorkTree = locksWorkTree || head.Kind == "plan_select" || (head.Kind == "session_request" && head.TaskIssueKey != nil)
+		locksWorkTree = locksWorkTree || head.Kind == "plan_select" || head.Kind == "session_request"
 		addSource(head.TaskIssueKey)
 		if head.Kind == "plan_select" {
 			var plan engineevent.EnginePlanSelectAction
@@ -76,12 +76,19 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	selfStop := slices.Contains(kinds, "stop")
+	if selfStop && (len(kinds) != 1 || len(body.ObligationIDs) == 0 || len(body.Defer) != 0) {
+		writeError(w, r, apicode.StatusWriteInput, "A self-stop must be the only action and decide an overdue child obligation.")
+		return
+	}
+	obligations := decisionObligationKeys(body)
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
-		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: len(targets) != 0, CloseTargets: targets,
-		ClosePlacement: placements, PublishEngineAnswer: true, LocksWorkTree: locksWorkTree, WorkSourceIssues: workSources,
+		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: len(targets) != 0 || selfStop, CloseTargets: targets,
+		ClosePlacement: placements, PublishEngineAnswer: true, LocksWorkTree: locksWorkTree || len(obligations) != 0,
+		WorkSourceIssues: workSources, ObligationIDs: obligations,
 		AuthorityEpoch: body.AuthorityEpoch,
-	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
+	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
 			if !writer.provesProjectDaemon(issue.Project) || issue.Mode != "a1" || len(kinds) == 0 || len(body.ObligationIDs) != 0 || len(body.Defer) != 0 {
@@ -96,6 +103,16 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		if slices.Contains(kinds, "close") && issue.Custodian != actor.ID {
 			return "writer_not_permitted", nil
+		}
+		if len(obligations) != 0 && issue.AuthorityEpoch != 0 {
+			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
+			current, err := currentStatusArchitect(ctx, tx, writer, issue.Key)
+			if err != nil {
+				return "", err
+			}
+			if !current {
+				return "authority_stale", nil
+			}
 		}
 		return workCustodianReason(issue, actor), nil
 	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
@@ -164,6 +181,17 @@ func (r *workActionRefusal) Error() string { return r.reason }
 
 func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, body engineevent.EngineWorkDecisionRequest, kinds, ids []string, plans map[int]*engineevent.EnginePlanSelectAction) (engineevent.EngineHTTPAnswer, error) {
 	var zero engineevent.EngineHTTPAnswer
+	overdue, stale, err := s.recheckOverdueChildDecisions(ctx, tx, issue, actor, decisionObligationKeys(body))
+	if err != nil {
+		return zero, err
+	}
+	if stale {
+		return cancelledOverdueAnswer(), nil
+	}
+	stop := slices.Contains(kinds, "stop")
+	if stop && !overdue {
+		return engineAnswerRefused("writer_not_permitted"), nil
+	}
 	revision, moved, err := advanceWorkRecord(ctx, tx, issue.Key, body.ExpectedRecordRevision)
 	if err != nil {
 		return zero, err
@@ -187,6 +215,10 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 	for j, kind := range kinds {
 		if _, err := tx.Exec(ctx, `insert into work_actions (action_id, decision_id, issue_key, kind) values ($1,$2,$3,$4)`, ids[j], decision.DecisionID, issue.Key, kind); err != nil {
 			return zero, err
+		}
+		if kind == "stop" {
+			result.Actions = append(result.Actions, engineevent.EngineDecisionActionResult{ActionID: ids[j]})
+			continue
 		}
 		if kind == "close" {
 			closeAnswer, err := s.applyWorkClose(ctx, tx, issue, actor, decision, body.Actions[j])
@@ -213,6 +245,17 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 	}
 	if err := s.disposeWorkObligations(ctx, tx, issue, actor, decision, ids); err != nil {
 		return zero, err
+	}
+	if stop {
+		before, err := s.loadIssue(ctx, tx, issue.Key)
+		if err != nil {
+			return zero, err
+		}
+		if _, err := s.applyEngineIssueStatus(ctx, tx, before, actor, "backlog", issueCloseCoreFact{
+			requestID: decision.DecisionID, reason: "stop", issue: issue,
+		}); err != nil {
+			return zero, err
+		}
 	}
 	if slices.Contains(kinds, "session_request") {
 		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {

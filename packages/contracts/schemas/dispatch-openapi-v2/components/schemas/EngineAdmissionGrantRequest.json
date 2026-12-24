@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "authority_epoch": {},
+    "eligibility_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "experiment": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineAdmissionExperiment"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "slot_reservation_id": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

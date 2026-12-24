@@ -89,6 +89,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	env := releasePassEnv{
 		Database: database, Build: build,
 		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
+		BlockerPolicyKeys:    boot.BlockerPolicyKeys,
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}

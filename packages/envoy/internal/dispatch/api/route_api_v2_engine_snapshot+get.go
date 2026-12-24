@@ -67,7 +67,8 @@ func readEngineSnapshot(ctx context.Context, pool *store.Pool, project string) (
 	}
 	defer tx.Rollback(ctx)
 	if err := tx.QueryRow(ctx, `select coalesce((select last from project_event_seq where project = $1 for share), 0),
-		`+store.ProjectRankRevisionOf("$1")+`, array(select key from issues where project_key = $1 order by rank collate "C", key)`, project).
+		coalesce((select rank_revision from project_engine_rank where project_key=$1),0),
+		coalesce((select ordered_keys from project_engine_rank where project_key=$1),'{}')`, project).
 		Scan(&result.Watermark, &result.Rank.RankRevision, &result.Rank.OrderedKeys); err != nil {
 		return result, err
 	}

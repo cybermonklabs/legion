@@ -14,13 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
-	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
-	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
-	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
-	"triage. A move of a Legion root to backlog also needs a person or its proven controller. A refusal is " +
-	"403 STATUS_WRITE_NOT_PERMITTED. " +
-	"An event for an actual transition by a proven project status controller carries status_role: controller. "
+const childStatusRightsText = "An active Legion issue's current architect or a person can set or leave its display stages. " +
+	"A managing architect can stop an active child, or set an eligible child to todo without undoing a person or controller's stop. " +
+	"Only a person resumes a paused root. A person's direct in_progress write changes status only, not admission. " +
+	"The proven project daemon requests workflow admission through admission-grants. Existing compatibility-mode child lifecycle writes remain in listed projects. " +
+	"A person or the proven project controller can close administratively; an architect requests close through the work record. " +
+	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. A transition by the proven project status controller carries status_role: controller. "
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
 	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +
@@ -72,6 +71,7 @@ func legionLabelRefusal(key string) error {
 
 type statusAuthorization struct {
 	marked, controller, controllerGranted bool
+	architect                             bool
 }
 
 var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
@@ -105,6 +105,9 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 }
 
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
+	if auth, handled, err := s.authorizeEngineStatus(ctx, q, writer, step, labels); handled {
+		return auth, err
+	}
 	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
 		return statusAuthorization{}, nil
 	}
@@ -208,7 +211,7 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 }
 
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
-	if personOrStatusRepair(call.writer) || (!s.deps.ParentStatusRule.On() && replacement == nil) {
+	if personOrStatusRepair(call.writer) {
 		return nil
 	}
 	status := "done"

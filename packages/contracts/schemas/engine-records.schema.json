@@ -821,6 +821,12 @@
       "properties": {
         "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "architect_kind": { "enum": ["root", "child"] },
+        "experiment": {
+          "anyOf": [
+            { "$ref": "engine-requests.schema.json#/$defs/EngineAdmissionExperiment" },
+            { "type": "null" }
+          ]
+        },
         "record_revision": { "type": "integer", "minimum": 0 },
         "run_epoch": { "type": "integer", "minimum": 0 },
         "mode": { "$ref": "engine-events.schema.json#/$defs/EngineMode" },

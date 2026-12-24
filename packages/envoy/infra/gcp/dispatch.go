@@ -132,15 +132,18 @@ type DispatchArgs struct {
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 
-	SignInClientId            string             `pulumi:"signInClientId,optional"`
-	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
-	SignInDomain              string             `pulumi:"signInDomain,optional"`
-	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
-	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
-	SignInOutside             *bool              `pulumi:"signInOutside,optional"`
-	SignInPasskey             *bool              `pulumi:"signInPasskey,optional"`
-	MigrateStep               bool               `pulumi:"migrateStep,optional"`
-	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
+	SignInClientId         string             `pulumi:"signInClientId,optional"`
+	SignInClientSecret     pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
+	SignInDomain           string             `pulumi:"signInDomain,optional"`
+	SignInWorkspaceDomains []string           `pulumi:"signInWorkspaceDomains,optional"`
+	OutsideOrigin          *string            `pulumi:"outsideOrigin,optional"`
+	SignInOutside          *bool              `pulumi:"signInOutside,optional"`
+	SignInPasskey          *bool              `pulumi:"signInPasskey,optional"`
+	MigrateStep            bool               `pulumi:"migrateStep,optional"`
+
+	ParentStatusRuleProjects     []string `pulumi:"parentStatusRuleProjects,optional"`
+	BlockerMergeEndsWaitProjects []string `pulumi:"blockerMergeEndsWaitProjects,optional"`
+
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
 	NativeRemovalStep         bool               `pulumi:"nativeRemovalStep,optional"`
@@ -436,6 +439,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("parentStatusRuleProjects[%d]", i), true
 		}
 	}
+	for i, key := range args.BlockerMergeEndsWaitProjects {
+		if bus.HoldsSeed(key) {
+			return fmt.Sprintf("blockerMergeEndsWaitProjects[%d]", i), true
+		}
+	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
 	}
@@ -580,6 +588,7 @@ type dispatchSettings struct {
 	migrateDeadlineSeconds                      int
 	migrateJobConnections                       int
 	parentStatusRuleProjects                    []string
+	blockerMergeEndsWaitProjects                []string
 	issueCreateScope                            bool
 	issueCreateOutageProjects                   []string
 	nativeRemovalStep                           bool
@@ -865,6 +874,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"migrateStep", args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
+		{"blockerMergeEndsWaitProjects", len(args.BlockerMergeEndsWaitProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"nativeRemovalStep", args.NativeRemovalStep},
@@ -1148,10 +1158,10 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 	return nil
 }
 
-func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
-	for i, key := range args.ParentStatusRuleProjects {
+func refuseDispatchProjectList(input string, projects []string) error {
+	for i, key := range projects {
 		if !dispatchProjectKey.MatchString(key) {
-			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
+			return core.InputErrorf(input, "%s[%d] %q is not a project key: %s", input, i, key, contracts.ProjectKeyRule)
 		}
 	}
 	return nil
@@ -1590,7 +1600,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
 	}
-	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
+	if err := refuseDispatchProjectList("parentStatusRuleProjects", args.ParentStatusRuleProjects); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchProjectList("blockerMergeEndsWaitProjects", args.BlockerMergeEndsWaitProjects); err != nil {
 		return dispatchSettings{}, err
 	}
 	for _, image := range []struct{ field, ref string }{
@@ -1793,6 +1806,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
+	s.blockerMergeEndsWaitProjects = args.BlockerMergeEndsWaitProjects
 	s.issueCreateScope = args.IssueCreateScope
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err

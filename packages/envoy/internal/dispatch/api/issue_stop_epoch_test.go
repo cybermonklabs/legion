@@ -61,8 +61,8 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 				write(http.StatusOK)
 				var event engineevent.IssueLabelsChangedEngine
 				var raw json.RawMessage
-				if err := database.Pool.QueryRow(ctx, `select engine_payload from events where issue_key=$1
-					and type='issue.labels_changed' order by seq desc limit 1`, root).Scan(&raw); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select engine_payload from events where engine_issue_key=$1
+					and type='issue.labels_changed' order by event_seq desc limit 1`, root).Scan(&raw); err != nil {
 					t.Fatal(err)
 				}
 				if err := json.Unmarshal(raw, &event); err != nil || !event.Payload.Legion {
