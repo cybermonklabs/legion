@@ -136,8 +136,11 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
+_CODEX_NO_PROC = "tests/codex-no-proc.test.ts"
+
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
+    _CODEX_NO_PROC,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -220,6 +223,26 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+_CODEX_NO_PROC_SLOW = [
+    ("ps", "the SessionStart hook with no /proc and a ps"),
+    ("budget", "the SessionStart hook('s Dispatch error| with no /proc and a config read)"),
+]
+
+[
+    bun_test(
+        name = "bun_test_codex_no_proc_" + part,
+        size = "small",
+        srcs = [_CODEX_NO_PROC],
+        bun_args = ["-t", "\"%s\"" % pattern],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for part, pattern in [("other", "^(?!%s)" % "|".join([p for _, p in _CODEX_NO_PROC_SLOW]))] +
+                         [(part, "^" + prefix) for part, prefix in _CODEX_NO_PROC_SLOW]
+]
 
 bun_test(
     name = "bun_test_codex_shared",
