@@ -60,7 +60,8 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 		DefaultBranch string
 		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+		SkippedRunIDs map[string]uint64 `json:",omitempty"`
+	}{v.Bot.Modes.Of(s.Repo), pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number], pr.SkippedRunIDs})
 	if err != nil {
 		return digest, false
 	}

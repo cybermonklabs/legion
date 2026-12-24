@@ -2,11 +2,13 @@ package mergebot_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -57,6 +59,73 @@ func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing
 	w.requireHooked(t, "the pass after a result", 3)
 	if got := asked(); got != 2 {
 		t.Fatalf("the pass after #1's result read #1's results %d times in all; want 2", got)
+	}
+}
+
+func TestMergeBotViewDoesNotKeepAPassAfterTheSkippedRunChanges(t *testing.T) {
+	t.Parallel()
+	w := newBotWindow(t, mergebot.ModePrint)
+	ctx, pool := t.Context(), w.h.Store.Pool
+	const repo, job = mergewindowtest.Repo, "optional"
+	if err := cievents.SetServing(ctx, pool, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	w.h.RequireChecks(mergebot.CIOKCheck)
+	const verifiedID = 42
+	w.bot.Results = func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+		result := mergebot.IssueResults{Read: true}
+		if mergebot.LegacySnapshotChecks(ctx).SkippedRunIDs[job] != verifiedID {
+			result.Failing = []string{"c-ready"}
+		}
+		return result, nil
+	}
+	view := mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
+	w.h.Evaluator.Bot = view
+	attributor := delivery.NewAttributor()
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return attributor.LoadEveryWindowSnapshot(ctx, pool, repo, now)
+	}
+	snapshotAt := func(id uint64) mergewindow.Snapshot {
+		t.Helper()
+		payload := fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"1","sha":%q,"check_runs":[
+			{"name":"ci-ok","id":41,"conclusion":"success","app_id":%d},
+			{"name":%q,"id":%d,"conclusion":"skipped","app_id":%d}]}`, repo, w.head, actionsApp, job, id, actionsApp)
+		if wrote, err := delivery.RecordWindowEnvelope(ctx, pool, []string{repo}, payload); err != nil || !wrote {
+			t.Fatalf("record skipped run %d: wrote=%t, err=%v", id, wrote, err)
+		}
+		s, err := w.h.Evaluator.Load(ctx, repo, w.h.Clock.Now())
+		if err != nil || len(s.PullRequests) != 1 {
+			t.Fatalf("snapshot for skipped run %d: %v, pull requests=%+v", id, err, s.PullRequests)
+		}
+		pr := s.PullRequests[0]
+		if pr.EventCIEvidence || pr.SkippedRunIDs[job] != id {
+			t.Fatalf("snapshot for skipped run %d: event=%t, skipped=%v", id, pr.EventCIEvidence, pr.SkippedRunIDs)
+		}
+		s.Bot, err = view.Facts(ctx, s)
+		if err != nil || s.Bot == nil || s.Bot.Revisions[1] == "" {
+			t.Fatalf("read the issue's revision for skipped run %d: %v, facts=%+v", id, err, s.Bot)
+		}
+		return s
+	}
+
+	first := snapshotAt(verifiedID)
+	if take, unread := view.WouldTake(ctx, first, first.PullRequests[0]); !take || unread != "" {
+		t.Fatalf("with the verified skipped run, would take=%t, unread=%q", take, unread)
+	}
+	w.h.Pass()
+	w.h.Pass()
+	w.requireHooked(t, "the pass with no input change", 1)
+
+	next := snapshotAt(verifiedID + 1)
+	if next.Bot.Revisions[1] != first.Bot.Revisions[1] {
+		t.Fatal("changing only the skipped run also changed the issue's revision")
+	}
+	w.h.Pass()
+	if got := w.hooked.Load(); got != 2 {
+		t.Errorf("the new skipped run left the window at %d judgements; want 2", got)
+	}
+	if take, unread := view.WouldTake(ctx, next, next.PullRequests[0]); take || unread != "" {
+		t.Errorf("with an unverified skipped run, would take=%t, unread=%q; want refusal", take, unread)
 	}
 }
 

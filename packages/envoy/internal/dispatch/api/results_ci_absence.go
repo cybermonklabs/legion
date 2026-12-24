@@ -7,10 +7,14 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -52,23 +56,8 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	if tested == nil {
 		return resolution, undecided(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
 	}
-	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
-	name := check.Attributes.CICheck
-	decision := bucket.job(name, isLegionSuiteJob(tested.repo, name))
-	if run := decision.run; rememberCI && run != nil {
-		marker := supersessionOf(run)
-		if decision.problem == "" || marker.outcome == ciSupersededFailure {
-			words := resultCheckWords(check)
-			if err := markCISupersession(ctx, s.deps.Store.Pool, &words, tested.repo, sha, marker); err != nil {
-				return resolution, err
-			}
-		}
-	}
-	if decision.problem != "" {
-		return resolution, undecided(decision.problem)
-	}
-	if decision.run != nil {
-		return resolution, ciResultRefusal(check.BlockID, check.Attributes.CICheck, fmt.Sprintf("the listener records an Actions run at %s in %s", sha, tested.repo))
+	if err := s.requireCIAbsence(ctx, check, *tested, rememberCI); err != nil {
+		return resolution, err
 	}
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
 		return resolution, err
@@ -85,6 +74,63 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	resolution.commitRepo = &tested.repo
 	resolution.ciAbsent = true
 	return resolution, nil
+}
+
+func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject, rememberCI bool) error {
+	name, sha := check.Attributes.CICheck, tested.head
+	undecided := func(detail string) error { return ciResultUndecided(check.BlockID, name, detail) }
+	event, err := s.deps.eventCIServing(ctx)
+	if err != nil {
+		return err
+	}
+	if event {
+		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, sha)
+		if err != nil {
+			return undecided(ciRecordUnreadDetail(tested.repo, sha, err))
+		}
+		maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
+		if err != nil {
+			return err
+		}
+		head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
+		answers, runs := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
+		selected := answers[name]
+		ignored := isLegionSuiteJob(tested.repo, name)
+		if !ignored {
+			marker := eventBridgeMarker(selected)
+			if marker.id != 0 {
+				if rememberCI {
+					words := resultCheckWords(check)
+					if err := markCISupersession(ctx, s.deps.Store.Pool, &words, tested.repo, sha, marker); err != nil {
+						return err
+					}
+				}
+				return ciResultRefusal(check.BlockID, name, fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
+			}
+		}
+		if !eventAbsenceVerified(recorded) || !ignored && !eventJobAbsent(name, selected, runs) {
+			return undecided(eventAbsenceDetail(selected))
+		}
+		return nil
+	}
+	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
+	decision := bucket.job(name, isLegionSuiteJob(tested.repo, name))
+	if run := decision.run; rememberCI && run != nil {
+		marker := supersessionOf(run)
+		if decision.problem == "" || marker.outcome == ciSupersededFailure {
+			words := resultCheckWords(check)
+			if err := markCISupersession(ctx, s.deps.Store.Pool, &words, tested.repo, sha, marker); err != nil {
+				return err
+			}
+		}
+	}
+	if decision.problem != "" {
+		return undecided(decision.problem)
+	}
+	if decision.run != nil {
+		return ciResultRefusal(check.BlockID, name, fmt.Sprintf("the listener records an Actions run at %s in %s", sha, tested.repo))
+	}
+	return nil
 }
 
 func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {
@@ -133,6 +179,10 @@ func fallbackAt(result *displaymodel.CheckResult, repo, sha string) bool {
 	return result.CIAbsent && result.CommitRepo != nil && result.CommitSHA == sha && strings.EqualFold(*result.CommitRepo, repo)
 }
 
+func ciOKProvesNothing(run *ciRun) bool {
+	return legacyCIOKProvesNothing(run.name, run.startedAt)
+}
+
 func supersessionOf(run *ciRun) ciSupersedingRun {
 	if run.status == ciRunCompleted && !ciOKProvesNothing(run) {
 		switch delivery.ProofOfCheckRun(run.conclusion).Verdict {
@@ -160,6 +210,93 @@ const legionSuiteJobAbsentText = "Dispatch treats runs of the whole-suite ci job
 
 func isLegionSuiteJob(repo, name string) bool {
 	return name == "ci" && strings.EqualFold(repo, "cybermonklabs/legion")
+}
+
+func eventAbsenceVerified(recorded cievents.Head) bool {
+	return recorded.Known && !recorded.StatusOnly && recorded.Whole() &&
+		slices.ContainsFunc(recorded.Suites, func(suite cievents.Suite) bool {
+			return suite.AppID == cichecks.GitHubActionsAppID && suite.Current && suite.Workflow != nil &&
+				contracts.CountedWorkflowEvent(suite.Workflow.Event)
+		})
+}
+
+func eventSelectionAbsent(answer cichecks.Answer) bool {
+	return answer.Case == cichecks.CaseAbsent || answer.Case == "" && answer.Conclusion == "skipped"
+}
+
+func eventJobAbsent(name string, answer cichecks.Answer, runs map[int64]*ciRun) bool {
+	if !eventSelectionAbsent(answer) {
+		return false
+	}
+	for _, run := range runs {
+		if run.name == name && (run.status != ciRunCompleted || run.conclusion != "skipped" || run.app.id != cichecks.GitHubActionsAppID) {
+			return false
+		}
+	}
+	return true
+}
+
+func eventAbsenceDetail(answer cichecks.Answer) string {
+	if !eventSelectionAbsent(answer) && answer.Detail != "" {
+		return answer.Detail
+	}
+	return "Dispatch has no complete CI event record that proves the job is absent."
+}
+
+func eventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
+	var id int64
+	if answer.Case == "" && answer.Conclusion != "skipped" {
+		for _, run := range answer.Runs {
+			id = max(id, run.ID)
+		}
+	}
+	if id == 0 {
+		return ciSupersedingRun{}
+	}
+	switch delivery.ProofOfCheckRun(answer.Conclusion).Verdict {
+	case model.CIStateFail:
+		return ciSupersedingRun{id: id, outcome: ciSupersededFailure}
+	case model.CIStatePass:
+		return ciSupersedingRun{id: id, outcome: ciSupersededPass}
+	default:
+		return ciSupersedingRun{id: id, outcome: ciSupersededOther}
+	}
+}
+
+func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, selected cichecks.Answer, runs map[int64]*ciRun,
+	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, words lineWords,
+) (checkStateCI, error) {
+	if isLegionSuiteJob(at.Repo, name) {
+		if verified {
+			return checkStateCI{}, nil
+		}
+		return bridgeUnread(check, name, at, eventAbsenceDetail(selected), words), nil
+	}
+	if marker := eventBridgeMarker(selected); marker.id != 0 {
+		if rememberCI {
+			if err := markCISupersession(ctx, pool, &check, at.Repo, at.HeadSHA, marker); err != nil {
+				return checkStateCI{}, err
+			}
+		}
+		answer, result := ciAnswerOfSelection(check, name, at, selected, runs, words, ciCaseRecordUndecided)
+		return checkStateCI{ci: answer, result: result}, nil
+	}
+	outcome, err := readCISupersession(ctx, pool, &check, at.Repo, at.HeadSHA)
+	if err != nil {
+		return checkStateCI{}, err
+	}
+	switch outcome {
+	case ciSupersededFailure:
+		return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateFail, ciCaseFailure,
+			"Dispatch observed a failure from the named CI job at this repository and commit.", words)}, nil
+	case ciNeverSuperseded:
+		if verified && eventJobAbsent(name, selected, runs) {
+			return checkStateCI{}, nil
+		}
+		return bridgeUnread(check, name, at, eventAbsenceDetail(selected), words), nil
+	default:
+		return bridgeUnread(check, name, at, "The named CI job superseded the agent's result, but its verdict is not available.", words), nil
+	}
 }
 
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
@@ -269,7 +406,7 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 }
 
 func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead,
-	check displaymodel.CheckBlock, name string, head delivery.NewestHead, snapshot *ciSnapshotEvidence, words lineWords,
+	check displaymodel.CheckBlock, name string, head delivery.NewestHead, snapshot *mergebot.SnapshotChecks, words lineWords,
 ) (checkStateCI, error) {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	bucket, held := cache[key]
@@ -292,7 +429,7 @@ func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIR
 	if err != nil || answer.ci != nil || snapshot == nil || isLegionSuiteJob(head.Repo, name) {
 		return answer, err
 	}
-	checks := snapshot.checks
+	checks := snapshot
 	if slices.Contains(checks.Running, name) || slices.Contains(checks.Failed, name) ||
 		slices.Contains(checks.Successful, name) || slices.Contains(checks.Statuses, name) ||
 		(slices.Contains(checks.Passed, name) && !bucket.verifiesSkip(name, checks.SkippedRunIDs[name])) {

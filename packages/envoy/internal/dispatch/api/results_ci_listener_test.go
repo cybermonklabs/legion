@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -63,16 +64,49 @@ func (f *listenerBridgeFixture) Head(ctx context.Context, owner, repo, number, s
 	return f.state, f.held, f.err
 }
 
+func readBridgeGateChecks(t *testing.T, served *server, repo string, pr mergewindow.PullRequest) (issueCheckResults, error) {
+	t.Helper()
+	var body issueCheckResults
+	var readErr error
+	called := false
+	view := mergebot.View{Bot: &mergebot.Bot{
+		Modes: mergebot.Modes{repo: mergebot.ModePrint},
+		Results: func(ctx context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
+			called = true
+			body, _, readErr = served.readIssueChecks(ctx, issue, head, &ciGate{}, nil, nil)
+			return mergebot.IssueResults{Read: true}, readErr
+		},
+	}}
+	snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
+	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !called {
+		t.Fatalf("merge window did not read the issue checks: would take=%t, unread=%q", take, unread)
+	}
+	return body, readErr
+}
+
+func legacyBridgeRun(sha string, run map[string]any) gitHubRoute {
+	return gitHubRoute{
+		pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
+		handler: func(w http.ResponseWriter, r *http.Request) {
+			runs := []map[string]any{}
+			if r.PathValue("sha") == sha {
+				runs = append(runs, run)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": runs, "total_count": len(runs)})
+		},
+	}
+}
+
 func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	headCommit := runBridgeCheckoutTests(t)
 	f := &listenerBridgeFixture{commit: headCommit}
-	github := newCheckRunsFake()
-	github.set(headCommit, completedRun(1, "other", "failure"))
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		legacyBridgeRun(headCommit, completedRun(1, "other", "failure")))
 	options.ciRecords = f
+	options.stagedCI = true
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "CIREC", repo, "Record tests when the named job did not run")
 	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
@@ -179,7 +213,9 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if response := post(); response.Code != http.StatusCreated {
 		t.Fatalf("the settled skipped-only job refused the tester: %d", response.Code)
 	}
-	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: f, stagedCI: true}
+	pr := gatePullRequest(issue.Key, headCommit, 70)
+	pr.FailedChecks = []string{"other"}
 	read := func() (display string, settled string, gate string) {
 		t.Helper()
 		display = checkOf(t, readResults(t, handler, issue.Key), "fixture").PassStands.Answer
@@ -188,8 +224,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 			t.Fatalf("settler: %+v, err=%v", computed, err)
 		}
 		settled = computed.heads[0].states[0].state
-		window := &ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecks{Head: headCommit, Failed: []string{"other"}}}
-		body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, window, nil, nil)
+		body, err := readBridgeGateChecks(t, served, repo, pr)
 		if err != nil || len(body.Checks) != 2 {
 			t.Fatalf("gate: %+v, err=%v", body, err)
 		}
@@ -207,8 +242,9 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if a, b, c := read(); a != model.PassStandsYes || b != model.PassStandsYes || c != model.PassStandsYes {
 		t.Errorf("a new digest at the unchanged check version must retain the absence result: %s, %s, %s", a, b, c)
 	}
-	window := &ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecks{Head: headCommit, Running: []string{"runme"}}}
-	if body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, window, nil, nil); err != nil || len(body.Checks) != 2 ||
+	pending := gatePullRequest(issue.Key, headCommit, 70)
+	pending.RunningChecks = []string{"runme"}
+	if body, err := readBridgeGateChecks(t, served, repo, pending); err != nil || len(body.Checks) != 2 ||
 		body.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("a positive snapshot run must veto the fallback: %+v, err=%v", body, err)
 	}
@@ -253,12 +289,12 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if response := post(); response.Code != http.StatusCreated {
 		t.Errorf("verified former head refused the tester's result: %d", response.Code)
 	}
-	named, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
+	named, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].PassStands.Answer != model.PassStandsYes {
 		t.Errorf("current listener proof at the named former head: %+v, err=%v", named, err)
 	}
 	f.set(cistore.State{}, false, nil)
-	named, _, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
+	named, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].PassStands.Answer != model.PassStandsYes {
 		t.Errorf("expiry alone must not erase proof at a previously verified former head: %+v, err=%v", named, err)
 	}
@@ -271,7 +307,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit}
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
 	issue := issueInRepository(t, handler, "CIREADY", repo, "Record a result once the listener verifies job absence")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -279,7 +315,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	holdRole(t, handler, issue.Key, "tester", "ses-tester")
 	response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "tester"}))
 	if response.Code != http.StatusCreated {
-		t.Fatalf("settled absent job: %d %s; want 201 without a rollout setting", response.Code, response.Body.String())
+		t.Fatalf("settled absent job: %d %s; want 201 without an absence-specific rollout setting", response.Code, response.Body.String())
 	}
 	var rows int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results
@@ -306,7 +342,7 @@ func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing
 	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit}
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
 	issue := issueInRepository(t, handler, "CIREWORD", repo, "Reword a check while writing a result")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	const controls = `negative_control="Make the fixture fail."`
@@ -353,7 +389,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			f := &listenerBridgeFixture{}
 			absent := settledBridgeFixture("")
 			f.set(absent, true, nil)
-			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
 			issue := issueInRepository(t, handler, "CIEVICT", repo, "Keep CI authority after an old head leaves the bucket")
 			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -364,7 +400,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			if response := post(); response.Code != http.StatusCreated {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
 			}
-			settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
+			settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: f, stagedCI: true}
 			settlerAt := func() string {
 				t.Helper()
 				computed, err := settler.compute(t.Context(), issue.Key)
@@ -379,11 +415,19 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				t.Fatal("settler did not compute the tested head")
 				return ""
 			}
-			namedAt := func(snapshot *ciSnapshotEvidence) string {
+			namedAt := func() string {
 				t.Helper()
-				body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, snapshot, nil, nil)
+				body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
 				if err != nil || len(body.Checks) != 1 {
 					t.Fatalf("named read of the tested head: %+v, err=%v", body, err)
+				}
+				return body.Checks[0].PassStands.Answer
+			}
+			gateAt := func(pr mergewindow.PullRequest) string {
+				t.Helper()
+				body, err := readBridgeGateChecks(t, served, repo, pr)
+				if err != nil || len(body.Checks) != 1 {
+					t.Fatalf("gate read of the tested head: %+v, err=%v", body, err)
 				}
 				return body.Checks[0].PassStands.Answer
 			}
@@ -394,8 +438,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				switch row.source {
 				case "readers":
 					live := checkOf(t, readResults(t, handler, issue.Key), "fixture").PassStands.Answer
-					view := mergebot.SnapshotChecksOf(mergewindow.PullRequest{ChecksHead: headCommit})
-					gate := namedAt(&ciSnapshotEvidence{repo: repo, checks: view})
+					gate := gateAt(gatePullRequest(issue.Key, headCommit, 70))
 					if live != row.live || gate != row.live {
 						t.Errorf("live %s: results=%q gate=%q, want %q", row.conclusion, live, gate, row.live)
 					}
@@ -438,15 +481,16 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				}
 				if row.source == "settler" && row.conclusion == "success" {
 					f.set(absent, true, nil)
-					view := mergebot.SnapshotChecksOf(mergewindow.PullRequest{ChecksHead: headCommit, FailedChecks: []string{"runme"}})
-					if got := namedAt(&ciSnapshotEvidence{repo: repo, checks: view}); got != model.PassStandsUnknown {
+					pr := gatePullRequest(issue.Key, headCommit, 70)
+					pr.FailedChecks = []string{"runme"}
+					if got := gateAt(pr); got != model.PassStandsUnknown {
 						t.Errorf("a persisted pass and a sparse current bucket cannot clear a window failure: %q", got)
 					}
 				}
 			}
 			writeHeadOf(t, database, repo, 70, issue.Key, pushOf(headCommit, newHeadCommit, 1))
 			f.set(cistore.State{}, false, nil)
-			if named, settled := namedAt(nil), settlerAt(); named != row.evicted || settled != row.evicted {
+			if named, settled := namedAt(), settlerAt(); named != row.evicted || settled != row.evicted {
 				t.Errorf("after eviction: named=%q settled=%q, want %q", named, settled, row.evicted)
 			}
 			if row.conclusion != "" && row.source != "dry_run" {
@@ -469,7 +513,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 			f := &listenerBridgeFixture{}
 			absent := settledBridgeFixture("")
 			f.set(absent, true, nil)
-			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
+			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
 			issue := issueInRepository(t, handler, "CIWORDS", repo, "Keep CI authority through a branch-only edit")
 			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
 				Repo: repo, Number: 70, HeadRef: partRef, HeadSHA: headCommit, BaseRef: "main",
@@ -495,7 +539,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 			}
 			f.set(settledBridgeFixture("failure"), true, nil)
 			if writer == "settler" {
-				settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
+				settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: f, stagedCI: true}
 				if _, err := settler.compute(t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
@@ -526,7 +570,7 @@ func TestTheGateWithholdsAnAgentPassForAnUnexplainedNonStrictPass(t *testing.T) 
 	const repo = "acme/widgets"
 	f := &listenerBridgeFixture{}
 	f.set(settledBridgeFixture("skipped"), true, nil)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
 	issue := issueInRepository(t, handler, "CISNAP", repo, "Do not treat a neutral check run as absent")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -534,19 +578,23 @@ func TestTheGateWithholdsAnAgentPassForAnUnexplainedNonStrictPass(t *testing.T) 
 	if response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil)); response.Code != http.StatusCreated {
 		t.Fatalf("record at a skipped-only job: %d %s", response.Code, response.Body.String())
 	}
-	pr := mergewindow.PullRequest{ChecksHead: headCommit, PassedChecks: []string{"runme"}}
-	body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit,
-		&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil, nil)
+	pr := gatePullRequest(issue.Key, headCommit, 70)
+	pr.PassedChecks = append(pr.PassedChecks, "runme")
+	body, err := readBridgeGateChecks(t, served, repo, pr)
 	if err != nil || len(body.Checks) != 1 || body.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("a positive, non-strict snapshot without a verified skip is not absence: %+v, err=%v", body, err)
 	}
 	for _, id := range []uint64{24, 23} {
 		pr.SkippedRunIDs = map[string]uint64{"runme": id}
-		body, _, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit,
-			&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil, nil)
+		body, err = readBridgeGateChecks(t, served, repo, pr)
 		if err != nil || len(body.Checks) != 1 || (body.Checks[0].PassStands.Answer == model.PassStandsYes) != (id == 23) {
 			t.Errorf("only the same verified skipped run may explain the snapshot pass: id=%d, %+v, err=%v", id, body, err)
 		}
+	}
+	pr.StatusContexts = []string{"runme"}
+	body, err = readBridgeGateChecks(t, served, repo, pr)
+	if err != nil || len(body.Checks) != 1 || body.Checks[0].PassStands.Answer == model.PassStandsYes {
+		t.Errorf("a commit status is not explained by the verified skipped run: %+v, err=%v", body, err)
 	}
 }
 
@@ -554,10 +602,11 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"
 	f := &listenerBridgeFixture{repository: repo}
-	github := newCheckRunsFake()
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		legacyBridgeRun(headCommit, completedRun(23, "ci", "success")))
 	options.ciRecords = f
+	options.stagedCI = true
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "CIROLLUP", repo, "Record the check's own result when the whole-suite job ran")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
@@ -567,7 +616,6 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	run := cistore.Check{Name: "ci", CheckRunID: 23, Status: "completed", Conclusion: "success",
 		AppID: contracts.GithubActionsAppID, ObservedAt: ciRunCompletedAt}
 	stateFor := func(run cistore.Check) cistore.State {
-		github.set(headCommit, completedRun(int64(run.CheckRunID), run.Name, run.Conclusion))
 		return cistore.State{Owner: "cybermonklabs", Repo: "legion", Number: "70", SHA: headCommit,
 			Checks: map[string]cistore.Check{run.Name: run}}
 	}
@@ -578,8 +626,8 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 		delete(body, "role")
 		return bearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body)
 	}
-	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
-	assertStanding := func(want string, snapshot mergebot.SnapshotChecks) {
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: f, stagedCI: true}
+	assertStanding := func(want string, pr mergewindow.PullRequest) {
 		t.Helper()
 		check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
 		if check.PassStands.Answer != want {
@@ -595,9 +643,7 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 		if got := computed.heads[0].states[0].state; got != want {
 			t.Errorf("settler: got %q, want %q", got, want)
 		}
-		snapshot.Head = headCommit
-		body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit,
-			&ciSnapshotEvidence{repo: repo, checks: snapshot}, nil, nil)
+		body, err := readBridgeGateChecks(t, served, repo, pr)
 		if err != nil || len(body.Checks) != 1 {
 			t.Fatalf("gate: %+v, err=%v", body, err)
 		}
@@ -612,7 +658,9 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	}
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
-	success := mergebot.SnapshotChecks{Successful: []string{"ci"}, Passed: []string{"ci"}}
+	success := gatePullRequest(issue.Key, headCommit, 70)
+	success.SuccessfulChecks = append(success.SuccessfulChecks, "ci")
+	success.PassedChecks = append(success.PassedChecks, "ci")
 	assertStanding(model.PassStandsNo, success)
 	if response := post(); response.Code != http.StatusCreated {
 		t.Fatalf("record while the whole-suite job has a verified successful run: %d %s", response.Code, response.Body.String())
@@ -623,7 +671,9 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	state = stateFor(run)
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
-	assertStanding(model.PassStandsYes, mergebot.SnapshotChecks{Failed: []string{"ci"}})
+	failed := gatePullRequest(issue.Key, headCommit, 70)
+	failed.FailedChecks = []string{"ci"}
+	assertStanding(model.PassStandsYes, failed)
 }
 
 func settledBridgeFixture(conclusion string) cistore.State {
@@ -643,11 +693,11 @@ func TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded(t *testing.T) {
 	const repo = "acme/widgets"
 	f := &listenerBridgeFixture{}
 	f.set(settledBridgeFixture("skipped"), true, nil)
-	github := newCheckRunsFake()
-	github.set(headCommit, completedRun(23, "runme", "skipped"))
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		legacyBridgeRun(headCommit, completedRun(23, "runme", "skipped")))
 	options.ciRecords = f
+	options.stagedCI = true
 	handler, database, deps, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "CISKIP", repo, "An ordinary check still has a skipped CI verdict")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
@@ -657,7 +707,7 @@ func TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded(t *testing.T) {
 	if check.CI == nil || check.CI.Case != "skipped" {
 		t.Errorf("result reader's CI: %+v; want skipped", check.CI)
 	}
-	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: f, stagedCI: true}
 	computed, err := settler.compute(t.Context(), issue.Key)
 	if err != nil || len(computed.heads) != 1 || len(computed.heads[0].states) != 1 {
 		t.Fatalf("settler: %+v, err=%v", computed, err)
@@ -675,7 +725,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 			const repo = "acme/widgets"
 			listener := &listenerBridgeFixture{}
 			listener.set(settledBridgeFixture(""), true, nil)
-			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: listener})
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: listener, stagedCI: true})
 			issue := issueInRepository(t, handler, "CIRO", repo, "Read-only access must not supersede a stored result")
 			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -733,14 +783,15 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 				t.Errorf("writer GET did not show the live CI failure: %+v", writerCheck)
 			}
 			stored(0, 0, false)
-			view := mergebot.SnapshotChecksOf(mergewindow.PullRequest{ChecksHead: headCommit, FailedChecks: []string{"runme"}})
-			body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, &ciSnapshotEvidence{repo: repo, checks: view}, nil, nil)
+			pr := gatePullRequest(issue.Key, headCommit, 70)
+			pr.FailedChecks = []string{"runme"}
+			body, err := readBridgeGateChecks(t, served, repo, pr)
 			if err != nil || len(body.Checks) != 1 || body.Checks[0].PassStands.Answer != model.PassStandsNo {
 				t.Fatalf("the gate did not show the live CI failure: %+v, err=%v", body.Checks, err)
 			}
 			stored(0, 0, false)
 
-			settler := checkStatesSettler{pool: pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: listener}
+			settler := checkStatesSettler{pool: pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: listener, stagedCI: true}
 			computed, err := settler.compute(t.Context(), issue.Key)
 			if err != nil || len(computed.heads) != 1 || len(computed.heads[0].states) != 1 ||
 				computed.heads[0].states[0].ciCase != ciCaseFailure {
@@ -762,7 +813,7 @@ func TestRetainedCIAtAMergedHeadDecidesAnEarlierFallbackAfterEviction(t *testing
 			const repo = "acme/widgets"
 			f := &listenerBridgeFixture{}
 			f.set(settledBridgeFixture(""), true, nil)
-			handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
+			handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
 			issue := issueInRepository(t, handler, "CIMERGE", repo, "Judge a final merged head after CI retention expires")
 			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -177,7 +179,6 @@ func (s *server) answerRole(issueKey, named string, stored issueActorRole, sessi
 	return notice + later, named
 }
 
-// negative_control is empty or whitespace (refuseMissingNegativeControl, which the record judges
 func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input checkResultInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -234,11 +235,10 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 	return refuseHiddenResultCheck(ctx, pool, request.callerProject, request.check.IssueKey, request.input.Check)
 }
 
-// refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
 func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
 	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
+			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }
@@ -283,7 +283,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// It is the check's issue's repository, not the recording issue's, and refuseUnknownCommit
 	var checkRepo *string
 	if s.deps.resultsGitHub() != nil {
-		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
+		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
 	}
 
 	request := resultRequest{
@@ -571,7 +571,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
+	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -583,16 +583,27 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
-	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
+	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
+		ctx = githubrate.WithCaller(ctx, ResultsCaller)
+	}
+	_, atCut := asof.CutFrom(ctx)
+	var artifact model.Artifact
+	var held bool
+	var repo repositoryAnswer
+	var err error
+	if atCut {
+		artifact, held, err = s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+	} else {
+		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
+	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, 0, nil
+		return body, nil, nil
 	}
-	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
@@ -600,15 +611,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -623,22 +634,21 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		checks[index].Results = results
 	}
 	var reader *comparisonReader
-	ciHeads := 0
 	if !atCut {
 		if s.deps.resultsGitHub() != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, 0, err
+				return issueCheckResults{}, nil, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
-		reader = newComparisonReader(ctx, s, at)
+		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
 		reader.gateHeads = claims
 		reader.learn(ctx, checks)
-		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
+		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
-			return issueCheckResults{}, nil, 0, err
+			return issueCheckResults{}, nil, err
 		}
-		reader.headCI, ciHeads = headCI, heads
+		reader.headCI = headCI
 	}
 	for index := range checks {
 		for result := range checks[index].Results {
@@ -650,12 +660,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	} else {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, nil, 0, err
+				return issueCheckResults{}, nil, err
 			}
 		}
 	}
 	body.Checks = checks
-	return body, reader, ciHeads, nil
+	return body, reader, nil
 }
 
 func (input checkResultInput) refusal() error {
@@ -747,6 +757,28 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 	return artifact, true, nil
 }
 
+var verificationDocumentOfReadQuery = `
+	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
+	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
+	from artifacts` + docs.ArtifactDeletionJoin + `
+	left join (
+		select ` + refs.IssueRepoColumns + ` from issues i ` + refs.IssueRepoJoin + ` where i.key = $1
+	) issue_repo (own, resolved, too_deep) on true
+	where issue_key = $1 and ` + verificationRolePredicate + `
+	limit 1`
+
+func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
+	var repo repoScan
+	artifact, err := docs.ScanArtifact(s.deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Artifact{}, false, repositoryAnswer{}, nil
+	}
+	if err != nil {
+		return model.Artifact{}, false, repositoryAnswer{}, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
+	}
+	return artifact, true, repo.answer(issueKey), nil
+}
+
 func unknownCheck(value string) error {
 	return errorf(apicode.UnknownCheck,
 		"%s is no check of this issue's Verification document or of one above it", value)
@@ -780,9 +812,9 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 	return attributes, nil
 }
 
-func validCICheck(check displaymodel.CheckBlock) bool {
+func validCICheck(check displaymodel.CheckBlock, hasOrdinaryResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
-	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !hasOrdinaryResult(check.Results)
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !hasOrdinaryResult
 }
 
 func isCIResultCheck(ctx context.Context, q queryer, check resolvedCheck) (bool, error) {

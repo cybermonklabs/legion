@@ -554,9 +554,9 @@ var (
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
 	ResultCIUndecided      = Condition{"whether the named CI job runs could not be decided"}
-	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
-	// absent, empty or whitespace alone.
-	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// is absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
@@ -698,13 +698,9 @@ var (
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
-	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
-	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
+	ForwardMergeQueryInvalid   = Condition{"forward merge query invalid"}
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
-	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
-	CIVerificationNotFound = Condition{"ci verification context or head not found"}
+	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own

@@ -1,5 +1,5 @@
 kind: Added
 body: |-
-  Dispatch can record an agent's result when the listener verifies no runs or only skipped runs for the named CI job at the tested repository and commit. It treats `cybermonklabs/legion`'s `ci` job as absent.
-  The highest-ID counted run supersedes the agent's result, and its verdict survives listener record expiry at a former head.
+  Dispatch can record an agent's result when its CI evidence verifies no runs or only skipped runs for the named job at the tested repository and commit. It treats `cybermonklabs/legion`'s `ci` job as absent.
+  A counted run supersedes the agent's result. Its verdict survives expiration of a former head's listener record.
   Before starting an older Dispatch build, follow the CI result rollback procedure in `docs/rollbacks`.

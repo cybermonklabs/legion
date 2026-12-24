@@ -100,8 +100,8 @@ func envoyScopedMap() manifest.Manifest {
 }
 
 func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	r, dir, tree := repo(t, twoModuleFiles())
 	m := envoyScopedMap()
 	got, err := transform.Apply(ctx, r, tree, m)
@@ -225,8 +225,8 @@ export { other };`
 }
 
 func TestRenameRefusesASymbolsScopeWithNoOneModule(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	scoped := func(sources, destinations []string) manifest.Manifest {
 		m := envoyScopedMap()
 		m.Sources, m.Destinations = sources, destinations

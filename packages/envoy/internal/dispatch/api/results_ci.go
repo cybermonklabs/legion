@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/google/go-github/v93/github"
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -26,19 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-const ciReadDeadline = 10 * time.Second
-
-func (s *server) ciReadBound(ctx context.Context) (context.Context, context.CancelFunc) {
-	if s.ciReadHold != nil {
-		return s.ciReadHold(ctx)
-	}
-	return s.clock().WithTimeout(ctx, ciReadDeadline)
-}
-
-const ciHeadReadConcurrency = 8
-
-const ciCheckRunPages = 100
 
 const ciResultRole = "ci"
 
@@ -52,19 +38,20 @@ const ciUnreadDetailRunes = ciObservedOutputRunes
 
 const (
 	ciCaseNotCompleted      = delivery.CICaseNotCompleted
-	ciCaseAbsent            = "absent"
+	ciCaseAbsent            = cichecks.CaseAbsent
 	ciCaseNoHead            = "no_head"
-	ciCaseUnreadable        = "github_unreadable"
 	ciCaseJobRecorded       = "job_recorded"
 	ciCaseNotDerivedAt      = "not_derived_at"
 	ciCaseReadFailed        = model.ReasonReadFailed
+	ciCaseRecordUndecided   = passStandsReasonRecordUndecided
+	ciCaseUnreadable        = "github_unreadable"
 	ciCaseSnapshotUndecided = passStandsReasonSnapshotUndecided
 )
 
 const ciRunCompleted = "completed"
 
-// ResultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
-// that already has a narrower kind, such as the merge bot, keeps that kind.
+// ResultsCaller is the caller kind for GitHub reads made by the results routes. A caller that
+// already has a narrower kind, such as the merge bot, keeps that kind.
 const ResultsCaller = "results"
 
 var ciOKEvidenceEndText = contracts.CIOKEvidenceEnd.Format(time.RFC3339)
@@ -79,30 +66,45 @@ type ciRun struct {
 	htmlURL     string
 	title       string
 	summary     string
-	appSlug     string
+	app         ciApp
 }
 
-func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, snapshot *ciSnapshotEvidence) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
-	if githubrate.CallerOf(ctx) == GitHubCaller {
-		ctx = githubrate.WithCaller(ctx, ResultsCaller)
+type ciApp struct {
+	id   int64
+	slug string
+}
+
+type ciGate struct {
+	ciOKAbsent map[string]bool
+	at         string
+}
+
+func (g *ciGate) noteAbsent(check string, ciOK bool) {
+	if g.ciOKAbsent == nil {
+		g.ciOKAbsent = make(map[string]bool)
 	}
+	prior, seen := g.ciOKAbsent[check]
+	g.ciOKAbsent[check] = ciOK && (!seen || prior)
+}
+
+func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
-		if validCICheck(checks[index]) {
+		if validCICheck(checks[index], hasOrdinaryResult(checks[index].Results)) {
 			if err := reader.words.annotate(ctx, s.deps.Store.Pool, &checks[index]); err != nil {
-				return nil, 0, err
+				return nil, err
 			}
 			attributes := docs.CheckAttributesOfBlock(checks[index])
 			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: ciRepoScopeOf(attributes.CIRepo)})
 		}
 	}
 	if len(proved) == 0 {
-		return nil, 0, nil
+		return nil, nil
 	}
 	if reader.at != noCommitNamed {
 		sets, err := s.ciHeadSetsOf(ctx, issueKey, reader, proved)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		for i := range proved {
 			set := sets[proved[i].scope]
@@ -115,7 +117,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				p := &proved[i]
 				compared := reader.comparedWith(ctx, *p.check)
 				if compared.headReadErr != nil {
-					return nil, 0, compared.headReadErr
+					return nil, compared.headReadErr
 				}
 				p.reason, p.unordered = compared.reason, compared.unordered
 				p.heads = ciHeadsOf(compared.subjects)
@@ -136,7 +138,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			var err error
 			bridgeSubjects, err = s.bridgeCIHeads(ctx, issueKey, reader)
 			if err != nil {
-				return nil, 0, err
+				return nil, err
 			}
 			bridgeReads = make(map[ciHeadKey]headCIRecords)
 			break
@@ -160,21 +162,36 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				headIndex[key] = len(heads)
 				heads = append(heads, head)
 			}
-			if !hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) {
+			if !hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) && !isLegionSuiteJob(head.Repo, p.name) {
 				ordinaryHeads[key] = true
 			}
 		}
 	}
 	words, err := s.readLineWords(ctx, s.deps.Store.Pool)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	var reads []ciHeadRead
-	switch {
-	case snapshot != nil:
-		reads = ciSnapshotReads(heads, reader.at, *snapshot, names)
-	case len(heads) > 0:
-		reads = s.readCIHeads(ctx, heads, names, ordinaryHeads)
+	var atHeads []ciAtHead
+	var legacy []legacyCIHead
+	event, err := s.deps.eventCIServing(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the CI serving mode: %w", err)
+	}
+	var snapshot *mergebot.SnapshotChecks
+	if gate != nil {
+		gate.at = reader.at
+		view := mergebot.LegacySnapshotChecks(ctx)
+		if view.Repo != "" && view.Event != event {
+			return nil, errors.New("the CI serving mode changed after the merge window read the head")
+		}
+		snapshot = &view
+	}
+	if len(heads) > 0 {
+		if !event {
+			legacy = s.readLegacyCIHeads(ctx, heads, names, gate, ordinaryHeads)
+		} else if atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, names, gate); err != nil {
+			return nil, err
+		}
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
 	for _, p := range proved {
@@ -203,33 +220,90 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(p.heads))
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
-			read := reads[headIndex[key]]
-			if read.skipped {
+			if gate != nil && gate.skips(reader.at, head) {
 				continue
 			}
-			if subject, found := bridgeSubjects[key]; found && hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) &&
-				(snapshot == nil || (snapshot.checks.Head == head.HeadSHA && strings.EqualFold(snapshot.repo, head.Repo))) {
-				answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, *p.check, p.name, head, snapshot, words)
-				if err != nil {
-					return nil, 0, err
+			fallback := hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA)
+			if !fallback && isLegionSuiteJob(head.Repo, p.name) {
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
+					legionSuiteJobAbsentText, words)
+				continue
+			}
+			if !event {
+				at := legacy[headIndex[key]]
+				if fallback {
+					subject, found := bridgeSubjects[key]
+					if !found || snapshot != nil && (snapshot.Head != head.HeadSHA || !strings.EqualFold(snapshot.Repo, head.Repo)) {
+						atHead[key] = bridgeUnread(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words).ci
+						continue
+					}
+					answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, *p.check, p.name, head, snapshot, words)
+					if err != nil {
+						return nil, err
+					}
+					atHead[key] = answer.ci
+					if answer.result != nil {
+						p.check.Results = append(p.check.Results, *answer.result)
+					}
+					continue
 				}
-				atHead[key] = answer.ci
-				if answer.result != nil {
-					p.check.Results = append(p.check.Results, *answer.result)
+				var result *displaymodel.CheckResult
+				switch run := at.runs[p.name]; {
+				case at.err != nil:
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
+						text.HeadRunes(ciUnreadDetail(head, at.err), ciUnreadDetailRunes), words)
+				case at.unread[p.name] != "":
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, at.unread[p.name], words)
+				case run != nil && legacyCIOKProvesNothing(run.name, run.startedAt):
+					if gate != nil {
+						gate.noteAbsent(p.check.BlockID, true)
+					}
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent, legacyCIOKDetail(run, ciHeadPlace(head)), words)
+				case run == nil:
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
+						fmt.Sprintf("No CI run named %s is on %s.", p.name, ciHeadPlace(head)), words)
+					if gate != nil {
+						gate.noteAbsent(p.check.BlockID, false)
+					}
+				default:
+					atHead[key], result = ciAnswerOf(*p.check, p.name, head, &run.ciRun, false, words)
+				}
+				if result != nil {
+					p.check.Results = append(p.check.Results, *result)
 				}
 				continue
 			}
-			switch detail, unread := read.unread[p.name]; {
-			case hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA):
-				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided,
-					"Dispatch has no verified listener record for this head in the requested read.", words)
-			case read.err != nil:
-				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
-					ciUnreadDetail(head, read.err), words)
-			case unread:
-				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, detail, words)
+			at := atHeads[headIndex[key]]
+			switch {
+			case at.skipped:
+				continue
+			case at.mapErr != nil:
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+					ciMapUnreadDetail(head, at.mapErr), words)
+			case at.recordErr != nil:
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
 			default:
-				answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
+				unreadCase := ciCaseReadFailed
+				if gate != nil {
+					unreadCase = ciCaseRecordUndecided
+				}
+				selected := at.answers[p.name]
+				if fallback {
+					bridge, err := eventBridgeCIAnswer(ctx, s.deps.Store.Pool, at.absenceVerified, selected, at.runs, *p.check, p.name, head, false, words)
+					if err != nil {
+						return nil, err
+					}
+					atHead[key] = bridge.ci
+					if bridge.result != nil {
+						p.check.Results = append(p.check.Results, *bridge.result)
+					}
+					continue
+				}
+				answer, result := ciAnswerOfSelection(*p.check, p.name, head, selected, at.runs, words, unreadCase)
+				if gate != nil && answer.Case == ciCaseAbsent {
+					gate.noteAbsent(p.check.BlockID, selected.CIOKProvesNothing)
+				}
 				atHead[key] = answer
 				if result != nil {
 					p.check.Results = append(p.check.Results, *result)
@@ -241,7 +315,102 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
-	return answers, len(heads), nil
+	return answers, nil
+}
+
+type ciAtHead struct {
+	skipped         bool
+	mapErr          error
+	absenceVerified bool
+	recordErr       error
+	answers         map[string]cichecks.Answer
+	runs            map[int64]*ciRun
+}
+
+func (*ciGate) skips(at string, head delivery.NewestHead) bool {
+	return head.HeadSHA != at
+}
+
+func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate) ([]ciAtHead, error) {
+	atHeads := make([]ciAtHead, len(heads))
+	var repos []string
+	for index, head := range heads {
+		if gate != nil && gate.skips(reader.at, head) {
+			atHeads[index].skipped = true
+		} else if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
+			repos = append(repos, key)
+		}
+	}
+	if len(repos) == 0 {
+		return atHeads, nil
+	}
+	var counts accesslog.CIHeads
+	defer func() { accesslog.NoteCIHeads(ctx, counts) }()
+	ciMaps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, repos)
+	if err != nil {
+		for index := range atHeads {
+			if !atHeads[index].skipped {
+				atHeads[index].mapErr = err
+				counts.Failed++
+			}
+		}
+		return atHeads, nil
+	}
+	attributed, err := reader.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	asked := slices.Sorted(maps.Keys(names))
+	evidence := s.deps.ciEvidence()
+	for index, head := range heads {
+		at := &atHeads[index]
+		if at.skipped {
+			continue
+		}
+		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
+		switch {
+		case err != nil:
+			at.recordErr = err
+			counts.Failed++
+			continue
+		case !recorded.Known:
+			counts.Unknown++
+		case recorded.Whole():
+			counts.Whole++
+		default:
+			counts.NotWhole++
+		}
+		at.absenceVerified = eventAbsenceVerified(recorded)
+		at.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
+		if gate != nil {
+			s.logRecordCannotDecide(issueKey, head, at.answers)
+		}
+	}
+	return atHeads, nil
+}
+
+func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {
+	for _, name := range slices.Sorted(maps.Keys(answers)) {
+		answer := answers[name]
+		var fact string
+		switch {
+		case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:
+			fact = "earlier attempts not recorded"
+		case answer.Case == cichecks.CaseReadFailed:
+			fact = "a gap of the record"
+		default:
+			continue
+		}
+		s.log().Info("dispatch: merge gate: Dispatch's CI record cannot decide a check", "issue", issueKey,
+			"repo", head.Repo, "head", head.HeadSHA, "check_run", name, "fact", fact, "detail", answer.Detail)
+	}
+}
+
+func ciOpenCurrent(head delivery.NewestHead, attributed []delivery.AttributedHead) bool {
+	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	return slices.ContainsFunc(attributed, func(row delivery.AttributedHead) bool {
+		return row.Open && ciHeadKeyOf(row.Repo, row.HeadSHA) == key
+	})
 }
 
 func ciIssueIn(issueKey, repo string) string {
@@ -266,7 +435,7 @@ func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.Newes
 	}
 	derivedAt := make([]string, len(heads))
 	for index, head := range heads {
-		derivedAt[index] = fmt.Sprintf("at %s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+		derivedAt[index] = "at " + ciHeadPlace(head)
 	}
 	ci := ciUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
 		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)), words)
@@ -388,75 +557,9 @@ func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []deliver
 	return append(heads, head)
 }
 
-type ciHeadRead struct {
-	runs    map[string]*ciRun
-	err     error
-	skipped bool
-	unread  map[string]string
-}
-
-func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
-	ctx, cancel := s.ciReadBound(ctx)
-	defer cancel()
-	reads := make([]ciHeadRead, len(heads))
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(ciHeadReadConcurrency)
-	for index, head := range heads {
-		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
-			continue
-		}
-		group.Go(func() error {
-			reads[index] = s.readCIRuns(groupCtx, head, names)
-			return nil
-		})
-	}
-	_ = group.Wait()
-	return reads
-}
-
-type ciSnapshotEvidence struct {
-	repo   string
-	checks mergebot.SnapshotChecks
-}
-
-func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshotEvidence, names map[string]struct{}) []ciHeadRead {
-	reads := make([]ciHeadRead, len(heads))
-	for index, head := range heads {
-		switch {
-		case head.HeadSHA != at:
-			reads[index] = ciHeadRead{skipped: true}
-		case !strings.EqualFold(head.Repo, evidence.repo), evidence.checks.Head != at:
-			detail := fmt.Sprintf("Dispatch's merge window judged no view of %s at %s.", head.Repo, head.HeadSHA)
-			unread := make(map[string]string, len(names))
-			for name := range names {
-				unread[name] = detail
-			}
-			reads[index] = ciHeadRead{unread: unread}
-		default:
-			reads[index] = ciSnapshotRead(head, evidence.checks, names)
-		}
-	}
-	return reads
-}
-
-func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, names map[string]struct{}) ciHeadRead {
-	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}}
-	view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
-	for name := range names {
-		switch {
-		case slices.Contains(checks.Statuses, name):
-			read.unread[name] = view + " holds a commit status named " + name + "; a check CI proves reads check runs alone."
-		case slices.Contains(checks.Failed, name):
-			read.runs[name] = &ciRun{name: name, status: ciRunCompleted, conclusion: "failure"}
-		case slices.Contains(checks.Running, name):
-			read.runs[name] = &ciRun{name: name, status: "in_progress"}
-		case slices.Contains(checks.Successful, name):
-			read.runs[name] = &ciRun{name: name, status: ciRunCompleted, conclusion: "success"}
-		default:
-			read.unread[name] = view + " holds no check run named " + name + " that passed, failed or is running."
-		}
-	}
-	return read
+func ciMapUnreadDetail(head delivery.NewestHead, err error) string {
+	return text.HeadRunes(fmt.Sprintf("Dispatch could not read the CI checks maps of the repositories it reads, so it decided no check at %s: %v.",
+		ciHeadPlace(head), err), ciUnreadDetailRunes)
 }
 
 func newestResultsFirst(results []displaymodel.CheckResult) []displaymodel.CheckResult {
@@ -488,60 +591,6 @@ func ciRepoScope(check displaymodel.CheckBlock) string {
 func ciRepoScopeOf(repo string) string {
 	scope, _ := checkapply.RepoScope(repo)
 	return scope
-}
-
-func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) ciHeadRead {
-	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
-	if err != nil {
-		return ciHeadRead{err: fmt.Errorf("the pull request row's %w", err)}
-	}
-	ctx, cancel := s.ciReadBound(ctx)
-	defer cancel()
-	read := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
-	if read.err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		read.err = fmt.Errorf("no answer within %s: %w", ciReadDeadline, read.err)
-	}
-	return read
-}
-
-func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) ciHeadRead {
-	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return ciHeadRead{err: fmt.Errorf("mint an installation token: %w", err)}
-	}
-	read := ciHeadRead{runs: make(map[string]*ciRun)}
-	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
-		for i := range runs {
-			run := &runs[i]
-			name := run.GetName()
-			if _, wanted := names[name]; !wanted {
-				continue
-			}
-			if ciRunReplaces(name, run.GetID(), run.GetStartedAt().Time, read.runs[name]) {
-				read.runs[name] = ciRunOf(run)
-			}
-		}
-	})
-	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
-		err = fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
-	}
-	read.err = err
-	return read
-}
-
-func ciRunReplaces(name string, id int64, started time.Time, held *ciRun) bool {
-	if held == nil {
-		return true
-	}
-	if proves, heldProves := !ciOKRunProvesNothing(name, started), !ciOKProvesNothing(held); proves != heldProves {
-		return proves
-	}
-	return id > held.id
-}
-
-func ciUnreadDetail(head delivery.NewestHead, err error) string {
-	return text.HeadRunes(fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
-		head.Repo, head.HeadSHA, gitHubErrorText(err, false)), ciUnreadDetailRunes)
 }
 
 func gitHubErrorText(err error, keepPage bool) string {
@@ -584,29 +633,31 @@ func withGitHubMessage(reason, body, message string) string {
 	return kept + ": " + message
 }
 
-func ciRunOf(object *github.CheckRun) *ciRun {
-	return &ciRun{
-		id: object.GetID(), name: object.GetName(), status: object.GetStatus(),
-		conclusion: object.GetConclusion(), htmlURL: object.GetHTMLURL(),
-		startedAt:   object.GetStartedAt().Time,
-		completedAt: object.GetCompletedAt().Time,
-		title:       object.Output.GetTitle(), summary: object.Output.GetSummary(),
-		appSlug: object.App.GetSlug(),
+func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delivery.NewestHead, answer cichecks.Answer, runs map[int64]*ciRun, words lineWords, unreadCase string) (*model.CheckCI, *displaymodel.CheckResult) {
+	switch {
+	case answer.Case == cichecks.CaseReadFailed:
+		return ciUnconcluded(check, name, &head, model.CIStateUnread, unreadCase,
+			text.HeadRunes(answer.Detail, ciUnreadDetailRunes), words), nil
+	case answer.Case != "":
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, answer.Case, answer.Detail, words), nil
+	case answer.Mapped:
+		proof := delivery.ProofOfCheckRun(answer.Conclusion)
+		if proof.Verdict == "" {
+			return ciUnconcluded(check, name, &head, model.CIStateNoResult, proof.Case, answer.Detail, words), nil
+		}
+		mapped := make([]*ciRun, len(answer.Runs))
+		for index, run := range answer.Runs {
+			mapped[index] = runs[run.ID]
+		}
+		result, jobURL := ciMappedResult(check, head, mapped, proof.Verdict)
+		return ciVerdict(check, name, head, proof.Verdict, answer.Conclusion, answer.Detail, jobURL, result, words)
 	}
+	return ciAnswerOf(check, name, head, runs[answer.Runs[0].ID], false, words)
 }
 
 func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
-	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
-	switch {
-	case run == nil:
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,
-			fmt.Sprintf("No CI run named %s is on %s.", name, at), words), nil
-	case isLegionSuiteJob(head.Repo, name):
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,
-			fmt.Sprintf("CI run %s at %s does not decide an individual check.", name, at), words), nil
-	case ciOKProvesNothing(run):
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, ciOKProvesNothingDetail(run, at), words), nil
-	case run.status != ciRunCompleted:
+	at := ciHeadPlace(head)
+	if run.status != ciRunCompleted {
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
 			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at), words), nil
 	}
@@ -624,42 +675,69 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 			fmt.Sprintf("CI run %s concluded %s at %s, and its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
 				run.name, run.conclusion, at, check.BlockID), words), nil
 	}
-	verdict := proof.Verdict
-	result := displaymodel.CheckResult{
-		ID:       ciResultIDPrefix + strconv.FormatInt(run.id, 10),
-		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,
-		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
-		CheckVersion: check.Version, CheckSHA256: check.SHA256,
-		Role: ciResultRole, Surface: check.Surface, Run: run.name, Observed: ciObserved(*run),
-		CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: verdict,
-		Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: run.appSlug},
-		CreatedAt: run.completedAt,
-	}
+	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name,
+		ciObserved(*run, ciObservedOutputRunes), proof.Verdict, run.app.slug, run.completedAt)
+	return ciVerdict(check, name, head, proof.Verdict, run.conclusion,
+		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), run.htmlURL, result, words)
+}
+
+func ciVerdict(check displaymodel.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail, jobURL string, result displaymodel.CheckResult, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	answer := &model.CheckCI{
-		Run: run.name, State: verdict, Case: run.conclusion,
-		Detail: fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at),
+		Run: name, State: verdict, Case: ciCase, Detail: detail,
 		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
-		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID, URL: run.htmlURL,
+		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID, URL: jobURL,
 	}
 	result.CommitRepo = &answer.Repo
 	return answer, &result
 }
 
-func ciOKProvesNothing(run *ciRun) bool {
-	return ciOKRunProvesNothing(run.name, run.startedAt)
-}
-
-func ciOKRunProvesNothing(name string, started time.Time) bool {
-	return contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started)
-}
-
-func ciOKProvesNothingDetail(run *ciRun, at string) string {
-	if run.startedAt.IsZero() {
-		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
-			run.name, at, ciOKEvidenceEndText)
+func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, runs []*ciRun, verdict string) (displaymodel.CheckResult, string) {
+	var concluded []*ciRun
+	for _, run := range runs {
+		if run != nil && ciConcluded(run) {
+			concluded = append(concluded, run)
+		}
 	}
-	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
-		run.name, at, run.startedAt.UTC().Format(time.RFC3339), ciOKEvidenceEndText)
+	share := ciObservedOutputRunes / len(concluded)
+	ids := make([]string, len(concluded))
+	names := make([]string, len(concluded))
+	observed := make([]string, len(concluded))
+	var createdAt time.Time
+	for index, run := range concluded {
+		ids[index] = strconv.FormatInt(run.id, 10)
+		names[index] = run.name
+		observed[index] = "CI run " + run.name + "\n" + ciObserved(*run, share)
+		if run.completedAt.After(createdAt) {
+			createdAt = run.completedAt
+		}
+	}
+	var jobURL string
+	if len(concluded) == 1 {
+		jobURL = concluded[0].htmlURL
+	}
+	return ciDerivedResult(check, head, ciResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
+		strings.Join(observed, "\n\n"), verdict, concluded[0].app.slug, createdAt), jobURL
+}
+
+func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id, run, observed, verdict, appSlug string, createdAt time.Time) displaymodel.CheckResult {
+	return displaymodel.CheckResult{
+		ID:       id,
+		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,
+		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
+		CheckVersion: check.Version, CheckSHA256: check.SHA256,
+		Role: ciResultRole, Surface: check.Surface, Run: run, Observed: observed,
+		CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: verdict,
+		Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: appSlug},
+		CreatedAt: createdAt,
+	}
+}
+
+func ciConcluded(run *ciRun) bool {
+	return run.status == ciRunCompleted && delivery.ProofOfCheckRun(run.conclusion).Case != ciCaseNotCompleted
+}
+
+func ciHeadPlace(head delivery.NewestHead) string {
+	return fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 }
 
 func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
@@ -695,7 +773,7 @@ func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, wor
 	return line + " " + tail
 }
 
-func ciObserved(run ciRun) string {
+func ciObserved(run ciRun, outputRunes int) string {
 	parts := []string{"conclusion: " + run.conclusion}
 	output := run.title
 	if output != "" && run.summary != "" {
@@ -703,7 +781,7 @@ func ciObserved(run ciRun) string {
 	}
 	output += run.summary
 	if output != "" {
-		parts = append(parts, text.HeadRunes(output, ciObservedOutputRunes))
+		parts = append(parts, text.HeadRunes(output, outputRunes))
 	}
 	if run.htmlURL != "" {
 		parts = append(parts, run.htmlURL)

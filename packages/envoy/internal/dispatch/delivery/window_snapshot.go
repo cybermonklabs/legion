@@ -260,14 +260,17 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
-	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.CheckRuns = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.CheckRuns
-	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.StatusContexts
-	for _, run := range f.checkRuns {
-		if run.Conclusion == "skipped" && run.ID > 0 {
-			if pr.SkippedRunIDs == nil {
-				pr.SkippedRunIDs = make(map[string]uint64)
+	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.NotPassedChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.NotPassedChecks
+	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.CheckRuns = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.CheckRuns
+	pr.StatusContexts, pr.EventCIEvidence = f.StatusContexts, f.EventCIEvidence
+	if !f.EventCIEvidence {
+		for _, run := range f.checkRuns {
+			if run.Conclusion == "skipped" && run.ID > 0 {
+				if pr.SkippedRunIDs == nil {
+					pr.SkippedRunIDs = make(map[string]uint64)
+				}
+				pr.SkippedRunIDs[run.Name] = uint64(run.ID)
 			}
-			pr.SkippedRunIDs[run.Name] = run.ID
 		}
 	}
 	if f.Draft != nil {

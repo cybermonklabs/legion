@@ -13,7 +13,7 @@ func TestTheCIRollbackArchivesTheEvidenceAndOwesCheckStates(t *testing.T) {
 	const repo = "acme/widgets"
 	listener := &listenerBridgeFixture{}
 	listener.set(settledBridgeFixture(""), true, nil)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: listener})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: listener, stagedCI: true})
 	issue := issueInRepository(t, handler, "CIROLL", repo, "Roll back without losing check evidence")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	const control = `negative_control="Make the fixture fail."`
@@ -29,7 +29,7 @@ func TestTheCIRollbackArchivesTheEvidenceAndOwesCheckStates(t *testing.T) {
 	ordinary, fallback := wantRecorded("ordinary"), wantRecorded("fallback")
 	listener.set(settledBridgeFixture("failure"), true, nil)
 	pool := database.Pool
-	settler := checkStatesSettler{pool: pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: listener}
+	settler := checkStatesSettler{pool: pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: listener, stagedCI: true}
 	if _, err := settler.compute(t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}

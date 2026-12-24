@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -18,17 +19,24 @@ import (
 
 func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 	t.Parallel()
-	fake := newCheckRunsFake()
 	const legion = "cybermonklabs/legion"
 	const other = "acme/widgets"
 	started := contracts.CIOKEvidenceEnd.Add(time.Hour)
-	fake.set(headCommit, ciOKRunStarted(1, "ci", "success", started), ciOKRunStarted(2, "lint", "success", started))
+	completed := started.Add(10 * time.Minute)
 	handler, database, served := resultsGitHubServed(t, map[string]bool{legion: true, other: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	rig := newCIRecordRig(t)
+	rig.attach(database.Pool)
 	for index, repo := range []string{legion, other} {
 		issue := issueInRepository(t, handler, fmt.Sprintf("CIJOB%d", index), repo, "Read a named CI job")
 		writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
+		runID := int64(1 + 10*index)
+		rig.w().Head(
+			cieventstest.Run{Repo: repo, SHA: headCommit, Name: "ci", ID: runID, SuiteID: runID + 100,
+				Conclusion: "success", StartedAt: started, CompletedAt: completed},
+			cieventstest.Run{Repo: repo, SHA: headCommit, Name: "lint", ID: runID + 1, SuiteID: runID + 100,
+				Conclusion: "success", StartedAt: started, CompletedAt: completed},
+		)
 		const definition = `negative_control="Break the build." ci_check="ci"`
 		response := uploadVerification(t, handler, issue.Key,
 			ciCheckBlock("rollup", definition)+
@@ -48,16 +56,10 @@ func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 				}
 			}
 		}
-		owner, name, _ := strings.Cut(repo, "/")
-		for id, job := range []string{"ci", "lint"} {
-			if err := rig.store.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: "70", SHA: headCommit,
-				CheckName: job, CheckRunID: uint64(id + 1), URL: ciRunURL(int64(id + 1)), Status: "completed", Conclusion: "success",
-				ObservedAt: started.Add(time.Minute).Format(time.RFC3339), StartedAt: started.Format(time.RFC3339)}); err != nil {
-				t.Fatal(err)
-			}
+		for _, job := range []string{"ci", "lint"} {
 			block := ciOKCheckOf(issue.Key, job)
 			derived := ciOKDerived(t, served, issue.Key, block)
-			states, _, err := checkStatesCIAt(t.Context(), rig.reader, checkStateHead{
+			states, err := checkStatesCIAt(t.Context(), served.deps.ciEvidence(), served.deps.DispatchChecks, checkStateHead{
 				repo: repo, sha: headCommit, checks: []displaymodel.CheckBlock{block}, pullRequests: []checkStatePullRequest{{number: 70}},
 			})
 			if err != nil {
@@ -231,5 +233,66 @@ func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
 	got = passStandsOf(check, comparison{subjects: []headSubject{{basis: other, repo: otherRepo}}})
 	if len(got.Subjects) != 1 || got.Subjects[0].Answer != model.PassStandsNo || got.Subjects[0].Reason != model.PassSubjectReasonFail {
 		t.Errorf("conflict from another repository replaced the CI failure: %+v", got)
+	}
+}
+
+func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
+	t.Parallel()
+	const repo, block, job = "acme/widgets", "fixture", "runme"
+	const lintRun, lintSuite, realRun, realSuite = 21, 201, 22, 202
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	rig := newCIRecordRig(t)
+	rig.attach(database.Pool)
+	issue := issueInRepository(t, handler, "CIEVENT", repo, "Record the agent result only when the event record proves absence")
+	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	post := func() *httptest.ResponseRecorder {
+		return recordResult(t, handler, issue.Key, resultBody(block, "pass", headCommit, map[string]any{"role": "tester"}))
+	}
+	requireRefusedWithoutWriting := func(when string) {
+		t.Helper()
+		response := post()
+		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "CHECK_CI_UNDECIDED" {
+			t.Fatalf("%s: %d %s; want 503 CHECK_CI_UNDECIDED", when, response.Code, response.Body.String())
+		}
+		var count int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s: stored %d results, err=%v; want no result", when, count, err)
+		}
+	}
+	requireRefusedWithoutWriting("without an event record")
+	rig.actionsRun(repo, headCommit, "lint", lintRun, lintSuite, "in_progress", "", ciRunStartedAt, "")
+	requireRefusedWithoutWriting("while the head's lint run is pending")
+	rig.actionsRun(repo, headCommit, "lint", lintRun, lintSuite, "completed", "success", ciRunStartedAt, ciRunCompletedAt)
+	requireRefusedWithoutWriting("before the Actions suite's completion arrives")
+	rig.workflowRun(repo, headCommit, lintSuite, ciWorkflowPath, "pull_request", lintSuite+1000, 1, ciAttemptStartedAt)
+	response := post()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("complete suite with no %s: %d %s; want 201", job, response.Code, response.Body.String())
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	check := checkOf(t, readResults(t, handler, issue.Key), block)
+	if check.PassStands.Answer != model.PassStandsYes || len(check.Results) != 1 || check.Results[0].ID != id {
+		t.Fatalf("verified absence did not count the agent result: standing=%+v results=%+v", check.PassStands, check.Results)
+	}
+
+	later := ciTime(t, ciRunCompletedAt).Add(time.Hour)
+	rig.w().Head(cieventstest.Run{Repo: repo, SHA: headCommit, Name: job, ID: realRun, SuiteID: realSuite,
+		Conclusion: "failure", StartedAt: later, CompletedAt: later.Add(time.Minute)})
+	check = checkOf(t, readResults(t, handler, issue.Key), block)
+	if check.CI == nil || check.CI.State != model.CIStateFail || check.CI.Result != "ci-run:22" || check.PassStands.Answer != model.PassStandsNo {
+		t.Errorf("the later Actions failure did not supersede the agent result: CI=%+v standing=%+v", check.CI, check.PassStands)
+	}
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks}
+	if _, err := settler.compute(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	var marked int16
+	var run int64
+	err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results
+		where id = $1::uuid and ci_absent and commit_repo = $2 and commit_sha = $3`, id, repo, headCommit).Scan(&marked, &run)
+	if err != nil || marked != int16(ciSupersededFailure) || run != realRun {
+		t.Errorf("stored fallback supersession: outcome=%d, run=%d, err=%v; want the later Actions failure", marked, run, err)
 	}
 }

@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -20,12 +21,29 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			pr.FailedChecks, pr.RunningChecks = []string{"lint"}, []string{"slow"}
+			pr.StatusContexts = []string{"deploy/preview"}
+			pr.PassedChecks = append(pr.PassedChecks, "optional")
+			pr.SkippedRunIDs = map[string]uint64{"optional": 42}
+			wantSnapshot := mergebot.SnapshotChecks{
+				Repo:          stagingRepo,
+				Head:          "head-1",
+				Failed:        []string{"lint"},
+				Running:       []string{"slow"},
+				Statuses:      []string{"deploy/preview"},
+				Successful:    []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
+				Passed:        []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict", "optional"},
+				SkippedRunIDs: map[string]uint64{"optional": 42},
+			}
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
-			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++
 				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" || number != 1 {
 					t.Errorf("readiness was not read at the staged pull request, head and base: %s #%d %s %s %s", issue, number, head, repo, base)
+				}
+				if got := mergebot.LegacySnapshotChecks(ctx); !reflect.DeepEqual(got, wantSnapshot) {
+					t.Errorf("the gate read snapshot checks %+v, want %+v", got, wantSnapshot)
 				}
 				if readErr {
 					return mergebot.IssueResults{}, errors.New("gate read unavailable")
@@ -106,7 +124,7 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want one member claimed by CLAIM-1", snapshot.PullRequests)
 	}
 	pr.Rank = snapshot.PullRequests[0].Rank
-	r.b.Results = func(_ context.Context, issue, _, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+	r.b.Results = func(_ context.Context, issue, _, _, _ string, number int) (mergebot.IssueResults, error) {
 		if issue != "CLAIM-1" || number != 1 {
 			t.Errorf("the conclusion asked for %s on #%d, want CLAIM-1 on #1", issue, number)
 			return mergebot.IssueResults{Read: true}, nil
@@ -148,7 +166,7 @@ func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	pr.Head = "head-1-new"
 	pr.Rank.HasIssue = true
 	pr.Unread = []string{mergewindow.UnreadChecks}
-	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 		t.Error("a moved head was treated as a still-current staging readiness case")
 		return mergebot.IssueResults{}, errors.New("new head has no staged readiness")
 	}

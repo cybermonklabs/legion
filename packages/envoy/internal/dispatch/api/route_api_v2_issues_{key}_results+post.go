@@ -15,8 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
-			"A check that names a CI job takes an agent's result only if the listener's verified settlement shows no run or only skipped runs " +
-			"at the tested repository and commit. " +
+			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
 			legionSuiteJobAbsentText +
 			"A counted, non-skipped job is 409 CHECK_PROVED_BY_CI. " +
 			"Unreadable or unsettled evidence, a different serving build, or rollback quarantine returns 503 CHECK_CI_UNDECIDED; record again after the named cause is resolved. " +
