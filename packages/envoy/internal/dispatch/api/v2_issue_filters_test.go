@@ -509,15 +509,20 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // priority_from to the non-member fails; a build that gives the non-member g2 under ancestor=p, c3
 // in p's progress, or g2's and e5's access-01 entries fails; and a build that serves the stored
 // advances rows to every reader fails the run with the fills done, where the non-member gets g2 and
-// e5 under advances=access-01.
+// e5 under advances=access-01. The read with the fills recorded not done is this test, and the read
+// with them done is TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled,
+// so that neither holds Bazel's 60 s case cap.
 func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
-	for _, filled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("with the fills done %t", filled), func(t *testing.T) {
-			t.Parallel()
-			ancestorFilterAnswersWhatTheReaderMayRead(t, filled)
-		})
-	}
+	ancestorFilterAnswersWhatTheReaderMayRead(t, false)
+}
+
+// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled is
+// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead with the fills of
+// priority_members and issue_resolved recorded done, when the server sends the stored texts.
+func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled(t *testing.T) {
+	t.Parallel()
+	ancestorFilterAnswersWhatTheReaderMayRead(t, true)
 }
 
 func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
