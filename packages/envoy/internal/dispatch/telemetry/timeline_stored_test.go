@@ -332,10 +332,15 @@ func TestTimelineHistoryAndCredits(t *testing.T) {
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
 		storeCase{"TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits", githubDeliveryInsertReadsOnlyItsPullRequestsCredits},
-		storeCase{"TestALiveDispatchEventOutranksItsHistoryCopy", liveDispatchEventOutranksItsHistoryCopy},
 		storeCase{"TestAVisibilityChangeOnlyInHistoryGuardsTheReaders", visibilityChangeOnlyInHistoryGuardsTheReaders},
 		storeCase{"TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair", historyCheckFindsACrossKeyPairUntilTheRepair},
 	)
+}
+
+func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	liveDispatchEventOutranksItsHistoryCopy(t, store)
 }
 
 func historyControlFeed(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) func() {
