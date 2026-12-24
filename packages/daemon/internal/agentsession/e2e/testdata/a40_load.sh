@@ -57,9 +57,11 @@ for A40_POLICY in $A40_POLICIES; do
   export LEGION_HARNESS_E2E_HARNESS="$out/legion-harness"
   case "$A40_POLICY" in
     default) ;;
-    gogc50|limit384)
-      knob=GOGC=50
-      [[ $A40_POLICY == gogc50 ]] || knob=GOMEMLIMIT=384MiB
+    gogc[1-9]*|limit[1-9]*)
+      # gogcN runs every role with GOGC=N, limitN with GOMEMLIMIT=N MiB.
+      [[ $A40_POLICY =~ ^(gogc|limit)([1-9][0-9]*)$ ]] || { printf 'Unknown GC policy: %s\n' "$A40_POLICY" >&2; exit 2; }
+      knob=GOGC=${BASH_REMATCH[2]}
+      [[ ${BASH_REMATCH[1]} == gogc ]] || knob=GOMEMLIMIT=${BASH_REMATCH[2]}MiB
       wrapper="$out/legion-harness-$A40_POLICY"
       printf '#!/bin/bash\nexec env %q %q "$@"\n' "$knob" "$LEGION_HARNESS_E2E_HARNESS" >"$wrapper"
       chmod 0755 "$wrapper"

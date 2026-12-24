@@ -459,11 +459,16 @@ func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 	}
 	var percent, limit uint64
 	wantPercent, wantLimit := uint64(100), uint64(1<<63-1)
-	switch os.Getenv("A40_POLICY") {
-	case "gogc50":
-		wantPercent = 50
-	case "limit384":
-		wantLimit = 384 * a40MiB
+	// gogcN and limitN are a40_load.sh's GOGC=N and GOMEMLIMIT=N MiB.
+	name := os.Getenv("A40_POLICY")
+	if value, ok := strings.CutPrefix(name, "gogc"); ok {
+		wantPercent, err = strconv.ParseUint(value, 10, 64)
+	} else if value, ok := strings.CutPrefix(name, "limit"); ok {
+		wantLimit, err = strconv.ParseUint(value, 10, 64)
+		wantLimit *= a40MiB
+	}
+	if err != nil {
+		t.Fatalf("A40_POLICY %q: %v", name, err)
 	}
 	if _, err := fmt.Sscan(string(policy), &percent, &limit); err != nil || percent != wantPercent || limit != wantLimit {
 		t.Fatalf("%s: Go collector policy %q, want %d %d", role, policy, wantPercent, wantLimit)
