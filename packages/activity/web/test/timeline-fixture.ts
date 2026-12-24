@@ -40,15 +40,19 @@ const server = Bun.serve({
     const bucketMs = Math.ceil((end - start) / buckets.length);
     const root = params.get("root");
     const large = root === "TEST-500";
-    if (root !== issue && root !== "TEST-999" && !large) return invalid("Supply a fixture root.");
-    if (root === issue && params.getAll("related").join() !== "TEST-2")
+    // A pair with production-length keys gives a labelled, empty result for layout checks.
+    const pairs: Record<string, string> = { [issue]: "TEST-2", "TEST-50030": "TEST-50110" };
+    const related = root === null ? undefined : pairs[root];
+    if (related === undefined && root !== "TEST-999" && !large)
+      return invalid("Supply a fixture root.");
+    if (related !== undefined && params.getAll("related").join() !== related)
       return invalid("Supply the related root.");
     const activityThrough = new Date(start + Math.floor((end - start) / 2)).toISOString();
     const measures = { timeByState, timeByPart, activityThrough, partialWorkSessions: 1 };
     const receipt = {
-      scope: { kind: "roots", roots: root === issue ? [issue, "TEST-2"] : [root] },
+      scope: { kind: "roots", roots: related === undefined ? [root] : [root, related] },
       window: { from, to },
-      label: root === issue ? "TEST-1 + TEST-2" : root,
+      label: related === undefined ? root : `${root} + ${related}`,
       generation,
       publishedAt: "2026-01-02T03:04:00.000Z",
       coverage: [

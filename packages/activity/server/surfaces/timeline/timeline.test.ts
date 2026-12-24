@@ -1104,7 +1104,7 @@ test.each([
   ["timeline/markers", "&issue=DEMO-2", "markers", "id", "z-48"],
   ["timeline/transcript", "&issue=DEMO-2&host=good&session=same", "entries", "id", "line-50"],
 ] as const)(
-  "keeps the original rolling window on %s",
+  "binds each page of %s to its window selector, and refuses a cursor with another one",
   async (path, detail, list, key, firstKey) => {
     const model = openModel(":memory:", migrations);
     const sources = fixture();

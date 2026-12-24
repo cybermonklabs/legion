@@ -155,8 +155,11 @@ try {
   await browser("wait", "--url", "**hours=168");
   await browser("back");
   await browser("wait", "--url", "**hours=24");
+  const windowValue = `document.querySelector('select[aria-label="Window"]').value`;
+  assert.equal(await evaluate(windowValue), "24", "Back restores the window picker");
   await browser("forward");
   await browser("wait", "--url", "**hours=168");
+  assert.equal(await evaluate(windowValue), "168", "Forward restores the window picker");
   await click("Scope: TEST-1 + TEST-2");
   await browser("find", "label", "Root issue keys", "fill", "TEST-999");
   await click("Apply scope");
@@ -192,6 +195,7 @@ try {
     "open",
     `${origin}/timeline?root=TEST-50030&related=TEST-50110&from=2026-01-01T03:04:00.000Z&to=2026-01-02T03:04:00.000Z`
   );
+  await text("TEST-50030 + TEST-50110");
   await find('[aria-label="Edit custom dates"]');
   assert.equal(
     await evaluate("document.documentElement.scrollWidth - innerWidth"),
