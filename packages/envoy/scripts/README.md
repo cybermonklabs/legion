@@ -971,10 +971,7 @@ It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked i
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
 stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
 `clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
-variables, each required. `RIG_NATS_SERVER` names the nats-server `packages/envoy` links, built
-with `GOWORK=off go -C packages/envoy build -o <out> github.com/nats-io/nats-server/v2`, never a
-box's own, which may be the stock release. Each line is PASS, FAIL or UNKNOWN, and the last counts
-them.
+variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
 `clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
@@ -1711,9 +1708,10 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token, with the grants the service answers (`dispatch`, `edge-listener`,
-  `listener`, `operator`, whose held grant publishes the stream barriers, and `webhook-listener`
-  publish today). Nothing the gate
+  and a session's token; natscallout's
+  `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
+  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
+  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
   reads links a user to the stack that runs it, so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),

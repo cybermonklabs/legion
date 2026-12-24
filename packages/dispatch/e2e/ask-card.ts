@@ -168,10 +168,11 @@ export async function openSurface(
   page: Page,
   surface: Surface,
   seeded: Seeded,
-  screen: SurfaceScreen = "desktop"
+  screen: SurfaceScreen = "desktop",
+  { width = 1440 }: { width?: number } = {}
 ): Promise<Hand> {
   const { askId, issueKey } = seeded;
-  if (screen === "desktop") await page.setViewportSize({ height: 900, width: 1440 });
+  if (screen === "desktop") await page.setViewportSize({ height: 900, width });
   const cardSelector = `[data-ask-card="${askId}"]`;
   const drawn = (card: Locator) =>
     expect(card, `the ${surface} draws the question's card on the ${screen}`).toBeVisible();
@@ -374,6 +375,18 @@ export function rewriteRule(
   return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, held, text } };
 }
 
+export async function rewriteCalls() {
+  return (await modelRequests()).filter((request) => request.text.includes(REWRITE_PROMPT));
+}
+
+export function instructed(instructions: string): string {
+  return `<reader_instructions>\n${instructions}\n</reader_instructions>`;
+}
+
+export function withKept(answer: string, kept: readonly string[] = []): string {
+  return JSON.stringify({ ...(JSON.parse(answer) as object), kept });
+}
+
 export function defineRule(
   words: string,
   meaning: string,
@@ -462,7 +475,13 @@ export function editsOf(events: readonly unknown[], askId: string): RewriteEdit[
   return events.filter(isRewriteEdit).filter((event) => event.payload.id === askId);
 }
 
-export type MenuItemId = "ask-back" | "decline" | "define" | "hand-on" | "rewrite";
+export type MenuItemId =
+  | "ask-back"
+  | "decline"
+  | "define"
+  | "hand-on"
+  | "rewrite"
+  | "rewrite-with-instructions";
 
 export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<void> {
   await card.locator("[data-ask-menu-button]").click();

@@ -491,6 +491,45 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	require.Equal(t, before["statefulSet"], noSession["statefulSet"], "the StatefulSet is applied after the ConfigMap without a session user")
 }
 
+func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *testing.T) {
+	t.Parallel()
+	const deny = "notifications.envoy.deliver.registered.*"
+	args := clusteredArgs()
+	service := authServiceUser()
+	args.Users = append(args.Users, service)
+	args.Users[1].Permissions.Publish.Deny = append(core.RequiredDenySubjects(), "fixture.already-denied")
+	args.AuthCallout = authCallout()
+	args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: "nats-websocket-tls"}
+	before := chartValues(t, runClusteredHub(t, args))
+	args.StaticPublishDeny = []string{deny, deny}
+	after := chartValues(t, runClusteredHub(t, args))
+
+	parse := func(values map[string]any) map[string]any {
+		t.Helper()
+		raw := values["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"].(string)
+		config, err := conf.Parse(raw)
+		require.NoError(t, err)
+		return config
+	}
+	want := parse(before)
+	users := want["authorization"].(map[string]any)["users"].([]any)
+	var keys []string
+	for _, entry := range users {
+		user := entry.(map[string]any)
+		keys = append(keys, user["nkey"].(string))
+		require.Equal(t, []any{"STANDARD"}, user["allowed_connection_types"])
+		publish := user["permissions"].(map[string]any)["publish"].(map[string]any)
+		denies, _ := publish["deny"].([]any)
+		require.NotContains(t, denies, deny)
+		publish["deny"] = append(denies, deny)
+	}
+	require.ElementsMatch(t, []string{keyA, keyB, keyC, keyD, service.NKey, keyListener, keySessions}, keys)
+	require.Equal(t, want, parse(after), "auth.conf must change only by adding one publish deny per static user")
+	require.NotEqual(t, podAnnotations(before)[core.DenyRenderAnnotation], podAnnotations(after)[core.DenyRenderAnnotation],
+		"a static publish deny changes the deny digest, which rolls the pods")
+	require.Equal(t, withoutKeys(before, authConfPath, denyRenderPath), withoutKeys(after, authConfPath, denyRenderPath))
+}
+
 func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
