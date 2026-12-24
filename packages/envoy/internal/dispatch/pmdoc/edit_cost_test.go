@@ -3883,12 +3883,14 @@ func buildVerbatimInventory() map[verbatimField]verbatimRow {
 	held("the directive writer escapes a typed block's id and attribute values (escapeDirectiveAttribute), and the schema refuses a value of another kind",
 		fields("callout", BlockIDAttr, "kind", "title"),
 		fields("ask", BlockIDAttr, "answer", "answered_at", "answered_by", "copied_from", "copied_from_document", "invalid", "multiple", "selected", "shaped", "state", "urgency"),
-		fields("requirement", BlockIDAttr),
+		fields("requirement", BlockIDAttr, "about", "base", "kind", "removes", "supports", "under"),
 		fields("plan_task", BlockIDAttr, "attests", "docs", "issue", "merges", "needs", "owner", "parent", "pull_request", "serves", "size", "skills", "steps", "workspace"),
-		fields("check", BlockIDAttr, "branches", "ci_check", "ci_repo", "negative_control", "program", "run", "serves", "subject", "surface", "when"),
+		fields("check", BlockIDAttr, "base", "branches", "ci_check", "ci_repo", "job", "negative_control", "procedure", "program", "removes", "run", "runner", "selector", "serves", "statement", "subject", "surface", "time_limit", "when"),
 		fields("decision", BlockIDAttr, "decided_by", "from_ask", "kept_by", "kept_text_sum", "replaced", "shaped", "uncertainty", "uncertainty_reason"),
 		fields("reading", BlockIDAttr),
-		fields("plan_role", BlockIDAttr, "model", "type"))
+		fields("plan_role", BlockIDAttr, "model", "type"),
+		fields("component", BlockIDAttr, "base", "joins", "kind", "name", "removes", "under"),
+		fields("conclusion", BlockIDAttr, "difference", "no_statement", "statement"))
 	held("the rendering writes no anchor mark at all (renderedMarks)",
 		fields("proofSuggestion", "", "id", "by"), fields("proofComment", "", "id", "by"), fields("proofFlagged", "", "id", "by"),
 		fields("proofApproved", "", "id", "by"), fields("proofAuthored", "", "id", "by"), fields("dispatchAsk", "", "id", "by"))
@@ -3900,7 +3902,8 @@ func buildVerbatimInventory() map[verbatimField]verbatimRow {
 		fields("footnote_definition", ""), fields("footnote_reference", ""),
 		fields("strong", ""), fields("emphasis", ""), fields("strike_through", ""), fields("link", ""),
 		fields("callout", ""), fields("ask", ""), fields("requirement", ""), fields("plan_task", ""),
-		fields("check", ""), fields("decision", ""), fields("reading", ""), fields("plan_role", ""))
+		fields("check", ""), fields("decision", ""), fields("reading", ""), fields("plan_role", ""),
+		fields("component", ""), fields("conclusion", ""))
 	return rows
 }
 
