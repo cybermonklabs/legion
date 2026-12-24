@@ -259,6 +259,25 @@ func wakeProducers() []wakeProducer {
 				return wakeRaised{kind: wakeKindFollowed, name: follower, key: "legion.wake.followed." + follower + "." + topic + ".", keyPrefix: true}
 			},
 		},
+		{
+			site: "followed_wake.go reportFollowedWakes: an issue event a stopped session follows, stored in both of its subject forms",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				follower := "ses_wake_row_issue_follower_" + id.New()
+				key := fmt.Sprintf("%s-%d", strings.ToUpper(project), rig.issues.Add(1))
+				topic := contracts.DispatchIssueTopicPrefix + strings.ToUpper(project) + "." + key + ".issue.updated"
+				legacy, ok := contracts.LegacyTwin(topic)
+				if !ok {
+					t.Fatalf("%s has no old form", topic)
+				}
+				rig.agentOf(t, follower, project)
+				putWakeFollower(t, rig.harness, follower, topic, true)
+				handler := durableTestHandler(t, rig.cfg())
+				for _, form := range []string{legacy, topic} {
+					handFollowedMessage(t, rig.harness.client, handler, rig.store(t, listenerTestEnvelope(form, "wake-row-"+form)))
+				}
+				return wakeRaised{kind: wakeKindFollowed, name: follower, key: "legion.wake.followed." + follower + "." + topic + ".", keyPrefix: true}
+			},
+		},
 	}
 }
 
@@ -441,17 +460,30 @@ func TestAWakeOnTheSharedSubjectStillReachesADaemonThatReadsOnlyIt(t *testing.T)
 	for i, producer := range producers {
 		raised[i] = producer.raise(t, rig, wakeRowProject)
 	}
-	read := consumedWakes(t, rig.harness.client, consumer, "daemon-of-today", len(producers))
-	for i, producer := range producers {
+	ctx, stop := context.WithCancel(t.Context())
+	startListenerReadyReports(ctx, rig.harness.client, logging.New("test"), time.Hour)
+	testwait.Until(t, "the listener_ready report to be stored", func() (int, bool) {
+		stored := len(storedWakeCopies(t, rig.harness.client, wakeKindReady, "")[bus.LegionWakeTopic])
+		return stored, stored == 1
+	})
+	stop()
+	read := consumedWakes(t, rig.harness.client, consumer, "daemon-of-today", len(producers)+1)
+	readOf := func(kind, name string) []wakeCopy {
 		var got []wakeCopy
 		for _, copy := range read {
-			if wakeNamed(copy.report, raised[i].kind, raised[i].name) {
+			if wakeNamed(copy.report, kind, name) {
 				got = append(got, copy)
 			}
 		}
-		if len(got) != 1 || got[0].subject != bus.LegionWakeTopic || got[0].item.Topic != bus.LegionWakeTopic {
+		return got
+	}
+	for i, producer := range producers {
+		if got := readOf(raised[i].kind, raised[i].name); len(got) != 1 || got[0].subject != bus.LegionWakeTopic || got[0].item.Topic != bus.LegionWakeTopic {
 			t.Errorf("%s: the daemon that reads %s alone read %v of the wake, want one copy there", producer.site, bus.LegionWakeTopic, got)
 		}
+	}
+	if got := readOf(wakeKindReady, ""); len(got) != 1 || got[0].subject != bus.LegionWakeTopic {
+		t.Errorf("wake.go startListenerReadyReports: the daemon that reads %s alone read %v of the listener_ready report, want one copy there", bus.LegionWakeTopic, got)
 	}
 }
 
