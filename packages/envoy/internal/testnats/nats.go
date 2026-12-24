@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -385,6 +386,9 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	}
 	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
 		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
+	if t.Name() == "TestEnsureKeyValueRaisesAnR1BucketToThreeCopiesChangingNothingElse" || t.Name() == "TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFourth" {
+		_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+	}
 }
 
 func (s *Server) detach() *natsserver.Server {

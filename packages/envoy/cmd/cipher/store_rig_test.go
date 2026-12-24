@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -103,13 +104,25 @@ func onEachStoreRig(t *testing.T, test func(t *testing.T, rig storeRig)) {
 		if !ok {
 			t.Fatalf("the registry holds the store %s, which storeRigs has no rig for", b.ID())
 		}
-		t.Run(b.ID(), func(t *testing.T) { test(t, open(t)) })
+		t.Run(b.ID(), func(t *testing.T) {
+			started := time.Now()
+			rig := open(t)
+			if took := time.Since(started); took >= 100*time.Millisecond {
+				t.Logf("cipher-store-rig-phase duration=%s", took)
+			}
+			test(t, rig)
+		})
 	}
 }
 
 func onEachStore(t *testing.T, test func(t *testing.T, store typeStore, broker *secretBroker)) {
 	onEachStoreRig(t, func(t *testing.T, rig storeRig) {
-		test(t, rig.store, startSecretBrokerWith(t, rig.settings, rig.answer))
+		started := time.Now()
+		broker := startSecretBrokerWith(t, rig.settings, rig.answer)
+		if took := time.Since(started); took >= 100*time.Millisecond {
+			t.Logf("cipher-broker-rig-phase duration=%s", took)
+		}
+		test(t, rig.store, broker)
 	})
 }
 

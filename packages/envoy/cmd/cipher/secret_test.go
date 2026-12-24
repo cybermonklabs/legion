@@ -350,7 +350,12 @@ func runSecret(t *testing.T, args ...string) (stdout, stderr string, code int) {
 
 func runSecretOn(t *testing.T, stores *testStores, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
-	return runSecretIn(stores.env(), args...)
+	started := time.Now()
+	stdout, stderr, code = runSecretIn(stores.env(), args...)
+	if took := time.Since(started); took >= 100*time.Millisecond {
+		t.Logf("cipher-command-phase duration=%s", took)
+	}
+	return stdout, stderr, code
 }
 
 func runSecretIn(opts secretstore.WriterOptions, args ...string) (stdout, stderr string, code int) {

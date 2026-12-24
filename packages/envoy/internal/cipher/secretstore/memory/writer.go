@@ -134,6 +134,19 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 	if w.path == "" {
 		return w.editHeld(ctx, change)
 	}
+	started := time.Now()
+	var locked, loaded, replaced, synced time.Time
+	defer func() {
+		if took := time.Since(started); took >= 100*time.Millisecond {
+			if synced.IsZero() {
+				fmt.Fprintf(os.Stderr, "cipher-memory-phases total=%s lock-done=%t read-done=%t replace-done=%t\n",
+					took, !locked.IsZero(), !loaded.IsZero(), !replaced.IsZero())
+				return
+			}
+			fmt.Fprintf(os.Stderr, "cipher-memory-phases total=%s lock=%s read=%s replace=%s dirsync=%s reread=%s\n",
+				took, locked.Sub(started), loaded.Sub(locked), replaced.Sub(loaded), synced.Sub(replaced), time.Since(synced))
+		}
+	}()
 	if err := w.refuseSymlink(); err != nil {
 		return false, err
 	}
@@ -145,6 +158,7 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 		return false, fileFailure("lock", w.shown, err)
 	}
 	defer unlock()
+	locked = time.Now()
 	if err := w.refuseSymlink(); err != nil {
 		return false, err
 	}
@@ -164,15 +178,18 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("write %s: the call's time ran out before the write, so nothing was written: %w", w.shown, err)
 	}
+	loaded = time.Now()
 	if err := writeWhole(w.path, secrets); err != nil {
 		return false, fileFailure("write", w.shown, err)
 	}
 	if w.afterReplace != nil {
 		w.afterReplace()
 	}
+	replaced = time.Now()
 	if err := syncDir(w.path); err != nil {
 		return true, fileFailure("sync the directory of", w.shown, err)
 	}
+	synced = time.Now()
 	w.Store.mu.Lock()
 	defer w.Store.mu.Unlock()
 	return true, w.Store.follow()
