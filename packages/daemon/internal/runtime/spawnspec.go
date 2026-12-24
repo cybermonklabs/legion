@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -26,8 +27,31 @@ type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconf
 
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
+type CredentialRefused struct{ Err error }
+
+func (e *CredentialRefused) Error() string { return e.Err.Error() }
+func (e *CredentialRefused) Unwrap() error { return e.Err }
+
+type CredentialWaits struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (e *CredentialWaits) Error() string { return e.Err.Error() }
+func (e *CredentialWaits) Unwrap() error { return e.Err }
+
 func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
+}
+
+func AgentSecretsDir(stateDir string, token claim.Token) string {
+	return SecretFilePath(stateDir, ClaimFile(token, agentSecretsDirName))
+}
+
+const agentSecretsDirName = "agent_secrets"
+
+func IsClaimDir(name string) bool {
+	return strings.HasSuffix(name, claim.GHDirSuffix) || strings.HasSuffix(name, "-"+agentSecretsDirName)
 }
 
 const RolePromptFile = "role-prompt.md"
@@ -50,7 +74,7 @@ func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	case !ok:
 		return false
 	case dir:
-		return rest == claim.GHDirSuffix
+		return rest == claim.GHDirSuffix || rest == "-"+agentSecretsDirName
 	case rest == "":
 		return true
 	}

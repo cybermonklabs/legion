@@ -70,7 +70,20 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
-	defer release()
+	defer func() { release() }()
+	// A launch that waited for its issue's own Sandbox's turn while another launch of the issue
+	// adopted a warm pod launches into that warm pod, under the warm pod's turn, which the adopting
+	// launch held until its end.
+	if adopted := r.sandboxOf(spec.Claim); adopted != l.name {
+		release()
+		l.name = adopted
+		if release, err = r.lockPod(ctx, l.name); err != nil {
+			release = func() {}
+			return runtime.Locator{}, fmt.Errorf("launch %s: take its warm pod's launch turn: %w", spec.Claim, err)
+		}
+	}
+	// Read the plan for the pod's extra slots once the launch holds the turn, so a launch that
+	// waited out another's try reads it fresh, and tryBound counts the slots it adds.
 	r.issueSlots(ctx, &l)
 	tryBound := r.tryBound(l)
 	bounded, cancel := context.WithTimeout(ctx, tryBound)
@@ -94,14 +107,33 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if failed != nil && r.takeLostCreate(l.name) {
 			lostCreateDue = true
 		}
-		failed = tellDue(failed)
+		failed = appauth.LaunchFailure(tellDue(failed))
 	}()
 	fail := func(step string, err error) (runtime.Locator, error) {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, tellDue(err)))
 	}
+	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
+	// this launch then holds the turn of, rather than making its own (adoptGuest).
+	guestRelease, err := r.adoptGuest(bounded, &l)
+	if err != nil {
+		return fail("adopt a warm pod", err)
+	}
+	if guestRelease != nil {
+		defer guestRelease()
+	}
 	s, err := r.ensureSandbox(bounded, l)
 	if err != nil {
 		return fail("ensure its sandbox", err)
+	}
+	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
+		l.virtual = nil
+		r.workspaceCache(&l)
+		if err := l.kind.prepare(&l); err != nil {
+			return fail("locate the workspace on its kept volume", err)
+		}
+		if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
+			return fail("measure its start frame on the kept volume", err)
+		}
 	}
 	if r.takeLostCreate(l.name) {
 		lostCreate = s.UID
@@ -115,6 +147,35 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"scheduledFor", liveness.scheduledFor.Round(time.Second), "startBound", liveness.bound, "claim", spec.Claim)
 		live = false
 	}
+	// The live pod of a warm pod its issue adopted is kept and given the issue's secrets over its
+	// pool launcher's connection on every launch into it (completeAdoption). One whose adoption
+	// cannot be completed — its pool launcher gone, its provision refused — is replaced, as a pod
+	// whose init failed is, by an issue pod of the launch's own shape in the same Sandbox, which the
+	// issue keeps; a launch whose own bound or caller ended is failed instead.
+	guest := live && poolGuestSpec(pod.Spec)
+	if guest {
+		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
+			if bounded.Err() != nil {
+				return fail("complete its warm pod's adoption", err)
+			}
+			r.log.Warn("sandbox runtime: replacing an adopted warm pod whose adoption could not be completed",
+				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim, "err", err)
+			live, guest = false, false
+		}
+	}
+	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
+	// another repository than this launch's is not live for it either: the issue's repository moved
+	// while the pod set up. No launcher of such a pod has run since its init containers last began,
+	// so no role's process runs in it and none an update round could ask first; kept, it would go
+	// on filling the clone of a repository the issue no longer names, from that repository's cache,
+	// which may never become ready. It is replaced as a pod that never started is, naming nothing
+	// displaced and with a reason of its own (notLive), and the pod in its place is built from this
+	// launch, so it fills the issue's repository from that repository's cache. The two names of a
+	// configured rename are one repository (r.renames), as the daemon's own repository drift reads
+	// them. A pod past its launchers whose repository moved is its update round's to replace
+	// (podupdate's repositoryReason), since its roles' work is on its disk. IssuePodContract and
+	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
+	// as for a live one until a launch replaces it.
 	notLive := "the pod was not live"
 	if live && beforeLaunchers(pod) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
@@ -131,13 +192,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		replacement = volumeReset(s, pod)
 	}
 	covered := roundCovers(l.kind)
-	drifted := len(r.shapeDrift(s, l.shapeKey())) > 0
+	liveVirtual := live && pod.Labels[labelWorkspace] == workspaceVirtual
+	shape := l.shapeKey()
+	if live && shape.sandbox == SandboxMicroVM {
+		shape.virtual = liveVirtual
+	}
+	drifted := len(r.shapeDrift(s, shape)) > 0
 	moved := live && slices.ContainsFunc(l.roles, func(role claim.Role) bool { return len(r.movedInPod(pod, role)) > 0 })
 	var forced string
 	switch {
 	case !live:
 		forced = notLive
-	case replacement != "" && !drifted:
+	case replacement != "" && !drifted && !(liveVirtual && replacement == replacedToKeepVolume):
 		forced = "the issue's Sandbox has a disk shape that this launch does not render (" + string(replacement) + ")"
 	case moved:
 		forced = "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod"
@@ -183,7 +249,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
-		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID))
+		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID), l.spec.Repository)
 		if err != nil {
 			return fail("read the update round over its pod", err)
 		}
@@ -412,13 +478,43 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	var owners []string
 	if !replace {
-		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
+		credential, held, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
 		defer release()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
 		}
 		l.gitHubCredential = credential
+		// An adopted warm pod projects no role Secret: its launcher writes the slot's gh files
+		// the credential names once it is sent the adoption again, as the Secret now holds it.
+		if guest && !replace {
+			if err := r.pushAdoption(starting, s, pod); err != nil {
+				return fail("send its warm pod the slot's github credential", err)
+			}
+		}
+		owners = held
+	}
+	if covered {
+		if replace {
+			projected, _ := ghProjectionOf(pod, launcherOf(l.slot()))
+			for _, owner := range l.gitHubOwners {
+				if slices.Contains(projected.dirs, owner) {
+					owners = append(owners, owner)
+				}
+			}
+		}
+		specWithReach := l.spec
+		reach := "Your slot has no GitHub credentials."
+		if len(owners) > 0 {
+			reach = "Your slot has GitHub credentials for these owners: " + strings.Join(owners, ", ") +
+				". Each token reaches every repository in its GitHub App installation."
+		}
+		specWithReach.Prompt.Addressing += "\n\n" + reach
+		l.prompt, l.promptArms, err = runtime.ComposeLaunchPrompt(&specWithReach)
+		if err != nil {
+			return fail("compose its prompt for the pod's GitHub credentials", err)
+		}
 	}
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
@@ -466,7 +562,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		}
 		return taken
 	}
-	if l.keepsVolume() && replacement == "" {
+	if ownsKeptVolume(s) && replacement == "" {
 		return nil
 	}
 	taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue, PodUID: string(pod.UID), Why: took,
@@ -960,6 +1056,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	for {
 		u, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+			// An adopted warm pod that is gone is not made again under its name: the launch's
+			// next try names the issue's own Sandbox (sandboxOf), which it makes.
+			if strings.HasPrefix(l.name, poolNamePrefix) {
+				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
+			}
 			created, err := r.createSandbox(ctx, l)
 			if err == nil {
 				return created, nil
@@ -990,6 +1091,12 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if s.DeletionTimestamp == nil {
 			if s.Labels[labelTree] == tree {
 				return s, nil
+			}
+			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
+			// patch of the tree label alone that ends no pod: no tree's role ran there before.
+			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
+				return r.patch(ctx, s, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
+					jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: tree})
 			}
 			if refused != nil && s.ResourceVersion == refusedAt {
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
@@ -1686,8 +1793,13 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		launched := ""
 		if claim.Agent(role) == launching {
 			launched = launchedRecord(l.spec.Generation, l.spec.Role)
+			l.gitHubOwners = bundle.InstallationOwners
 		}
 		meta.Annotations[launchedRoleAnnotation] = launched
+		written := bundle.Dirs[bundle.Default]
+		if role != claim.RoleController {
+			meta.Annotations[builtAppAnnotation] = written.App
+		}
 		if err := r.upsertSecret(ctx, corev1.Secret{
 			ObjectMeta: meta,
 			Type:       corev1.SecretTypeOpaque,
@@ -1699,7 +1811,6 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 			r.log.Info("sandbox runtime: no GitHub owner to act for; the role's gh acts as nobody", "sandbox", s.Name, "role", role)
 			continue
 		}
-		written := bundle.Dirs[bundle.Default]
 		r.log.Info("sandbox runtime: github credential written", "sandbox", s.Name, "role", role, "app", written.App,
 			"expiresAt", written.ExpiresAt, "dirs", l.gitHubDirs[role])
 	}

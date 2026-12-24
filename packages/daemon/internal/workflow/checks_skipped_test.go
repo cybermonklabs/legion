@@ -405,7 +405,7 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBehind)
+	seedMergeStateRound(t, pool, record.MergeStateDraft)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{wordedRun("unit tests", 2, "success"), skippedRun("envoy-go", 3)}),
 		status("deploy", "success", 1)))
@@ -413,9 +413,9 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	told := reviewStuckNotices(t, pool)
 	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
-		skippedSaid + ". The issue waits in reviewing"
-	if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+		skippedSaid
+	if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+		t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
 	}
 	if said := strings.Count(told[0].Reason, skippedSaid); said != 1 {
 		t.Fatalf("the notice says %q %d times, want once: %q", skippedSaid, said, told[0].Reason)

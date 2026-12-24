@@ -16,6 +16,14 @@
         "string"
       ]
     },
+    "delete_count": {
+      "description": "For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "multiple": {
       "type": [
         "null",

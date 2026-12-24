@@ -291,7 +291,7 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
 // destinations with the batch's followers, authors, recipients and mention deliveries read
-// in at most eight statements (loadLookups) and its role routes' holders read once per role
+// in the statements loadLookups makes and its role routes' holders read once per role
 // (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
 // chains: the sends of one owner's events to one destination key go one at a time, in id order,
 // each once the one before it reached its destination or was refused for good, and each send of
@@ -2253,7 +2253,6 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
 
 func payloadSummary(event model.Event, slug string) string {
-	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
 	switch {
 	case event.Type == "ask.answered":
@@ -2298,11 +2297,7 @@ func payloadSummary(event model.Event, slug string) string {
 	} else if event.IssueKey != nil {
 		owner = *event.IssueKey
 	}
-	summary := owner + " " + kind
-	if detail != "" {
-		summary += ": " + detail
-	}
-	return text.HeadRunes(strings.Join(strings.Fields(summary), " "), 160)
+	return contracts.DispatchPayloadSummary(owner, event.Type, detail)
 }
 
 // stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind

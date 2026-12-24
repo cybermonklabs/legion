@@ -1,4 +1,4 @@
-import { outage } from "@legion/contracts/http-status";
+import { setTimeout as wait } from "node:timers/promises";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
@@ -6,6 +6,7 @@ import {
   callReadyWithRetry,
   LegionDaemonApiError,
   type LegionDaemonClient,
+  LegionRegistrationNotSentError,
   type ReadyInput,
   type RegisterInput,
 } from "./daemon-client";
@@ -26,7 +27,7 @@ export interface LegionClaimHost {
   readonly onRoleRegained: (listener: (role: string, reason: string) => Promise<void>) => void;
   readonly log: (line: string) => void;
   readonly stopping: string;
-  readonly stop: () => void;
+  readonly stop: (stage: "registering" | "registered") => void | Promise<void>;
 }
 
 export type ClaimStep =
@@ -45,18 +46,48 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
+const REGISTER_RETRY_BUDGET_MS = 20_000;
+
+async function registerWhileDaemonStarts(
+  host: LegionClaimHost,
+  signal: AbortSignal
+): Promise<LegionRegistration> {
+  let waiting = false;
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      return await host.daemon.register(host.registration, signal);
+    } catch (error) {
+      if (signal.aborted || !(error instanceof LegionRegistrationNotSentError)) throw error;
+      if (!waiting) {
+        host.log("claims/register could not reach the daemon; waiting for it to answer");
+        waiting = true;
+      }
+      await wait(1_000, undefined, { signal });
+    }
+  }
+}
+
 export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClaimBoot> {
   const { daemon } = host;
   let claim: LegionRegistration;
+  const deadline = AbortSignal.timeout(REGISTER_RETRY_BUDGET_MS);
+  const signal = host.signal ? AbortSignal.any([host.signal, deadline]) : deadline;
   try {
-    claim = await daemon.register(host.registration);
+    claim = await registerWhileDaemonStarts(host, signal);
   } catch (error) {
-    if (!(error instanceof LegionDaemonApiError)) throw error;
-    if (host.signal?.aborted !== true) {
-      host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
+    if (!host.signal?.aborted) {
+      if (deadline.aborted) {
+        host.log(
+          `claims/register did not answer within ${REGISTER_RETRY_BUDGET_MS} ms; ${host.stopping}`
+        );
+      } else if (error instanceof LegionDaemonApiError) {
+        host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
+      } else {
+        host.log(`claims/register registration failed: ${messageFor(error)}`);
+      }
+      await host.stop("registering");
     }
-    if (error.status < 400 || outage(error.status)) throw error;
-    host.stop();
     return { claimed: Promise.resolve() };
   }
   const firstTurn = listenForFirstTurn(host);
@@ -105,7 +136,7 @@ function stopAfterRegistration(host: LegionClaimHost, role: string, error: unkno
   host.log(
     `claim boot failed after claims/register registered ${role}; ${host.stopping}: ${messageFor(error)}`
   );
-  host.stop();
+  void host.stop("registered");
 }
 
 function listenForFirstTurn(host: LegionClaimHost): (claim: () => void) => void {
