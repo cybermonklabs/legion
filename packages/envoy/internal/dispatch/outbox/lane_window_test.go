@@ -424,10 +424,6 @@ func TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond(t *testing.T) {
 
 func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	t.Parallel()
-	t.Run("lost", func(t *testing.T) {
-		t.Parallel()
-		laneLostSend(t, 200, 1)
-	})
 	t.Run("lost answer", func(t *testing.T) {
 		t.Parallel()
 		scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
@@ -450,9 +446,20 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene.makeDue(t)
 		scene.scan(t).await(t)
 		scene.assertStored(t, written, "")
-		calls, _ := scene.publisher.snapshot()
-		if len(calls) != 2 || len(calls[1].items) != 50 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 50 {
-			t.Fatalf("batches %+v, want the next attempt one covered batch of the 20 stored events and the 5 new ones", calls)
+		calls, singles := scene.publisher.snapshot()
+		if len(calls) != 2 || len(calls[1].items) != 10 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 10 || len(singles) != 40 || scene.publisher.plainPeak != 1 {
+			t.Fatalf("batches %+v and %d one-at-a-time sends, %d outstanding at once; want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch",
+				calls, len(singles), scene.publisher.plainPeak)
+		}
+		for index, single := range singles {
+			if single.SourceEventID != fmt.Sprint(written[index/2].ID) {
+				t.Fatalf("one-at-a-time send %d is of event %s, want event %d", index, single.SourceEventID, written[index/2].ID)
+			}
+		}
+		for index, item := range calls[1].items {
+			if item.Item.SourceEventID != fmt.Sprint(written[20+index/2].ID) {
+				t.Fatalf("batch item %d is of event %s, want event %d", index, item.Item.SourceEventID, written[20+index/2].ID)
+			}
 		}
 	})
 	t.Run("first stored", func(t *testing.T) {
@@ -463,8 +470,6 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The id the window's forms' write will record: no moment falls between that write and
-		// the window's first send.
 		forms, err := predictForms(t.Context(), scene.database.Pool, []int64{written[0].ID})
 		if err != nil {
 			t.Fatal(err)
@@ -474,6 +479,10 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 			if err := testwait.Receive(t, "the first event published first under its stored id", scene.client.WindowUntil(nil).PublishStoredAsync(subject, item, topicSendID(forms[written[0].ID], item))); err != nil {
 				t.Fatal(err)
 			}
+		}
+		var form *int16
+		if err := scene.database.Pool.QueryRow(t.Context(), `select message_id_form from events where id = $1`, written[0].ID).Scan(&form); err != nil || form != nil {
+			t.Fatalf("the first event's recorded form = %v (%v), want none: no pass of the outbox sent it", form, err)
 		}
 		scene.scan(t).await(t)
 		scene.requireCovered(t, 40)
@@ -583,48 +592,54 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	})
 }
 
-func laneLostSend(t *testing.T, window, wantCalls int) {
-	t.Helper()
-	scene := newLaneScene(t)
-	scene.outbox.deps.LaneWindow = window
-	scene.proxy.SetLatency(10 * time.Millisecond)
-	scene.publisher.firstGate = make(chan struct{})
-	written := scene.append(t, 20, 0, 0, 0)
-	held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
-	defer held.Release()
-	run := scene.scan(t)
-	testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
-	call := scene.firstBatch(t, run)
-	if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
-		t.Fatalf("the batch that lost the 5th = %+v, want stopped, the 8th event handed off and at most 8 covered", call.outcome)
-	}
-	scene.assertStored(t, written[:4], "")
-	held.Release()
-	scene.publisher.releaseFirst()
-	run.await(t)
-	scene.assertStored(t, written, "")
-	scene.assertPublishedWithoutAttempts(t, written)
-	scene.requireWindowCount(t, "stopped", 1)
-	calls, singles := scene.publisher.snapshot()
-	if len(calls) != wantCalls || len(singles) != len(call.items)-call.outcome.Stored {
-		t.Fatalf("the pass made %d batches and %d one-at-a-time sends, want %d and %d: %+v",
-			len(calls), len(singles), wantCalls, len(call.items)-call.outcome.Stored, calls)
-	}
-	if scene.publisher.plainPeak != 1 {
-		t.Fatalf("the stopped batch's rest had %d sends outstanding at once, want 1", scene.publisher.plainPeak)
-	}
-	for index, later := range calls[1:] {
-		if later.overlapped || later.outcome.Err != nil || later.outcome.Stored != len(later.items) {
-			t.Fatalf("run %d = %+v, want it covered and sent only once the stopped batch's rest was answered", index+1, later)
-		}
-	}
-	t.Logf("stopped batch: Sent=%d Stored=%d, sent again one at a time %d, later batches %d",
-		call.outcome.Sent, call.outcome.Stored, len(singles), len(calls)-1)
-}
-
 func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 	t.Parallel()
-	laneLostSend(t, 20, 2)
+	for _, row := range []struct {
+		name           string
+		window, ofRuns int
+	}{
+		{"the lane in one run", 200, 1},
+		{"the lane in two runs", 20, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			scene := newLaneScene(t)
+			scene.outbox.deps.LaneWindow = row.window
+			scene.proxy.SetLatency(10 * time.Millisecond)
+			scene.publisher.firstGate = make(chan struct{})
+			written := scene.append(t, 20, 0, 0, 0)
+			held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
+			defer held.Drop()
+			run := scene.scan(t)
+			testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
+			call := scene.firstBatch(t, run)
+			if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
+				t.Fatalf("the batch that lost the 5th = %+v, want stopped, the 8th event handed off and at most 8 covered", call.outcome)
+			}
+			scene.assertStored(t, written[:4], "")
+			held.Drop()
+			scene.publisher.releaseFirst()
+			run.await(t)
+			scene.assertStored(t, written, "")
+			scene.assertPublishedWithoutAttempts(t, written)
+			scene.requireWindowCount(t, "stopped", 1)
+			calls, singles := scene.publisher.snapshot()
+			if len(calls) != row.ofRuns || len(singles) != len(call.items)-call.outcome.Stored {
+				t.Fatalf("the pass made %d batches and %d one-at-a-time sends, want %d and %d: %+v",
+					len(calls), len(singles), row.ofRuns, len(call.items)-call.outcome.Stored, calls)
+			}
+			if scene.publisher.plainPeak != 1 {
+				t.Fatalf("the stopped batch's rest had %d sends outstanding at once, want 1", scene.publisher.plainPeak)
+			}
+			for index, later := range calls[1:] {
+				if later.overlapped || later.outcome.Err != nil || later.outcome.Stored != len(later.items) {
+					t.Fatalf("run %d = %+v, want it covered and sent only once the stopped batch's rest was answered", index+1, later)
+				}
+			}
+			t.Logf("stopped batch: Sent=%d Stored=%d, sent again one at a time %d, later batches %d",
+				call.outcome.Sent, call.outcome.Stored, len(singles), len(calls)-1)
+		})
+	}
 }
 
 func TestALaneWindowOfOneKeepsTheSerialControl(t *testing.T) {
@@ -705,15 +720,15 @@ func laneOldServer(t *testing.T, scene *laneScene) {
 	t.Helper()
 	written := scene.append(t, 20, 0, 0, 0)
 	held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
-	defer held.Release()
+	defer held.Drop()
 	run := scene.scan(t)
 	testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
 	run.await(t)
 	scene.assertStored(t, written[:4], "")
 	if row := readRefusedRow(t, scene.database, written[4].ID); row.attempts != 1 || row.nextAttempt == nil {
-		t.Fatalf("the 5th event has %+v, want it backed off before its send is released", row)
+		t.Fatalf("the 5th event has %+v, want it backed off once its send was lost", row)
 	}
-	held.Release()
+	held.Drop()
 	scene.makeDue(t)
 	scene.scan(t).await(t)
 	scene.assertStored(t, written, "")

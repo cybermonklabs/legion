@@ -116,7 +116,8 @@ func (s *statementTracer) matching(fragments ...string) []tracedStatement {
 }
 
 // tracedStore opens a store on database's database whose every statement tracer sees: one that
-// records them (statementTracer), or one that holds one of them up (heldRelease).
+// records them (statementTracer), or one that records the backend running a matching statement
+// (backendPIDTrace).
 func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
 	config := database.Pool.Config().Copy()
@@ -1310,7 +1311,7 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 // window opens and when the batch records what its sends came to: reading the batch writes
 // nothing, so however many destinations it has, a published event costs its row exactly two
 // updates. Each event goes to both of T-1's issue subjects first, then to its routes.
-func TestAPublishedEventIsWrittenOnce(t *testing.T) {
+func TestAPublishedEventIsWrittenTwiceWhateverItsDestinations(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -55,19 +56,9 @@ func (censusRoles) LastSeen(string) int64 { return 0 }
 // censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
 // the window of each batch is that same stream: what this file reads is what the outbox records
 // once its sends are answered, not the sends.
-type censusStream struct{}
+type censusStream struct{ bustest.NoBatches }
 
 func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
-
-func (censusStream) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
-}
-
-func (censusStream) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
-	answer := make(chan bus.BatchOutcome, 1)
-	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
-	return answer
-}
 
 func (censusStream) Connected() bool { return true }
 

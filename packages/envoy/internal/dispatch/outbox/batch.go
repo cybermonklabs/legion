@@ -583,15 +583,8 @@ func planChains(events []*batchEvent) []*chain {
 // that stops before the stand-in goes leaves the send lost, so the next scan sends the event
 // again, and its stand-in after it.
 //
-// The topic family's chain sends its run of plain publishes from its next send as one fast batch of
-// the window (laneRun, issueRun, Deps.LaneWindow), and its next run only once every send of the run
-// before it is answered: one batch in flight per lane. The sends the batch's answers cover settle
-// as reached, in the chain's order. Where the batch stopped (bus.ErrBatchStopped), the rest goes
-// again at once, one at a time, before the lane's next run (chain.alone), and the stop counts
-// nothing; any other outcome settles the first send it does not cover as a single send's answer
-// settles. A run's outcome reaches its sends through a goroutine of its own, which holds no lane
-// and writes no state of the batch's (launchRun), and sendChains waits for each run before it
-// returns, so no batch of a lane outlives the pass that sent it.
+// The topic family's chain sends its runs of plain publishes as fast batches, one batch in flight
+// per lane (issueRun).
 //
 // The intent sends of a chain relay side by side, up to chainRelayWindow of them, and their
 // listener sends still go one at a time and in the chain's order. Behind a chain's intent send in
@@ -666,92 +659,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.launchedAhead = true
 		}
 	}
-	// A refused envelope needs its stand-in in the same place, or the batch would have a gap.
-	issueRun := func(c *chain) bool {
-		if c.next < c.alone {
-			return false
-		}
-		run := laneRun(c, window)
-		if len(run) < minLaneBatch {
-			return false
-		}
-		items := make([]bus.BatchItem, len(run))
-		for i, send := range run {
-			items[i] = runItem(send)
-		}
-		cut := len(run)
-		var standIns []int
-		for i, err := range sender.BatchRefusals(items) {
-			if err == nil {
-				continue
-			}
-			if !errors.Is(err, bus.ErrRefused) || run[i].standIn != nil {
-				cut = i
-				break
-			}
-			deps.countPublishFailure("refused")
-			slog.Error("dispatch outbox: destination refused", "event_id", run[i].event.event.ID, "topic", run[i].dest.subject, "error", err)
-			standIn := standInEnvelope(run[i].event.item)
-			run[i].standIn = &standIn
-			items[i].Item = routedEnvelope(run[i])
-			standIns = append(standIns, i)
-		}
-		if len(standIns) > 0 {
-			checked := make([]bus.BatchItem, len(standIns))
-			for j, i := range standIns {
-				checked[j] = items[i]
-			}
-			for j, err := range sender.BatchRefusals(checked) {
-				if err != nil {
-					cut = min(cut, standIns[j])
-				}
-			}
-		}
-		if cut < len(run) {
-			c.alone = c.next + cut + 1
-		}
-		if cut < minLaneBatch {
-			return false
-		}
-		outcome := sender.PublishBatchAsync(ctx, items[:cut])
-		var completed bus.BatchOutcome
-		available := false
-		// A batch refused before it sent anything, answered as the call returns, sends its run one
-		// at a time from here at once, as single sends: read in turn instead, another chain's lost
-		// connection could stop the pass first and leave the run unsent.
-		select {
-		case completed = <-outcome:
-			answered := completed
-			if answered.Sent == 0 && errors.Is(answered.Err, bus.ErrBatchStopped) {
-				deps.countWindow(answered)
-				deps.noteBatches(answered.Err)
-				c.alone = max(c.alone, c.next+cut)
-				return false
-			}
-			available = true
-		default:
-		}
-		runs = append(runs, launchRun(run[:cut], func() (int, error) {
-			answered := completed
-			if !available {
-				answered = <-outcome
-			}
-			deps.countWindow(answered)
-			deps.noteBatches(answered.Err)
-			return answered.Stored, answered.Err
-		}))
-		inflight = append(inflight, c)
-		return true
-	}
 	issue := func(c *chain) {
 		send := c.sends[c.next]
-		// A send handed to a batch was made already: while ctx lasts the loop reads its answer, the
-		// batch having stopped or not.
 		if send.run != nil {
-			if ctx.Err() != nil {
-				finish(c)
-				return
-			}
+			<-send.run.done
 			inflight = append(inflight, c)
 			return
 		}
@@ -777,7 +688,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		if issueRun(c) {
+		if run := issueRun(ctx, deps, sender, c, window); run != nil {
+			runs = append(runs, run)
+			inflight = append(inflight, c)
 			return
 		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
@@ -859,15 +772,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.err = err
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		if send.run != nil && errors.Is(err, bus.ErrBatchStopped) {
-			// The batch stored its run up to this send and nothing past it, so the rest goes
-			// again at once, one at a time, before the lane's next run. The stop counts no
-			// failure and no attempt.
-			run, end := send.run, c.next
-			for end < len(c.sends) && c.sends[end].run == run {
-				c.sends[end].run = nil
-				end++
-			}
-			c.alone = max(c.alone, end)
+			c.stopRun()
 			issue(c)
 			return
 		}
@@ -899,19 +804,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = refused
 				break
 			}
-			deps.countPublishFailure("refused")
-			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
-			// An event whose payload NATS will not take still has readers waiting on it, so the
-			// same event goes out once more with that payload left out (standInEnvelope): the
-			// reader learns which event it is and reads the item itself. A stand-in refused in
-			// its turn settles the send refused, above. A stand-in this batch can no longer send
-			// leaves the send lost: the next scan sends the event again, and the stand-in after it.
+			deps.replaceRefused(send, err)
 			if stopped || ctx.Err() != nil {
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
-			send.standIn = &standIn
 			issue(c)
 			return
 		case send.fenced, errors.Is(err, bus.ErrUnavailable):
@@ -1019,8 +916,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 	}
-	// A run's batch the loop never read the outcome of - ctx ended - may still be sending, so it is
-	// waited for here, and no batch of a lane outlives the pass that sent it.
 	for _, run := range runs {
 		<-run.done
 	}
@@ -1041,33 +936,11 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 	return routed
 }
 
-func (d Deps) countWindow(outcome bus.BatchOutcome) {
-	switch {
-	case outcome.Err == nil:
-		d.Windows.Inc([2]string{"outcome", "batch"})
-	case outcome.Sent > 0:
-		d.Windows.Inc([2]string{"outcome", "stopped"})
-	default:
-		d.Windows.Inc([2]string{"outcome", "one_at_a_time"})
-	}
-}
-
-// The refusal is for logging only: a later window must ask the bus again.
-func (d Deps) noteBatches(err error) {
-	if d.batchesRefused == nil {
-		return
-	}
-	var stop *bus.BatchStopError
-	switch {
-	case errors.As(err, &stop) && stop.BatchesNotAllowed():
-		if d.batchesRefused.CompareAndSwap(false, true) {
-			slog.Warn("dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time")
-		}
-	case err == nil:
-		if d.batchesRefused.CompareAndSwap(true, false) {
-			slog.Warn("dispatch outbox: the stream takes fast batches again")
-		}
-	}
+func (d Deps) replaceRefused(send *chainSend, err error) {
+	d.countPublishFailure("refused")
+	slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
+	standIn := standInEnvelope(send.event.item)
+	send.standIn = &standIn
 }
 
 // forwardUnanswered reports whether a role forward NATS took is left unanswered rather than

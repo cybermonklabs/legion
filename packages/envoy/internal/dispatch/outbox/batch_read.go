@@ -33,7 +33,8 @@ type pendingEvent struct {
 	record       *recordIssue
 	// formed is the row's recorded form and stored value, which no field of event carries, so
 	// the value reaches no envelope and no JSON of the event.
-	formed formedRow
+	formed       formedRow
+	formedAtRead bool
 }
 
 type recordIssue struct {
@@ -48,7 +49,7 @@ type routing struct {
 	claimant string
 }
 
-const readBatchSQL = `
+var readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
 		from events
@@ -109,7 +110,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, coalesce(e.message_id_form, 0), e.message_id_value
+	       r.window_size, ri.key, ri.project_key, coalesce(e.message_id_form, ` + idFormUnset.sql() + `), e.message_id_value
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -179,6 +180,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			continue
 		}
 		item.formed = formedRow{form: idForm(form), value: value.UUID}
+		item.formedAtRead = item.formed.form != idFormUnset
 		if owner != nil {
 			item.owner = *owner
 		}

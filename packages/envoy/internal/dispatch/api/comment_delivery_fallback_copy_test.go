@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -186,6 +187,7 @@ func awaitOutboxSettled(t *testing.T, database *store.Store, issueKey, commentID
 }
 
 type recordingOutboxPublisher struct {
+	bustest.NoBatches
 	mu    sync.Mutex
 	items []contracts.Envelope
 }
@@ -195,16 +197,6 @@ func (p *recordingOutboxPublisher) Connected() bool { return true }
 func (p *recordingOutboxPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
 func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-
-func (*recordingOutboxPublisher) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
-}
-
-func (*recordingOutboxPublisher) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
-	answer := make(chan bus.BatchOutcome, 1)
-	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
-	return answer
-}
 
 func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return p.PublishAsync(item)

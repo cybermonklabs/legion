@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type sessionView struct {
+	bustest.NoBatches
 	mu      sync.Mutex
 	issue   string
 	refused string
@@ -49,16 +51,6 @@ func (v *sessionView) Connected() bool { return true }
 func (v *sessionView) ConnectionChanged() <-chan struct{} { return nil }
 
 func (v *sessionView) WindowUntil(func() time.Time) bus.Sender { return v }
-
-func (*sessionView) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
-}
-
-func (*sessionView) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
-	answer := make(chan bus.BatchOutcome, 1)
-	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
-	return answer
-}
 
 func (v *sessionView) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return v.PublishAsync(item)

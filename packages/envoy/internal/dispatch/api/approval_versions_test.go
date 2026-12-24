@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -951,23 +952,13 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	return deliveries
 }
 
-type acceptingPublisher struct{}
+type acceptingPublisher struct{ bustest.NoBatches }
 
 func (acceptingPublisher) Connected() bool { return true }
 
 func (acceptingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
 func (p acceptingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-
-func (acceptingPublisher) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
-}
-
-func (acceptingPublisher) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
-	answer := make(chan bus.BatchOutcome, 1)
-	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
-	return answer
-}
 
 func (acceptingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	accepted := make(chan error, 1)

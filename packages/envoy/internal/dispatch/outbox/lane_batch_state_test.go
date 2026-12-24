@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -88,6 +89,51 @@ func TestAStoppedPassDrainsItsLaneBatchBeforeReturning(t *testing.T) {
 		}
 		if len(sender.plain) != 0 {
 			t.Fatalf("the cancelled pass replayed %d sends", len(sender.plain))
+		}
+	})
+}
+
+type stoppingContext struct {
+	context.Context
+	stopped atomic.Bool
+}
+
+func (c *stoppingContext) Err() error {
+	if c.stopped.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestAStoppedPassRecordsEveryAnswerItsLaneBatchAlreadyGave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := &stoppingContext{Context: context.Background()}
+		sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+		c := laneStateChain("T-1")
+		done := make(chan struct{})
+		go func() {
+			sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func(string) {})
+			close(done)
+		}()
+		synctest.Wait()
+		var batch laneStateBatch
+		select {
+		case batch = <-sender.batches:
+		default:
+			t.Fatal("the pass never opened the lane's batch")
+		}
+		ctx.stopped.Store(true)
+		batch.answer <- bus.BatchOutcome{Sent: 3, Stored: 3}
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("the pass did not return after its lane batch answered")
+		}
+		for index, send := range c.sends {
+			if send.state != reached {
+				t.Errorf("send %d settled in state %d, want reached: the batch's answer covered it before the stop", index, send.state)
+			}
 		}
 	})
 }

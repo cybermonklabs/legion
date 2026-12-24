@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -574,54 +575,95 @@ func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []bus.Ba
 
 func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	t.Parallel()
-	const issues, count = 4, 2 * batchSize
-	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	proxy := testnats.StartProxy(t, url)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(),
-		bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-	reader := testnats.Connect(t, url)
-	defer reader.Close()
-	js, err := reader.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	const wantOnDestinations, wantKept = 2*count + count/2, count
+	for _, row := range []struct {
+		name    string
+		batches bool
+	}{
+		{"a stream that takes no batch", false},
+		{"a stream that takes batches", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const issues, count = 4, 2 * batchSize
+			_, url := testnats.Start(t)
+			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+			proxy := testnats.StartProxy(t, url)
+			client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(),
+				bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
+			if err != nil {
+				t.Fatalf("connect the outbox's client: %v", err)
+			}
+			t.Cleanup(func() { bustest.Close(t, client) })
+			reader := testnats.Connect(t, url)
+			defer reader.Close()
+			bustest.SetStreamAllowsBatches(t, reader, row.batches)
+			js, err := reader.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
+			}
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seeded := seedThroughputBacklog(t, database, broker, issues, count)
+			const wantOnDestinations, wantKept = 2*count + count/2, count
 
-	publisher := &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
-	stop := runOn(t, wiredOutbox(t, database, client, publisher, broker))
-	defer stop()
-	waitFor(t, "the first batch reaching the stream", func() bool {
-		info, err := js.StreamInfo(bus.Stream)
-		return err == nil && info.State.Msgs > 0
-	})
-	proxy.Cut()
-	if left := unpublishedCount(t, database); left != count {
-		t.Fatalf("%d events were marked published before the cut; the cut came too late to test anything", count-left)
-	}
-	waitFor(t, "the cut outbox's client reading disconnected", func() bool { return !client.Connected() })
-	proxy.Restore()
+			var publisher Publisher = &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
+			lanes := &laneRecordingPublisher{Publisher: client}
+			firstSubject := contracts.LegacyDispatchIssueSubject(*seeded[0].IssueKey, seeded[0].Type)
+			if row.batches {
+				if _, err := database.Pool.Exec(t.Context(), `
+					insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now(), $2)
+				`, publisherHold, uuid.New()); err != nil {
+					t.Fatalf("leave a lapsed hold of this build, whose take reverts no form: %v", err)
+				}
+				publisher = lanes
+				proxy.SetLatency(100 * time.Millisecond)
+			}
+			stop := runOn(t, wiredOutbox(t, database, client, publisher, broker))
+			defer stop()
+			if row.batches {
+				testwait.UntilPolling(t, time.Millisecond, "a lane's fast batch's first message stored", func() (struct{}, bool) {
+					_, err := js.GetLastMsg(bus.Stream, firstSubject)
+					return struct{}{}, err == nil
+				})
+				proxy.FreezeServerReplies()
+			} else {
+				waitFor(t, "the first batch reaching the stream", func() bool {
+					info, err := js.StreamInfo(bus.Stream)
+					return err == nil && info.State.Msgs > 0
+				})
+			}
+			proxy.Cut()
+			if left := unpublishedCount(t, database); left != count {
+				t.Fatalf("%d events were marked published before the cut; the cut came too late to test anything", count-left)
+			}
+			waitFor(t, "the cut outbox's client reading disconnected", func() bool { return !client.Connected() })
+			proxy.SetLatency(0)
+			proxy.Restore()
 
-	waitFor(t, "the backlog published after the cut", func() bool {
-		return unpublishedCount(t, database) == 0
-	})
-	var attempted int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from events where attempt_count <> 0`).Scan(&attempted); err != nil {
-		t.Fatalf("count attempted events: %v", err)
+			waitFor(t, "the backlog published after the cut", func() bool {
+				return unpublishedCount(t, database) == 0
+			})
+			var attempted int
+			if err := database.Pool.QueryRow(context.Background(),
+				`select count(*) from events where attempt_count <> 0`).Scan(&attempted); err != nil {
+				t.Fatalf("count attempted events: %v", err)
+			}
+			if attempted != 0 {
+				t.Fatalf("%d events were backed off for the cut, want every one released", attempted)
+			}
+			assertStreamInOrderPerDestination(t, url, wantOnDestinations)
+			assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
+			if !row.batches {
+				return
+			}
+			calls, _ := lanes.snapshot()
+			cut := slices.IndexFunc(calls, func(call laneBatchCall) bool {
+				return call.items[0].Item.Topic == firstSubject && call.items[0].Item.SourceEventID == fmt.Sprint(seeded[0].ID)
+			})
+			if cut < 0 || calls[cut].outcome.Sent < 1 || calls[cut].outcome.Err == nil {
+				t.Fatalf("batches %+v, want the one whose first message was withheld sent and then cut off before its commit", calls)
+			}
+		})
 	}
-	if attempted != 0 {
-		t.Fatalf("%d events were backed off for the cut, want every one released", attempted)
-	}
-	assertStreamInOrderPerDestination(t, url, wantOnDestinations)
-	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
 }
 
 func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *testing.T) {

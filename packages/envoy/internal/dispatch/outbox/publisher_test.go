@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -39,17 +40,7 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{}
-
-func (publishOnly) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
-}
-
-func (publishOnly) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
-	answer := make(chan bus.BatchOutcome, 1)
-	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: errors.New("test publisher serves one-at-a-time sends")}}
-	return answer
-}
+type publishOnly struct{ bustest.NoBatches }
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))

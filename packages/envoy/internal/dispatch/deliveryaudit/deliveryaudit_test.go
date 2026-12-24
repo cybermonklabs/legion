@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -58,21 +59,12 @@ var commentColumns = []string{
 // records each topic under the event it carries, so a test can hold what the outbox sent against
 // what it recorded. It is always connected, so its connection never changes.
 type recorder struct {
+	bustest.NoBatches
 	mu     sync.Mutex
 	topics map[string][]string
 }
 
 func (r *recorder) WindowUntil(func() time.Time) bus.Sender { return r }
-
-func (*recorder) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
-}
-
-func (*recorder) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
-	answer := make(chan bus.BatchOutcome, 1)
-	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
-	return answer
-}
 
 func (r *recorder) Connected() bool { return true }
 

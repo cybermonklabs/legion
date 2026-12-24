@@ -149,7 +149,7 @@ type Deps struct {
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
 	// LaneWindow is how many of one lane's topic publishes go in one fast batch; 0 is
-	// defaultLaneWindow, and 1 sends each one at a time.
+	// DefaultLaneWindow, and 1 sends each one at a time.
 	LaneWindow int
 	// Windows counts each run handed to a fast batch by how it went, label outcome: batch,
 	// stopped or one_at_a_time.

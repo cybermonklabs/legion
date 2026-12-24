@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -467,6 +468,7 @@ func recipientEdit(*recipientFixture) any {
 }
 
 type recipientPublisher struct {
+	bustest.NoBatches
 	mu       sync.Mutex
 	subjects map[string][]string
 	actors   map[string]string
@@ -494,16 +496,6 @@ func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.E
 }
 func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return p.record(subject, item)
-}
-
-func (*recipientPublisher) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
-}
-
-func (*recipientPublisher) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
-	answer := make(chan bus.BatchOutcome, 1)
-	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
-	return answer
 }
 
 func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRecipients, stable ...bool) {
