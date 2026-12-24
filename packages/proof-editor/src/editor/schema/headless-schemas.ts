@@ -28,6 +28,7 @@
  * SOFTWARE.
  */
 
+import { expectDomTypeError } from "@milkdown/kit/exception";
 import {
   type Attrs,
   type DOMOutputSpec,
@@ -43,6 +44,13 @@ import type {
   SerializerState,
 } from "@milkdown/kit/transformer";
 import { dispatchHrefAttribute } from "../../dispatch-links";
+
+function html<T>(read: (dom: HTMLElement) => T): (dom: HTMLElement | string) => T {
+  return (dom) => {
+    if (!(dom instanceof HTMLElement)) throw expectDomTypeError(dom);
+    return read(dom);
+  };
+}
 
 export type NamedNodeSchema = readonly [name: string, spec: NodeSchema];
 export type NamedMarkSchema = readonly [name: string, spec: MarkSchema];
@@ -152,7 +160,7 @@ const headingSpec: NodeSchema = {
   },
   parseDOM: headingIndex.map((x) => ({
     tag: `h${x}`,
-    getAttrs: (node: HTMLElement) => ({ level: x, id: node.id }),
+    getAttrs: html((node) => ({ level: x, id: node.id })),
   })),
   toDOM: (node) => [`h${node.attrs.level}`, { id: node.attrs.id || headingId(node) }, 0],
   parseMarkdown: {
@@ -242,7 +250,7 @@ const codeBlockSpec: NodeSchema = {
     {
       tag: "pre",
       preserveWhitespace: "full",
-      getAttrs: (dom: HTMLElement) => ({ language: dom.dataset.language }),
+      getAttrs: html((dom) => ({ language: dom.dataset.language })),
     },
   ],
   toDOM: (node) => {
@@ -306,11 +314,11 @@ const imageSpec: NodeSchema = {
   parseDOM: [
     {
       tag: "img[src]",
-      getAttrs: (dom: HTMLElement) => ({
+      getAttrs: html((dom) => ({
         src: dom.getAttribute("src") || "",
         alt: dom.getAttribute("alt") || "",
         title: dom.getAttribute("title") || dom.getAttribute("alt") || "",
-      }),
+      })),
     },
   ],
   toDOM: (node) => ["img", { ...node.attrs }],
@@ -344,7 +352,7 @@ const bulletListSpec: NodeSchema = {
   parseDOM: [
     {
       tag: "ul",
-      getAttrs: (dom: HTMLElement) => ({ spread: dom.dataset.spread === "true" }),
+      getAttrs: html((dom) => ({ spread: dom.dataset.spread === "true" })),
     },
   ],
   toDOM: (node) => ["ul", { "data-spread": node.attrs.spread }, 0],
@@ -376,10 +384,10 @@ const orderedListSpec: NodeSchema = {
   parseDOM: [
     {
       tag: "ol",
-      getAttrs: (dom: HTMLElement) => ({
+      getAttrs: html((dom) => ({
         spread: dom.dataset.spread === "true",
         order: dom.hasAttribute("start") ? Number(dom.getAttribute("start")) : 1,
-      }),
+      })),
     },
   ],
   toDOM: (node) => [
@@ -426,11 +434,11 @@ const listItemSpec: NodeSchema = {
   parseDOM: [
     {
       tag: "li",
-      getAttrs: (dom: HTMLElement) => ({
+      getAttrs: html((dom) => ({
         label: dom.dataset.label,
         listType: dom.dataset.listType,
         spread: dom.dataset.spread === "true",
-      }),
+      })),
     },
   ],
   toDOM: (node) => [
@@ -600,10 +608,10 @@ const linkSpec: MarkSchema = {
   parseDOM: [
     {
       tag: "a[href]",
-      getAttrs: (dom: HTMLElement) => ({
+      getAttrs: html((dom) => ({
         href: dom.getAttribute("href"),
         title: dom.getAttribute("title"),
-      }),
+      })),
     },
   ],
   toDOM: (mark) => [
@@ -741,7 +749,11 @@ const tableHeaderRowSpec: NodeSchema = {
   tableRole: "row",
   parseDOM: [
     { tag: "tr[data-is-header]" },
-    { tag: "tr", getAttrs: (dom: HTMLElement) => (dom.querySelector("th") ? {} : false) },
+    {
+      tag: "tr",
+      getAttrs: (dom: HTMLElement) =>
+        dom instanceof HTMLElement && dom.querySelector("th") ? {} : false,
+    },
   ],
   toDOM: (): DOMOutputSpec => ["tr", { "data-is-header": true }, 0],
   disableDropCursor: true,
@@ -867,7 +879,7 @@ const footnoteDefinitionSpec: NodeSchema = {
   parseDOM: [
     {
       tag: 'dl[data-type="footnote_definition"]',
-      getAttrs: (dom: HTMLElement) => ({ label: dom.dataset.label }),
+      getAttrs: html((dom) => ({ label: dom.dataset.label })),
       contentElement: "dd",
     },
   ],
@@ -910,7 +922,7 @@ const footnoteReferenceSpec: NodeSchema = {
   parseDOM: [
     {
       tag: 'sup[data-type="footnote_reference"]',
-      getAttrs: (dom: HTMLElement) => ({ label: dom.dataset.label }),
+      getAttrs: html((dom) => ({ label: dom.dataset.label })),
     },
   ],
   toDOM: (node) => {
@@ -943,12 +955,12 @@ export const taskListItemSpec: NodeSchema = {
   parseDOM: [
     {
       tag: 'li[data-item-type="task"]',
-      getAttrs: (dom: HTMLElement) => ({
+      getAttrs: html((dom) => ({
         label: dom.dataset.label,
         listType: dom.dataset.listType,
         spread: dom.dataset.spread === "true",
         checked: dom.dataset.checked ? dom.dataset.checked === "true" : null,
-      }),
+      })),
     },
     ...(listItemSpec.parseDOM ?? []),
   ],
