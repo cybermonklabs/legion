@@ -30,8 +30,13 @@ The live cases start a scratch Dispatch and NATS, not the single-node rig. Dispa
 
 `engine-cases.sh merger-submits --source CHECKOUT` runs a real architect, implementer, tester and merger against a protected pull request.
 Dispatch runs its existing merge bot in land mode, and the rig starts the matching merge-window worker.
-The proof requires a draft that the merger makes ready, an architect's delivery binding, a queue event that wakes the merger before its deadline, a merge by the train's GitHub App, and a report on the finalized merge from the same merger attempt.
-It reads Dispatch's events and work record, GitHub's pull request, timeline and check runs, the merge bot's journal, and the merger's tool calls and results.
+The proof requires a draft that the merger makes ready, an architect's delivery binding, a queue event that wakes the merger before its deadline, and a merge by the train's GitHub App.
+The proof matches the finalization that Dispatch published to the current merger's own session to a receipt in that session, before the report for its attempt.
+If the session has no receipt, an earlier Dispatch publication timestamp proves the message reached its inbox before the report.
+A late all-destinations timestamp alone cannot say which destination was late; that case is `UNKNOWN`.
+The report must match the delivered pull request, head and merge commit.
+The driver reads the delivery record; the merger does not need access to the issue's work record.
+The merger's tool calls expose direct merge or native enqueue attempts; they are not evidence of a delivery.
 It does not infer a merge from a green check, and an empty observation is not a pass.
 
 Use a dedicated test repository reserved for this run.
