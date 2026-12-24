@@ -1,4 +1,4 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
@@ -13,7 +13,7 @@ import {
   questionReferences,
   REFERENCE_READ,
   readTogetherOptions,
-  referencesQuery,
+  referenceNodeQuery,
   resolvedPrefixItems,
   useQuestionMap,
 } from "./reference-target";
@@ -57,16 +57,31 @@ export function useTextReferences(
   const { keys: writtenKeys, prefixes, questions } = written.needs;
 
   const projects = useProjectKeys();
+  const client = useQueryClient();
   const keys = useMemo(
-    () => writtenKeys.filter((key) => !knownIssues.includes(key) && keyMayNameIssue(key, projects)),
-    [knownIssues, projects, writtenKeys]
+    () =>
+      writtenKeys.filter(
+        (key) =>
+          !knownIssues.includes(key) &&
+          (keyMayNameIssue(key, projects) ||
+            client.getQueryState(issueSummaryQuery(key).queryKey)?.status === "success")
+      ),
+    [client, knownIssues, projects, writtenKeys]
   );
 
   const subscribed = !useContext(ReferenceReadsHeld);
   const together = useReadsTogether();
   const issues = useQueries({
     queries: keys.map((key) =>
-      readTogetherOptions({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false }, together)
+      readTogetherOptions(
+        {
+          ...issueSummaryQuery(key),
+          ...REFERENCE_READ,
+          enabled: keyMayNameIssue(key, projects),
+          retry: false,
+        },
+        together
+      )
     ),
     combine: (summaries): readonly string[] =>
       keys.filter((_, index) => summaries[index]?.isSuccess === true),
@@ -78,7 +93,7 @@ export function useTextReferences(
 
   const items = useQueries({
     queries: prefixes.map((reference) => ({
-      ...referencesQuery(reference),
+      ...referenceNodeQuery(reference),
       ...REFERENCE_READ,
       retry: false,
     })),
