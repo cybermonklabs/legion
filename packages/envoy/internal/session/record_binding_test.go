@@ -177,7 +177,7 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	r := openBindingRegistry(t, client)
+	r := openBindingRegistry(t, client, WithSessionTTL(time.Minute))
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
 		t.Helper()
