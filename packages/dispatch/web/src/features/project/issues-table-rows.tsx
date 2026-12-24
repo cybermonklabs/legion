@@ -20,8 +20,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 
-/** A group's header row: its value, how many issues, its issues by status, and for an epic its
- *  actions, whose trigger is held while a table action is out (`busy`). */
 export function GroupRow({
   busy,
   row,
@@ -74,67 +72,53 @@ export function GroupRow({
   return (
     <ListGroupRow
       columns={columns}
+      continued={continued === true}
+      count={Number.isFinite(next) ? `${count} · next in queue #${next}` : count}
       expanded={row.getIsExpanded()}
       form="table"
-      heading={
-        <>
-          {epicKey === undefined ? heading : null}
-          {continued ? (
-            <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
-          ) : null}
-          <span className={`font-normal ${textMutedOnSurfaceMuted}`}>
-            {count}
-            {Number.isFinite(next) ? ` · next in queue #${next}` : ""}
-          </span>
-        </>
-      }
       index={index}
       label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
       measure={measure}
       onToggle={row.getToggleExpandedHandler()}
-      slot={
-        <>
-          {epicKey === undefined ? null : (
-            <Link
-              className={`font-semibold ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: epicKey, kind: "issue" })}
-            >
-              {heading}
-            </Link>
-          )}
-          <span className="flex items-center gap-2">
-            <span
-              aria-hidden
-              className={`flex h-2 w-32 overflow-hidden rounded-full ${surfaceMutedBg}`}
-            >
-              {byStatus.map(([status, count]) => (
-                <span className={issueStatusScale[status]} key={status} style={{ flex: count }} />
-              ))}
-            </span>
-            <span className={`text-xs ${textMutedOnSurfaceMuted}`}>
-              {byStatus
-                .map(([status, count]) => `${count} ${statusLabel(status).toLowerCase()}`)
-                .join(" · ")}
-            </span>
-          </span>
-          {epicKey === undefined ? null : (
-            <EpicActions
-              busy={busy}
-              epicKey={epicKey}
-              epics={epics}
-              onMerge={
-                onMerge === undefined
-                  ? undefined
-                  : (into, actions) => onMerge(epicKey, into, actions)
-              }
-              onRename={() => onRename(epicKey)}
-              onStartAll={() => onStartAll(epicKey)}
-            />
-          )}
-        </>
-      }
+      title={epicKey === undefined ? heading : null}
       width={Math.max(180, viewportWidth - 20)}
-    />
+    >
+      {epicKey === undefined ? null : (
+        <Link
+          className={`font-semibold ${linkText} ${linkHoverText}`}
+          to={buildIssuePath({ key: epicKey, kind: "issue" })}
+        >
+          {heading}
+        </Link>
+      )}
+      <span className="flex items-center gap-2">
+        <span
+          aria-hidden
+          className={`flex h-2 w-32 overflow-hidden rounded-full ${surfaceMutedBg}`}
+        >
+          {byStatus.map(([status, count]) => (
+            <span className={issueStatusScale[status]} key={status} style={{ flex: count }} />
+          ))}
+        </span>
+        <span className={`text-xs ${textMutedOnSurfaceMuted}`}>
+          {byStatus
+            .map(([status, count]) => `${count} ${statusLabel(status).toLowerCase()}`)
+            .join(" · ")}
+        </span>
+      </span>
+      {epicKey === undefined ? null : (
+        <EpicActions
+          busy={busy}
+          epicKey={epicKey}
+          epics={epics}
+          onMerge={
+            onMerge === undefined ? undefined : (into, actions) => onMerge(epicKey, into, actions)
+          }
+          onRename={() => onRename(epicKey)}
+          onStartAll={() => onStartAll(epicKey)}
+        />
+      )}
+    </ListGroupRow>
   );
 }
 

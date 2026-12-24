@@ -80,16 +80,8 @@ type Entry struct {
 // AskRow is one ask entry: the records its item is shaped from, each read by the statement the
 // older read sends for it and scanned by that read's scanner.
 type AskRow struct {
-	ID string
-	// Row is listInbox's row of the ask (inboxsql.AskReadColumns, then its issue's key, title,
-	// assignee and priority, refs.IssuePriorityColumns, its document's project, slug and name, the
-	// reader's snooze, its identity event (events.AskOpenedEventIDSQL) and its priority rank's id,
-	// name and rank, followed by the question's document scope for the reader).
-	Row Record
-	// Replies are its thread's replies (inboxsql.AskReplyChains) with their body and block
-	// scopes. ReplySides holds their mentions and attempts (inboxsql.CommentSideTables).
-	// AskBlocks and CommentBlocks are the blocks of an ask or comment they reply to
-	// (refs.ReplyBlocksStatement).
+	ID                                            string
+	Row                                           Record
 	Replies, ReplySides, AskBlocks, CommentBlocks []Record
 	// Edits are its rewordings (inboxsql.AskEdits) and Followers its followers
 	// (inboxsql.AskFollowers).

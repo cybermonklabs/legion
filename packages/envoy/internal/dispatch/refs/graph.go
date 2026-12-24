@@ -1138,8 +1138,6 @@ func (n resolvedNode) name(origins text.Origins) string {
 	return ItemExcerpt(n.text, origins)
 }
 
-// resolveNodes loads every distinct other end by kind, each loader answering only what who may
-// see, and naming the documents of the nodes' texts scopes names.
 func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {
 	return resolveNodesWith(ctx, q, who, byRefKey, scopes, rows, nodeRegistry)
 }
@@ -1677,22 +1675,6 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 
 var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes))
 
-// loadCommentNodes resolves comment nodes. A comment is made by its author, and only its author
-// edits it, so its last change is its author at edited_at; a resolution is no change of it, and
-// a delete is no change of it either: it is the mark model.DeletedPostMark reads, which the node
-// carries beside the empty body a delete leaves. A reply that names a block it answers belongs to
-// that block, which names the document its holder's text resolves against, since a block's text
-// is its holder's; another reply belongs to its thread's head comment, a comment in an ask's
-// thread to the ask, and another comment to the document it is written on: the one its anchor
-// names, at the anchored version, else the document that owns it, at the version current when it
-// was written (written_version). A comment written on no document belongs to its issue. A reply
-// shares its head's owner, and so the owner its reference, and the reference of the block it
-// names, are written under.
-//
-// A comment a project document owns carries that document's name beside its node
-// (projectDocumentName), read from the row that gives its reference the document's slug.
-//
-// Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
 	rows, err := q.Query(ctx, `
@@ -1756,15 +1738,6 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 
 var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
 
-// loadMessageNodes resolves message nodes. A message is made by its author, and only its author
-// edits it (PATCH /api/v1/messages/{id}, NOT_AUTHOR), so its last change is its author at
-// edited_at, as a comment's is, and a delete is the mark model.DeletedPostMark reads, which the
-// node carries beside the empty body a delete leaves. A reply that names a block it answers
-// belongs to that block, a block of the message it answers, which names that message's document;
-// another reply belongs to the message it answers, which shares its issue, and another message
-// to its issue; a direct message belongs to no node.
-//
-// Its join to issues is a lateral probe by key (nodeLoader).
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("message", "m.id::text")
 	rows, err := q.Query(ctx, `

@@ -13,6 +13,7 @@ import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { StatusWord } from "../../components/list/status";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
@@ -50,6 +51,7 @@ import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { NodeReferences } from "./node-references/NodeReferences";
+import { PAGE_WORDS } from "./NoTooltips";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import {
@@ -66,17 +68,17 @@ import { useThreadsOpen } from "./threads-open";
 export function FocusedNodeFacts({
   isClosed,
   issueKey,
+  issueStatus,
   issueTitle,
   node,
   state,
-  status,
 }: {
   isClosed: boolean;
   issueKey: string;
+  issueStatus?: string;
   issueTitle: string;
   node: FocusedNode;
   state: UserState | undefined;
-  status?: ReactNode;
 }): ReactNode {
   const agentText = useAgentText(node.author);
   const section = useRef<HTMLElement>(null);
@@ -85,7 +87,6 @@ export function FocusedNodeFacts({
   const [handlesOn, setHandlesOn] = useState<string | undefined>(undefined);
   if (handlesOn !== undefined && handlesOn !== node.id) setHandlesOn(undefined);
   const handlesOpen = handlesOn === node.id;
-  const shownStatus = status ?? node.state;
   return (
     <section
       className={`border-b pb-2 ${pageLineBorder}`}
@@ -106,8 +107,14 @@ export function FocusedNodeFacts({
             value={sentenceCase(NODE_TYPE_NAMES[node.type])}
           />
         )}
-        {shownStatus === undefined ? null : (
-          <Fact chrome label={PROPERTY_LABELS.status} value={shownStatus} />
+        {issueStatus !== undefined ? (
+          <FactRow label={PROPERTY_LABELS.status}>
+            <dd className="min-w-0 break-words" {...pageChrome}>
+              <StatusWord status={issueStatus} wording="page" words={PAGE_WORDS} />
+            </dd>
+          </FactRow>
+        ) : node.state === undefined ? null : (
+          <Fact chrome label={PROPERTY_LABELS.status} value={node.state} />
         )}
         {node.author === undefined ? null : asker === undefined ? (
           <Fact label={CONTROL_LABELS.written_by} value={agentText.author(node.author)} />
@@ -508,7 +515,7 @@ function Fact({
 }: {
   chrome?: boolean;
   label: string;
-  value: ReactNode;
+  value: string;
 }): ReactNode {
   return (
     <FactRow label={label}>

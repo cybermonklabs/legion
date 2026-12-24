@@ -1,8 +1,11 @@
+import { Button } from "@legion/design/ui";
 import {
+  createContext,
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -15,7 +18,7 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../../theme/shell-classes";
 import { AnchoredPanel } from "../AnchoredPanel";
 import { BarAction, type BarActionProps } from "../BarAction";
-import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
+import { FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
 import { Chip } from "../Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "../ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
@@ -201,25 +204,57 @@ function forgetOnBlur(noted: RefObject<Element | null>, event: FocusEvent): void
 
 const NO_ACTIONS: readonly BarActionProps[] = [];
 
-export interface PhoneRowParts {
-  readonly main: ReactNode;
-  readonly options: {
-    readonly "aria-controls"?: string;
-    readonly "aria-expanded": boolean;
-    readonly "aria-haspopup": "dialog";
-    readonly onClick: () => void;
-    readonly ref: RefObject<HTMLButtonElement | null>;
-  };
-  readonly search: ReactNode;
+export interface PhoneRowOptions {
+  readonly "aria-controls"?: string;
+  readonly "aria-expanded": boolean;
+  readonly "aria-haspopup": "dialog";
+  readonly onClick: () => void;
+  readonly ref: RefObject<HTMLButtonElement | null>;
 }
 
+interface PhoneRowParts {
+  readonly main: BarActionProps | undefined;
+  readonly options: PhoneRowOptions;
+  readonly search: SearchBoxProps | undefined;
+  readonly size: ControlSize;
+}
+
+const PhoneRowContext = createContext<PhoneRowParts | null>(null);
+
+function usePhoneRow(): PhoneRowParts {
+  const parts = useContext(PhoneRowContext);
+  if (parts === null) throw new Error("a phone bar part is drawn outside its ControlRow");
+  return parts;
+}
+
+export function usePhoneRowControls(): {
+  readonly hasMain: boolean;
+  readonly options: PhoneRowOptions;
+} {
+  const { main, options } = usePhoneRow();
+  return { hasMain: main !== undefined, options };
+}
+
+export function PhoneRowMain(): ReactNode {
+  const { main, size } = usePhoneRow();
+  return main === undefined ? null : <BarAction {...main} filled iconOnly size={size} />;
+}
+
+export function PhoneRowSearch(): ReactNode {
+  const { search, size } = usePhoneRow();
+  return search === undefined ? null : (
+    <SearchBox {...search} className="w-full" inBar size={size} />
+  );
+}
+
+export type PhoneRowPlace = "bar" | "lead";
+
 export interface ControlRowPhone {
-  readonly bar: (parts: PhoneRowParts) => ReactNode;
   readonly label: string;
-  readonly lead?: ReactNode;
 }
 
 export interface ControlRowProps<TData = unknown> {
+  readonly children?: (place: PhoneRowPlace) => ReactNode;
   readonly actions?: readonly BarActionProps[];
   readonly chips?: readonly FilterChip[];
   readonly className?: string;
@@ -238,6 +273,7 @@ export interface ControlRowProps<TData = unknown> {
 
 export function ControlRow<TData = unknown>({
   actions = NO_ACTIONS,
+  children,
   chips,
   className,
   clear,
@@ -453,7 +489,7 @@ export function ControlRow<TData = unknown>({
         {search.placeholder === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-input-floor ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
           >
             {search.placeholder}
           </span>
@@ -468,12 +504,12 @@ export function ControlRow<TData = unknown>({
     const clearShown = clear !== undefined && !narrowBar;
     const fields = trigger.children;
     triggerSlot = (
-      <div className="flex shrink-0 items-stretch" data-row-slot="">
+      <div className="flex shrink-0 items-stretch gap-1" data-row-slot="">
         <PanelTrigger
           {...trigger}
           appearance={{
             kind: "bar",
-            look: { icon: narrowControls ? FUNNEL_GLYPH : undefined, joined: clearShown },
+            look: { icon: narrowControls ? FUNNEL_GLYPH : undefined },
           }}
           label={FILTER_WORD}
           size={size}
@@ -488,19 +524,18 @@ export function ControlRow<TData = unknown>({
           )}
         </PanelTrigger>
         {clearShown ? (
-          <button
+          <Button
             aria-label="Clear filters"
-            className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
             onClick={(event) => {
               const from = event.currentTarget;
               handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
               clear();
             }}
             title="Clear filters"
-            type="button"
+            variant={tinted ? "secondary" : "ghost"}
           >
-            <span aria-hidden="true">×</span>
-          </button>
+            ×
+          </Button>
         ) : null}
       </div>
     );
@@ -572,17 +607,24 @@ export function ControlRow<TData = unknown>({
         <SegmentedControl {...segments} narrow={narrowControls} size={size} />
       </Slot>
     );
-  const phoneBar = phone?.bar({
-    main: mainAction,
-    options: {
-      "aria-controls": optionsOpen ? optionsId : undefined,
-      "aria-expanded": optionsOpen,
-      "aria-haspopup": "dialog",
-      onClick: () => setOptionsOpen((was) => !was),
-      ref: optionsRef,
-    },
-    search: searchBox,
-  });
+  const phoneBar = (
+    <PhoneRowContext.Provider
+      value={{
+        main,
+        options: {
+          "aria-controls": optionsOpen ? optionsId : undefined,
+          "aria-expanded": optionsOpen,
+          "aria-haspopup": "dialog",
+          onClick: () => setOptionsOpen((was) => !was),
+          ref: optionsRef,
+        },
+        search,
+        size,
+      }}
+    >
+      {children?.("bar")}
+    </PhoneRowContext.Provider>
+  );
   const own = inPhone
     ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
     : "flex min-w-0 flex-nowrap items-center gap-2";
@@ -626,7 +668,7 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {phone.lead}
+          {children?.("lead")}
           {}
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}

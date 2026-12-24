@@ -20,7 +20,13 @@ import type { BarActionProps } from "../BarAction";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
-import { ControlRow, type ControlRowProps } from "./ControlRow";
+import {
+  ControlRow,
+  type ControlRowProps,
+  PhoneRowMain,
+  PhoneRowSearch,
+  usePhoneRowControls,
+} from "./ControlRow";
 
 const HEIGHT_RULE_CSS =
   ".flex{display:flex}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.flex-nowrap{flex-wrap:nowrap}.shrink-0{flex-shrink:0}.flex-1{flex:1 1 0%}.min-w-0{min-width:0}.gap-2{gap:0.5rem}.overflow-x-auto{overflow-x:auto}" +
@@ -1658,6 +1664,19 @@ test("a control of a panel the bar opens hands its focus to no control of the ba
   }
 });
 
+function PhoneBar({ label }: { label: string }) {
+  const { options } = usePhoneRowControls();
+  return (
+    <header data-testid="bar">
+      <PhoneRowSearch />
+      <button {...options} type="button">
+        {label}
+      </button>
+      <PhoneRowMain />
+    </header>
+  );
+}
+
 function PhoneRow({
   label = "Options",
   main,
@@ -1686,23 +1705,7 @@ function PhoneRow({
       display={{ label: "View", onOpenChange: setViewOpen, open: viewOpen, sections: [SORT] }}
       main={main}
       narrowDisplayInMore
-      phone={{
-        bar: ({ main, options, search }) => (
-          <header data-testid="bar">
-            {search}
-            <button {...options} type="button">
-              {label}
-            </button>
-            {main}
-          </header>
-        ),
-        label,
-        lead: (
-          <button aria-pressed={false} type="button">
-            Done
-          </button>
-        ),
-      }}
+      phone={{ label }}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
       switch={{
         label: "Inbox section",
@@ -1719,7 +1722,17 @@ function PhoneRow({
         onOpenChange: setFilterOpen,
         open: filterOpen,
       }}
-    />
+    >
+      {(place) =>
+        place === "lead" ? (
+          <button aria-pressed={false} type="button">
+            Done
+          </button>
+        ) : (
+          <PhoneBar label={label} />
+        )
+      }
+    </ControlRow>
   );
 }
 

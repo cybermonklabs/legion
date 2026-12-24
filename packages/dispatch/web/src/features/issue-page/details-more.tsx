@@ -15,7 +15,6 @@ import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { StatusWord } from "../../components/list/status";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
@@ -46,7 +45,6 @@ import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
-import { PAGE_WORDS } from "./NoTooltips";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -238,14 +236,10 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
     <FocusedNodeFacts
       isClosed={issue.closed_at !== null}
       issueKey={issue.key}
+      issueStatus={focusedNode === undefined ? issue.status : undefined}
       issueTitle={issue.title}
       node={node}
       state={state}
-      status={
-        focusedNode === undefined ? (
-          <StatusWord status={issue.status} wording="page" words={PAGE_WORDS} />
-        ) : undefined
-      }
     />
   );
 }

@@ -213,8 +213,6 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
-  /** The caller's existing `useListingRead(listing, true)`, if it starts the same open-only
-   *  read before mounting this table. The table takes its data and Retry from that observer. */
   openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
    *  Given, the table has the Advances column, which names each priority a row advances by its

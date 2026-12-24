@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   type CSSProperties,
@@ -8,13 +9,8 @@ import {
   type RefObject,
 } from "react";
 
-import { ViewportAnchor, type ViewportAnchorProps } from "../../features/shell/ViewportAnchor";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+import { surfaceMutedBg } from "../../theme/shell-classes";
 import { DisclosureToggle } from "../DisclosureToggle";
 
 export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
@@ -93,68 +89,37 @@ type FrameBox = {
   | { readonly element: "section"; readonly ref: Ref<HTMLElement> }
 );
 
-interface AllLines {
-  readonly lines: ReactNode;
-  readonly spacer?: undefined;
-  readonly window?: undefined;
-}
-
-interface WindowedLines {
-  readonly lines: (index: number, measure: (element: Element | null) => void) => ReactNode;
-  readonly spacer: (height: number) => ReactNode;
-  readonly window: FrameWindow;
-}
-
-type FrameLines = {
-  readonly anchor: Pick<
-    ViewportAnchorProps,
-    "arriving" | "className" | "enabled" | "group" | "item" | "leaving" | "rootRef" | "scroller"
-  >;
-  readonly body: (lines: ReactNode) => ReactNode;
-  readonly ref?: Ref<ViewportAnchor>;
-} & (AllLines | WindowedLines);
-
-interface NoLines {
-  readonly anchor?: undefined;
-  readonly body?: undefined;
-  readonly lines?: undefined;
-  readonly ref?: undefined;
-  readonly spacer?: undefined;
-  readonly window?: undefined;
-}
-
 type ListFrameProps = {
   readonly box: FrameBox;
   readonly children?: ReactNode;
-} & (FrameLines | NoLines);
+};
 
-function inWindow({ lines, spacer, window: lineWindow }: WindowedLines): ReactNode {
+export function WindowRows({
+  children,
+  spacer: Spacer,
+  window: lineWindow,
+}: {
+  readonly children: (index: number, measure: (element: Element | null) => void) => ReactNode;
+  readonly spacer: "li" | "tr";
+  readonly window: FrameWindow;
+}): ReactNode {
   const drawn = lineWindow.getVirtualItems();
   const first = drawn[0];
   const last = drawn.at(-1);
   return (
     <>
-      {first ? spacer(first.start) : null}
+      {first ? <Spacer aria-hidden style={{ height: first.start }} /> : null}
       {drawn.map((line) => (
-        <Fragment key={line.key}>{lines(line.index, lineWindow.measureElement)}</Fragment>
+        <Fragment key={line.key}>{children(line.index, lineWindow.measureElement)}</Fragment>
       ))}
-      {last ? spacer(lineWindow.getTotalSize() - last.end) : null}
+      {last ? (
+        <Spacer aria-hidden style={{ height: lineWindow.getTotalSize() - last.end }} />
+      ) : null}
     </>
   );
 }
 
-export function ListFrame(props: ListFrameProps): ReactNode {
-  const { box, children } = props;
-  const inside = (
-    <>
-      {props.anchor === undefined ? null : (
-        <ViewportAnchor {...props.anchor} ref={props.ref}>
-          {props.body(props.window === undefined ? props.lines : inWindow(props))}
-        </ViewportAnchor>
-      )}
-      {children}
-    </>
-  );
+export function ListFrame({ box, children }: ListFrameProps): ReactNode {
   const attributes = {
     "aria-label": box["aria-label"],
     className: box.className,
@@ -167,11 +132,11 @@ export function ListFrame(props: ListFrameProps): ReactNode {
   };
   return box.element === "section" ? (
     <section {...attributes} ref={box.ref}>
-      {inside}
+      {children}
     </section>
   ) : (
     <div {...attributes} ref={box.ref}>
-      {inside}
+      {children}
     </div>
   );
 }
@@ -184,11 +149,13 @@ interface GroupToggle {
 
 interface TableGroupRow extends GroupToggle {
   readonly form: "table";
+  readonly children?: ReactNode;
   readonly columns: number;
-  readonly heading: ReactNode;
+  readonly continued: boolean;
+  readonly count?: string;
   readonly index: number;
   readonly measure: (element: Element | null) => void;
-  readonly slot?: ReactNode;
+  readonly title: string | null;
   readonly width: number;
 }
 
@@ -201,8 +168,7 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
     const { expanded, label, onToggle } = props;
     return (
       <li className="pt-2">
-        {}
-        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
+        <h2 className={`text-xs font-semibold ${textMutedOnCanvas}`}>
           <DisclosureToggle
             expanded={expanded}
             label={label}
@@ -217,16 +183,21 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
 }
 
 function TableGroupLine({
+  children,
   columns,
+  continued,
+  count,
   expanded,
-  heading,
   index,
   label,
   measure,
   onToggle,
-  slot,
+  title,
   width,
 }: TableGroupRow): ReactNode {
+  const words = [title, continued ? "(continued)" : null, count]
+    .filter((part) => part !== null && part !== undefined)
+    .join(" ");
   return (
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
       <td className="px-2 py-2" colSpan={columns}>
@@ -234,17 +205,16 @@ function TableGroupLine({
           className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
           style={{ width }}
         >
-          <button
+          <Button
             aria-expanded={expanded}
             aria-label={label}
-            className={`flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
+            icon={expanded ? "chevron-down" : "chevron-right"}
             onClick={onToggle}
-            type="button"
+            variant="ghost"
           >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
-            {heading}
-          </button>
-          {slot}
+            {words}
+          </Button>
+          {children}
         </div>
       </td>
     </tr>

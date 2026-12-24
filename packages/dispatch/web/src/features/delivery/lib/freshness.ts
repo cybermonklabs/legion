@@ -1,4 +1,3 @@
-
 import type { LiveSocketState } from "../../../api/live-socket";
 import type { DeliveryTimelineWithMeasures } from "../../../api/types";
 import { ageWords } from "../../../components/list/relative-time";
