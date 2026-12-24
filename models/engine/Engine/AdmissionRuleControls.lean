@@ -17,7 +17,7 @@ private def publish (s : State) (i : IssueId) (x : Issue) (holds : Bool) : State
 private theorem publishStep (s : State) (i : IssueId) (x : Issue) (holds : Bool)
     (found : s.fleet.engine.world.dispatch.issues i = some x) :
     Step s .dispatch (.base (.admission (.eligibility i))) (publish s i x holds) :=
-  .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ i x holds found) trivial trivial) trivial trivial
+  .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ i x holds found) trivial) trivial trivial
 
 private def toWorking (x : Issue) : Issue := { x with row := x.row.edit .in_progress false }
 
@@ -148,10 +148,9 @@ private def reserve (s : State) (i id : Nat) (x : Issue) (route : Admission.Rout
 private theorem reserveStep (s : State) (i id : Nat) (x : Issue) (route : Admission.Route)
     (eligible : s.fleet.admission.candidate i x route) (free : s.fleet.occupied.length < s.fleet.engine.capacity)
     (fresh : s.fleet.grants id = none)
-    (first : ∀ j y other, s.fleet.admission.candidate j y other → s.fleet.admission.precedesOrTies i route j other)
-    (openRelease : s.fleet.startsOpen) :
+    (first : ∀ j y other, s.fleet.admission.candidate j y other → s.fleet.admission.precedesOrTies i route j other) :
     Step s .daemon (.base (.admission (.reserve id))) (reserve s i id x route) :=
-  .base _ _ _ _ (.admission _ _ _ _ (.reserve _ i id x route eligible free fresh first) trivial openRelease)
+  .base _ _ _ _ (.admission _ _ _ _ (.reserve _ i id x route eligible free fresh first) trivial)
     trivial trivial
 
 private theorem selfRank (s : State) (i : Nat) (route : Admission.Route) :
@@ -274,8 +273,8 @@ theorem protectedDeliveryRankBypassControl :
       · simp [one, zero] at found
   refine ⟨created, working, ranked, delivered, current, _, _, reached, externalMove, path, delivery,
     ⟨deliveredIssue, rfl, Or.inl rfl, rfl⟩, .observed observe, .missesProtectedVerdict _ _ 0 rfl observe,
-    high, ?_, .native (reserveStep current 0 3 todo .needsGrant high (by decide) rfl firstHigh ⟨0, rfl⟩),
-    .native (reserveStep delivered 1 3 deliveredIssue .alreadyWorking low (by decide) rfl firstLow ⟨0, rfl⟩),
+    high, ?_, .native (reserveStep current 0 3 todo .needsGrant high (by decide) rfl firstHigh),
+    .native (reserveStep delivered 1 3 deliveredIssue .alreadyWorking low (by decide) rfl firstLow),
     rfl, rfl, rfl, rfl⟩
   change ¬ ((5 : Nat) < 2 ∨ (5 = 2 ∧ _))
   simp
@@ -316,7 +315,7 @@ theorem staleEligibleAdmissionControl :
   have reparent : Step reserved .dispatch (.base (.engine (.engine (.reparented 0)))) revised :=
     worldStep (.reparent _ 0 1 todo todo 0 rfl rfl (by decide) rfl) rfl trivial trivial trivial trivial
   have reply : Step ready .dispatch (.base (.admission (.reply 3))) refused :=
-    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 oldGrant rfl rfl rfl) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 oldGrant rfl rfl rfl) trivial) trivial trivial
   refine ⟨reserved, revised, ready, refused, admitted, .next reachedFirst (createStep first 1 rfl), rfl,
     reparent, publishStep revised 0 moved true rfl, rfl, .native reply,
     .ignoresGrantRevision _ 3 oldGrant moved rfl rfl rfl rfl rfl (by decide), rfl, ?_,
@@ -327,7 +326,7 @@ theorem staleEligibleAdmissionControl :
     subst r
     rcases usable with noGrant | ⟨_, committed⟩ <;> first | cases noGrant | cases committed
   · exact ⟨_, .base _ _ _ _ (.admission _ _ _ _
-      (.release _ oldGrant (List.mem_cons_self ..) (Or.inl ⟨.staleRevisionOrStatus, rfl⟩)) trivial trivial)
+      (.release _ oldGrant (List.mem_cons_self ..) (Or.inl ⟨.staleRevisionOrStatus, rfl⟩)) trivial)
       trivial trivial, rfl⟩
 
 private def stoppedGrantRow := todo.withStop root .controller
@@ -370,7 +369,7 @@ theorem stoppedGrantRaceControl :
   have takeResume : Step stopped .dispatch (.base (.engine (.engine (.resumed 0)))) resumed :=
     worldStep (.resume _ 0 stoppedGrantRow .controller rfl rfl trivial) rfl trivial trivial trivial trivial
   have reply : Step ready .dispatch (.base (.admission (.reply 3))) refused :=
-    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 oldGrant rfl rfl rfl) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 oldGrant rfl rfl rfl) trivial) trivial trivial
   have noRevisionBypass : MoveWith .ignoresGrantRevision ready .dispatch (.base (.admission (.reply 3))) revised :=
     .ignoresGrantRevision _ 3 oldGrant resumedGrantRow rfl rfl rfl rfl rfl (by decide)
   have corrupted : MoveWith .commitsStoppedGrant ready .dispatch (.base (.admission (.reply 3))) admitted :=
@@ -403,8 +402,7 @@ private theorem sends (s : State) (key : EscalationKey) (id : SessionId) (x : Is
 
 private theorem connects (s : State) (key : EscalationKey) (id : SessionId) (x : Issue)
     (found : s.fleet.engine.world.dispatch.issues key.issue = some x)
-    (current : key = x.key key.issue) (unanswered : s.results id = none)
-    (openRelease : s.fleet.startsOpen) :
+    (current : key = x.key key.issue) (unanswered : s.results id = none) :
     ∃ t, Step (sent (stage s key id) key id) .daemon (.connected id) t ∧
       t.results id = some (.running s.now) ∧ t.fleet.occupied = s.fleet.occupied ∧
       t.fleet.grantReplies = s.fleet.grantReplies := by
@@ -414,7 +412,7 @@ private theorem connects (s : State) (key : EscalationKey) (id : SessionId) (x :
     id ⟨key, .architect, .pending⟩ x pending.2.2 rfl
     (by simp [sent, withWorld, put]) found current
   exact ⟨_, .connected _ _ (startClock s key) _ pending (by simp [sent, put])
-    (.engine _ _ _ _ (.engine _ _ _ _ received rfl) trivial openRelease),
+    (.engine _ _ _ _ (.engine _ _ _ _ received rfl) trivial trivial),
     by simp [put, sent, stage, withWorld], rfl, rfl⟩
 
 /-- The same direct status edit leaves no slot in either run. Both runs
@@ -464,7 +462,7 @@ theorem directWorkingFirstTurnBeforeReservationControl :
       subst route
       exact selfRank _ _ _
     · simp [same] at found
-  have reservedStep := reserveStep ready 0 3 active .alreadyWorking candidate (by decide) rfl first ⟨0, rfl⟩
+  have reservedStep := reserveStep ready 0 3 active .alreadyWorking candidate (by decide) rfl first
   have heldSlot : held.fleet.hasAdmittedSlot root :=
     ⟨_, List.mem_cons_self .., rfl, Or.inl rfl⟩
   have noWait : ¬ ready.fleet.engine.world.openPersonWait root := by
@@ -481,7 +479,7 @@ theorem directWorkingFirstTurnBeforeReservationControl :
     .startsWithoutReservation _ root 8 active rfl rfl rfl (Or.inl rfl) (fun _ h => by cases h)
       ⟨0, rfl⟩ rfl noWait (Nat.le_refl 0) noLive rfl rfl
   obtain ⟨running, connected, runningReceipt, runningSlots, runningReplies⟩ :=
-    connects held root 8 active rfl rfl rfl ⟨0, rfl⟩
+    connects held root 8 active rfl rfl rfl
   -- Keep the native receipt's Dispatch facts, so the same reservation remains
   -- available after the early receipt rather than being starved by the schedule.
   let earlySent := sent (stage ready root 8) root 8
@@ -496,9 +494,9 @@ theorem directWorkingFirstTurnBeforeReservationControl :
   have earlyConnect : Step earlySent .daemon (.connected 8) earlyRunning :=
     .connected _ _ (startClock ready root) _ ⟨rfl, rfl, rfl⟩ rfl
       (.engine _ _ _ _ (.engine _ _ _ _ (.receiveRunning _ 8 ⟨root, .architect, .pending⟩ active
-        rfl rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+        rfl rfl rfl rfl rfl) rfl) trivial trivial)
   have late := reserveStep earlyRunning 0 3 active .alreadyWorking
-    candidate (by decide) rfl first ⟨0, rfl⟩
+    candidate (by decide) rfl first
   exact ⟨before, working, ready, held, _, _, running, _, _, earlyRunning, _, reached, direct,
     publishStep working 0 active true rfl, rfl, .native reservedStep, .native start,
     .native (sends held root 8 active rfl rfl rfl ⟨0, rfl⟩), .native connected,

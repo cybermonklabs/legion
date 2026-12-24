@@ -479,7 +479,7 @@ theorem fleetFramesAttempt {s t : Fleet.State} {p : Part} {e : Fleet.Action} {id
     t.engine.world.daemon.attempts id = s.engine.world.daemon.attempts id := by
   cases move with
   | engine _ _ _ step _ _ => exact moveFramesAttempt (projectsWorldStep step) untouched
-  | admission _ _ _ step allowed _ =>
+  | admission _ _ _ step allowed =>
     have frame {s t : Admission.State} {p : Part} {e : Admission.Action}
         (admit : Admission.Step s p e t) (native : Fleet.allowAdmission e) :
         t.world.daemon.attempts = s.world.daemon.attempts := by

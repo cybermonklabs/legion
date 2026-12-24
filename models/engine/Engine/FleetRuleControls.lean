@@ -174,8 +174,7 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (blocked : s.fleet.eligibility i = some ⟨x.row.basis, false⟩)
       (todo : x.row.status = .todo) (managed : x.row.managed = true)
       (unheld : ∀ r ∈ s.fleet.occupied, r.key.issue ≠ i)
-      (free : s.fleet.occupied.length < s.fleet.engine.capacity) (fresh : s.fleet.grants id = none)
-      (openRelease : s.fleet.startsOpen) :
+      (free : s.fleet.occupied.length < s.fleet.engine.capacity) (fresh : s.fleet.grants id = none) :
       MoveWith variant s .daemon (.base (.admission (.reserve id))) { s with fleet := {
         s.fleet with
         occupied := ⟨id, x.key i, x.row.basis, .needsGrant⟩ :: s.fleet.occupied
@@ -184,8 +183,7 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
           s.fleet.engine.world.daemon with slots := i :: s.fleet.engine.world.daemon.slots } } } } }
   | oversubscribes (s : State) (i id : Nat) (x : Issue) (mutant : variant = .oversubscribes)
       (eligible : s.fleet.admission.candidate i x .needsGrant) (fresh : s.fleet.grants id = none)
-      (rank : ∀ j y route, s.fleet.admission.candidate j y route → s.fleet.admission.precedesOrTies i .needsGrant j route)
-      (openRelease : s.fleet.startsOpen) :
+      (rank : ∀ j y route, s.fleet.admission.candidate j y route → s.fleet.admission.precedesOrTies i .needsGrant j route) :
       MoveWith variant s .daemon (.base (.admission (.reserve id))) { s with fleet := {
         s.fleet with
         occupied := ⟨id, x.key i, x.row.basis, .needsGrant⟩ :: s.fleet.occupied
@@ -536,7 +534,7 @@ private theorem reachedRunning : Reachable running := by
   have connected : Step sent .daemon (.connected 8) running := by
     exact Step.connected sent 8 clock runningFleet ⟨rfl, rfl, rfl⟩ rfl
       (.engine _ _ _ _ (.engine _ _ _ _ (.receiveRunning _ 8 ⟨root, .architect, .pending⟩ active
-        rfl rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+        rfl rfl rfl rfl rfl) rfl) trivial trivial)
   exact .next (.next (.next reachedGranted nativeStart) nativeSend) connected
 
 theorem skipArchitectStartControl :
@@ -610,7 +608,7 @@ theorem unsolicitedWorkerControl :
       (.sendStart _ 9 ⟨root, .worker, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
   have turn := Step.connected dispatched 9 ticket next ⟨rfl, rfl, rfl⟩ rfl
     (.engine _ _ _ _ (.engine _ _ _ _ (.receiveRunning _ 9 ⟨root, .worker, .pending⟩ active
-      rfl rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+      rfl rfl rfl rfl rfl) rfl) trivial trivial)
   refine ⟨reachedRunning, fun _ => rfl, ?_,
     ⟨_, .next (.next (.next .initial intent) (.native send)) (.native turn), rfl, fun _ => rfl⟩⟩
   intro _ move
@@ -1075,9 +1073,9 @@ theorem staleBlockerVerdictControl :
     (Step.base (start empty) .dispatch _ created createStep trivial trivial))
     (Step.base (start created) .dispatch _ eligible eligibilityStep trivial trivial)
   have invalidate : Step (start eligible) .dispatch (.base (.admission (.eligibility 0))) eligibilityBlocked :=
-    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 todoIssue false rfl) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 todoIssue false rfl) trivial) trivial trivial
   refine ⟨.next ready invalidate, ?_, _, .staleVerdict _ 0 3 todoIssue rfl rfl rfl rfl rfl
-    (by simp [eligibilityBlocked, start, eligible, created, empty]) (by decide : 0 < 1) rfl ⟨0, rfl⟩, rfl, rfl⟩
+    (by simp [eligibilityBlocked, start, eligible, created, empty]) (by decide : 0 < 1) rfl, rfl, rfl⟩
   intro t step
   obtain ⟨_, i, x, route, candidate⟩ := reserveGuard (originalStep step)
   obtain ⟨found, _, verdict⟩ := candidate.1
@@ -1107,7 +1105,7 @@ theorem lastSlotCannotBeSpentTwiceControl :
   have createSecond : Step (start reserved) .dispatch (.base (.engine (.engine (.create 1)))) secondTodo :=
     liftWorld (.create _ 1 none todoIssue.row rfl rfl) rfl trivial trivial trivial trivial
   have publish : Step secondTodo .dispatch (.base (.admission (.eligibility 1))) secondEligible :=
-    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 1 todoIssue true rfl) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 1 todoIssue true rfl) trivial) trivial trivial
   have candidate : secondEligible.fleet.admission.candidate 1 todoIssue .needsGrant := by
     refine ⟨⟨rfl, rfl, rfl⟩, rfl, ?_⟩
     intro r held
@@ -1145,9 +1143,9 @@ theorem lastSlotCannotBeSpentTwiceControl :
   have grant (a : State) (r : Admission.Reservation) (sent : a.fleet.grants r.id = some r)
       (route : r.route = .needsGrant) (unanswered : a.fleet.grantReplies r.id = none) :
       Step a .dispatch (.base (.admission (.reply r.id))) (reply a r) :=
-    .base _ _ _ _ (.admission _ _ _ _ (.answer _ r.id r sent route unanswered) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ r.id r sent route unanswered) trivial) trivial trivial
   have oversell : MoveWith .oversubscribes secondEligible .daemon (.base (.admission (.reserve 4))) occupied :=
-    .oversubscribes _ 1 4 todoIssue rfl candidate rfl first ⟨0, rfl⟩
+    .oversubscribes _ 1 4 todoIssue rfl candidate rfl first
   exact ⟨.next (.next reachedReserved createSecond) publish,
     fun _ step => (by decide : ¬ 1 < 1) (reserveGuard (originalStep step)).1,
     ⟨_, .native (grant secondEligible left rfl rfl rfl), rfl, rfl⟩, _, _, oversell,
@@ -1168,12 +1166,12 @@ theorem stopRacingReservationControl :
     stoppedReserved.fleet.occupied.length = 1 := by
   have stop : Step (start reserved) .dispatch (.base (.admission (.stopWaiting 0))) stoppedReserved :=
     .base _ _ _ _ (.admission _ _ _ _ (.stopWaiting _ 0 todoIssue .controller rfl rfl trivial)
-      trivial trivial) trivial trivial
+      trivial) trivial trivial
   let held : Admission.Reservation := ⟨3, root, todoIssue.row.basis, .needsGrant⟩
   have release := Admission.Step.release stoppedReserved.fleet.admission held (List.mem_cons_self ..)
     (Or.inr ⟨parkedRow, rfl, Or.inr (Or.inr (Or.inl rfl))⟩)
   have actual := Step.base stoppedReserved .daemon (.admission (.release 3)) _
-    (.admission _ _ _ _ release trivial trivial) trivial trivial
+    (.admission _ _ _ _ release trivial) trivial trivial
   exact ⟨.next reachedReserved stop, ⟨_, .native actual, rfl⟩,
     .losesStopRelease _ _ _ rfl actual, rfl⟩
 

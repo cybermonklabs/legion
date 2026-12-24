@@ -58,7 +58,7 @@ private theorem nonStartTracks {s t : Fleet.State} {p : Part} {e : Fleet.Action}
     Tracks t.engine.world.daemon.attempts starts := by
   cases step with
   | engine _ _ _ move _ _ => exact corePreservesTracks (projectsWorldStep move) tracked noNew
-  | admission _ _ next move allowed _ =>
+  | admission _ _ next move allowed =>
     have frame {a b : Admission.State} {p : Part} {e : Admission.Action}
         (step : Admission.Step a p e b) (ok : Fleet.allowAdmission e) :
         b.world.daemon.attempts = a.world.daemon.attempts := by

@@ -945,7 +945,7 @@ private theorem handoverReplies (merge : OpaqueMerge.State) :
   let s := handoverSwitched merge
   let t := (handoverReplied merge).fleet
   have actual : TimedFleet.Step s.fleet .dispatch grantEdge t :=
-    .base _ _ _ _ (.admission _ _ _ _ (.answer _ _ handoverReservation rfl rfl rfl) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ _ handoverReservation rfl rfl rfl) trivial) trivial trivial
   let fenced := handoverFenced merge
   have newStamp : (s.native.drain.rows 0).effects (.admissionGrant 1, 3) =
       some ⟨3, .admissionGrant 1, .a1, 1⟩ :=
