@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -196,22 +195,23 @@ func (m *projectMove) leaveWork(t *testing.T, move string) {
 	if err := errors.Join(pushErr, answerErr); err != nil {
 		t.Fatal(err)
 	}
-	for _, issue := range []idleRigIssue{m.push, m.answer, m.old} {
+	background := []idleRigIssue{m.push, m.answer, m.old}
+	for _, issue := range background {
 		plan := m.rig.agents.planOf(issue.key, string(issue.role))
 		plan.Background = []string{"subagent"}
 		m.rig.agents.setPlan(issue.key, string(issue.role), plan)
+	}
+	for _, issue := range background {
 		m.rig.awaitReported(m.rig.token(issue), "subagent")
 	}
 }
 
-func (m *projectMove) silentReports(kinds []string, await bool) {
+func (m *projectMove) silentRunsBackgroundWork() {
 	r := m.rig
 	plan := r.agents.planOf(m.silent.key, string(m.silent.role))
-	plan.Background = kinds
+	plan.Background = []string{"subagent"}
 	r.agents.setPlan(m.silent.key, string(m.silent.role), plan)
-	if await {
-		r.awaitReported(r.token(m.silent), strings.Join(kinds, ","))
-	}
+	r.awaitReported(r.token(m.silent), "subagent")
 }
 
 func (m *projectMove) operator(t *testing.T, act string, issue idleRigIssue, role claim.Role) {
@@ -456,7 +456,6 @@ func moveStarting(state string) bool { return state == string(api.ClaimStarting)
 func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue, during func(rd *moveRelease)) *moveRelease {
 	t.Helper()
 	r := m.rig
-	m.silentReports([]string{"subagent"}, true)
 	rd := m.beginRelease(t, name)
 	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
@@ -467,7 +466,6 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	id := m.finishAnsweredBackground(t, previous.ID)
 	m.advanceReleaseToBound(t, name, id, atBound)
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)
-	m.silentReports(nil, false)
 	rd.command, rd.release = ran.command, ran.release
 	t.Logf("the %s release exited %d; stdout %s; stderr %q", name, rd.command.code, rd.command.stdout, rd.command.stderr)
 	rd.asksAfter = m.askCounts()

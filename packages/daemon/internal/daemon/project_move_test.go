@@ -396,6 +396,9 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
 				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
 			}
+			if due := r.dueNow(m.restarting.key, record.OutboxKindSupervise); due != 1 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one its retry queued, held by the release", due, m.restarting.key)
+			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			wakes := m.restartOn(t, second, rd, true)
@@ -482,7 +485,7 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 
 func (m *projectMove) dryRun(t *testing.T) {
 	r := m.rig
-	m.silentReports([]string{"subagent"}, true)
+	m.silentRunsBackgroundWork()
 	r.awaitReportsSinceLastTurn()
 	before := m.claimsNow()
 	sandboxes := r.kube.sandboxNames()
@@ -542,7 +545,6 @@ func (m *projectMove) dryRun(t *testing.T) {
 func (m *projectMove) restartDuringRelease(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "late")
-	m.silentReports([]string{"subagent"}, true)
 	rd := m.beginRelease(t, "late")
 	previous, _ := r.readRelease()
 	done := m.runRelease(10 * time.Minute)
