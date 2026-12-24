@@ -148,38 +148,19 @@ func (l *PG) Migrate(ctx context.Context) (int, error) {
 	return l.migrate(ctx, all)
 }
 
-// migrate is Migrate over a given set, so a test can take a database through a set it crafts.
+// migrate is Migrate over a given set, so a test can take a database through a set it crafts. It
+// reads the recorded versions read-only and opens a write only for a migration not among them.
 func (l *PG) migrate(ctx context.Context, all []migration) (int, error) {
+	recorded, err := l.recordedVersions(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("sessionlog: read schema_version: %w", err)
+	}
 	applied := 0
 	for _, m := range all {
-		ran := false
-		err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-			ran = false
-			if _, err := tx.Exec(ctx, pg.Lock(pg.KeyMigrate)); err != nil {
-				return fmt.Errorf("lock the schema: %w", err)
-			}
-			var exists bool
-			if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
-				return err
-			}
-			if exists {
-				var recorded bool
-				if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from schema_version where version = $1)`, m.version)).Scan(&recorded); err != nil {
-					return err
-				}
-				if recorded {
-					return nil
-				}
-			}
-			if _, err := tx.Exec(ctx, pg.Write(m.sql)); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, pg.Write(`insert into schema_version (version) values ($1)`, m.version)); err != nil {
-				return fmt.Errorf("record version %d: %w", m.version, err)
-			}
-			ran = true
-			return nil
-		})
+		if recorded[m.version] {
+			continue
+		}
+		ran, err := l.apply(ctx, m)
 		if err != nil {
 			return applied, fmt.Errorf("sessionlog: apply migration %s: %w", m.name, err)
 		}
@@ -190,6 +171,73 @@ func (l *PG) migrate(ctx context.Context, all []migration) (int, error) {
 	return applied, nil
 }
 
+// errRecorded rolls back a migration's write when another process recorded its version after the
+// read, so the write ends without committing a transaction that wrote nothing.
+var errRecorded = errors.New("sessionlog: migration already recorded")
+
+// apply runs one migration and its schema_version row in one transaction under the migration
+// advisory lock, and reports whether it ran.
+func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Lock(pg.KeyMigrate)); err != nil {
+			return fmt.Errorf("lock the schema: %w", err)
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			var recorded bool
+			if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from schema_version where version = $1)`, m.version)).Scan(&recorded); err != nil {
+				return err
+			}
+			if recorded {
+				return errRecorded
+			}
+		}
+		if _, err := tx.Exec(ctx, pg.Write(m.sql)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, pg.Write(`insert into schema_version (version) values ($1)`, m.version)); err != nil {
+			return fmt.Errorf("record version %d: %w", m.version, err)
+		}
+		return nil
+	})
+	if errors.Is(err, errRecorded) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// recordedVersions reads schema_version read-only: none when the table does not exist yet.
+func (l *PG) recordedVersions(ctx context.Context) (map[int64]bool, error) {
+	var recorded map[int64]bool
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		recorded = map[int64]bool{}
+		var exists bool
+		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		rows, err := tx.Query(ctx, pg.Read(`select version from schema_version`))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var version int64
+			if err := rows.Scan(&version); err != nil {
+				return err
+			}
+			recorded[version] = true
+		}
+		return rows.Err()
+	})
+	return recorded, err
+}
+
 // CheckSchema answers ErrSchemaOld, naming the missing migrations, when the database has not
 // recorded every migration this binary embeds. It only reads schema_version, so any role's login
 // can run it before it serves; Migrate is the operator's step that brings the schema forward.
@@ -198,40 +246,15 @@ func (l *PG) CheckSchema(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var missing []string
-	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		missing = missing[:0]
-		var exists bool
-		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
-			return err
-		}
-		recorded := map[int64]bool{}
-		if exists {
-			rows, err := tx.Query(ctx, pg.Read(`select version from schema_version`))
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var version int64
-				if err := rows.Scan(&version); err != nil {
-					return err
-				}
-				recorded[version] = true
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-		}
-		for _, m := range all {
-			if !recorded[m.version] {
-				missing = append(missing, m.name)
-			}
-		}
-		return nil
-	})
+	recorded, err := l.recordedVersions(ctx)
 	if err != nil {
 		return fmt.Errorf("sessionlog: check the schema: %w", err)
+	}
+	var missing []string
+	for _, m := range all {
+		if !recorded[m.version] {
+			missing = append(missing, m.name)
+		}
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("%w: the database has not applied %v", ErrSchemaOld, missing)
