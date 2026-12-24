@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -86,11 +85,8 @@ func (s FlowSnapshot) SetTargetHours(targets map[string]*big.Rat) map[string]*bi
 		if target := targets[strings.ToLower(r.Repo)]; target != nil {
 			digits, _ := target.FloatPrec()
 			r.TargetHours = new(target.FloatString(digits))
-			limit := signals.FlowLimit(r.Delivered, target)
-			r.Limit = new(limit.String())
-			if limit.IsInt64() && limit.Int64() <= math.MaxInt {
-				r.limitCount = int(limit.Int64())
-			}
+			limit, count := signals.FlowLimit(r.Delivered, target)
+			r.Limit, r.limitCount = &limit, count
 		}
 	}
 	return targets
