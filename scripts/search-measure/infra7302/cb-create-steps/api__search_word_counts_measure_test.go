@@ -61,13 +61,8 @@ const (
 	// under the load rather than beside its first writes: the walk waits until the load has sent the
 	// writes its rate makes in that time.
 	keptCountsWarmUp = 30 * time.Second
-	// keptCountsQueueEvery and keptCountsRowsEvery are how often the lag's two watchers read the
-	// queue and the rows of the items written. The queue's is short because a queue row lives
-	// only from its writer's commit to the worker's batch that takes it.
-	keptCountsQueueEvery = 20 * time.Millisecond
-	keptCountsRowsEvery  = 100 * time.Millisecond
 	// keptCountsSettle is how long the walk's measurement waits, once the writes stop, for the
-	// worker to write the rows of the writes made during the walk.
+	// worker's line of taking each write made during the walk (keptCountsStampBook.awaitTaken).
 	keptCountsSettle = 2 * time.Minute
 	// keptCountsBacklogCreates is how many creates the backlog measurement reads in each of its
 	// projects at each backlog.
@@ -237,9 +232,10 @@ var keptCountsRoutes = []keptCountsRoute{
 //   - each batch's hold of the search items lock, from the moment its batch had the lock to its
 //     commit, as the walk's own pool saw them (keptCountsLockClock): the time a worker batch that
 //     came meanwhile waited behind it;
-//   - the lag of each write made during the walk, from its writer's commit to the commit of the
-//     worker's batch that wrote its item's search_items row, both read as the database's commit
-//     timestamps (keptCountsLagTracker), so the server needs track_commit_timestamp on;
+//   - the lag of each write made during the walk, from its write's commit to the worker's taking
+//     it, both read from the head's commit stamps (keptCountsStampBook): the line the process logs
+//     once a searchable write's Commit returns, and the line the worker logs once the batch that
+//     took it has committed;
 //   - each project the walk took off the list that a statement relisted, and the projects still
 //     listed after it;
 //   - each create the load sent, with its access-log line's create steps, its check's record and
@@ -247,8 +243,9 @@ var keptCountsRoutes = []keptCountsRoute{
 //     for the gates and checks (logKeptCountsChecks); and what each of the measurement's pools'
 //     backends was doing, sampled (keptCountsSampler).
 //
-// It fails where a write failed, where a project is still listed after the walk, and where no
-// project was listed to begin with: a database whose walk has run measures nothing. Its readings
+// It fails where the head holds no commit stamps (requireKeptCountsStamps, migration
+// 20261224201702), where a write failed, where a project is still listed after the walk, and where
+// no project was listed to begin with: a database whose walk has run measures nothing. Its readings
 // are wall time, so it runs only where DISPATCH_BENCH_TIMING is set as well as
 // DISPATCH_BENCH_DATABASE_URL, and CI sets neither.
 func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
@@ -259,8 +256,9 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	project := runner.Subjects().Project
 	ctx := context.Background()
 	database := benchtime.OpenStore(t, databaseURL)
-	requireKeptCountsCommitTimestamps(t, ctx, database.Pool)
+	stamps := installKeptCountsStamps(t)
 	migrateKeptCountsDatabase(t, ctx, database)
+	requireKeptCountsStamps(t, ctx, database.Pool)
 	if listed := logKeptCountsCensus(t, ctx, database.Pool, "after the migration"); listed == 0 {
 		t.Fatal("no project is on the search word counts' list, so the walk has nothing to count: restore the dump again, which predates the counts' migration")
 	}
@@ -282,11 +280,6 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	load.makeDocuments(t)
 	awaitKeptCountsQueueEmpty(t, ctx, database.Pool)
 
-	lag := &keptCountsLagTracker{pool: database.Pool, queue: map[store.SearchItemKey][]time.Time{},
-		rows: map[store.SearchItemKey][]time.Time{}, open: map[store.SearchItemKey]keptCountsOpen{}, closed: make(chan struct{})}
-	load.queued = lag.readQueued
-	trackCtx, stopTracking := context.WithCancel(t.Context())
-	tracking := lag.watch(trackCtx)
 	sampler := newKeptCountsSampler(benchtime.OpenStore(t, databaseURL).Pool)
 	sampleCtx, stopSampling := context.WithCancel(t.Context())
 	sampling := sampler.run(sampleCtx)
@@ -305,9 +298,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	stopLoad()
 	<-loadDone
 	loadEnded := time.Now()
-	lag.awaitClosed(keptCountsSettle)
-	stopTracking()
-	<-tracking
+	stamps.awaitTaken(keptCountsDuring(load.taken(), walkStarted, walkEnded), keptCountsSettle)
 	stopSampling()
 	<-sampling
 	stopWorker()
@@ -322,7 +313,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	logKeptCountsSpread(t, "each batch's hold of the search items lock", held)
 	writes := load.taken()
 	logKeptCountsWrites(t, writes, loadEnded.Sub(loadStarted), load.behind.Load())
-	logKeptCountsLag(t, lag, writes, walkStarted, walkEnded)
+	logKeptCountsLag(t, stamps, writes, walkStarted, walkEnded)
 	logKeptCountsCreates(t, ctx, database.Pool, writes, createLines, sampler, walkStarted, walkEnded)
 	logKeptCountsChecks(t, ctx, database.Pool, serverClock, loadStarted, time.Now())
 	sampler.log(t, "the walk run")
@@ -823,12 +814,9 @@ type keptCountsLoad struct {
 	issues    []keptCountsIssue
 	words     [][]string
 	documents chan keptCountsDocument
-	// queued, where not nil, is told each item a write answered, with when the write was sent, as
-	// soon as it answered.
-	queued  func(key store.SearchItemKey, sent time.Time)
-	behind  atomic.Int64
-	sent    atomic.Uint64
-	creates atomic.Uint64
+	behind    atomic.Int64
+	sent      atomic.Uint64
+	creates   atomic.Uint64
 	// filled numbers the fill's writes (fill), so each draws texts of its own.
 	filled atomic.Uint64
 	mu     sync.Mutex
@@ -999,7 +987,7 @@ func (l *keptCountsLoad) sendAs(agent, method, path string, body any) (int, []by
 		}
 		reader = bytes.NewReader(data)
 	}
-	request := httptest.NewRequest(method, path, reader)
+	request := httptest.NewRequestWithContext(keptCountsRequestContext(context.Background(), method, path), method, path, reader)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", l.login)
 	if agent != "" {
@@ -1011,7 +999,7 @@ func (l *keptCountsLoad) sendAs(agent, method, path string, body any) (int, []by
 }
 
 // answer completes write from its request's answer: answered 201, it names the item name reads
-// from the answer; otherwise its failure says what answered. An item it names is told to queued.
+// from the answer; otherwise its failure says what answered.
 func (l *keptCountsLoad) answer(
 	write keptCountsWrite, status int, body []byte, err error, name func(keptCountsCreated) string,
 ) keptCountsWrite {
@@ -1032,9 +1020,6 @@ func (l *keptCountsLoad) answer(
 	if write.id = name(created); write.id == "" {
 		write.failure = fmt.Sprintf("the answer names no item: %.300s", body)
 		return write
-	}
-	if l.queued != nil {
-		l.queued(store.SearchItemKey{Kind: write.kind, ID: write.id}, write.started)
 	}
 	return write
 }
@@ -1903,7 +1888,8 @@ type keptCountsSlowPlan struct {
 // whatever config already runs on a new connection, and report to p, under pool, the plan of each
 // statement of keptCountsSlowStatement or more, with each node's rows, loops and buffers. It
 // carries no node's time: log_timing off spares the clock reads at every node of every statement
-// the measurement times, which can slow a statement down where reading the clock is dear.
+// the measurement times, which can slow a statement down where reading the clock is dear. Every
+// notice still reaches the handler config had, which takes the commit stamps' notices.
 func (p *keptCountsSlowPlans) report(config *pgxpool.Config, pool string) {
 	connected := config.AfterConnect
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
@@ -1927,7 +1913,13 @@ func (p *keptCountsSlowPlans) report(config *pgxpool.Config, pool string) {
 		}
 		return nil
 	}
-	config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { p.notice(pool, notice) }
+	noticed := config.ConnConfig.OnNotice
+	config.ConnConfig.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
+		p.notice(pool, notice)
+		if noticed != nil {
+			noticed(conn, notice)
+		}
+	}
 }
 
 // notice keeps the plan of a notice of auto_explain's, sent on a connection of pool:
@@ -2474,171 +2466,14 @@ func (c *keptCountsLockClock) taken() []time.Duration {
 	return slices.Clone(c.held)
 }
 
-// keptCountsLagTracker reads the two ends of each write's lag from the database's commit
-// timestamps: the commit of the queue rows that name its item (search_items_queue, which only the
-// writer inserts and only the worker deletes), seen by a watcher that reads the whole queue every
-// keptCountsQueueEvery and by a read of the item's rows as soon as the write answered; and the
-// commit of each version of the item's search_items row, seen by a watcher that reads the rows of
-// the items still open every keptCountsRowsEvery. An item is open from its write until a version
-// of its row committed after that write's queue row has been seen.
-type keptCountsLagTracker struct {
-	pool  *store.Pool
-	mu    sync.Mutex
-	queue map[store.SearchItemKey][]time.Time
-	rows  map[store.SearchItemKey][]time.Time
-	open  map[store.SearchItemKey]keptCountsOpen
-	// closed is closed, and replaced, each time readOpenRows closes an item, so a wait for no open
-	// item looks again then.
-	closed chan struct{}
-}
-
-// keptCountsOpen is an open item's newest write: when it was sent and whether its item is new.
-type keptCountsOpen struct {
-	started time.Time
-	fresh   bool
-}
-
 // keptCountsFresh says whether a write of kind makes a new item: every kind the load writes but a
 // document version, which writes over a document the load made.
 func keptCountsFresh(kind string) bool { return kind != "document" }
-
-// readQueued opens the item of a write sent at sent and reads its queue rows.
-func (l *keptCountsLagTracker) readQueued(key store.SearchItemKey, sent time.Time) {
-	l.mu.Lock()
-	l.open[key] = keptCountsOpen{started: sent, fresh: keptCountsFresh(key.Kind)}
-	l.mu.Unlock()
-	rows, err := l.pool.Query(context.Background(), `
-		select kind, item_id, pg_xact_commit_timestamp(xmin) from search_items_queue where kind = $1 and item_id = $2`,
-		key.Kind, key.ID)
-	if err == nil {
-		l.note(l.queue, rows)
-	}
-}
-
-// watch runs the two watchers until ctx ends, and answers a channel closed once both have stopped.
-func (l *keptCountsLagTracker) watch(ctx context.Context) <-chan struct{} {
-	done := make(chan struct{})
-	var watchers sync.WaitGroup
-	watchers.Add(2)
-	go func() {
-		defer watchers.Done()
-		for ctx.Err() == nil {
-			if rows, err := l.pool.Query(ctx, `select kind, item_id, pg_xact_commit_timestamp(xmin) from search_items_queue`); err == nil {
-				l.note(l.queue, rows)
-			}
-			keptCountsSleep(ctx, keptCountsQueueEvery)
-		}
-	}()
-	go func() {
-		defer watchers.Done()
-		for ctx.Err() == nil {
-			l.readOpenRows(ctx)
-			keptCountsSleep(ctx, keptCountsRowsEvery)
-		}
-	}()
-	go func() {
-		watchers.Wait()
-		close(done)
-	}()
-	return done
-}
 
 func keptCountsSleep(ctx context.Context, wait time.Duration) {
 	select {
 	case <-ctx.Done():
 	case <-time.After(wait):
-	}
-}
-
-// readOpenRows reads the search_items rows of the open items, and closes each whose newest write's
-// row it has now seen.
-func (l *keptCountsLagTracker) readOpenRows(ctx context.Context) {
-	l.mu.Lock()
-	kinds, ids := make([]string, 0, len(l.open)), make([]string, 0, len(l.open))
-	for key := range l.open {
-		kinds, ids = append(kinds, key.Kind), append(ids, key.ID)
-	}
-	l.mu.Unlock()
-	if len(kinds) == 0 {
-		return
-	}
-	rows, err := l.pool.Query(ctx, `
-		select s.kind, s.id, pg_xact_commit_timestamp(s.xmin)
-		  from search_items s join unnest($1::text[], $2::text[]) as k(kind, id) on s.kind = k.kind and s.id = k.id`,
-		kinds, ids)
-	if err != nil {
-		return
-	}
-	l.note(l.rows, rows)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	closedAny := false
-	for key, open := range l.open {
-		if _, _, resolved := l.resolveLocked(key, open.started, open.fresh); resolved {
-			delete(l.open, key)
-			closedAny = true
-		}
-	}
-	if closedAny {
-		close(l.closed)
-		l.closed = make(chan struct{})
-	}
-}
-
-// note records, in seen, each distinct commit timestamp rows answers for an item, and closes rows.
-func (l *keptCountsLagTracker) note(seen map[store.SearchItemKey][]time.Time, rows pgx.Rows) {
-	defer rows.Close()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for rows.Next() {
-		var key store.SearchItemKey
-		var committed *time.Time
-		if rows.Scan(&key.Kind, &key.ID, &committed) != nil || committed == nil {
-			continue
-		}
-		if !slices.ContainsFunc(seen[key], committed.Equal) {
-			seen[key] = append(seen[key], *committed)
-		}
-	}
-}
-
-// resolveLocked answers a write's two ends: its writer's commit, the earliest queue row of its item
-// seen (for a new item, every queue row of which is its write's or later), or the earliest committed
-// after the write was sent (for a document version); and the worker's, the earliest version of the
-// item's row committed at or after that. Called with l.mu held.
-func (l *keptCountsLagTracker) resolveLocked(key store.SearchItemKey, started time.Time, fresh bool) (queued, wrote time.Time, resolved bool) {
-	for _, committed := range l.queue[key] {
-		if (fresh || !committed.Before(started)) && (queued.IsZero() || committed.Before(queued)) {
-			queued = committed
-		}
-	}
-	if queued.IsZero() {
-		return queued, wrote, false
-	}
-	for _, committed := range l.rows[key] {
-		if !committed.Before(queued) && (wrote.IsZero() || committed.Before(wrote)) {
-			wrote = committed
-		}
-	}
-	return queued, wrote, !wrote.IsZero()
-}
-
-// awaitClosed waits until no item is open, or longest has passed: it looks again each time
-// readOpenRows closes an item.
-func (l *keptCountsLagTracker) awaitClosed(longest time.Duration) {
-	deadline := time.After(longest)
-	for {
-		l.mu.Lock()
-		open, closed := len(l.open), l.closed
-		l.mu.Unlock()
-		if open == 0 {
-			return
-		}
-		select {
-		case <-closed:
-		case <-deadline:
-			return
-		}
 	}
 }
 
@@ -2690,33 +2525,35 @@ func logKeptCountsWrites(t *testing.T, writes []keptCountsWrite, span time.Durat
 		span.Round(time.Second), behind, keptCountsInFlight, table.String())
 }
 
-// logKeptCountsLag prints the lag of the writes sent during the walk that answered, with how many
-// of them showed no queue row to the tracker (drained before a watcher read the queue) or no row of
-// the worker's written after it.
-func logKeptCountsLag(t *testing.T, tracker *keptCountsLagTracker, writes []keptCountsWrite, from, to time.Time) {
+// keptCountsDuring is the writes of writes that answered and were sent from from to to.
+func keptCountsDuring(writes []keptCountsWrite, from, to time.Time) []keptCountsWrite {
+	return slices.DeleteFunc(slices.Clone(writes), func(write keptCountsWrite) bool {
+		return write.failure != "" || write.started.Before(from) || write.started.After(to)
+	})
+}
+
+// logKeptCountsLag prints the lag of the writes sent during the walk that answered, from each
+// write's commit to the worker's taking it (keptCountsStampBook.lagOf), with how many of them the
+// process logged no commit of and how many the worker logged no taking of.
+func logKeptCountsLag(t *testing.T, stamps *keptCountsStampBook, writes []keptCountsWrite, from, to time.Time) {
 	t.Helper()
-	tracker.mu.Lock()
-	defer tracker.mu.Unlock()
+	during := keptCountsDuring(writes, from, to)
 	lags := []time.Duration{}
-	during, unqueued, unwritten := 0, 0, 0
-	for _, write := range writes {
-		if write.failure != "" || write.started.Before(from) || write.started.After(to) {
-			continue
-		}
-		during++
-		queued, wrote, resolved := tracker.resolveLocked(store.SearchItemKey{Kind: write.kind, ID: write.id}, write.started, keptCountsFresh(write.kind))
+	uncommitted, untaken := 0, 0
+	for _, write := range during {
+		committed, taken := stamps.lagOf(store.SearchItemKey{Kind: write.kind, ID: write.id}, write.started, keptCountsFresh(write.kind))
 		switch {
-		case queued.IsZero():
-			unqueued++
-		case !resolved:
-			unwritten++
+		case committed.IsZero():
+			uncommitted++
+		case taken.IsZero():
+			untaken++
 		default:
-			lags = append(lags, wrote.Sub(queued))
+			lags = append(lags, taken.Sub(committed))
 		}
 	}
-	logKeptCountsSpread(t, fmt.Sprintf("the lag from a write's commit to the worker's commit of its search_items row, of the %d writes during the walk", during), lags)
-	t.Logf("of those writes, %d showed the tracker no queue row of their item and %d no row of it written after their commit within %v of the writes' end",
-		unqueued, unwritten, keptCountsSettle)
+	logKeptCountsSpread(t, fmt.Sprintf("the lag from a write's commit to the worker's taking it, read from the commit stamps' lines, of the %d writes during the walk", len(during)), lags)
+	t.Logf("of those writes, the process logged no commit of %d and the worker no taking of %d within %v of the writes' end; %s",
+		uncommitted, untaken, keptCountsSettle, stamps.summary())
 }
 
 // logKeptCountsRelists prints each project that a statement relisted, with how many times and the
