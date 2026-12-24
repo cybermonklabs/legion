@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "apptest",
+    srcs = ["apptest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/testcleanup",
+    ],
+)

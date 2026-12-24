@@ -19,17 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type sightClass int
+type SightClass int
 
 const (
-	sightUnset sightClass = iota
-	sightPath
-	sightFiltered
-	sightUntilPrivate
-	sightOpenOnly
-	sightOwn
-	sightDeployment
-	sightProjectSettings
+	SightUnset SightClass = iota
+	SightPath
+	SightFiltered
+	SightUntilPrivate
+	SightOpenOnly
+	SightOwn
+	SightDeployment
+	SightProjectSettings
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
@@ -422,7 +422,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
-		notFound, noun := sightNotFound(route)
+		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
 		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
 			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
@@ -549,12 +549,12 @@ type sightRow struct {
 	statement   string
 }
 
-func sightNotFound(route apiRoute) (apicode.Code, string) {
-	row, held := sightStatements[route.ProjectOf]
+func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
+	row, held := sightStatements[of]
 	if !held {
 		return apicode.NotFound, "row"
 	}
-	if ids := route.IDs; ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
+	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
 		return ids.NotFound, row.noun
 	}
 	return row.code, row.noun

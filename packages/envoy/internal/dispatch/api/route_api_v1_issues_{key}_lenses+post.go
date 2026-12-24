@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyLenses = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/issues/{key}/lenses",
 	Auth:        authAny,

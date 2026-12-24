@@ -45,20 +45,13 @@ func isDispatchJudge(r *http.Request) bool {
 		caller.actor.Service != nil && *caller.actor.Service == oauthwire.DispatchJudge
 }
 
-func servesDispatchJudge(r *http.Request, name string) bool {
+func (admission *JudgeAdmission) admits(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
-	if r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
+	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
 		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
 		return false
 	}
-	switch name {
-	case "GET /api/v1/issues/{key}", "GET /api/v1/asks/{id}":
-		return true
-	case "GET /api/v1/issues/{key}/artifacts/{slug}/text":
-		return r.PathValue("slug") == "spec"
-	default:
-		return false
-	}
+	return admission.Slug == "" || r.PathValue("slug") == admission.Slug
 }
 
 type brokerSocketKeptKey struct{}

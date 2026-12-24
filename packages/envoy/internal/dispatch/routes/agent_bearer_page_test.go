@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -743,7 +744,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register)
 	cleanupRouterBackground(t, background)
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })

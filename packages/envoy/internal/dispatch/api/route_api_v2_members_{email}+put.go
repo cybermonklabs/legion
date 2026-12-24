@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"nobody has signed in with is 404 MEMBER_NOT_FOUND, and an email that names nobody or another kind 400 " +
 			"MEMBER_INPUT. Answers the person as the write left them.",
 		Handler:     s.putMember,
+		GoingExempt: goingWriteProjectAccess,
 		Body:        requestBody{Kind: bodyJSON, Type: memberInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: model.Member{}},
 		Scope:       scopeDeployment,

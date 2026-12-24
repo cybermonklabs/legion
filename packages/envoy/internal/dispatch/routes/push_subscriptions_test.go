@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -41,7 +42,7 @@ func TestPushRoutesUseTheBrowserOriginAndConfiguredKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, background := New(app)
+	handler, background := New(app, api.Register)
 	cleanupRouterBackground(t, background)
 	call := func(method, target, origin, body string, status int) string {
 		t.Helper()

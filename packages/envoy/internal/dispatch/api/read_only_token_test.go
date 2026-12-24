@@ -23,12 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func readOnlyProbePath(pattern string) string {
 	path := routeProbePath(pattern)
-	for _, name := range patternWildcards(pattern) {
+	for _, name := range PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
@@ -180,7 +179,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	}
 	probe := &v2Request{}
 	for _, rule := range route.Authorities {
-		if !rule.holdsFor(probe) {
+		if !holdsFor(rule, probe) {
 			continue
 		}
 		for _, scope := range rule.Scopes {
@@ -197,7 +196,7 @@ func declaredClass(route apiRoute) readEntry {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
 	}
 	name := route.Method + " " + route.Pattern
-	for _, declaration := range routeRegistry {
+	for _, declaration := range packageRegistries().declarations() {
 		if declaration.Method+" "+declaration.Pattern == name ||
 			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
 			return declaration.Read
@@ -341,7 +340,12 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	}
 }
 
-func registerRefusal(t *testing.T) (refusal string) {
+func registerRefusal(t *testing.T) string {
+	t.Helper()
+	return registerRefusalOf(t, packageRegistries())
+}
+
+func registerRefusalOf(t *testing.T, registries routeRegistries) (refusal string) {
 	t.Helper()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -351,15 +355,23 @@ func registerRefusal(t *testing.T) (refusal string) {
 			}
 		}
 	}()
-	Register(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
+	registerWith(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")}, registries)
 	return ""
 }
 
-func withRouteRegistry(t *testing.T, routes []routeDecl) {
-	t.Helper()
-	kept := routeRegistry
-	routeRegistry = routes
-	testcleanup.Add(t, func() { routeRegistry = kept })
+func withRouteRegistry(routes []routeDecl) routeRegistries {
+	fresh := routeRegistries{
+		api:      &routeRegistry{module: apiRegistry.module, defaults: apiRegistry.defaults, rows: apiRegistry.rowBuilders()},
+		v1Legacy: &routeRegistry{module: v1LegacyRegistry.module, defaults: v1LegacyRegistry.defaults},
+	}
+	for _, route := range routes {
+		if route.TestHook {
+			fresh.api.decls = append(fresh.api.decls, route)
+		} else {
+			fresh.v1Legacy.decls = append(fresh.v1Legacy.decls, route)
+		}
+	}
+	return fresh
 }
 
 type routeChange struct {
@@ -369,7 +381,7 @@ type routeChange struct {
 
 func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	t.Helper()
-	planted := slices.Clone(routeRegistry)
+	planted := slices.Clone(packageRegistries().declarations())
 	for _, change := range changes {
 		index := slices.IndexFunc(planted, func(route routeDecl) bool { return route.Method+" "+route.Pattern == change.route })
 		if index < 0 {
@@ -377,12 +389,11 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 		}
 		change.change(&planted[index])
 	}
-	withRouteRegistry(t, planted)
-	return registerRefusal(t)
+	return registerRefusalOf(t, withRouteRegistry(planted))
 }
 
-//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (withRouteRegistry).
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
+	t.Parallel()
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("api.Register refused the read classes as they stand: %s", refusal)
 	}

@@ -17,6 +17,7 @@ var _ = declareRoute(routeDecl{
 		"proves no session names its session in the session query parameter. To provide the first default " +
 		"assignee during project creation, an agent can use POST /api/v1/projects.",
 	Handler:          (*server).putProjectDefaultAssignee,
+	GoingExempt:      goingWriteNoToolYet,
 	Successor:        successorIs(http.MethodPatch, "/projects/{key}"),
 	WriteClass:       scopeProject,
 	OAuthScopes:      settingsScope,

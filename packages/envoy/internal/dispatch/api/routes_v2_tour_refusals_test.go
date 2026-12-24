@@ -247,10 +247,8 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// If this test fails because it is brittle, delete it.
-func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
+	tour := newRouteTour(t).walking(table)
 	contract := newTourContract(t)
 	steps := tourSteps()
 	first := map[string]tourStep{}

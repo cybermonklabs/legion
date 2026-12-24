@@ -13,10 +13,11 @@ var _ = declareRoute(routeDecl{
 	Sight:   sightUntilPrivate,
 	Description: "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty." +
 		" A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND.",
-	Handler:    (*server).updateDeliverySessionGroup,
-	Successor:  successorIs(http.MethodPatch, "/session-groups/{id}"),
-	WriteClass: scopeDeployment,
-	ID:         &idRoute{Reason: "a Delivery session group id"},
+	Handler:     (*server).updateDeliverySessionGroup,
+	GoingExempt: goingWriteNoToolYet,
+	Successor:   successorIs(http.MethodPatch, "/session-groups/{id}"),
+	WriteClass:  scopeDeployment,
+	ID:          &idRoute{Reason: "a Delivery session group id"},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: delivery.SessionGroup{}, Request: updateDeliverySessionGroupInput{},
 	},

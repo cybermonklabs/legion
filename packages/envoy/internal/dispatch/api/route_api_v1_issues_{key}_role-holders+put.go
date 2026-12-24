@@ -52,9 +52,10 @@ var _ = declareRoute(routeDecl{
 		"keep causing these refusals until it leaves the set.",
 		maxRoleHolderSessionBytes, maxRoleHolderSessionBytes,
 	),
-	Handler:    (*server).putIssueRoleHolders,
-	Successor:  successorIs(http.MethodPut, "/issues/{key}/role-holder-set"),
-	WriteClass: scopeProject,
+	Handler:     (*server).putIssueRoleHolders,
+	GoingExempt: goingWriteLegionRecord,
+	Successor:   successorIs(http.MethodPut, "/issues/{key}/role-holder-set"),
+	WriteClass:  scopeProject,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueRoleHolders{}, Request: issueRoleHoldersInput{},
 	},

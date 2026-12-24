@@ -444,6 +444,11 @@ func (r *router) now() time.Time {
 	return time.Now()
 }
 
+// APIMount mounts the API's routes on a mux and answers the API server's background work: the
+// composition of the modules (app.MountAPI) in a process, which package routes cannot import,
+// since no package below app imports app, or api.Register in a test of routes' own.
+type APIMount func(api.RouteMux, context.Context, api.Deps) api.Background
+
 // New returns an http.Handler that serves all dispatch routes, and the API server's background
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
@@ -451,10 +456,11 @@ func (r *router) now() time.Time {
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
 // publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
 // the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
-// everything else (resolveClientAddress), so no check reads a request before it.
-func New(ctx *AppContext) (http.Handler, api.Background) {
+// everything else (resolveClientAddress), so no check reads a request before it. The API's routes
+// are the ones mount mounts (APIMount).
+func New(ctx *AppContext, mount APIMount) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
-	r, background := mount(ctx, mux)
+	r, background := mountOn(ctx, mux, mount)
 	handler := r.endAPIV1(mux, r.enforceCookieOrigin(mux))
 	if ctx.devSignInHost != "" {
 		handler = requireHost(ctx.devSignInHost, handler)
@@ -462,12 +468,20 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 	return r.resolveClientAddress(handler), background
 }
 
-func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
+// MountOn mounts every route New's router serves on mux, the API's by mount, and answers the API
+// server's background work, so a mux that keeps what is mounted on it reads the server's routes
+// from the mounting itself.
+func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount) api.Background {
+	_, background := mountOn(ctx, mux, mount)
+	return background
+}
+
+func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount) (*router, api.Background) {
 	r := newRouter(ctx)
 	shares := ctx.apiDeps.Shares
 	deps := r.ctx.apiDeps
 	deps.ReferenceReadGate = r.gateAPIV1Member
-	background := api.Register(mux, r.ctx.lifetime, deps)
+	background := mount(mux, r.ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead

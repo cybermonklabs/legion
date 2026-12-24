@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -84,66 +83,6 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("GET /api/v1/issues/{key} missing from the index: %+v", index.Routes)
-	}
-}
-
-// WriteRouteIndex is what `envoy-dispatch routes` prints and the docs site's API reference is
-// generated from: every route of one version, as GET /api/v1 or GET /api/v2 serves it, and no test
-// hook. Each index lists its own version's routes alone, and GET /api/v2 answers them all on one
-// page.
-func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		prefix := versionPrefix(version)
-		t.Run(prefix, func(t *testing.T) {
-			var output bytes.Buffer
-			if err := WriteRouteIndex(&output, int(version)); err != nil {
-				t.Fatal(err)
-			}
-			type printedEntry struct {
-				Method      string    `json:"method"`
-				Path        string    `json:"path"`
-				Auth        routeAuth `json:"auth"`
-				Description string    `json:"description"`
-			}
-			var printed struct {
-				Routes []printedEntry `json:"routes"`
-				Items  []printedEntry `json:"items"`
-				Total  int            `json:"total"`
-				Limit  int            `json:"limit"`
-				Offset int            `json:"offset"`
-			}
-			if err := json.Unmarshal(output.Bytes(), &printed); err != nil {
-				t.Fatalf("decode %q: %v", output.String(), err)
-			}
-			entries := printed.Routes
-			if version == apiV2 {
-				entries = printed.Items
-				if printed.Routes != nil || printed.Total != len(entries) || printed.Limit != len(entries) || printed.Offset != 0 {
-					t.Errorf("GET /api/v2 answers routes %v, total %d, limit %d, offset %d over %d items; want every route on one page",
-						printed.Routes, printed.Total, printed.Limit, printed.Offset, len(entries))
-				}
-			}
-			for _, entry := range entries {
-				if strings.Contains(entry.Path, "/_test") {
-					t.Errorf("printed index carries test hook %s %s", entry.Method, entry.Path)
-				}
-				if entry.Path != prefix && !strings.HasPrefix(entry.Path, prefix+"/") {
-					t.Errorf("the %s index lists %s %s", prefix, entry.Method, entry.Path)
-				}
-			}
-
-			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, prefix, nil))
-			if served := response.Body.String(); served != output.String() {
-				t.Fatalf("printed index differs from GET %s:\nprinted %s\nserved  %s", prefix, output.String(), served)
-			}
-		})
-	}
-	if err := WriteRouteIndex(io.Discard, 3); err == nil {
-		t.Error("WriteRouteIndex printed an index of version 3, which the API does not have")
 	}
 }
 

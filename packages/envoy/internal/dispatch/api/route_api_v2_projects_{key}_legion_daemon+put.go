@@ -19,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"write appends no event. The settings row records who created it and when it last changed. Needs " +
 			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     s.putLegionSetting,
+		GoingExempt: goingWriteNoToolYet,
 		Body:        requestBody{Kind: bodyJSON, Type: putLegionSettingInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: legion.Settings{}},
 		Scope:       scopeDeployment,

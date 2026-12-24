@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -514,7 +515,7 @@ func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchPro
 	openAPILiveAcceptRoute(t, index, newAcceptExpiry)
 
 	var rendered bytes.Buffer
-	if err := api.WriteRouteIndex(&rendered, 1); err != nil {
+	if err := app.WriteRouteIndex(&rendered, 1); err != nil {
 		t.Fatal(err)
 	}
 	openAPILiveBodies(t, "live and offline GET /api/v1 index", index.body, rendered.Bytes())
