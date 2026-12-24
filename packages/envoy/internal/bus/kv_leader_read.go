@@ -8,7 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const (
@@ -61,11 +61,15 @@ func isServerWritten(entry nats.KeyValueEntry) bool {
 	if !ok {
 		return false
 	}
-	if read.header.Get("Status") != "" {
+	return serverWroteHeaders(read.header)
+}
+
+func serverWroteHeaders(header nats.Header) bool {
+	if header.Get("Status") != "" {
 		return true
 	}
 	for _, name := range serverWrittenHeaders {
-		if read.header.Get(name) != "" {
+		if header.Get(name) != "" {
 			return true
 		}
 	}

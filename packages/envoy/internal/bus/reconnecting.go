@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // ErrReconnecting is wrapped by the error of a send made while nats.go connects or reconnects the
@@ -232,6 +232,15 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err}
+}
+
+func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) error {
+	if !held || err == nil {
+		return namedOn(ctx, conn, err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
+	defer cancel()
+	return namedOn(bounded, conn, err)
 }
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

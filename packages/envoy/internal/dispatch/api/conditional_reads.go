@@ -138,7 +138,6 @@ func (w *taggingWriter) WriteHeader(status int) {
 	}
 }
 
-// Write holds a held answer's body and passes every other body on as it comes.
 func (w *taggingWriter) Write(body []byte) (int, error) {
 	if !w.decided {
 		w.decide(http.StatusOK)
@@ -152,9 +151,6 @@ func (w *taggingWriter) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-// ReadFrom holds a held answer's body as Write does, and hands every other body to the server's
-// own copy (sendfile, and its buffer reuse), so a file's bytes still stream as they did
-// (accesslog.recorder.ReadFrom, compressingWriter.ReadFrom).
 func (w *taggingWriter) ReadFrom(body io.Reader) (int64, error) {
 	if !w.decided {
 		w.decide(http.StatusOK)
@@ -168,11 +164,6 @@ func (w *taggingWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
-// Flush sends what the answer has so far, but for a held answer, whose bytes go out only once they
-// are whole and tagged. It is written here, rather than left to http.ResponseController's Unwrap,
-// so that a flush never reaches the connection while the answer is held: compressingWriter flushes
-// through http.ResponseController after every flush of its compressor. A flush before any status
-// sends the head of a 200, so it decides as a Write would.
 func (w *taggingWriter) Flush() {
 	if !w.decided {
 		w.decide(http.StatusOK)
@@ -183,9 +174,6 @@ func (w *taggingWriter) Flush() {
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
-// Hijack hands over the connection for a handler that writes its own answer on it. Whatever was
-// held before that goes out first, untagged, as it was written, as compressingWriter sends what it
-// held.
 func (w *taggingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := w.ResponseWriter.(http.Hijacker)
 	if !ok {
@@ -204,9 +192,6 @@ func (w *taggingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-// Unwrap gives http.ResponseController the server's own writer for all but Flush, so a handler
-// that moves its connection's deadlines reaches it through this wrapper
-// (accesslog.recorder.Unwrap).
 func (w *taggingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *taggingWriter) finish(ifNoneMatch []string) {

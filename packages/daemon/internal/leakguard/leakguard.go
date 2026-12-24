@@ -50,6 +50,8 @@ type Guard struct {
 	ghReadDeadline                                                             func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 	blobBound                                                                  int64
 	numstatBound                                                               int
+	tipInventoryPacks                                                          int
+	directTipReadBound                                                         time.Duration
 }
 
 func New(opts Options) *Guard {
