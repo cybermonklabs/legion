@@ -1,8 +1,6 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
-# The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
-# outputs and the Go side's tables, each read by relative path.
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
@@ -12,67 +10,121 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
+    "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
+    "//packages/envoy/listenerwire/native:reads_contracts",
 ]
 
-# Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
-# of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
-# without one. Four tests of src/ import schemas/dispatch-openapi.json, which the root
-# postinstall assembles; the install of bazel/bun/repositories.bzl runs no postinstall
-# (--ignore-scripts), so the copy assembles it from the committed entries first (GEN_API).
+_GENERATED = [
+    "dist/**",
+    "schemas/dispatch-openapi.json",
+    "schemas/dispatch-openapi-v2.json",
+    "src/dispatch-api.generated.ts",
+    "src/dispatch-api-v2.generated.ts",
+]
+
+_IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
+    "fixtures/agent-interrupt-no-answer.json",
+    "fixtures/agent-stream-stop.json",
+    "fixtures/dedupe-keys.json",
+    "fixtures/dispatch-event-body.json",
+    "fixtures/dispatch-events/plan-recorded.json",
+    "fixtures/dispatch-events/step-recorded.json",
+    "fixtures/envoy-native/dead-letter.json",
+    "fixtures/envoy-native/envelope.json",
+    "fixtures/go-unicode-isspace.json",
+    "fixtures/my-answers-v1-f0f64168.schema.json",
+    "fixtures/my-answers-v1-head.json",
+    "fixtures/project-tokens.json",
+]
+
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
-    before = GEN_API,
-    data = glob(
-        ["**"],
-        exclude = [
-            "**/*.test.ts",
-            "dist/**",
-        ],
-    ) + _GO_READS + [
+    data = _IMPORTED_TEST_FIXTURES + glob([
+        "fixtures/approval-readers/*.json",
+        "fixtures/daemon-api/**",
+        "fixtures/envoy-native/*.json",
+        "fixtures/historical-tree/*.json",
+        "testdata/entry-fixture-examples/**",
+    ]) + [
+        "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/subject-project.json",
+        "scripts/openapi-files.ts",
+        ":srcs",
+        "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
+        "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
-        # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
-        "//skills:tree",
     ],
+    overlay = API_GENERATED,
 )
 
-# Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
-# tsc over src/, whose tests import @legion/test-fixtures).
+filegroup(
+    name = "typecheck_files",
+    srcs = glob(
+        ["**"],
+        exclude = _GENERATED,
+    ) + ["//packages/test-fixtures:srcs"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 bun_script_test(
     name = "typecheck",
-    data = glob(
-        ["**"],
-        exclude = ["dist/**"],
-    ) + ["//packages/test-fixtures:srcs"],
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
+    data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
+        ":srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    overlay = API_GENERATED,
+    tools = ["node"],
 )
 
-# Jobs contracts, envoy-client, pi-envoy, pi-legion, pi-legion-build and envoy-session-stall,
-# each beside its own targets: `bun run build` into the copy's dist/. A test that reads dist/
-# builds it in its own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
 bun_script_test(
     name = "build",
-    data = glob(
-        ["**"],
-        exclude = ["dist/**"],
-    ),
+    size = "small",
+    command = [
+        "bun",
+        "-e",
+        "'await import(\"./dist/index.js\")'",
+    ],
+    data = [":dist"],
+    install = False,
 )
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the Go contracts' check (`bun run
-# check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
-# and compares it with the committed file.
+bun_build(
+    name = "dist",
+    srcs = [":srcs"],
+    out_dir = "dist",
+    script = "build",
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 bun_script_test(
     name = "check_go",
-    data = glob(
-        ["**"],
-        exclude = ["dist/**"],
-    ) + _GO_READS,
+    size = "small",
+    data = glob(["scripts/gen-go*.ts"]) + [
+        "fixtures/dispatch-frame-verdicts.json",
+        "schemas/block-schema.schema.json",
+        "schemas/dispatch-frame.schema.json",
+        "schemas/envelope.schema.json",
+        "scripts/dispatch-frame-corpus.ts",
+        "scripts/gen-envelope.ts",
+        ":srcs",
+    ] + _GO_READS,
     script = "check:go",
+    tags = ["x86_64"],
+    tools = ["gofmt"],
 )
 
-# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
-# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
-# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
 filegroup(
     name = "api_documents",
     srcs = glob([
@@ -85,17 +137,33 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
-# and contracts/*.json, which src/daemon-contract.ts and scripts/daemon-contract.sh read for this
-# tree's daemon API contract.
+bun_output(
+    name = "api_generated",
+    srcs = [
+        "tsconfig.json",
+        ":api_documents",
+    ],
+    command = [
+        "bun",
+        "packages/contracts/scripts/gen-api.ts",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "dispatch_openapi_document",
+    srcs = [":api_generated"],
+    outs = ["schemas/dispatch-openapi.json"],
+    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 filegroup(
     name = "daemon_api_fixtures",
     srcs = glob(["fixtures/daemon-api/**"]),
     visibility = ["//visibility:public"],
 )
 
-# The fixtures of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data.
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
@@ -109,11 +177,7 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
-        # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
-        ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -124,11 +188,13 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
-        # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
-        "fixtures/short-thumbprint.json",
-        # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
-        # imports, which the web lane runs and the dashboard's typecheck compiles.
         "fixtures/agent-stream-stop.json",
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews-trees.json",
+        "fixtures/approval-readers/write-answers.json",
+        "fixtures/rendered-answers.json",
+        "fixtures/short-thumbprint.json",
+        ":files_fixtures_dispatch_api_all",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -136,17 +202,24 @@ filegroup(
 filegroup(
     name = "reads_envoy_client",
     srcs = [
+        "fixtures/approval-readers/events.json",
+        "fixtures/approval-readers/v1-artifact.json",
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/github-named-only-follow.json",
+        "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # test/route-answers.ts reads.
-        ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -155,12 +228,11 @@ filegroup(
     name = "reads_pi_envoy",
     srcs = [
         "fixtures/command-reply-outcomes.json",
+        "fixtures/daemon-notice/controller-alert.json",
+        "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # @legion/envoy-client/test/route-answers reads.
-        ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -170,17 +242,16 @@ filegroup(
     srcs = [
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
+        "fixtures/daemon-notice/controller-wake.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# The sources a package that imports @legion/contracts reads: its modules, its manifest, whose
-# exports map names them, and its bunfig.toml and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
-        exclude = ["**/*.test.ts"],
+        exclude = ["**/*.test.ts"] + _GENERATED,
     ) + [
         "bunfig.toml",
         "package.json",
@@ -189,36 +260,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# What //packages/envoy/scripts/build-dispatch-build.sh reads of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: `bun run gen:go` (scripts/gen-go.ts and its helpers,
-# the schemas it renders, the one fixture it reads, fixtures/dispatch-frame-verdicts.json, and the
-# modules it imports) and `bun run build` (src/**). The tests and the other fixtures are read by no
-# step of that build (//.github/ci/jobs:dispatch-two-builds-same_steps). dispatch-two-builds' Go
-# step reads a part of it at HEAD too: its CLI rows run src/**
-# (//.github/ci/jobs:dispatch_two_builds_go_steps).
-filegroup(
-    name = "head_build_inputs",
-    srcs = [
-        "fixtures/dispatch-frame-verdicts.json",
-        ":srcs",
-    ] + glob(
-        [
-            "schemas/**",
-            "scripts/**",
-        ],
-        exclude = ["**/*.test.ts"],
-    ),
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)
-
-# //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
-    ["package.json"],
-    visibility = ["//:__pkg__"],
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
 )
 
-# The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
@@ -228,24 +277,78 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
     srcs = glob(
         ["**"],
-        exclude = CONTEXT_EXCLUDED,
+        exclude = _GENERATED,
     ),
     visibility = ["//visibility:public"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED + _GENERATED,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+all_files()
+
+# keep
+exports_files(
+    [
+        "fixtures/approval-readers/v1-artifact.json",
+        "fixtures/approval-readers/v1-reviews.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["fixtures/approval-readers/daemon-approval-reads.json"],
+    visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/approval-readers/events.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-events/plan-recorded.json",
+        "fixtures/dispatch-events/step-recorded.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews-trees.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/write-answers.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
 # keep
 exports_files(
     [
@@ -258,7 +361,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -269,7 +371,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -281,7 +382,22 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/rendered-answers.json",
+    ],
+    visibility = [
+        "//packages/envoy/going/chips:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["fixtures/shown-values.json"],
+    visibility = ["//packages/envoy/going/eval:__pkg__"],
+)
+
 # keep
 exports_files(
     [
@@ -292,7 +408,39 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-events/check-state-changed.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "check_state_contract",
+    srcs = [
+        "fixtures/dispatch-events/check-state-changed.json",
+        "src/dispatch-api-issues.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/cicase:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["fixtures/dispatch-event-body.json"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
+)
+
 # keep
 exports_files(
     [
@@ -305,7 +453,53 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/envoy-native/agent-input.json",
+        "fixtures/envoy-native/budgets.json",
+        "fixtures/envoy-native/context.json",
+        "fixtures/envoy-native/context-records.json",
+        "fixtures/envoy-native/dead-letter.json",
+        "fixtures/envoy-native/envelope.json",
+        "fixtures/envoy-native/digest.json",
+        "fixtures/envoy-native/frames.json",
+        "fixtures/envoy-native/inherited-read.json",
+        "fixtures/envoy-native/position.json",
+        "fixtures/envoy-native/presence.json",
+        "fixtures/envoy-native/receipts.json",
+        "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-chain.json",
+        "fixtures/envoy-native/subjects.json",
+        "fixtures/envoy-native/transfer.json",
+    ],
+    visibility = [
+        "//packages/envoy/listenerwire/native:__pkg__",
+        "//packages/envoy/positions:__pkg__",
+        "//packages/envoy/presence:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/github-named-only-follow.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/store:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/whole-plan-refusals.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/plan:__pkg__",
+    ],
+)
+
 # keep
 exports_files(
     [
@@ -316,38 +510,44 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr2989-Added-20261108-074056.yaml",
         "src/legion-api.ts",
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "src/dispatch-api-issues.ts",
+    ],
+    visibility = [
+        "//packages/envoy/cicase:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+    ],
+)
+
 # keep
 exports_files(
     [
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/relay-too-large-notice.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "fixtures/daemon-api/plan-rating-cases.json",
-        "fixtures/dedupe-keys.json",
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [
@@ -355,9 +555,24 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test: the stop
-# shapes agentstreamtest.StopCases reads, and the Stop no-answer causes the api package's
-# stopNoAnswerCause reads.
+# keep
+exports_files(
+    [
+        "fixtures/dedupe-keys.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["fixtures/daemon-api/worker-events.json"],
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
 # keep
 exports_files(
     [
@@ -370,9 +585,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# target of //.github/ci/jobs whose job's openapi --check step reads the two documents
-# (envoy-go-build_steps).
 # keep
 exports_files(
     [
@@ -382,12 +594,10 @@ exports_files(
         "fixtures/priority-ids.json",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -397,10 +607,10 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -411,18 +621,17 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "fixtures/session-grant.json",
     ],
     visibility = [
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/natsgrant:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -433,7 +642,6 @@ exports_files(
     ],
 )
 
-# The test-only minute grammar corpus, read directly by Go and editor behavior tests.
 # keep
 exports_files(
     ["fixtures/minutes-attribute-values.json"],
@@ -443,17 +651,28 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "src/dispatch-tools-constants.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatchtool:__pkg__",
+    ],
+)
+
 # keep
 filegroup(
     name = "files_all",
-    srcs = glob(["**"]),
+    srcs = glob(
+        ["**"],
+        exclude = _GENERATED,
+    ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_checks_settlement_any",
@@ -464,7 +683,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_classification_all",
@@ -474,7 +692,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_daemon_api_all",
@@ -484,7 +701,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_daemon_api_any",
@@ -496,7 +712,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_decision_blocks_any",
@@ -506,7 +721,16 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_dispatch_api_all",
+    srcs = glob(["fixtures/dispatch-api/**"]),
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
 # keep
 filegroup(
     name = "files_fixtures_dispatch_results_any",
@@ -518,7 +742,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_dispatch_version_blocks_any",
@@ -530,7 +753,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_github_envelopes_all",
@@ -540,7 +762,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_github_envelopes_any",
@@ -551,7 +772,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_hash_gate_all",
@@ -566,7 +786,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_historical_tree_any",
@@ -576,7 +795,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_fixtures_live_any",
@@ -586,33 +804,29 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# target of //.github/ci/jobs whose job's openapi --check step reads the committed entries of both
-# documents (envoy-go-build_steps) and that step's own target
-# (//packages/envoy/cmd/dispatch:openapi_check).
 # keep
 filegroup(
     name = "files_schemas_dispatch_openapiany_all",
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_src_dispatch_apiany_ts",
-    srcs = glob(["src/dispatch-api*.ts"]),
+    srcs = glob(
+        ["src/dispatch-api*.ts"],
+        exclude = _GENERATED,
+    ),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_entry_fixture_examples_any",
@@ -620,4 +834,26 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/checks-settlement/listener-rules.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/github-envelopes/pull-request-closed-merged.json",
+        "fixtures/github-envelopes/pull-request-opened.json",
+        "fixtures/github-envelopes/pull-request-synchronize.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/delivery:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/command-reply-outcomes.json"],
+    visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
 )

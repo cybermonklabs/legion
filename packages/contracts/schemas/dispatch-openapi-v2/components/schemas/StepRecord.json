@@ -62,6 +62,28 @@
     "model": {
       "type": "string"
     },
+    "plan_document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/StepPlanDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "profile": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "pull_request": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "rating": {
       "type": [
         "null",
@@ -69,6 +91,12 @@
       ]
     },
     "rating_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repo": {
       "type": [
         "null",
         "string"
@@ -131,9 +159,13 @@
         "null",
         "string"
       ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
+    "plan_document",
     "id",
     "issue",
     "task",
@@ -146,6 +178,7 @@
     "model",
     "set_model",
     "answers",
+    "profile",
     "generation",
     "attempt",
     "started_at",
@@ -159,7 +192,9 @@
     "variant",
     "start_commit",
     "end_commit",
-    "fix_check"
+    "fix_check",
+    "repo",
+    "pull_request"
   ],
   "type": "object"
 }

@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// newBuckets registers Dispatch's four buckets: the uploaded files (<name>-files-*, versioned, never
-// expiring, protected under deletionProtection: after a backfill it holds the only copy of every
-// file), the retained web assets (<name>-asset-store-*, rebuilt from the image, expiring after 30
-// days), the restore's dumps (<name>-migration-bucket*, expiring after 7 days) and the nightly
-// backups (<backupLogicalNamePrefix>-*, versioned and KMS-encrypted under a key of its own, current
-// dumps kept 365 days and noncurrent ones 90, protected with its key and alias).
 func (b *dispatchBuild) newBuckets() error {
 	s := b.s
 	var err error
@@ -59,7 +53,6 @@ func (b *dispatchBuild) newBuckets() error {
 		return err
 	}
 
-	// The backup's key: only the account administers it, and the backup task uses it through S3.
 	p := s.backupPrefix
 	backupName := b.bucketName("pg-backups")
 	if s.backupBucket != "" {
@@ -113,17 +106,15 @@ func (b *dispatchBuild) newBuckets() error {
 	return err
 }
 
-// bucketNameSuffixMax is the longest suffix bucketName adds: an account id and the longest region.
 const bucketNameSuffixMax = "-000000000000-ap-southeast-4"
 
-// bucketName is the name of the bucket <namePrefix><name>-<part>. S3 names are unique across the
-// whole partition, so with no namePrefix, which a deployment that names its own pieces sets, the
-// name carries the account and region the component deploys into, so two operators who keep the
-// component's default name do not contend for one bucket.
 func (b *dispatchBuild) bucketName(part string) pulumi.StringOutput {
-	name := b.s.physical(part)
-	if b.s.prefix != "" {
-		return pulumi.String(name).ToStringOutput()
+	return uniqueBucketName(b.s.physical(part), b.s.prefix != "", b.account, b.region)
+}
+
+func uniqueBucketName(physical string, prefixed bool, account, region pulumi.StringOutput) pulumi.StringOutput {
+	if prefixed {
+		return pulumi.String(physical).ToStringOutput()
 	}
-	return pulumi.Sprintf("%s-%s-%s", name, b.account, b.region)
+	return pulumi.Sprintf("%s-%s-%s", physical, account, region)
 }

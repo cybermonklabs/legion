@@ -32,10 +32,9 @@ import (
 // are logged, and the read must read fewer than main's under each plan
 // (benchtime.Runner.PairBuffers). Each of these is a subtest, so one that fails leaves the rest of
 // the run to log its own numbers.
+//
+//nolint:paralleltest // its assertion compares two timings. Each pair fails unless the after text's median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it (PairWithin), and a reading taken beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
-	// Not parallel: its assertion compares two timings. Each pair fails unless the after text's
-	// median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it
-	// (PairWithin), and a reading taken beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
@@ -43,7 +42,7 @@ func TestStatementTimings(t *testing.T) {
 		name := "the answers read for " + session.Name
 		arguments := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}
 		mains := benchtime.Statement{SQL: mainQuery, Args: arguments}
-		reads := benchtime.Statement{SQL: query, Args: arguments}
+		reads := benchtime.Statement{SQL: query, Args: append(arguments, serverVisibility)}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})
@@ -62,7 +61,7 @@ func TestStatementTimings(t *testing.T) {
 func requireTheSameAnswerRows(t *testing.T, database *store.Store, session benchtime.AnswerSession, since time.Time) {
 	t.Helper()
 	want := readAnswerRows(t, database, mainQuery, session.Session, since)
-	got := readAnswerRows(t, database, query, session.Session, since)
+	got := readAnswerRows(t, database, query, session.Session, since, serverVisibility)
 	t.Logf("%s, since %s: main's read answers %d rows, and the read %d",
 		session, since.Format(time.RFC3339Nano), len(want.raw), len(got.raw))
 	if len(want.raw) == 0 {

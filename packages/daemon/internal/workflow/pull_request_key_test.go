@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// sharedBranch is LEGION-208's own branch, from which the tests of two pull requests of one branch
-// open both, and secondBase is the base the second of them is opened onto.
 const (
 	sharedBranch = "legion/LEGION-208"
 	secondBase   = "legion/LEGION-208-ci-base"
 )
 
-// rowStands is what a test holds of one pull request's row: its state, the base it merges into,
-// its head, and the merge commit of a merged one.
 type rowStands struct {
 	state             record.PullRequestState
 	base, head, merge string
@@ -73,17 +69,16 @@ func assertPushReached(t *testing.T, pool *pgxpool.Pool, after string, before, t
 	}
 }
 
-// seedTestingRoot seeds LEGION-208 in testing with no plan rows and no pull request.
 func seedTestingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
+	seedAt(t, pool, root, phase.Testing)
 	return root
 }
 
-// mustSpend fails the test if result carries a refusal.
 func mustSpend(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil {
@@ -91,9 +86,6 @@ func mustSpend(t *testing.T, what string, result intake.Result) {
 	}
 }
 
-// A pull request is one row of the record, keyed by its repository and its number, with its issue
-// a column of the row (dispatch://INFRA-5910/spec#b-d1): two pull requests of one branch are two
-// rows, and a fact that names a number changes that number's row alone.
 func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

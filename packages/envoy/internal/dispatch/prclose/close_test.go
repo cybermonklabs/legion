@@ -12,12 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -117,7 +119,6 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 				r.move(key, tc.status, r.now.Add(-tc.entryAge), true)
 			}
 			if tc.editedInBacklog {
-				// An edit that keeps the issue in backlog does not restart the hour.
 				r.move(key, backlog, r.now.Add(-time.Minute), true)
 			}
 			switch tc.priority {
@@ -147,7 +148,6 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 			}
 			r.pull(1, key, r.now.Add(-tc.storedAge), r.now.Add(-githubAge), head)
 			if tc.unrecorded {
-				// Attributing the pull request can update the issue, so set its age last.
 				r.move(key, tc.status, r.now.Add(-tc.entryAge), false)
 			}
 			var later string
@@ -228,7 +228,7 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		r.now = r.now.Add(old)
 		r.pull(1, key, r.now.Add(-old+time.Minute), r.now.Add(-old+time.Minute), testRepo)
 		r.pass()
-		r.assertPull(1, key, true) // Still just the first pass's writes and event.
+		r.assertPull(1, key, true)
 	})
 }
 
@@ -280,7 +280,7 @@ func TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead(t *testing.T) 
 			}
 
 			r.pass()
-			r.pass() // A completed, discarded or superseded attempt does not probe the marker again.
+			r.pass()
 
 			var headReads, markerReads, posts, patches int
 			for _, req := range r.github.requests() {
@@ -388,7 +388,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		var readPaths []string
 		for _, req := range r.github.requests()[before:] {
-			if req.method == http.MethodGet && strings.HasPrefix(req.path, "/repos/"+testRepo+"/pulls/") {
+			if rest, ok := strings.CutPrefix(req.path, "/repos/"+testRepo+"/pulls/"); req.method == http.MethodGet && ok && !strings.Contains(rest, "/") {
 				readPaths = append(readPaths, req.path)
 			}
 		}
@@ -400,12 +400,41 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertPull(older, key, true)
 	})
 
+	t.Run("more pull requests whose commit list GitHub refuses than the read bound do not stop an older close", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		const newer = freshReadsPerPass + 1
+		keys := make([]string, newer+1)
+		for n := 1; n <= newer; n++ {
+			keys[n] = r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
+			r.github.amendPull(n, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
+		}
+		older := newer + 1
+		key := r.seedClose(older, "done", r.now.Add(-time.Hour))
+		r.pass()
+		r.assertPullMethods(older)
+
+		r.pass()
+		r.assertGitHubState(older, "closed")
+		r.assertCloseCounts(older, key, 1, 1, 1)
+		for n := 1; n <= newer; n++ {
+			r.assertPull(n, keys[n], false)
+			r.assertCloseCounts(n, keys[n], 1, 0, 0)
+		}
+		var deferred int
+		must(t, r.pool.QueryRow(r.ctx, `
+			select count(*) from pull_request_closes
+			where number <> $1 and refused_at is not null and dropped_at is null`, older).Scan(&deferred))
+		if deferred != newer {
+			t.Errorf("%d attempts are deferred behind new work, want one for each of the %d pull requests whose commit list GitHub refuses", deferred, newer)
+		}
+	})
+
 	t.Run("a fork head is read once", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.headRepo = "contributor/widgets" })
 		r.pass()
-		// A head refresh can put an attributed row back in the candidate list.
 		r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, key, testRepo)
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet)
@@ -421,7 +450,6 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			r.github.amendPull(n, func(p *rulesPull) { p.refuseClose = true })
 		}
 		r.pass()
-		// Give the last new entry a refusal, then retry the oldest refusals with the remaining reads.
 		r.pass()
 		var attempted int
 		must(t, r.pool.QueryRow(r.ctx, `select count(*) from pull_request_closes where comment_id is not null and refused_at is not null`).Scan(&attempted))
@@ -547,7 +575,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.now = r.now.Add(5 * time.Minute)
 		r.pass()
 		r.assertGitHubState(1, "closed")
-		r.pass() // No second close for the new entry either.
+		r.pass()
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch,
 			http.MethodGet, http.MethodPost, http.MethodPatch)
 		r.assertCloseCounts(1, key, 2, 2, 2)
@@ -638,14 +666,13 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		}
 		r.exec(`alter table pull_request_closes drop constraint refuse_close_record`)
 		r.exec(`update pull_request_heads set state = 'closed' where number = 3`)
-		// Make both attempts sort after the new candidate that discovers the missing grant.
 		r.exec(`update pull_request_closes set refused_at = now() where number = 3`)
 
 		first := r.seedClose(1, "done", r.now)
 		r.github.mu.Lock()
 		r.github.noWriteGrant = true
 		r.github.mu.Unlock()
-		r.client = newRulesClient(t, r.github) // Do not reuse the previously cached write grant.
+		r.client = newRulesClient(t, r.github)
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet)
 		r.assertPullMethods(2, http.MethodGet, http.MethodPost, http.MethodPatch)
@@ -659,7 +686,6 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
 		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
-		// The cached read token makes the first pull request GET reach GitHub.
 		_, err := r.client.RepositoryToken(r.ctx, "acme", "widgets")
 		must(t, err)
 		r.github.mu.Lock()
@@ -699,6 +725,34 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		r.assertGitHubState(1, "closed")
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+	})
+
+	t.Run("a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.patchRefusal = http.StatusForbidden
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 1, 0)
+
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
+		r.assertCloseCounts(1, key, 1, 1, 0)
+		var dropped bool
+		must(t, r.pool.QueryRow(r.ctx, `select dropped_at is not null from pull_request_closes where number = 1`).Scan(&dropped))
+		if dropped {
+			t.Error("the attempt was dropped after a commit read GitHub failed to answer")
+		}
+
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = 0 })
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodGet, http.MethodPatch)
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
@@ -876,7 +930,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 				ID: commentID, Body: fmt.Sprintf("<!-- dispatch-close: %d -->", id),
 				CreatedAt: r.now, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-901",
 			})}
-			r.github.comments[1][0].App = nil // GitHub sometimes reports only the App's bot login.
+			r.github.comments[1][0].App = nil
 			return nil
 		}
 		r.github.mu.Unlock()
@@ -906,13 +960,11 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			if status == "in_progress" {
 				r.priority(key, false)
 			}
-			// Only saving the close fails: the comment and PATCH have both succeeded when this
-			// constraint rejects the write. The next pass sees the same store and GitHub.
 			r.exec(`alter table pull_request_closes add constraint refuse_close_record check (closed_at is null)`)
 			err := r.closePass()
-			var rejected *pgconn.PgError
-			if !errors.As(err, &rejected) || rejected.Code != "23514" || rejected.ConstraintName != "refuse_close_record" {
-				t.Fatalf("pass error = %v, want the close record refused", err)
+			state := store.ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "refuse_close_record" {
+				t.Fatalf("pass error = %v, want the close record refused (%s)", err, pgerrcode.CheckViolation)
 			}
 			r.assertGitHubState(1, "closed")
 			r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
@@ -1050,6 +1102,22 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			t.Errorf("requests = %+v, want %+v", got, want)
 		}
 	})
+}
+
+func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRulesRig(t)
+	key := r.seedClose(1, "done", r.now)
+	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
+	r.pass()
+	r.assertGitHubState(1, "open")
+	r.assertPullMethods(1, http.MethodGet)
+	r.assertCloseCounts(1, key, 0, 0, 0)
+
+	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = 0 })
+	r.pass()
+	r.assertGitHubState(1, "closed")
+	r.assertCloseCounts(1, key, 1, 1, 1)
 }
 
 func (r *rulesRig) seedClose(number int, status string, at time.Time) string {

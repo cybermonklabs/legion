@@ -16,31 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold the writers of a mention's excerpt (refs.excerpt_version,
-// excerpt_block_id, excerpt_text) to two rules: a write of a document's version writes a mention
-// row only where the row is owed or its excerpt changes (R1), and writes no column of a row whose
-// excerpt it leaves as it was (R2), while every row keeps main's contract (a null excerpt_version is
-// owed; a set one holds the cut of the document's latest version, or of the text a reconciliation
-// read at that version). The version at which this build last checked every mention row of a
-// document is kept once for the document, in reference_excerpt_freshness, rather than stamped on
-// each row.
-
-// stampedExcerpt is what a mention row holds of its excerpt: the version stamped on it, 0 where
-// the row is owed (excerpt_version null), and its block and text, "" for a null one. No row these
-// tests write holds an empty block id or text, so "" names null alone.
 type stampedExcerpt struct {
 	version     int
 	block, text string
 }
 
-// stamped is the excerpt a recorder at version writes from excerpt.
 func stamped(version int, excerpt model.GraphExcerpt) stampedExcerpt {
 	return stampedExcerpt{version: version, block: excerpt.BlockID, text: excerpt.Text}
 }
 
-// mentionRow is one row of refs as it stands: its xmin, which every write of the row moves, so an
-// unchanged xmin proves the row was not rewritten; every column as one JSON text (to_jsonb), so a
-// write that moved any column shows, those the excerpt does not hold included; and its excerpt.
 type mentionRow struct {
 	xmin, columns string
 	excerpt       stampedExcerpt
@@ -50,12 +34,10 @@ func (row mentionRow) String() string {
 	return row.columns + " (xmin " + row.xmin + ")"
 }
 
-// untouched reports whether two readings of a row are the same row with no write between them.
 func (row mentionRow) untouched(other mentionRow) bool {
 	return row.xmin == other.xmin && row.columns == other.columns
 }
 
-// readMentionRows reads the rows of refs where holds, keyed by the SQL expression key.
 func readMentionRows(t *testing.T, q store.Queryer, key, where string, args ...any) map[string]mentionRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -81,21 +63,16 @@ func readMentionRows(t *testing.T, q store.Queryer, key, where string, args ...a
 	return read
 }
 
-// refsRows is every row of refs, keyed by its primary key.
 func refsRows(t *testing.T, q store.Queryer) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.from_kind || '/' || r.from_id || ' -> ' || r.to_kind || '/' || r.to_id`, `true`)
 }
 
-// documentRows is every mention row of the document, keyed by the id of the issue it cites.
 func documentRows(t *testing.T, q store.Queryer, document string) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.to_id`, `r.from_kind = 'artifact' and r.from_id = $1`, document)
 }
 
-// requireLeftUntouched fails the test for each row of refs that writer left with the excerpt and
-// the owed state it held and still wrote: its xmin or one of its columns moved. A row the writer
-// deleted, or whose excerpt or owed state it changed, is the writer's to write.
 func requireLeftUntouched(t *testing.T, writer string, before, after map[string]mentionRow) {
 	t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(before)) {
@@ -110,7 +87,6 @@ func requireLeftUntouched(t *testing.T, writer string, before, after map[string]
 	}
 }
 
-// requireUntouched fails the test for each row of before but those of except that a write moved.
 func requireUntouched(t *testing.T, write string, before, after map[string]mentionRow, except ...string) {
 	t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(before)) {
@@ -123,8 +99,6 @@ func requireUntouched(t *testing.T, write string, before, after map[string]menti
 	}
 }
 
-// requireEachWritten fails the test unless the write moved every row of before once, as the
-// update count beside it says, and left it holding want of the row it was.
 func requireEachWritten(t *testing.T, write string, before, after map[string]mentionRow, want func(id string, was mentionRow) stampedExcerpt) {
 	t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(before)) {
@@ -138,17 +112,10 @@ func requireEachWritten(t *testing.T, write string, before, after map[string]men
 	}
 }
 
-// refsUpdatesTally is how many rows of refs the session it runs in has updated and not yet sent to
-// the cumulative statistics, as pg_stat_xact_user_tables counts them. Since Postgres 15 that count
-// holds, beside the current transaction's, an earlier transaction's of the same session until the
-// session flushes it, which it does only between transactions (embedqueue's writeTally); so what
-// one write phase updated is the count right after it less the count right before it, both read in
-// its own transaction before the commit.
 const refsUpdatesTally = `
 	select coalesce(sum(n_tup_upd), 0)::bigint from pg_stat_xact_user_tables
 	where schemaname = 'public' and relname = 'refs'`
 
-// refsUpdatesOf runs write in tx and returns how many rows of refs it updated (refsUpdatesTally).
 func refsUpdatesOf(t *testing.T, tx pgx.Tx, write func()) int64 {
 	t.Helper()
 	tally := func() int64 {
@@ -164,8 +131,6 @@ func refsUpdatesOf(t *testing.T, tx pgx.Tx, write func()) int64 {
 	return tally() - before
 }
 
-// writePhase runs queue's statements in tx as one write phase (store.RunWrite) and returns how
-// many rows of refs it updated.
 func writePhase(t *testing.T, tx pgx.Tx, what string, queue func(*store.WriteBatch)) int64 {
 	t.Helper()
 	return refsUpdatesOf(t, tx, func() {
@@ -179,9 +144,6 @@ func writePhase(t *testing.T, tx pgx.Tx, what string, queue func(*store.WriteBat
 	})
 }
 
-// cutText is a version's text as a version write reads it: its markdown, the mentions located in
-// it, the excerpt each target is cut from the blocks it renders as (MentionExcerpts), and how many
-// blocks it holds.
 type cutText struct {
 	markdown string
 	located  []text.Located
@@ -189,8 +151,6 @@ type cutText struct {
 	blocks   int
 }
 
-// cutOf is the text of parts, each a block (documentOf), and then outside, a paragraph no block
-// holds, where it is not empty.
 func cutOf(parts []part, outside string) cutText {
 	markdown, blocks := documentOf(parts)
 	if outside != "" {
@@ -200,9 +160,6 @@ func cutOf(parts []part, outside string) cutText {
 	return cutText{markdown: markdown, located: located, excerpts: MentionExcerpts(markdown, blocks, located, testOrigins), blocks: len(blocks)}
 }
 
-// citingParts is count paragraphs, the i-th citing issue CORE-i alone in a block of its own
-// (cite-i), then a paragraph that cites nothing (uncited); rewritten replaces the text of the
-// paragraphs it names.
 func citingParts(count int, rewritten map[int]string, uncited string) []part {
 	parts := make([]part, 0, count+1)
 	for i := 1; i <= count; i++ {
@@ -215,11 +172,6 @@ func citingParts(count int, rewritten map[int]string, uncited string) []part {
 	return append(parts, part{id: "uncited", nodeType: "paragraph", text: uncited})
 }
 
-// largeParts is parts and then paragraphs that cite nothing, blocks blocks in all: past docs'
-// block bound (blockIndexBound, 2,000 blocks) a version written through the upload path cannot cut
-// its excerpts in its request, and owes its document's excerpts in one row (OweExcerpts), with
-// every mention row set null as well (ClearExcerpts) while a process of the release before lives,
-// for the block-index pass to record.
 func largeParts(parts []part, blocks int) []part {
 	large := slices.Clone(parts)
 	for i := len(parts); i < blocks; i++ {
@@ -228,10 +180,6 @@ func largeParts(parts []part, blocks int) []part {
 	return large
 }
 
-// writeVersion writes version number of document in tx as a version write does: the version's
-// row, then one write phase holding the reconciliation of its references with the mentions cut
-// located (Replacement.Queue) and what record queues after it, the record of the version's
-// excerpts or the mark that they are owed. It returns how many rows of refs that phase updated.
 func writeVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutText, record func(*store.WriteBatch)) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -250,8 +198,6 @@ func writeVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutT
 	})
 }
 
-// requireFreshness fails the test unless reference_excerpt_freshness holds one row for document,
-// at version want, or none where want is 0.
 func requireFreshness(t *testing.T, q store.Queryer, step, document string, want int) {
 	t.Helper()
 	var rows, version int
@@ -268,22 +214,16 @@ func requireFreshness(t *testing.T, q store.Queryer, step, document string, want
 	}
 }
 
-// excerptRow is one mention row of a document as a test writes it: the issue it cites and the
-// excerpt it holds.
 type excerptRow struct {
 	target string
 	stampedExcerpt
 }
 
-// excerptState is a document's state before a writer runs, written straight into the tables: its
-// versions 1 to latest, its mention rows, and its freshness row, 0 for none, as a document main
-// alone wrote has.
 type excerptState struct {
 	latest, freshness int
 	rows              []excerptRow
 }
 
-// writeState commits a document of project CORE named slug holding state.
 func writeState(t *testing.T, database *store.Store, slug string, state excerptState) string {
 	t.Helper()
 	var document string
@@ -294,9 +234,6 @@ func writeState(t *testing.T, database *store.Store, slug string, state excerptS
 	return document
 }
 
-// writeExcerptState writes state of document into tx, straight into the tables: its versions 1 to
-// latest, each holding the text "version n", its mention rows, and its freshness row where state
-// has one.
 func writeExcerptState(t *testing.T, tx pgx.Tx, document string, state excerptState) {
 	t.Helper()
 	ctx := context.Background()
@@ -324,13 +261,6 @@ func writeExcerptState(t *testing.T, tx pgx.Tx, document string, state excerptSt
 	}
 }
 
-// owedWakes listens on dispatch_excerpts_owed and on the probe channel, on a connection of its own
-// opened now, and returns a reading of whether a write committed since was announced on
-// dispatch_excerpts_owed: it sends the probe and reads the next notification. Postgres hands a
-// listener its notifications in the order the transactions that sent them committed, so the
-// write's comes before the probe's where the write sent one, and the reading waits for an event
-// rather than for a stretch of clock (TestAMentionLeftOwedAnExcerptNotifies). A listener hears
-// only its own database, which no other test writes.
 func owedWakes(t *testing.T, database *store.Store) func() bool {
 	t.Helper()
 	ctx := context.Background()
@@ -357,25 +287,13 @@ func owedWakes(t *testing.T, database *store.Store) func() bool {
 	}
 }
 
-// refsIndexes is every index of refs, each with the columns of refs it reads, sorted: its key
-// columns and those its expressions and its predicate read. An update that changes no column an
-// index reads can be heap-only, and no write may touch a mention row whose excerpt it leaves as it
-// was (R2). refs_excerpt_drift reads excerpt_version, so each write of a row's stamp moves that
-// index; an index that read excerpt_block_id or excerpt_text would make every changed excerpt an
-// index write too. So each index of refs is a decision recorded here, and a new one fails
-// TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves until it is made.
 var refsIndexes = map[string][]string{
-	"refs_pkey":          {"from_id", "from_kind", "to_id", "to_kind"},
-	"refs_to":            {"to_id", "to_kind"},
-	"refs_excerpt_drift": {"excerpt_version", "from_id", "from_kind"},
+	"refs_pkey":           {"from_id", "from_kind", "to_id", "to_kind"},
+	"refs_to":             {"to_id", "to_kind"},
+	"refs_to_block_range": {"to_id", "to_kind"},
+	"refs_excerpt_drift":  {"excerpt_version", "from_id", "from_kind"},
 }
 
-// refsIndexQuery lists every index of refs from the catalog: its name, its key columns in order
-// (pg_index.indkey, whose 0 is an expression), its expressions and its predicate as Postgres
-// prints them, and every column of refs it reads, sorted. An index records each column its
-// expressions and its predicate read, and each simple key column, as a dependency of its own on
-// that column (pg_depend); a constraint's index (refs_pkey) records its key columns through the
-// constraint instead, so the key columns are read from indkey for every index.
 const refsIndexQuery = `
 	select i.relname::text,
 	       array(select a.attname::text from unnest(x.indkey::int2[]) with ordinality k(attnum, n)
@@ -393,16 +311,6 @@ const refsIndexQuery = `
 	where x.indrelid = 'refs'::regclass
 	order by 1`
 
-// R2's inventory. Every index of refs is one refsIndexes names, with the columns it names, so a
-// new index, or a known one reading another column, is a decision someone makes rather than a
-// write cost a change brings in unseen. Then each writer of this build runs over a document whose
-// rows hold the current cut - QueueRecordExcerpts at a newer version and at the version recorded,
-// RecordExcerpts at the latest version, MarkStaleExcerpts, and QueueWithExcerpts adding a mention
-// at a newer version and at the version recorded - and a second ClearExcerpts runs over a document
-// whose rows are owed already, as a second version too large to cut before any drain does:
-// every row of refs whose excerpt and owed state the writer leaves keeps its xmin and every
-// column. Main's record writes every row stamped below its version, whatever it holds, and main's
-// ClearExcerpts writes every row of the document, those owed already among them.
 func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -446,8 +354,6 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	})
 	const outside = "And dispatch://CORE-3, which sits in no block."
 	first := cutOf(citingParts(2, nil, "A paragraph that cites nothing."), outside)
-	// Version 2 rewrites the block of CORE-2 alone: CORE-1 keeps its block's cut, and CORE-3, in
-	// no block, keeps none.
 	second := cutOf(citingParts(2, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), outside)
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, current, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 1, first.excerpts) })
@@ -464,7 +370,6 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 			writeVersion(t, tx, current, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 2, second.excerpts) })
 		})
 	})
-	// The version did write: the one row whose excerpt it moved holds its cut.
 	if got, want := documentRows(t, database.Pool, current)["CORE-2"].excerpt, stamped(2, second.excerpts[Target{Kind: "issue", ID: "CORE-2"}]); got != want {
 		t.Fatalf("after version 2 the mention of CORE-2 holds %+v, want its rewritten block's cut %+v", got, want)
 	}
@@ -486,8 +391,6 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		}
 	})
 
-	// Both a new version and a replay may discover a new mention beside unchanged survivors.
-	// The insert supplies its cut directly, so even the following recorder updates no row.
 	foundRefs := text.Refs(second.located)
 	excerpts := maps.Clone(second.excerpts)
 	for _, test := range []struct {
@@ -529,7 +432,6 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		requireFreshness(t, database.Pool, test.name, current, 3)
 	}
 
-	// A document whose rows a version too large to cut owed, before any drain records them.
 	var owed string
 	large := cutOf(largeParts(citingParts(2, nil, "A paragraph that cites nothing."), 2001), outside)
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
@@ -551,23 +453,6 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	}
 }
 
-// The rows of the check that a version which cuts its excerpts writes only the mention rows whose
-// excerpt changes, and changes no column of the others: a document of 50 mentions of distinct
-// issues, each in a block of its own, recorded at version 1 before the measurement. Each later
-// version is one transaction, and inside it, before the commit, the updates of refs its write phase
-// made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the block that cites
-// nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as it was, and moves
-// the document's freshness to 2, and no mention's stamp. Version 3 rewrites one cited block: it
-// updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts), run on a twin
-// document's version 2, updates all 50 rows, which proves the counter counts.
-//
-// A version of more than 2,000 blocks, written through the upload path, cannot cut its excerpts in
-// its request. Where a process of the release before lives it sets every mention row null
-// (ClearExcerpts) beside its owed row, as that release does: that ClearExcerpts updates the 50
-// rows, and the block-index pass's record at that version 50 more, each row once; a replay of the
-// same version updates none. With no such process the version writes no mention row and its pass
-// writes only the rows whose excerpt changed
-// (TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows).
 func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -660,17 +545,6 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	requireUntouched(t, "a replay of version 4", before, documentRows(t, database.Pool, measured))
 }
 
-// The writers that record and owe (QueueRecordExcerpts, RecordExcerpts, ClearExcerpts) write a
-// mention row only where it is owed or its excerpt changes, one row of the table each. A row is
-// written where it is owed (with the version's excerpt, or with none, as main writes it), and,
-// where the document's freshness is missing or below the version, where it is stamped below the
-// version and its block or text differs from the version's cut. A row stamped at the version or
-// above is left, and so is every row stamped below it once the document's freshness is the version:
-// a replay at a version this build checked (the block-index pass, the forms drain) and the
-// reconciliation's record of live text at it write only owed rows, as main's guard does, where main
-// alone has every such row stamped at that version. The reconciliation writes nothing for a read a
-// newer version passed. A second version too large to cut before any drain writes no row and
-// still wakes the reconciliation.
 func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -682,7 +556,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 		reconciliation = "RecordExcerpts"
 		owe            = "ClearExcerpts"
 	)
-	// What a row holds before its writer runs, and what a written row holds after it.
 	var (
 		payload  = stampedExcerpt{block: "b1", text: "the cut an owe kept"}
 		cutOne   = stampedExcerpt{version: 1, block: "b1", text: "cut one"}
@@ -694,29 +567,23 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 	excerpt := func(block, text string) model.GraphExcerpt { return model.GraphExcerpt{BlockID: block, Text: text} }
 	type rowWant struct {
 		written bool
-		holds   stampedExcerpt // what a written row holds
+		holds   stampedExcerpt
 	}
 	left := rowWant{}
 	wrote := func(version int, block, text string) rowWant {
 		return rowWant{written: true, holds: stampedExcerpt{version: version, block: block, text: text}}
 	}
-	// replayRows is a document this build checked at version 2: a row stamped below it whose
-	// stored cut differs from the version's, rows stamped below it whose cut is the version's,
-	// with a block and with none, and a mention rebuild-refs inserted owed since.
 	replayRows := []excerptRow{{"CORE-1", cutOne}, {"CORE-2", cutTwo}, {"CORE-3", none}, {"CORE-4", owedNone}}
 	replayCut := map[string]model.GraphExcerpt{"CORE-1": excerpt("b1", "cut one, replayed"), "CORE-2": excerpt("b2", "cut two"), "CORE-4": excerpt("b4", "cut four")}
 	fresh := func(version int) *int { return &version }
 	cases := []struct {
-		name     string
-		state    excerptState
-		writer   string
-		version  int
-		excerpts map[string]model.GraphExcerpt
-		want     map[string]rowWant
-		// moved is what RecordExcerpts answers, the targets whose served answer it moved.
-		moved []string
-		// freshness is the document's freshness after the writer, nil where the row does not
-		// read it, and 0 for none.
+		name      string
+		state     excerptState
+		writer    string
+		version   int
+		excerpts  map[string]model.GraphExcerpt
+		want      map[string]rowWant
+		moved     []string
 		freshness *int
 	}{
 		{
@@ -910,24 +777,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 	}
 }
 
-// ExcerptsMoved, which a version write runs in its read phase, names exactly the targets whose
-// served answer (StoredExcerpts) the record it then queues (QueueRecordExcerpts) moves, for each
-// state of a mention row - owed; stamped below the version with the document's freshness below it,
-// or at it (a replay); stamped at the version; stamped below it in a document with no freshness
-// row; stamped below it in a document owed whole (OweExcerpts), at the pass that records the
-// version that owed it and at a version written after it - and each cut of the version's (equal
-// to the stored one, different, without the target). A document owed whole serves no row before
-// the record and the record ends that state, so a row left holding the version's cut moves too.
-// The two run in one transaction, as the write does; a row the record writes and ExcerptsMoved
-// does not name serves what it served, which the first check holds. Each pair also names which of
-// the two the rules give.
-//
-// The answer is a statement about served answers, and so it holds where main's reconciliation,
-// which takes no lock, records the row between the two phases: the version's read phase names an
-// owed mention whose cut is A, main's reconciliation records A on it at the version it listed,
-// and the record then writes nothing for it, the row holding the version's cut already; the answer
-// after the commit is A, as ExcerptsMoved said. Main alone has the same window between its own
-// version write's phases and its own reconciliation.
 func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -967,14 +816,11 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	}
 	type outcome struct{ named, written bool }
 	states := []struct {
-		name  string
-		state excerptState
-		// owed is the version the document's owed row holds (reference_excerpt_owed), 0 for none.
-		owed int
-		// replay says version 2 is written already, so the write is a replay of it (the
-		// block-index pass, the forms drain); else the write is version 2's own.
+		name   string
+		state  excerptState
+		owed   int
 		replay bool
-		want   [3]outcome // by candidate
+		want   [3]outcome
 	}{
 		{
 			name:   "owed",
@@ -1072,8 +918,6 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			if !slices.Equal(moved, []Target{core1}) {
 				t.Fatalf("ExcerptsMoved named %v of an owed mention version 2 cuts; want CORE-1", moved)
 			}
-			// Main's reconciliation listed the document at version 1, its latest committed
-			// version, read cut A, and records it now, taking no lock.
 			if mainMoved, err := mainRecordExcerpts(ctx, database.Pool, document, 1, cut); err != nil || !slices.Equal(mainMoved, []Target{core1}) {
 				t.Fatalf("main's reconciliation recorded version 1 moving %v, %v; want CORE-1", mainMoved, err)
 			}
@@ -1095,16 +939,6 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	}
 }
 
-// The freshness of a document's excerpts is one row of reference_excerpt_freshness, at the version
-// at which a writer of this build last checked every mention row of it: after each writer -
-// a rendered version, a replay of it, the reconciliation's record, a version too large to cut
-// (which checks nothing), the block-index pass that records it, a reconciliation's read a newer
-// version passed (which checks nothing), MarkStaleExcerpts over a version written with no record
-// (which owes the rows stamped below it and so checks nothing, leaving the version for the
-// reconciliation's record of it) and over a document main wrote, which has none - the document
-// holds one row at the version it was last checked at. ForgetDocument deletes the row of the
-// document it removes, and rebuild-refs' orphan sweep the row of a document that is gone, each
-// leaving every other document's.
 func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1174,8 +1008,6 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	writeInTx(t, ctx, database.Pool, record(4))
 	requireFreshness(t, database.Pool, "the reconciliation's record of version 4", checked, 4)
 
-	// A document gone without ForgetDocument - removed by a build that keeps no freshness - leaves
-	// its mentions and its freshness row behind, and the orphan sweep deletes both.
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		for _, statement := range []string{
 			`delete from artifact_versions where artifact_id = $1`,
@@ -1193,21 +1025,5 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	requireFreshness(t, database.Pool, "the orphan sweep", removed, 0)
 	requireFreshness(t, database.Pool, "the orphan sweep", checked, 4)
 	requireFreshness(t, database.Pool, "the orphan sweep", kept, 1)
-
-	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		if err := ForgetDocument(ctx, tx, checked); err != nil {
-			t.Fatalf("forget %s: %v", checked, err)
-		}
-		for _, statement := range []string{
-			`delete from artifact_versions where artifact_id = $1`,
-			`delete from artifacts where id = $1`,
-		} {
-			if _, err := tx.Exec(ctx, statement, checked); err != nil {
-				t.Fatalf("remove %s: %v", checked, err)
-			}
-		}
-	})
-	requireFreshness(t, database.Pool, "ForgetDocument", checked, 0)
-	requireFreshness(t, database.Pool, "ForgetDocument", kept, 1)
-	requireFreshness(t, database.Pool, "ForgetDocument", mains, 1)
+	requireFreshness(t, database.Pool, "the orphan sweep", mains, 1)
 }

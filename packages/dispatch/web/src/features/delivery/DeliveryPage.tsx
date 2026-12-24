@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
-import { deliveryMeasuresQuery, deliveryTimelineQuery } from "../../api/queries";
+import { deliveryTimelineQuery } from "../../api/queries";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
@@ -65,7 +65,6 @@ import {
   readWindow,
   type WindowChoice,
 } from "./lib/window";
-import { MeasuresPanel } from "./MeasuresPanel";
 import {
   COLUMN_FACETS,
   type ColumnFacet,
@@ -600,7 +599,6 @@ function DeliveryControls({
             </>
           ),
           count: chosen.length,
-          label: "Filter",
           onOpenChange: setPanelOpen,
           open: panelOpen,
           stacked: true,
@@ -645,22 +643,6 @@ export function DeliveryPage(): ReactNode {
     deliveryTimelineQuery({ kind: "timeline", window: liveWindow(state.window), query: liveQuery })
   );
   const data = query.data;
-  // The measures follow a brush drag as the prototype's panel does (its App.tsx: computeDora over
-  // the brush window), so they read the brush where the timeline keeps reading the whole window.
-  // With no brush the timeline's own answer carries them (`measures`), so the page subscribes its
-  // population once; only a brush subscribes a measures view of its own, for its window.
-  const brushed = useQuery({
-    ...deliveryMeasuresQuery({
-      kind: "measures",
-      window:
-        state.brush === null
-          ? liveWindow(state.window)
-          : { from: state.brush.start, to: state.brush.end },
-      query: liveQuery,
-    }),
-    enabled: state.brush !== null,
-  });
-  const measures = state.brush === null ? data?.measures : brushed.data;
   // When the answer on screen last changed (its snapshot or its latest delta). While a facet change
   // waits for its snapshot, the previous answer stays on screen (`keepPreviousData`) and the new
   // query reports `dataUpdatedAt` 0, so this keeps the last time an answer arrived instead of
@@ -811,7 +793,14 @@ export function DeliveryPage(): ReactNode {
     // less than its own `min-h-[28rem]`. Where the window is too short for both - 1280x800 and
     // 1280x720 - the page scrolls inside this box, rather than spill past the shell, which made
     // the document scroll on past it and took the shell's Navigation off the top of the screen.
-    <section className="flex flex-col gap-3 xl:h-[calc(100dvh-3rem)] xl:overflow-y-auto">
+    // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which Chromium
+    // and WebKit do not: -1 takes that stop away. The header's controls, the chart's and the
+    // list's are the Tab stops that bring each part into view, and the arrow keys scroll the box
+    // from any of them.
+    <section
+      className="flex flex-col gap-3 xl:h-[calc(100dvh-3rem)] xl:overflow-y-auto"
+      tabIndex={-1}
+    >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own. */}
       <header
         className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"
@@ -845,7 +834,7 @@ export function DeliveryPage(): ReactNode {
       </header>
 
       {notConfigured ? (
-        <section aria-labelledby="delivery-setup-heading" className="max-w-4xl">
+        <section aria-labelledby="delivery-setup-heading">
           <h2
             className={`text-base font-semibold ${textPrimaryOnCanvas}`}
             id="delivery-setup-heading"
@@ -869,17 +858,9 @@ export function DeliveryPage(): ReactNode {
             <QueryError
               message={DELIVERY_TIMELINE_NOT_LOADED}
               onRetry={() => void query.refetch()}
+              retrying={query.isFetching}
             />
           ) : null}
-
-          {data === undefined ? null : state.brush !== null && brushed.isError ? (
-            <QueryError
-              message="Couldn't load the delivery measures."
-              onRetry={() => void brushed.refetch()}
-            />
-          ) : (
-            <MeasuresPanel data={measures} />
-          )}
 
           {drawn ? (
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -947,7 +928,12 @@ export function DeliveryPage(): ReactNode {
           />
 
           {drawn ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-4 xl:flex-row">
+            // Never shorter than the chart it holds. From `xl` the section scrolls the page, and
+            // the end room the foot's floats give it (`hooks/useFootInset.ts`) lands after its
+            // last child's box, this one. A box that shrank below the chart's `min-h-[28rem]`
+            // would leave the chart overflowing it, below that room, under a float at the end of
+            // the scroll.
+            <div className="flex flex-1 flex-col gap-4 xl:flex-row">
               <div className="flex h-[75dvh] min-h-[28rem] min-w-0 flex-col xl:h-auto xl:flex-1">
                 {state.view.mode === "timeline" ? (
                   <Timeline

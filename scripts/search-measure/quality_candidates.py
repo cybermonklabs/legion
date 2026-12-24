@@ -15,8 +15,8 @@ from quality_dispatch import SetArtifacts, write_artifact
 from quality_set import ClassRule, REFERENCE_SET_ISSUE, SetRefused, classify, held_out, item_key
 
 CANDIDATES_ARTIFACT = "set-part-c-candidates.jsonl"
-# A search stores its record once it has answered, up to 30 s after that answer,
-# so a day read sooner misses records.
+
+
 _SETTLE_DELAY = timedelta(minutes=2)
 
 
@@ -30,8 +30,8 @@ def _opened_items(hits):
 
 def _candidate_filters(words, raw):
     raw = raw or {}
-    # number_project picks the project a bare issue number is read in when no project
-    # filter is set (numberScope in search_request.go); otherwise it changes nothing.
+
+
     stripped = words.strip()
     keep_number_project = (
         "projects" not in raw

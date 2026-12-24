@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +20,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,33 +38,24 @@ import (
 // so a held attempt ends only when the row ends it: Release lets the answer through, and Cut drops
 // the connection. nats.go does not close a failed attempt's connection, so the hold cannot see an
 // attempt end; it counts the CONNECTs (Attempts), and the rows read the end of an attempt from the
-// lock's own state (lockTaken, lockLetGo).
+// lock's own state (lockTaken, lockLetGo). Each connection is held on its own, until Release or its
+// own end, never until another connection's end; Ended reports a held one's end.
 //
 // The proxy (Cut, Freeze, Restore) carries the client's connections, and the hold's own relay sits
 // between it and the server. Restore ends a Cut or a Freeze and leaves a hold in force; Release
 // ends the hold.
 type HandshakeHold struct {
 	*Proxy
-	// target is the server's address, which the hold's relay dials.
 	target   string
 	listener net.Listener
 
-	mu sync.Mutex
-	// release is nil while connections are relayed as they are, and open from Hold until Release.
-	release chan struct{}
-	// held is closed once a CONNECT has reached the server under the hold Hold began.
-	held     chan struct{}
-	heldOnce *sync.Once
-	// attempts counts the CONNECTs that have reached the server under a hold: each is one handshake
-	// attempt whose answer the hold keeps.
-	attempts atomic.Int64
-	// dials counts the connections the hold has accepted while a hold was in force: each is a
-	// handshake attempt that has dialed, its CONNECT counted in attempts or still on its way.
-	dials atomic.Int64
-	// ended counts the connections the hold has finished with, under a hold or not: join adds one
-	// as the last thing it does for a connection, once the direction to the client has returned,
-	// so whatever the hold counts for a connection it has counted by then.
-	ended atomic.Int64
+	mu                      sync.Mutex
+	release                 chan struct{}
+	held, heldEnded         chan struct{}
+	heldOnce, heldEndedOnce *sync.Once
+	attempts                atomic.Int64
+	dials                   atomic.Int64
+	ended                   atomic.Int64
 }
 
 // StartHandshakeHold relays to the NATS server at target, a client URL such as Start returns,
@@ -85,7 +76,7 @@ func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
 	go h.serve()
 	relayed := *server
 	relayed.Host = listener.Addr().String()
-	h.Proxy = StartProxy(t, relayed.String())
+	h.Proxy = StartProxy(t, relayed.String(), ProxySmallClientWindow())
 	return h
 }
 
@@ -97,12 +88,22 @@ func (h *HandshakeHold) Hold() <-chan struct{} {
 	h.mu.Lock()
 	if h.release == nil {
 		h.release, h.held, h.heldOnce = make(chan struct{}), make(chan struct{}), new(sync.Once)
+		h.heldEnded, h.heldEndedOnce = make(chan struct{}), new(sync.Once)
 	}
 	held := h.held
 	h.mu.Unlock()
 	h.Cut()
 	h.Restore()
 	return held
+}
+
+// Ended is closed once a connection whose CONNECT reached the server under the hold Hold began last
+// has closed: its client closed it, or the proxy cut it. A connection made after that one is still
+// held, until Release or its own end. It is nil before the first hold.
+func (h *HandshakeHold) Ended() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.heldEnded
 }
 
 // HoldReconnect holds (Hold) and waits until conn's reconnect handshake is held (AwaitAttempt): a
@@ -238,16 +239,6 @@ func (h *HandshakeHold) HoldWriteLock(t testing.TB, conn *natsgo.Conn) (release 
 	return release
 }
 
-// takeConnLock takes conn's connection lock (connLockOf) for writing and reports true once the
-// caller holds it; the caller lets it go with Unlock. nats.go holds the lock only while one of its
-// calls runs, so the take, a Lock that waits its turn, waits only for the calls that hold it now.
-// Its one bound is the moment the shared wait gives up (testwait.GiveUpAt), a guard against a lock
-// nothing lets go; under -timeout 0 it has none. It never ends its goroutine: the hand-back rows
-// call HoldWriteLock from a hook on the intake's goroutine, where t.Fatal would end the hook rather
-// than the test. So when it cannot take the lock (no such field, a give-up already past, the guard
-// passing) it fails the test by name with Errorf and reports false. It reports false too, failing
-// nothing, when the test ends first. A take that gets the lock after the wait has ended lets it go
-// at once.
 func takeConnLock(t testing.TB, conn *natsgo.Conn) (*sync.RWMutex, bool) {
 	t.Helper()
 	lock, err := connLockOf(conn)
@@ -372,51 +363,32 @@ func (h *HandshakeHold) TakeWriteLock(conn *natsgo.Conn) (release func(), err er
 // too. Both of its waits go through the shared wait's helper form (testwait.InHelper). It fails the
 // test by name without ending its goroutine, which may be a hook's rather than the test's, and
 // returns that func, in each of these cases: conn is not connected, the one-byte publish fails,
-// the reader is not at the gate or no write is stalled for good by the time the wait gives up, or
-// the kernel does not report the socket's state. A row calls RequireSocketQueues first, on its own
-// goroutine, so that a kernel that reports no socket queues skips it outside CI rather than failing
-// it here.
+// the reader is not at the gate or no write is stalled for good by the time the wait gives up, the
+// kernel does not report the socket's state, or the publishes ended before a write was read as
+// stalled for good. A row calls RequireSocketQueues first, on its own goroutine, so that a kernel
+// that reports no socket queues skips it outside CI rather than failing it here.
+//
+// The publishes end when one of them fails: a write deadline the client was connected with
+// (FlusherTimeout, bus.WithWriteDeadline) ends a write parked on the frozen socket, and nats.go
+// closes a socket a write left part way and reconnects through the frozen proxy, where no write
+// parks again. The wait ends there too and fails the row with that publish's answer, rather than
+// waiting for a stalled write that can no longer come until the test binary's deadline. A row
+// whose client has a write deadline short enough for that, and that reads the deadline's end,
+// takes FreezeWrite instead.
 func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (release func()) {
 	t.Helper()
-	h.Freeze()
-	stop := make(chan struct{})
-	release = sync.OnceFunc(func() {
-		close(stop)
-		h.Restore()
-	})
-	t.Cleanup(release)
-	lock, err := connLockOf(conn)
-	if err != nil {
-		t.Errorf("testnats: %v", err)
+	publishes, lock, release, ok := h.startStalledPublishes(t, conn, "HoldStalledWrite")
+	if !ok {
 		return release
 	}
-	reader := conn.LocalAddr()
-	if reader == "" {
-		t.Errorf("testnats: conn is not connected, so its reader at the hold's proxy has no address to go by: HoldStalledWrite takes a connection that stays connected")
-		return release
-	}
-	// nats.go buffers so small a publish and leaves the write to its flusher, so the byte reaches
-	// the socket after Publish returns: the wait below is what says the reader is at the gate, with
-	// that byte read or without it.
-	if err := conn.Publish(stalledWriteSubject, []byte{0}); err != nil {
-		t.Errorf("testnats: publish one byte to wake the hold's proxy's reader of the client's socket at %s: %v", reader, err)
-		return release
-	}
-	if err := testwait.InHelper("testnats", fmt.Sprintf("the hold's proxy's reader of the client's socket at %s to wait at the freeze's gate, before the publishes that stall a write begin", reader), func() bool {
-		return h.gatedReaders()[reader]
-	}); err != nil {
-		t.Errorf("%v", err)
-		return release
-	}
-	publisher := make(chan uint64, 1)
-	var returned atomic.Int64
-	go publishUntil(conn, stop, publisher, &returned)
-	id := <-publisher
-	// stalledErr is what stalledForGood answered when it could not read the write's state: it ends
-	// the wait, and the row fails on it.
 	var stalledErr error
+	ended := false
 	if err := testwait.InHelper("testnats", "a write of nats.go's own to be stalled for good on a socket to the hold's proxy, holding its connection lock", func() bool {
-		stalled, err := h.stalledForGood(id, &returned)
+		if publishes.ended() {
+			ended = true
+			return true
+		}
+		stalled, err := h.stalledForGood(publishes.id, &publishes.returned)
 		if err != nil {
 			stalledErr = err
 			return true
@@ -426,39 +398,140 @@ func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (relea
 		t.Errorf("%v", err)
 		return release
 	}
+	if ended {
+		t.Errorf("testnats: the publishes that stall a write ended before a write was read as stalled for good: the last one answered %v after %s, so no write of nats.go's own holds its connection lock", publishes.err, publishes.lasted)
+		return release
+	}
 	if stalledErr != nil {
 		t.Errorf("testnats: %v", stalledErr)
 	}
 	return release
 }
 
-// stalledForGood reports whether publishUntil's goroutine, numbered id, is parked in a write that
-// cannot complete until the proxy is restored. That needs three facts, read in this order:
-//   - the relay readers waiting at the freeze's gate (gatedReaders): such a reader reads no more of
-//     its client;
-//   - every established socket to the proxy that holds bytes to send has its zero-window probe
-//     timer armed (clientSockets), and its connection's reader is among those at the gate: the
-//     proxy's end has closed its receive window, the socket has nothing in flight, and the kernel
-//     moves none of its bytes until the client processes a window update that a read of the
-//     proxy's caused. The first fact rules out a read still to come. A read already made does
-//     not open the window either: the reader of the write's socket reached the gate before the
-//     write's first byte was written (HoldStalledWrite), so the update such a read caused
-//     acknowledges less than the client has processed since, and the kernel drops it;
-//   - the goroutine was parked in the same write (writeParked, with no publish returned) from
-//     before the kernel's account was read until after it.
+// FrozenWrite is a write of nats.go's own that FreezeWrite left parked on a socket the hold's proxy
+// no longer reads, until the client's write deadline ends it (Ended) or the row thaws the link
+// (Thaw).
+type FrozenWrite struct {
+	publishes *stalledPublishes
+	thaw      func()
+}
+
+// FreezeWrite holds conn's nats.go connection lock with a write of nats.go's own on a link the
+// proxy keeps frozen, for a row about the write deadline the client was connected with
+// (bus.WithWriteDeadline, nats.go's FlusherTimeout). It begins as HoldStalledWrite does: it freezes
+// the proxy, gets the proxy's reader of conn's socket to the freeze's gate, and only then publishes
+// to conn until a write to the socket blocks under the lock. It returns once that write is parked
+// with the lock taken, or once the publishes have already ended, and Ended then says how the write
+// ended.
 //
-// Such a write waits for room in a send queue that nothing empties. It reads the state of the
-// goroutine, the proxy and the kernel, and no time. It answers an error when the write stayed parked
-// across the kernel's account and no socket to the proxy showed a send queue: the kernel reports no
-// queues there, which a row rules out first with RequireSocketQueues, or conn does not go through the
-// hold.
+// It does not read whether the write is stalled for good (stalledForGood). Each try of that read
+// reads every goroutine's stack and the kernel's account of the sockets, and a loaded runner took
+// longer than a deadline of seconds to finish it: the deadline ended the write first, nats.go closed
+// the socket the write had left part way and reconnected through the frozen proxy, no write parked
+// again, and the read waited for one until the test binary's deadline. A row about the deadline
+// needs only that the frozen write holds the lock until something ends it and that the deadline is
+// what ends it, which Ended reads from the write's own answer.
+//
+// The parked write is the first publish's, and so stalled for good: the proxy's receive buffer
+// (ProxySmallClientWindow) and the client's send buffer (startStalledPublishes) are asked for
+// smallBuffer bytes each, which Linux doubles to 16 KiB, so together they hold at most 32 KiB, half
+// of one 64 KiB publish, and no publish can return until the link thaws or the write is ended.
+// Under gVisor the proxy's first window is its default's, about 64 KiB, whatever the listener's
+// buffer, and the accepted socket's setting and the client's send buffer still keep a whole
+// publish from passing. With a send buffer the kernel sizes itself, the buffer can grow after a
+// write has parked and let later publishes return, and the row's Close can then take nats.go's
+// lock between two of them, so the frozen write's publish answers nats.go's closed connection
+// rather than the deadline. FreezeWrite fails the test when a publish returned without error
+// before the write parked. Under gVisor a link thawed after its window filled resumes only at the
+// client's next zero-window probe, seconds later (4.7 s after a 3 s freeze, against about a
+// millisecond on Linux); a row that thaws and then waits on the same socket must allow for it.
+//
+// Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
+// name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
+// publish fails, or the reader is not at the gate or no write parked before the wait gives up.
+func (h *HandshakeHold) FreezeWrite(t *testing.T, conn *natsgo.Conn) *FrozenWrite {
+	t.Helper()
+	publishes, lock, thaw, ok := h.startStalledPublishes(t, conn, "FreezeWrite")
+	if !ok {
+		return &FrozenWrite{thaw: thaw}
+	}
+	if err := testwait.InHelper("testnats", "a write of nats.go's own to park on a socket to the hold's proxy holding its connection lock, or the publishes to end", func() bool {
+		return publishes.ended() || writeParked(publishes.id) && lockTaken(lock)
+	}); err != nil {
+		t.Errorf("%v", err)
+	}
+	if passed := publishes.returned.Load(); passed > 0 {
+		t.Errorf("testnats: %d publishes of 64 KiB passed the frozen proxy before a write parked: the client's send buffer and the proxy's receive buffer took a whole publish, so a publish after the parked write could still return", passed)
+	}
+	return &FrozenWrite{publishes: publishes, thaw: thaw}
+}
+
+// Thaw thaws the proxy (Restore) and stops the publishes, for a row that goes on with the link once
+// the deadline has ended the frozen write. A second call, and the test's end after it, do nothing.
+func (w *FrozenWrite) Thaw() {
+	if w.thaw != nil {
+		w.thaw()
+	}
+}
+
+// Ended waits until the frozen write's publish has answered, as the client's write deadline makes it
+// answer, and returns that answer and how long the publish's call took, from before it took nats.go's
+// lock to its return. The publishes end at the first that fails, so this is the write the proxy left
+// parked. It waits through the shared wait (testwait.Receive), whose one end is its give-up.
+func (w *FrozenWrite) Ended(t *testing.T) (err error, lasted time.Duration) {
+	t.Helper()
+	if w.publishes == nil {
+		t.Fatal("testnats: FreezeWrite froze no write, so there is no write's end to read")
+	}
+	testwait.Receive(t, "the frozen write's publish to answer", w.publishes.done)
+	return w.publishes.err, w.publishes.lasted
+}
+
+func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, helper string) (*stalledPublishes, *sync.RWMutex, func(), bool) {
+	t.Helper()
+	h.Freeze()
+	stop := make(chan struct{})
+	release := sync.OnceFunc(func() {
+		close(stop)
+		h.Restore()
+	})
+	t.Cleanup(release)
+	lock, err := connLockOf(conn)
+	if err != nil {
+		t.Errorf("testnats: %v", err)
+		return nil, nil, release, false
+	}
+	reader := conn.LocalAddr()
+	if reader == "" {
+		t.Errorf("testnats: conn is not connected, so its reader at the hold's proxy has no address to go by: %s takes a connection that stays connected", helper)
+		return nil, nil, release, false
+	}
+	if err := conn.Publish(stalledWriteSubject, []byte{0}); err != nil {
+		t.Errorf("testnats: publish one byte to wake the hold's proxy's reader of the client's socket at %s: %v", reader, err)
+		return nil, nil, release, false
+	}
+	if err := testwait.InHelper("testnats", fmt.Sprintf("the hold's proxy's reader of the client's socket at %s to wait at the freeze's gate, before the publishes that stall a write begin", reader), func() bool {
+		return h.gatedReaders()[reader]
+	}); err != nil {
+		t.Errorf("%v", err)
+		return nil, nil, release, false
+	}
+	if err := setSmallSendBuffer(lock, conn); err != nil {
+		t.Errorf("testnats: give the client's socket at %s a %d-byte send buffer, so no publish fits past the frozen proxy: %v", reader, smallBuffer, err)
+		return nil, nil, release, false
+	}
+	publishes := &stalledPublishes{started: make(chan struct{}), done: make(chan struct{})}
+	go publishUntil(conn, stop, publishes)
+	<-publishes.started
+	return publishes, lock, release, true
+}
+
 func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool, error) {
 	before := returned.Load()
 	if !writeParked(id) {
 		return false, nil
 	}
 	gated := h.gatedReaders()
-	// The client dials the proxy's listener; h.listener is the hold's own relay, behind the proxy.
 	server, ok := h.Proxy.listener.Addr().(*net.TCPAddr)
 	if !ok {
 		return false, fmt.Errorf("the hold's proxy listens on %s, not a TCP address", h.Proxy.listener.Addr())
@@ -486,16 +559,30 @@ func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool,
 	return true, nil
 }
 
-// stalledWriteSubject is the subject of each publish HoldStalledWrite makes to conn.
 const stalledWriteSubject = "testnats.stalled-write"
 
-// publishUntil sends its own goroutine's id on id, then publishes 64 KiB at a time to conn, counting
-// each publish that returns in returned, until stop closes or a publish fails. Each publish of that
-// size flushes in place, under nats.go's connection lock (natsWriter.appendBufs, nats.go
-// v1.55.0:2364), so once the socket stops taking bytes the publish parks in the socket's write
-// holding the lock.
-func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, id chan<- uint64, returned *atomic.Int64) {
-	id <- goroutinetest.ID()
+type stalledPublishes struct {
+	id       uint64
+	started  chan struct{}
+	returned atomic.Int64
+	done     chan struct{}
+	err      error
+	lasted   time.Duration
+}
+
+func (p *stalledPublishes) ended() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, p *stalledPublishes) {
+	defer close(p.done)
+	p.id = goroutineID()
+	close(p.started)
 	payload := make([]byte, 64<<10)
 	for {
 		select {
@@ -503,102 +590,42 @@ func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, id chan<- uint64, ret
 			return
 		default:
 		}
+		began := time.Now()
 		err := conn.Publish(stalledWriteSubject, payload)
-		returned.Add(1)
+		lasted := time.Since(began)
 		if err != nil {
+			p.err, p.lasted = err, lasted
 			return
 		}
+		p.returned.Add(1)
 	}
 }
 
-// writeParked reports whether the goroutine numbered id, publishUntil's, is parked waiting for its
-// socket to take a write: in the stacks the runtime reports for every goroutine, its own says "IO
-// wait" and runs through internal/poll's FD.Write. That goroutine does nothing but publish, so a
-// write it is parked in is a publish's. Its nats.go frames are not matched: the runtime names that
-// package github.com/nats-io/nats%2ego, writing the dot of its last path element escaped. It reads
-// the goroutine's state, not how long it has been in it.
+func goroutineID() uint64 {
+	buf := make([]byte, 64)
+	buf = buf[:runtime.Stack(buf, false)]
+	var id uint64
+	_, _ = fmt.Sscanf(string(buf), "goroutine %d ", &id)
+	return id
+}
+
 func writeParked(id uint64) bool {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
 	header := fmt.Sprintf("goroutine %d [", id)
-	for _, stack := range goroutinetest.Traces() {
+	for _, stack := range strings.Split(string(buf), "\n\n") {
 		if strings.HasPrefix(stack, header) {
 			return strings.HasPrefix(stack[len(header):], "IO wait") && strings.Contains(stack, "internal/poll.(*FD).Write(")
 		}
 	}
 	return false
-}
-
-// AwaitCallParkedOnLock waits until the goroutine numbered id (goroutinetest.ID) waits for a nats.go
-// connection lock: its trace (goroutinetest.Traces) says it is parked on a sync lock (the state its
-// header gives starts with sync., as sync.RWMutex.RLock, sync.RWMutex.Lock and sync.Mutex.Lock do)
-// in a method of sync.RWMutex that a method of nats.go's Conn calls. Conn.mu, the connection lock a
-// held handshake holds, is such a sync.RWMutex (connLock), and a goroutine merely passing through a
-// lock's free path is not parked. The trace spells nats.go's package github.com/nats-io/nats%2ego
-// (writeParked).
-//
-// A row that holds a reconnect's handshake and hands a jetstream call to a wrapper of its own
-// learns from the wrapper only that the call has begun (its began channel), not that it waits for
-// the lock the handshake holds. nats.go's requestWithContext answers ctx.Err() before it takes any
-// lock (v1.55.0 context.go:49-50), and its first lock is the read lock useOldRequestStyle takes
-// (nats.go:4921). So a row that moves its clock once the call has begun can end the call's context
-// before the call reaches that check, and a call made on the caller's own goroutine then answers
-// context.DeadlineExceeded without waiting for the lock: the negative control that makes the call
-// there passes. Once the call is parked on the lock, the end of its context does not reach it.
-//
-// id is the goroutine that makes the call: the wrapper reads it (goroutinetest.ID) as the call
-// begins, on the goroutine that runs the wrapper, and sends it on began. That goroutine is
-// bus.Bounded's under a Within call of bus.KeyValue, and the caller's own under a raw call. The
-// runtime gives its id no other goroutine, so neither another row of the test running beside it nor
-// another test is read. From began until the call returns, which it cannot do before the row moves
-// its clock or releases the hold, that goroutine runs the call alone, so a nats.go connection lock
-// it is parked on is the call's.
-//
-// It reads the goroutine's state, not how long it has been in it, through the shared wait
-// (testwait.Until), whose one end is its give-up. There the test fails naming the goroutine's id and
-// the state its trace's header gave, or that the goroutine had returned.
-func AwaitCallParkedOnLock(t testing.TB, id uint64) {
-	t.Helper()
-	header := fmt.Sprintf("goroutine %d ", id)
-	what := fmt.Sprintf("goroutine %d, which makes the call, to be parked on a nats.go connection lock", id)
-	testwait.Until(t, what, func() (string, bool) {
-		for _, trace := range goroutinetest.Traces() {
-			if strings.HasPrefix(trace, header) {
-				parked, state := parkedOnConnLock(trace)
-				if parked {
-					return fmt.Sprintf("goroutine %d is parked on a nats.go connection lock, in the state %s", id, state), true
-				}
-				return fmt.Sprintf("goroutine %d is not parked on a nats.go connection lock: its state is %s", id, state), false
-			}
-		}
-		return fmt.Sprintf("goroutine %d has returned", id), false
-	})
-}
-
-// parkedOnConnLock reads trace, one goroutine's (goroutinetest.Traces): whether the goroutine is
-// parked on a sync lock in a method of sync.RWMutex that a method of nats.go's Conn calls
-// (AwaitCallParkedOnLock), and the state its header gives, with its brackets. Its frames run
-// innermost first, each a line naming the function and a line, starting with a tab, naming its
-// file; the line naming the goroutine's creator starts with "created by".
-func parkedOnConnLock(trace string) (parked bool, state string) {
-	header, frames, _ := strings.Cut(trace, "\n")
-	state = header
-	if open := strings.Index(header, " ["); open >= 0 {
-		state = strings.TrimSuffix(header[open+1:], ":")
-	}
-	lock, conn := false, false
-	for {
-		line, rest, more := strings.Cut(frames, "\n")
-		switch {
-		case strings.HasPrefix(line, "sync.(*RWMutex)."):
-			lock = true
-		case lock && strings.HasPrefix(line, "github.com/nats-io/nats%2ego.(*Conn)."):
-			conn = true
-		}
-		if !more {
-			break
-		}
-		frames = rest
-	}
-	return strings.HasPrefix(state, "[sync.") && conn, state
 }
 
 // RequireLockHeld fails the test unless conn's connection lock is taken now (lockTaken): the
@@ -612,11 +639,6 @@ func RequireLockHeld(t testing.TB, conn *natsgo.Conn) {
 	}
 }
 
-// lockTaken reports whether lock, a connection's nats.go lock (connLock), is held by a writer or
-// waited for by one now: whether a read of the connection's status would wait. A held handshake and
-// HoldWriteLock each hold it for writing. It reads the lock's own state (TryRLock) at that instant
-// and waits for nothing; which attempt holds it, it does not say: a check that runs after the held
-// attempt has ended can find the next attempt's write lock taken (AnswersWithinAttempt).
 func lockTaken(lock *sync.RWMutex) bool {
 	if lock.TryRLock() {
 		lock.RUnlock()
@@ -625,12 +647,6 @@ func lockTaken(lock *sync.RWMutex) bool {
 	return true
 }
 
-// lockLetGo returns a channel closed once nats.go has let conn's connection lock go from now on: a
-// read of conn's status begun now waits while a writer holds the lock, and sync.RWMutex hands a
-// waiting read the lock at the writer's Unlock, ahead of the next writer; a read begun with the lock
-// free closes it at once. The channel closes only once this goroutine has run on after that read,
-// so a check that finds it open has learned nothing: it is one more way to fail, never a reason to
-// pass.
 func lockLetGo(conn *natsgo.Conn) <-chan struct{} {
 	letGo := make(chan struct{})
 	go func() {
@@ -640,11 +656,6 @@ func lockLetGo(conn *natsgo.Conn) <-chan struct{} {
 	return letGo
 }
 
-// connLock is nats.go's connection lock on conn: the sync.RWMutex every call that reads or writes
-// the connection takes (Conn.mu, nats.go v1.55.0 nats.go:659), which a reconnect's dial and
-// handshake hold (doReconnect) and a write to a socket that does not drain holds. nats.go does not
-// export it, so it is read through reflect, as cmd/listener's rows read the fields of the
-// listener's own types; a nats.go whose Conn holds no such field fails the test, naming it.
 func connLock(t testing.TB, conn *natsgo.Conn) *sync.RWMutex {
 	t.Helper()
 	lock, err := connLockOf(conn)
@@ -654,7 +665,6 @@ func connLock(t testing.TB, conn *natsgo.Conn) *sync.RWMutex {
 	return lock
 }
 
-// connLockOf is connLock with no t: a nats.go whose Conn holds no such field is its error.
 func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 	field := reflect.ValueOf(conn).Elem().FieldByName("mu")
 	if !field.IsValid() || field.Type() != reflect.TypeFor[sync.RWMutex]() {
@@ -762,7 +772,6 @@ func (h *HandshakeHold) AnswersWithinAttempt(t testing.TB, conn *natsgo.Conn, wh
 	return answers
 }
 
-// serve relays each connection the proxy makes to the hold until the hold's listener closes.
 func (h *HandshakeHold) serve() {
 	for {
 		client, err := h.listener.Accept()
@@ -773,22 +782,23 @@ func (h *HandshakeHold) serve() {
 	}
 }
 
-// join relays client, a connection the proxy made for one of its clients, to the server, under the
-// hold when one is in force as client arrives, until either side ends; then it closes both, waits
-// for the direction to the client to return, and counts the connection as ended, last. The
-// client's stream is read as NATS protocol (protocolStream) to find its CONNECT, which may come in
-// pieces.
 func (h *HandshakeHold) join(client net.Conn) {
 	defer h.ended.Add(1)
-	defer client.Close()
+	var endHeld func()
+	defer func() {
+		if endHeld != nil {
+			endHeld()
+		}
+	}()
 	h.mu.Lock()
-	release, held, heldOnce := h.release, h.held, h.heldOnce
+	release, held, heldOnce, heldEnded, heldEndedOnce := h.release, h.held, h.heldOnce, h.heldEnded, h.heldEndedOnce
 	h.mu.Unlock()
 	if release != nil {
 		h.dials.Add(1)
 	}
 	server, err := net.Dial("tcp", h.target)
 	if err != nil {
+		_ = client.Close()
 		return
 	}
 	gone, relayed := make(chan struct{}), make(chan struct{})
@@ -800,8 +810,10 @@ func (h *HandshakeHold) join(client net.Conn) {
 	}()
 	go func() {
 		defer close(relayed)
-		defer client.Close()
-		defer server.Close()
+		defer func() {
+			_ = server.Close()
+			_ = client.Close()
+		}()
 		answers := bufio.NewReader(server)
 		if release != nil {
 			info, err := answers.ReadBytes('\n')
@@ -832,6 +844,7 @@ func (h *HandshakeHold) join(client net.Conn) {
 				if stream.connected {
 					h.attempts.Add(1)
 					heldOnce.Do(func() { close(held) })
+					endHeld = func() { heldEndedOnce.Do(func() { close(heldEnded) }) }
 				}
 			}
 		}

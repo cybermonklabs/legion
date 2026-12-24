@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owner's plan of one task starts with no branch of its own: at its first step the one task
-// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
-// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
-// own assertion, so a start that gave the task a branch of its own fails all three.
 func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -42,30 +40,20 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	}
 }
 
-// Each task that starts takes its branch, and each that does not hold the issue's own branch, or
-// that needs other tasks, queues one task_branch row that names it: the row makes its branch on
-// GitHub, at the work of its needs. register_plan takes no plan of several tasks (plan.Supported),
-// so each case writes the plan's rows through the record and gives each task its branch on its scope
-// itself, as the start of each ready task gives it (startReady); the third is a state no start
-// writes (see the case).
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// needs is the needs of each task of the plan, by id.
-		needs map[string][]string
-		// starts is the tasks that start, in order.
-		starts []string
-		// branches is the branch each task holds after the starts.
+		name     string
+		needs    map[string][]string
+		starts   []string
 		branches map[string]string
-		// rows is the task each task_branch row names, in the order they were queued.
-		rows []string
+		rows     []string
 	}{
 		{
 			name:     "the second task takes the first give of its slug and queues its row",
-			needs:    map[string][]string{"a": nil, "b": nil},
+			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
+			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b", "z": ""},
 			rows:     []string{"b"},
 		},
 		{
@@ -76,10 +64,6 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			rows:     []string{"b"},
 		},
 		{
-			// A state no start writes: once plans with needs run, a task starts after the tasks it
-			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds startTaskCopy's rule alone: a task that needs others
-			// queues its row whatever branch it holds, so its branch joins the work of its needs.
 			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
 			starts:   []string{"a"},
@@ -96,7 +80,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			tasks := map[string]record.PlanTask{}
 			var rows []record.PlanTask
 			var steps []record.PlanStep
-			for _, id := range []string{"a", "b"} {
+			for _, id := range slices.Sorted(maps.Keys(tc.needs)) {
 				tasks[id] = record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: 1,
 					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting}
 				rows = append(rows, tasks[id])
@@ -115,12 +99,16 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
 						return err
 					}
+					if err := engine.moveTask(ctx, tx, &s, phase.Implementing, stepPlace(1), record.TaskRunning); err != nil {
+						return err
+					}
+					if err := engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{StepWaitFrom: phase.Admitted}, readPull(nil)); err != nil {
+						return err
+					}
 				}
 				return nil
 			})
 
-			// The plan is read in a fact's transaction with no boot pass before it: the boot walks
-			// each issue, and this release's walk refuses the fixture's plan of two tasks.
 			var stored *record.StoredPlan
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error

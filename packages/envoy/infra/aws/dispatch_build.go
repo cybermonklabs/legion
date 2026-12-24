@@ -17,11 +17,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// dispatchPort is the port Dispatch serves on in its task.
 const dispatchPort = 8766
 
-// dispatchBuild is one NewDispatch in progress: its settings and inputs, and each piece built so
-// far that a later one reads.
 type dispatchBuild struct {
 	ctx    *pulumi.Context
 	s      dispatchSettings
@@ -30,20 +27,21 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
-	network                                         taskNetwork       // the network the component made, when it made one
-	groupRules                                      []pulumi.Resource // the rules of the task's group, which the service and each task wait for
+	ids                                             pulumi.AnyOutput
+	network                                         taskNetwork
+	groupRules                                      []pulumi.Resource
 	vpcId                                           pulumi.StringOutput
 	subnetIds                                       pulumi.StringArrayOutput
 	db                                              databaseServer
 	roles                                           struct{ execution, task, bootstrap, backup, restore, backfill *iam.Role }
 	credentials                                     *secretsmanager.Secret
-	credentialsVersion                              *secretsmanager.SecretVersion // a new one is a new login the running tasks must read
-	secretPolicies                                  []pulumi.Resource             // the component's own secrets' policies
+	credentialsVersion                              *secretsmanager.SecretVersion
+	secretPolicies                                  []pulumi.Resource
 	secrets                                         dispatchSecretArns
 	signInClient                                    *cognito.UserPoolClient
 	files, assets, migration, backupBucket          *s3.Bucket
 	backupKey                                       *kms.Key
-	bootstrap, census, assetCopy                    *local.Command
+	bootstrap, assetCopy                            *local.Command
 	targetGroup                                     *dispatchTargetGroup
 	service                                         *ecs.Service
 	backfillTask, restoreTask, backupTask           *ecs.TaskDefinition
@@ -51,28 +49,23 @@ type dispatchBuild struct {
 	backupAlarm                                     *cloudwatch.MetricAlarm
 }
 
-// dispatchSecretArns are the ARNs of the secrets Dispatch's task reads, "" where it reads none.
 type dispatchSecretArns struct {
 	agentToken, signingKey, signInClientSecret, appPem pulumi.StringOutput
 }
 
-// tags are a child's tags: baseTags and service, <name><suffix>.
 func (b *dispatchBuild) tags(suffix string) pulumi.StringMap {
 	return serviceTags(b.args.BaseTags, b.s.name+suffix)
 }
 
-// keptPolicies orders a child after the operator's secretPolicies.
 func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
-	if b.args.SecretPolicies == nil {
-		return pulumi.DependsOn(nil)
-	}
-	return pulumi.DependsOnInputs(b.args.SecretPolicies.ToStringArrayOutput().ApplyT(func([]string) []pulumi.Resource { return nil }).(pulumi.ResourceArrayOutput))
+	return afterPolicies(b.args.SecretPolicies)
 }
 
-// build registers every child, in the order each needs the ones before it.
 func (b *dispatchBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
-	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
+	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
+	b.account = caller.AccountId()
+	b.ids = callerIDs(caller, b.region, b.secretAdministrators())
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
@@ -88,9 +81,11 @@ func (b *dispatchBuild) build() error {
 	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
-	if b.args.AlarmTopicArn != nil {
-		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
-	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	topic := alarmTopicSettings{name: b.s.name, tags: b.tags("")}
+	if b.s.encryptAlarmTopic {
+		topic.key = &alarmTopicKey{ids: b.ids, protect: b.s.protect, disposable: b.s.disposable}
+	}
+	if b.alarmTopic, err = resolveAlarmTopic(b.ctx, b.args.AlarmTopicArn, topic, b.child); err != nil {
 		return err
 	}
 	if err := b.newRoles(); err != nil {
@@ -132,18 +127,11 @@ func (b *dispatchBuild) build() error {
 	return b.newBackup()
 }
 
-// newTaskGroup registers <name>-task-sg, the task's group. In the component's own VPC it may reach
-// any address (<name>-task-sg-egress). In the operator's VPC its egress is HTTPS anywhere
-// (<name>-task-egress-https), which the image pulls, the secrets and the AWS APIs need, plus the
-// rules each peer needs and, behind a listener, the rules between the task and the load balancer.
 func (b *dispatchBuild) newTaskGroup() error {
 	if b.network.made != nil {
-		// The component's own VPC holds nothing but Dispatch, and Envoy is reached across the
-		// internet or the tailnet on whatever ports its URLs name: the task may reach any address,
-		// as every task group the components make may (newTaskSecurityGroup), and nothing reaches it.
 		var err error
 		b.taskGroup, b.groupRules, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), b.s.taskGroupDescription,
-			b.vpcId, b.network.cidrOf(b.ctx, b.invoke), nil, b.tags(""), b.child)
+			b.vpcId, taskIngress{}, b.tags(""), b.child)
 		return err
 	}
 	group, err := ec2.NewSecurityGroup(b.ctx, b.s.logical("task-sg"), &ec2.SecurityGroupArgs{
@@ -153,8 +141,6 @@ func (b *dispatchBuild) newTaskGroup() error {
 		return err
 	}
 	b.taskGroup = group.ID().ToStringOutput()
-	// The provider takes the group's own allow-all egress away as it creates the group, so a task
-	// that starts before this rule exists reaches no registry, no secret and no AWS API.
 	egress, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical("task-egress-https"), &ec2.SecurityGroupRuleArgs{
 		Type: pulumi.String("egress"), SecurityGroupId: b.taskGroup, FromPort: pulumi.Int(443), ToPort: pulumi.Int(443),
 		Protocol: pulumi.String("tcp"), CidrBlocks: pulumi.StringArray{pulumi.String("0.0.0.0/0")},
@@ -184,29 +170,14 @@ func (b *dispatchBuild) newTaskGroup() error {
 	return nil
 }
 
-// peerRules registers ingressName (unset: <name>-<key>-ingress-task) on peer from the task's group,
-// and <name>-task-egress-<key> to peer, except on 443, which the task's own egress already allows.
-// Each rule joins groupRules, so a task that reaches the peer, as the bootstrap reaches the
-// database on 5432, starts only once both directions are open.
 func (b *dispatchBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
-	if ingressName == "" {
-		ingressName = b.s.logical(key + "-ingress-task")
-	}
-	ingress, err := ec2.NewSecurityGroupRule(b.ctx, ingressName, b.ruleArgs("ingress", peer, b.taskGroup, port), b.child...)
-	if err != nil {
-		return err
-	}
-	b.groupRules = append(b.groupRules, ingress)
-	if port == 443 {
-		return nil
-	}
-	return b.groupRule("task-egress-"+key, "egress", b.taskGroup, peer, port)
+	rules, err := newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
+	b.groupRules = append(b.groupRules, rules...)
+	return err
 }
 
-// groupRule registers <name>-<part>, a TCP rule of direction on group for port, to or from source,
-// and adds it to groupRules.
 func (b *dispatchBuild) groupRule(part, direction string, group, source pulumi.StringInput, port int) error {
-	rule, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical(part), b.ruleArgs(direction, group, source, port), b.child...)
+	rule, err := newGroupRule(b.ctx, b.s.logical(part), direction, group, source, port, b.child)
 	if err != nil {
 		return err
 	}
@@ -214,15 +185,6 @@ func (b *dispatchBuild) groupRule(part, direction string, group, source pulumi.S
 	return nil
 }
 
-func (b *dispatchBuild) ruleArgs(direction string, group, source pulumi.StringInput, port int) *ec2.SecurityGroupRuleArgs {
-	return &ec2.SecurityGroupRuleArgs{
-		Type: pulumi.String(direction), SecurityGroupId: group, SourceSecurityGroupId: source,
-		FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), Protocol: pulumi.String("tcp"),
-	}
-}
-
-// newRoles registers the execution roles whose secrets' policies name them before anything that
-// waits on those policies. Dispatch's task role is the service's (newService).
 func (b *dispatchBuild) newRoles() error {
 	var err error
 	for _, r := range []struct {
@@ -242,10 +204,6 @@ func (b *dispatchBuild) newRoles() error {
 	return nil
 }
 
-// newSecrets resolves the secrets Dispatch's task reads: each the operator names, or for the agent
-// token and the signing key a random value in a secret the component makes; the sign-in client the
-// component makes with signIn, and its secret's container unless the operator names one. Then the
-// database credentials' resource policy.
 func (b *dispatchBuild) newSecrets() error {
 	s, args := b.s, b.args
 	generated := func(part string, length int, description string) (pulumi.StringOutput, error) {
@@ -280,9 +238,6 @@ func (b *dispatchBuild) newSecrets() error {
 		b.roles.execution, b.roles.bootstrap, b.roles.backup, b.roles.restore, b.roles.backfill)
 }
 
-// newSecret registers <name>-<part>, a secret the component holds, named <secretNamePrefix><part>,
-// with value as <name>-<part>-version and its policy naming the execution role (restrictSecret).
-// It returns the secret's ARN.
 func (b *dispatchBuild) newSecret(part, description string, value pulumi.StringOutput) (pulumi.StringOutput, error) {
 	args := &secretsmanager.SecretArgs{
 		Name: pulumi.String(b.s.secretPrefix + part), Description: pulumi.String(description), Tags: b.tags(""),
@@ -305,9 +260,6 @@ func (b *dispatchBuild) newSecret(part, description string, value pulumi.StringO
 	return secret.Arn, nil
 }
 
-// newSignIn registers <name>-signin-client, the Cognito app client people sign in through with the
-// code flow and no password flow, and with managedLoginBranding its branding; and, unless the
-// operator names the client secret's container, <name>-signin-client-secret holding it.
 func (b *dispatchBuild) newSignIn(si *DispatchSignInArgs) error {
 	s := b.s
 	var err error
@@ -348,5 +300,4 @@ func (b *dispatchBuild) newSignIn(si *DispatchSignInArgs) error {
 	return err
 }
 
-// firstLabel is hostname's first DNS label.
 func firstLabel(hostname string) string { return strings.SplitN(hostname, ".", 2)[0] }

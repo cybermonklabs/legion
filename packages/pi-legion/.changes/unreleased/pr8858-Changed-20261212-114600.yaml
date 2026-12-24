@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `legion-retro` skill no longer says that each learnings point goes to the owner of the file
+  it names.
+time: 2026-12-12T11:46:00Z
+custom:
+    Issue: pr8858

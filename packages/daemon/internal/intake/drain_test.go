@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,10 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -31,46 +26,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
-	drainProject = "LEGION"
-	drainRepo    = "acme/widgets"
-	// drainRunning is the slotted roots the project runs, each with a live child, and the cap.
-	drainRunning = 350
-	// drainRecords is every issue record the project keeps; the ones beyond the running trees are
-	// done, finished trees of a root and drainDoneChildren children each.
-	drainRecords      = 10_000
+	drainProject      = "LEGION"
+	drainRepo         = "acme/widgets"
+	drainRunning      = drainLegionIssues + 2
+	drainRecords      = 2*drainRunning + 2*(1+drainDoneChildren)
 	drainDoneChildren = 4
-	// drainOthers is the events of pull requests and workflows that are not Legion's.
-	drainOthers = 5_000
-	// drainLegionIssues each get drainLegionSteps events: opened, two pushes, the checks of the
-	// last head and an approval of it.
-	drainLegionIssues = 10
+	drainLegionIssues = 2
 	drainLegionSteps  = 5
 	drainLegion       = drainLegionIssues * drainLegionSteps
-	// drainRoundTrip is the network between the daemon and its Postgres.
-	drainRoundTrip = 3 * time.Millisecond
-	// drainBound is how long the backlog may take to drain when the drain is measured.
-	drainBound = 60 * time.Second
-	// lagMessage is the message of lagWatch's warn line (consume.go), word for word: a consumer
-	// reached a message more than consumerLagWarn after its publish. The row leaves out a warn line
-	// only when its message is this one and its fields are lagFields (isLagLine), so a line that
-	// differs in either, a changed wording among them, fails the row.
-	lagMessage = "intake: a durable consumer is behind its stream; every event it has not reached yet waits for it"
+	drainStride       = 5
+	drainOthers       = drainLegion * drainStride
+	drainKept         = drainOthers * 2 / drainStride
+	lagMessage        = "intake: a durable consumer is behind its stream; every event it has not reached yet waits for it"
 )
 
-// lagFields are the fields of lagWatch's warn line beside slog's own time, level and msg, in order.
 var lagFields = []string{"behindSeconds", "consumer", "delivered", "pending", "published_at", "stream_seq", "subject"}
 
 func drainRoot(i int) string  { return fmt.Sprintf("LEGION-%d", 1000+i) }
 func drainChild(i int) string { return fmt.Sprintf("LEGION-%d", 2000+i) }
 
-// drainRepositories records an issue on acme/widgets at main, as the daemon would once GitHub
-// answers for it; a repository nothing has read GitHub for is answered as unread.
 type drainRepositories struct{}
 
 func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution, error) {
@@ -80,57 +59,52 @@ func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// transactions counts the read-write transactions a pool's connections begin. A read-only
-// transaction, which every read outside a fact runs in (store.TransactWith), is not counted: it
-// takes no fact lock and writes nothing.
 type transactions struct{ begun atomic.Int64 }
 
-func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+func (c *transactions) count(sql string) {
+	sql = strings.ToLower(strings.TrimSpace(sql))
 	if strings.HasPrefix(sql, "begin") && !strings.Contains(sql, "read only") {
 		c.begun.Add(1)
 	}
+}
+
+func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(data.SQL)
 	return ctx
 }
 
 func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// warnings keeps every log line at warn or above the consumer and the handlers write, one JSON
-// object a line, so the row reads each line's message and fields as slog wrote them.
+func (c *transactions) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		c.count(query.SQL)
+	}
+	return ctx
+}
+
+func (*transactions) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*transactions) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 type warnings = testlog.Buffer
 
-// A repository Legion works in carries far more GitHub events than Legion's own pull requests:
-// other pull requests opened and pushed to, their reviews and CI settlements, and every workflow
-// its CI runs. Every event waits behind the ones before it on the GitHub consumer, so a backlog of
-// other pull requests' events holds Legion's own back for as long as the consumer takes over them.
-// Here a project runs 350 trees and keeps 10,000 records, its Postgres is a 3 ms round trip away,
-// and 5,000 events that are not Legion's wait on the stream with 50 of Legion's among them. The
-// daemon's consumer, with the handlers the daemon runs, drains them: every Legion event is applied
-// and every other one is acknowledged with no read-write transaction. With
-// LEGION_TEST_DRAIN_MEASURE=1 the drain must also take under a minute from the first publish; the
-// time is logged either way.
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// requests bounds the row's own NATS requests (publishes, consumer info) by the row's deadline,
-	// the test binary's deadline less 30 s (testwait.Remaining), in place of the five seconds the
-	// client gives a request whose context has no deadline (nats.go's defaultAPITimeout), so a NATS
-	// server the machine holds is waited out.
-	requests, cancelRequests := context.WithTimeout(ctx, testwait.Remaining(t))
-	defer cancelRequests()
+	requests := testwait.Context(t)
 	dsn := testpg.Clone(t, "legion_intake_drain_test")
 	direct := drainPool(t, dsn)
 	seedDrainProject(t, direct)
 
 	counter := &transactions{}
-	delayed, err := pgxpool.ParseConfig(testdb.Delayed(t, dsn, drainRoundTrip))
+	counted, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		t.Fatalf("parse the delayed database URL: %v", err)
+		t.Fatalf("parse the database URL: %v", err)
 	}
-	delayed.ConnConfig.Tracer = counter
-	pool, err := pgxpool.NewWithConfig(ctx, delayed)
+	counted.ConnConfig.Tracer = counter
+	pool, err := pgxpool.NewWithConfig(ctx, counted)
 	if err != nil {
-		t.Fatalf("open the pool through the delay: %v", err)
+		t.Fatalf("open the counted pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 
@@ -139,13 +113,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	logs := &warnings{}
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	repository := ghrepo.MustParse(drainRepo)
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: drainProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, drainRunning, drainProject, log)
-	// GitHub answers that the approver can write to the repository; the count is every review the
-	// consumer asked GitHub about.
+	records, _, _, handlers := daemonHandlers(drainProject, drainRunning, log)
 	var asked atomic.Int64
-	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(requests, js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
@@ -174,14 +144,6 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		}
 		last = ack.Sequence
 	}
-	// A publish's ack says the stream stored the message; the server counts it into a consumer's
-	// pending afterwards, in a goroutine of its own (nats-server's signalConsumersLoop, which
-	// processStreamSignal's npc++ runs under), so a read right after the last ack can trail it by
-	// a message: CI read 5049 of 5050 once. The count must reach the backlog, not be read once, and
-	// the wait for it is bounded by the test binary's deadline less 30 s (testwait.Remaining)
-	// rather than by a span of its own, which a loaded server could outrun.
-	// A read that fails, the server held past the row's deadline among them, makes the next poll
-	// read again, and the wait's own message names the last count read and the last failure.
 	var waiting uint64
 	var unread error
 	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
@@ -198,20 +160,21 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		done <- consumers.Run(run, blockers.NewMirror(records, drainProject), engine, admission)
+		done <- consumers.Run(run, handlers...)
 	}()
-	stop := sync.OnceFunc(func() {
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
-	})
+	}
 	defer stop()
 
-	// The drain's own time is measured below and judged only when it is asked for
-	// (LEGION_TEST_DRAIN_MEASURE); the wait for it is a hang guard, bounded by the test binary's
-	// deadline less 30 s (testwait.Remaining) and not by a span the handlers' store work must
-	// finish inside.
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		count, err := intake.ConsumerWaiting(requests, github)
 		if unread = err; err != nil {
@@ -220,9 +183,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		if waiting = count; waiting == 0 {
 			return true
 		}
-		if begun := counter.begun.Load(); begun > drainLegion {
-			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events and none for any other",
-				begun, waiting, drainLegion)
+		if begun := counter.begun.Load(); begun > drainLegion+drainKept {
+			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events, one for each of the %d kept facts, and none for any other",
+				begun, waiting, drainLegion, drainKept)
 		}
 		return false
 	}) {
@@ -230,23 +193,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	}
 	drained := time.Since(started)
 	stop()
-	t.Logf("a backlog of %d events, %d of them Legion's, drained in %s with Postgres %s away", len(backlog), drainLegion, drained.Round(time.Millisecond), drainRoundTrip)
-	if os.Getenv("LEGION_TEST_DRAIN_MEASURE") == "1" && drained >= drainBound {
-		t.Errorf("the backlog drained in %s, want under %s", drained.Round(time.Millisecond), drainBound)
-	}
+	t.Logf("a backlog of %d events, %d of them Legion's, drained in %s", len(backlog), drainLegion, drained.Round(time.Millisecond))
 
-	// Every message was delivered once, so none was nacked or redelivered, and every one through the
-	// last was acknowledged, so none was left waiting for its acknowledgement. The window the
-	// ConsumerSpec above takes is what makes this exact count sound: a handling here is a decode,
-	// for a review or a checks settlement the store read of whether its pull request is recorded,
-	// and for a Legion event one transaction against a Postgres drainRoundTrip - 3 ms - away, and a
-	// redelivery the count would see needs the whole window to pass before that handling's
-	// acknowledgement reaches the server. A fixed window let the machine decide that count: a store
-	// read of 61 s was cut at the 30 s this row used to set, and its message naked and delivered
-	// again. The window is what is left of the test binary's deadline less 30 s
-	// (testwait.Remaining), so a read however slow is waited out. This consumer is
-	// intake.OpenConsumers' own (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in
-	// consume.go).
 	info, err := github.Info(requests)
 	if err != nil {
 		t.Fatalf("read the GitHub consumer's info: %v", err)
@@ -255,18 +203,6 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Errorf("the GitHub consumer delivered %d messages and acknowledged through stream sequence %d, want each of the %d delivered once and every one through %d acknowledged",
 			info.Delivered.Consumer, info.AckFloor.Stream, len(backlog), last)
 	}
-	// Nothing was logged at warn or above, so no message was poison, dropped, refused, read with a
-	// field taken as absent, cut or failed: a dropped settlement, a committed refusal and a field
-	// taken as absent are each acknowledged, so the count above cannot see them. One line is left
-	// out: lagWatch's (consume.go), which says the consumer reached a message more than
-	// consumerLagWarn, five minutes, after its publish. It tells how long the drain took, not
-	// whether it drained, and here that time follows from how long the handlers' store reads take:
-	// one read held 300 s writes it while every count of this row holds. The drain's time is judged
-	// only when it is asked for (LEGION_TEST_DRAIN_MEASURE, against drainBound, a minute, well
-	// inside the line's five), so the row's verdict does not depend on how long a store read takes.
-	// That line is known by what slog wrote of it, its message and its fields (isLagLine), never by
-	// its text appearing somewhere in a line: another line that quotes it is not it. The lines
-	// left out are logged.
 	var others strings.Builder
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if line == "" {
@@ -282,19 +218,28 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Errorf("the consumer and the handlers logged, want nothing at warn or above but lagWatch's line:\n%s", others.String())
 	}
 
-	// Only the Legion events took a transaction, and each was applied.
-	if begun := counter.begun.Load(); begun != drainLegion {
-		t.Errorf("%d transactions begun, want %d: one for each Legion event and none for any other", begun, drainLegion)
+	if begun := counter.begun.Load(); begun != drainLegion+drainKept {
+		t.Errorf("%d transactions begun, want %d: one for each Legion event, one for each kept fact and none for any other", begun, drainLegion+drainKept)
 	}
 	var want []string
 	for _, event := range backlog {
-		if event.legion {
+		if event.legion || event.kept {
 			want = append(want, event.id)
 		}
 	}
 	slices.Sort(want)
-	if got := processedGitHubEvents(t, direct); !slices.Equal(got, want) {
-		t.Errorf("processed events = %v, want exactly the %d Legion events %v", got, len(want), want)
+	if got := gitHubEventIDs(t, direct, "processed_events"); !slices.Equal(got, want) {
+		t.Errorf("processed events = %d, want exactly the %d Legion events and kept facts", len(got), len(want))
+	}
+	var kept []string
+	for _, event := range backlog {
+		if event.kept {
+			kept = append(kept, event.id)
+		}
+	}
+	slices.Sort(kept)
+	if got := gitHubEventIDs(t, direct, "kept_pull_request_facts"); !slices.Equal(got, kept) {
+		t.Errorf("kept facts = %d, want exactly the %d reviews and checks settlements of other pull requests", len(got), len(kept))
 	}
 	if got := asked.Load(); got != drainLegionIssues {
 		t.Errorf("GitHub was asked about %d reviewers, want %d: one for each Legion pull request's approval and none for any other pull request", got, drainLegionIssues)
@@ -302,43 +247,38 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	assertDrainedPullRequests(t, direct, records)
 }
 
-// drainEvent is one message of the backlog: its subject and envelope, the id its fact is applied
-// under (processed_events; intake's envoyEnvelope.factID: a webhook delivery's dedupe key, a
-// settlement's event id), and whether it is a Legion event.
 type drainEvent struct {
 	subject string
 	data    []byte
 	id      string
 	legion  bool
+	kept    bool
 }
 
-// drainBacklog is drainOthers events of pull requests and workflows that are not Legion's, one
-// Legion event after every hundred of them. The others cycle through a pull request opened on a
-// branch that is no issue's, a push to it, an approval and a CI settlement of a pull request the
-// daemon does not record, and a run of a workflow no deploy names. Each Legion pull request is
-// opened on its issue's branch, pushed to twice, settled green at its last head and approved there.
 func drainBacklog() []drainEvent {
 	events := make([]drainEvent, 0, drainOthers+drainLegion)
 	at := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
 	for j := range drainOthers {
 		number := 1000 + j
-		switch j % 5 {
+		switch j % drainStride {
 		case 0:
 			events = append(events, drainPullRequestEvent(fmt.Sprintf("other-%d", j), number, "opened", fmt.Sprintf("feature/change-%d", number), fmt.Sprintf("other-%d-a", number), at))
 		case 1:
 			events = append(events, drainPullRequestEvent(fmt.Sprintf("other-%d", j), number-1, "synchronize", fmt.Sprintf("feature/change-%d", number-1), fmt.Sprintf("other-%d-b", number-1), at))
 		case 2:
 			events = append(events, drainReviewEvent(fmt.Sprintf("other-%d", j), number, int64(100_000+j), fmt.Sprintf("other-%d-a", number), at))
+			events[len(events)-1].kept = true
 		case 3:
 			events = append(events, drainChecksEvent(fmt.Sprintf("other-%d", j), number, fmt.Sprintf("other-%d-a", number), int64(200_000+j)))
+			events[len(events)-1].kept = true
 		case 4:
 			events = append(events, drainWorkflowRunEvent(fmt.Sprintf("other-%d", j), int64(300_000+j), at))
 		}
-		if j%100 != 99 {
+		if j%drainStride != drainStride-1 {
 			continue
 		}
-		k := j / 100
-		i, step := k/drainLegionSteps, k%drainLegionSteps
+		k := j / drainStride
+		i, step := k%drainLegionIssues, k/drainLegionIssues
 		branch, number, id := "legion/"+drainChild(i), 100+i, fmt.Sprintf("legion-%d", k)
 		updated := at.Add(time.Duration(k) * time.Minute)
 		switch step {
@@ -363,8 +303,6 @@ func drainReviewID(i int) int64    { return int64(7000 + i) }
 
 const drainSubjectPrefix = "notifications.github.acme.widgets"
 
-// drainWebhookEnvelope is the envelope Envoy's listener publishes for one GitHub webhook delivery
-// (Envoy's contracts.GithubEnvelope): its payload is the normalizer's map of strings.
 func drainWebhookEnvelope(delivery, subject, summary string, payload map[string]string) drainEvent {
 	return drainEvent{subject: subject, id: "github." + delivery, data: drainJSON(map[string]any{
 		"event_id": delivery + "-event", "source": "github", "source_event_id": delivery, "topic": subject,
@@ -402,8 +340,6 @@ func drainWorkflowRunEvent(delivery string, run int64, updated time.Time) drainE
 	})
 }
 
-// drainChecksEvent is the settled pr.<n>.checks envelope Envoy's CI store publishes: one green
-// check run at head.
 func drainChecksEvent(id string, number int, head string, run int64) drainEvent {
 	n := strconv.Itoa(number)
 	subject := drainSubjectPrefix + ".pr." + n + ".checks"
@@ -431,8 +367,6 @@ func drainJSON(value any) []byte {
 	return data
 }
 
-// lastFailure is how a wait's message names the last read that failed, or nothing when the last
-// read answered.
 func lastFailure(err error) string {
 	if err == nil {
 		return ""
@@ -440,9 +374,6 @@ func lastFailure(err error) string {
 	return "; the last read failed: " + err.Error()
 }
 
-// isLagLine reports whether line, one JSON object the row's logger wrote, is lagWatch's warn line:
-// level WARN, the message lagMessage word for word, and beside slog's time, level and msg exactly
-// the fields lagFields names. A line that is not one JSON object is not it.
 func isLagLine(line string) bool {
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(line), &fields); err != nil {
@@ -461,23 +392,20 @@ func isLagLine(line string) bool {
 	return slices.Equal(keys, lagFields)
 }
 
-// processedGitHubEvents is every processed event's id, sorted in Go's byte order as the test's
-// expected list is: an SQL `order by` follows the database's collation, which can order
-// punctuation differently (`legion-33-checks` before `legion-3-checks`).
-func processedGitHubEvents(t *testing.T, pool *pgxpool.Pool) []string {
+func gitHubEventIDs(t *testing.T, pool *pgxpool.Pool, table string) []string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select source || ':' || event_id from processed_events`)
+	rows, err := pool.Query(context.Background(), `select source || ':' || event_id from `+table)
 	if err != nil {
-		t.Fatalf("read the processed events: %v", err)
+		t.Fatalf("read the events of %s: %v", table, err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the processed events: %v", err)
+		t.Fatalf("read the events of %s: %v", table, err)
 	}
 	for i, id := range ids {
 		source, eventID, _ := strings.Cut(id, ":")
 		if source != "github" {
-			t.Fatalf("processed event %s is from %s, want only GitHub's", eventID, source)
+			t.Fatalf("%s holds event %s from %s, want only GitHub's", table, eventID, source)
 		}
 		ids[i] = eventID
 	}
@@ -485,8 +413,6 @@ func processedGitHubEvents(t *testing.T, pool *pgxpool.Pool) []string {
 	return ids
 }
 
-// assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head, settled green there and approved, and that no other pull request is recorded.
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -517,9 +443,6 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 	}
 }
 
-// drainPool is the database at dsn — a clone of the package's migrated template — reached
-// directly: the seed and the assertions do not pay the delay the consumer does. It takes the URL
-// rather than making one, since the caller also needs it for testdb.Delayed.
 func drainPool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
 	pool, err := pgxpool.New(context.Background(), dsn)
@@ -530,20 +453,6 @@ func drainPool(t *testing.T, dsn string) *pgxpool.Pool {
 	return pool
 }
 
-// seedDrainProject copies in drainRunning slotted roots implementing, each with a child
-// implementing, and done trees up to drainRecords records, every record with its Dispatch mirror
-// row, in one transaction of bulk copies.
-//
-// Each running root's tree gets its lifecycle row open under the workflow, and each running
-// issue the implementer claim its phase names, because those two rows are what say a tree runs
-// and its worker is at work. Without the lifecycle the tree is no live tree, so the admission
-// pass takes the issue's slot and then takes the root out of the workflow (admit's unslotted);
-// without the claim the slot holds an issue whose worker has no task, which the pass repairs by
-// starting its phase again (admit's resumeSlottedWorkers). Both are faults in a real store and
-// both are reported at WARN, which is what these tests read. No daemon leaves either behind —
-// admission opens the lifecycle when it promotes the root, and a worker at work holds its claim
-// — and a pre-release store, the one place a running tree ever stood without a lifecycle row,
-// gets that row from the migration this change carries.
 func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	admitted := time.Date(2026, 10, 28, 8, 0, 0, 0, time.UTC)

@@ -12,6 +12,9 @@
     "seq": {
       "format": "int64",
       "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

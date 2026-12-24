@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "answer_test",
+    size = "small",
     srcs = [
         "answer_test.go",
         "export_test.go",

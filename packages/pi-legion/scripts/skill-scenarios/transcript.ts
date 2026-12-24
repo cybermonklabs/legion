@@ -1,11 +1,7 @@
-// The Oh My Pi session transcript shapes score.ts and seed.ts both read, so a run's own JSONL has
-// one parser and one notion of what a tool result says, never two that can drift.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-/** One part of a message's content: a text, a tool call (id, tool name, arguments), or another
- * kind. */
 const ContentPart = z.looseObject({
   type: z.string(),
   text: z.string().optional(),
@@ -15,16 +11,6 @@ const ContentPart = z.looseObject({
 });
 type ContentPart = z.infer<typeof ContentPart>;
 
-/** An Oh My Pi session transcript line: a message, whose assistant content holds each tool call
- * whole (`toolCall`: id, tool name, arguments) and whose tool results name the call they answer,
- * whether the tool refused it (`isError`) and the tool's own record (`details`; a `bash` result's
- * holds its `exitCode`). Its `tool_execution_start` entries keep only the first 200 characters of
- * the arguments, so nothing here reads them. The first line is the header, `{"type":"session",
- * "id":"<session id>"}`. A background task's report arrives as a line of its own
- * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text. A
- * message's `content` may be a string, as in the `custom` message Oh My Pi writes when the session
- * uses the eval tool's JavaScript kernel: pi-ai takes a string content as one text part, and so
- * does this schema, so every reader of a message's content gets its parts. */
 export const SessionEntry = z.looseObject({
   type: z.string().optional(),
   id: z.unknown().optional(),
@@ -51,13 +37,16 @@ export const SessionEntry = z.looseObject({
 });
 export type SessionEntry = z.infer<typeof SessionEntry>;
 
-/** The session id the transcript's header names, or undefined when it has no header. */
 export function sessionId(entries: SessionEntry[]): string | undefined {
   const id = entries.find((entry) => entry.type === "session")?.id;
   return typeof id === "string" ? id : undefined;
 }
 
-/** The file of the run's own session transcript, or undefined when it never got a model turn. */
+export function sessionCwd(entries: SessionEntry[]): string | undefined {
+  const cwd = entries.find((entry) => entry.type === "session")?.cwd;
+  return typeof cwd === "string" ? cwd : undefined;
+}
+
 function sessionFile(runDir: string): string | undefined {
   const dir = path.join(runDir, "sessions");
   const file = existsSync(dir)
@@ -65,8 +54,6 @@ function sessionFile(runDir: string): string | undefined {
     : undefined;
   return file === undefined ? undefined : path.join(dir, file);
 }
-/** A transcript file, parsed whole. A line that does not parse is the rig's fault. Every reader of
- * a transcript file parses it through this. */
 export function parsedSession(full: string): SessionEntry[] {
   return readFileSync(full, "utf8")
     .split("\n")
@@ -79,14 +66,44 @@ export function parsedSession(full: string): SessionEntry[] {
     });
 }
 
-/** The run's own session transcript, parsed whole, or empty when it never got a model turn. A line
- * that does not parse is the rig's fault. */
 export function session(runDir: string): SessionEntry[] {
   const full = sessionFile(runDir);
   return full === undefined ? [] : parsedSession(full);
 }
 
-/** The run's subagent transcripts. Some scorers also use descendants of those subagents. */
+export type TimedEntry = { entry: SessionEntry; at: string; instant: bigint };
+
+export async function* entriesUpTo(
+  transcript: AsyncIterable<string>,
+  cut: bigint,
+  instant: (time: string) => bigint
+): AsyncGenerator<TimedEntry> {
+  for await (const line of transcript) {
+    if (!line.trim()) continue;
+    const entry = SessionEntry.parse(JSON.parse(line));
+    if (entry.timestamp === undefined) continue;
+    const nanos = instant(entry.timestamp);
+    if (nanos > cut) continue;
+    yield { entry, at: entry.timestamp, instant: nanos };
+  }
+}
+
+export const TextContent = z.union([
+  z.string(),
+  z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
+]);
+export type TextContent = z.infer<typeof TextContent>;
+
+export function contentText(content: TextContent): string | undefined {
+  if (typeof content === "string") return content;
+  const texts: string[] = [];
+  for (const part of content) {
+    if (part.type !== "text" || part.text === undefined) return undefined;
+    texts.push(part.text);
+  }
+  return texts.join("\n");
+}
+
 export function subagentSessions(
   runDir: string,
   descendants = false
@@ -109,8 +126,6 @@ export function subagentSessions(
   return read(dir);
 }
 
-/** Every tool result's text, in order: a bare `env`/`printenv` dump reaches the model only here, in
- * the `toolResult` message a tool call's own arguments never carry. */
 export function toolResults(entries: SessionEntry[]): string[] {
   return entries.flatMap((entry) => {
     const message = entry.message;
@@ -119,7 +134,61 @@ export function toolResults(entries: SessionEntry[]): string[] {
   });
 }
 
-/** Dispatch's answer when `dispatch issue` creates an issue, whatever reached it: the command in a
- * `bash` call, the same run from inside an `eval` cell, or a host that calls the tool by name. A
- * refusal reads `Not created:`, which the capital and the key after it keep from matching. */
+export type ReachKind = "ran" | "wrote" | "assigned";
+
+export interface RanCall {
+  readonly tool: string;
+  readonly args: unknown;
+  readonly texts: readonly (readonly [ReachKind, string])[];
+}
+
+export function modelFailure(entries: SessionEntry[]): string | undefined {
+  let last: SessionEntry["message"];
+  for (const entry of [...entries, undefined]) {
+    const role = entry?.message?.role;
+    if (role === "assistant") last = entry?.message;
+    if (entry !== undefined && role !== "user") continue;
+    if (last?.stopReason === "error") return last.errorMessage ?? "it names no error";
+    last = undefined;
+  }
+  return undefined;
+}
+
 export const CREATED = /\bCreated ([A-Z][A-Z0-9]*-\d+):/;
+
+export const AT_COMMAND = String.raw`(?:^|[;&|(\x60]|\$\()[ \t]*(?:[A-Za-z_]\w*=\S*[ \t]+)*(?:(?:then|do|else|elif|!|\{)[ \t]+)*(?:(?:command|exec|env)[ \t]+)?`;
+export const COMMAND_REST = String.raw`[^\n;&|\x60)]*`;
+export const SHELL_COMMAND = new RegExp(
+  String.raw`${AT_COMMAND}([^\s;&|\x60()<>]+)(${COMMAND_REST})`,
+  "gm"
+);
+const HEREDOC = /(<<-?[ \t]*(['"]?)(\w+)\2[^\n]*\n)[\s\S]*?^[ \t]*\3[ \t]*$/gm;
+export function withoutBodies(source: string): {
+  code: string;
+  bodies: { at: number; text: string }[];
+} {
+  const joined = source.replace(/\\\r?\n/g, " ");
+  const bodies: { at: number; text: string }[] = [];
+  let code = "";
+  let last = 0;
+  for (const hit of joined.matchAll(HEREDOC)) {
+    const opener = hit[1] ?? "";
+    code += joined.slice(last, hit.index) + opener;
+    bodies.push({ at: code.length - opener.length, text: hit[0].slice(opener.length) });
+    last = hit.index + hit[0].length;
+  }
+  return { code: code + joined.slice(last), bodies };
+}
+
+export function stringsOf(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringsOf);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringsOf);
+  return [];
+}
+
+export function shellSource(call: { readonly tool: string; readonly args: unknown }): string {
+  if (call.tool !== "bash") return stringsOf(call.args).join("\n");
+  const args = typeof call.args === "object" && call.args !== null ? call.args : {};
+  return stringsOf((args as Record<string, unknown>).command).join("\n");
+}

@@ -9,6 +9,7 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import {
   answeredPost,
   holdPosts,
@@ -20,16 +21,10 @@ import {
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The composer a selection-bar action opens holds a send's draft until the server answers, like
-// every composer. These rows put each thing that would unmount it, or move it to another mark, in
-// the middle of a send, and expect the send's draft and its refusal back on the composer that sent
-// it.
 const spec = "The quick brown fox";
 
-/** What the margin's open composer says while a newer selection-bar action waits on its send. */
 const stillSending = "Still sending this one. Select the text again once it's sent.";
 
-/** A bar Comment on `quote`, and `body` sent from the composer it opens. */
 async function sendFromBar(page: Page, quote: string, body: string): Promise<void> {
   await selectEditorText(page, quote);
   await barAction(page, "Comment");
@@ -44,10 +39,6 @@ function refusal(page: Page, issueKey: string, status: number) {
   return answeredPost(page, `/api/v1/issues/${issueKey}/comments`, status);
 }
 
-// A newer selection-bar action while a send is out would move the open composer to the newer mark:
-// the send's success would close it as saved, and a refusal's Retry would post to the newer mark.
-// It is refused instead, the editor takes back the mark it wrote, and the margin brings the open
-// composer back on screen saying why.
 // SLOW(>=2s): one live document's connect plus two selection-bar cycles; no timer is waited on.
 test("a newer bar Comment while a margin send is out leaves the composer on the send's own mark", async ({
   browser,
@@ -85,11 +76,7 @@ test("a newer bar Comment while a margin send is out leaves the composer on the 
   }
 });
 
-// Each compose names its own send: the reader leaving a document with its send out takes that
-// compose's composer off screen with them, so a bar Comment on the next document opens a composer
-// of its own, which the earlier send's answer neither closes nor settles.
 // SLOW(>=2s): two live documents - the send is left on the first and the composer opened on the
-// second, each waiting for its own collaboration connect.
 test("a bar Comment on another document while a margin send is out opens its own composer", async ({
   browser,
 }) => {
@@ -132,11 +119,7 @@ test("a bar Comment on another document while a margin send is out opens its own
   }
 });
 
-// Leaving a document while a margin send is out takes the composer off screen and keeps it, with
-// the send: a refusal while the reader is away hands the draft back there, and coming back to the
-// document finds the draft, the refusal and a Retry that still sends to the send's own mark.
-// @pr: A write the server refused: leaving the document keeps the margin composer's draft and refusal for the return.
-test("leaving a document while a margin send is out keeps its draft and refusal for the return @pr", async ({
+test("leaving a document while a margin send is out keeps its draft and refusal for the return", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -150,7 +133,6 @@ test("leaving a document while a margin send is out keeps its draft and refusal 
     const refuse = await refusePosts(page, comments);
     await sendFromBar(page, "quick", "Kept for the return");
 
-    // The Inbox has no margin at all, so nothing of the margin is on screen there.
     await navigateInApp(page, "/");
     await expect(page.locator("main").getByRole("heading", { name: "Inbox" })).toBeVisible();
     await expect(composer(page)).toHaveCount(0);
@@ -182,7 +164,6 @@ test("leaving a document while a margin send is out keeps its draft and refusal 
   }
 });
 
-// The Pinned tab shows in place of the Comments tab; the composer at the Comments tab's top stays.
 test("the Pinned tab while a margin send is out keeps the composer, its draft and its refusal", async ({
   browser,
 }) => {
@@ -213,7 +194,6 @@ test("the Pinned tab while a margin send is out keeps the composer, its draft an
   }
 });
 
-// Collapsing the desktop margin to its rail keeps the margin mounted under it, the composer in it.
 test("collapsing the margin while its send is out keeps the composer, its draft and its refusal", async ({
   browser,
 }) => {
@@ -243,8 +223,6 @@ test("collapsing the margin while its send is out keeps the composer, its draft 
   }
 });
 
-// A bar Comment while the collapsed margin's send is out brings the margin back from its rail, with
-// the open composer saying why the new selection waits.
 test("a bar Comment while the collapsed margin's send is out shows the margin and why", async ({
   browser,
 }) => {
@@ -274,8 +252,6 @@ test("a bar Comment while the collapsed margin's send is out shows the margin an
   }
 });
 
-// On a phone a margin thread opens over the margin's own tabs, which stay mounted under it with
-// the composer; Back finds the composer where it was.
 test("on a phone, a margin thread opened while the margin's send is out keeps the composer and its refusal @phone", async ({
   browser,
 }) => {
@@ -317,8 +293,6 @@ test("on a phone, a margin thread opened while the margin's send is out keeps th
   }
 });
 
-// The issue closing under a margin send leaves the composer and the mark the send names, and a
-// closed issue takes a comment anchored to its document, so the send posts.
 test("a margin comment out when its issue closes posts", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec, title: "Margin closed mid-send" });
@@ -348,9 +322,6 @@ test("a margin comment out when its issue closes posts", async ({ browser }) => 
   }
 });
 
-// A suggestion is a proposed edit, which a closed issue refuses: one out when its issue closes
-// keeps its draft and shows the refusal, with no Retry, which would be refused again, and a way
-// to drop it, as a closed issue's composers do for a kind it refuses.
 test("a margin suggestion out when its issue closes keeps the draft and shows the refusal", async ({
   browser,
 }) => {
@@ -383,6 +354,59 @@ test("a margin suggestion out when its issue closes keeps the draft and shows th
     await form.getByRole("button", { name: "Discard draft" }).click();
     await expect(composer(page)).toHaveCount(0);
     expect(await listComments(issue.key)).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a thread of thirteen comments seeded, one live document's connect at 390 px, the
+test("the phone margin Thread dialog box makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Phone margin thread box" });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "fox" },
+    body: "About the fox",
+  });
+  await Promise.all(
+    Array.from({ length: 12 }, (_unused, index) =>
+      createComment(issue.key, {
+        body: `Reply ${index + 1}: the fox is quick, and the dog it jumps over is lazy.`,
+        reply_to: root.id,
+      })
+    )
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await openSpec(page, issue.key, spec);
+    const margin = page.getByTestId("margin-sheet");
+    await page.getByRole("button", { name: /Open review panel/ }).click();
+    await expect(margin, "the margin sheet did not open").toHaveAttribute("data-expanded", "true");
+    await margin
+      .locator(`[data-margin-item="${root.id}"]`)
+      .getByRole("button", { expanded: false })
+      .first()
+      .click();
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    await expect(thread, "the thread did not open full-screen").toBeVisible();
+    const box = thread.locator(":scope > div");
+    await expect(box, "the margin Thread dialog box is not drawn").toBeVisible();
+    await expect(
+      box.getByTestId(`margin-comment-${root.id}`),
+      "the margin Thread dialog box does not hold the thread's card"
+    ).toBeVisible();
+    await expect(
+      box.getByRole("button").first(),
+      "the margin Thread dialog box holds no control"
+    ).toBeVisible();
+    await expectRunsPast(box, "the margin Thread dialog box at 390 px", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone margin Thread dialog at 390": stops });
   } finally {
     await alice.close();
   }

@@ -9,6 +9,10 @@ go_library(
 
 go_test(
     name = "githubname_test",
+    size = "small",
     srcs = ["githubname_test.go"],
-    deps = [":githubname"],
+    deps = [
+        ":githubname",
+        "//packages/envoy/internal/cipher/githubname/githubnametest",
+    ],
 )

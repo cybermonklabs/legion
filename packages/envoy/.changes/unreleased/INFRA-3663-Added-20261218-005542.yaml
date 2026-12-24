@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `ENVOY_CI_LANE=on` also stores each GitHub `workflow_run` delivery, of every action (`requested`,
+  `in_progress`, `completed`) and whether or not it names a pull request, on
+  `notifications.ci.<owner>.<repo>.workflow_run` in `ENVOY_CI_EVENTS`, keyed on GitHub's delivery
+  GUID, with the same envelope and marker as a job; a marker now also names its run's attempt
+  (`run_attempt`). A delivery whose body holds no object of the event its `X-GitHub-Event` names is
+  refused `422`. A run is stored after its `notifications.github` envelopes, which do not change, so
+  a failure of the CI lane holds none of them back. `envoy_webhook_ci_lane_total` gains the label
+  `event`. The `ENVOY_CI_EVENTS` row is sized for both kinds, one load each (128,590 MiB), and
+  declares ClickHouse's durable `clickhouse-ci`, with no replica count of its own so it keeps its
+  stream's copies, which the webhook listener creates with the stream when the hub lacks it and
+  never changes; the webhook listener's grants gain that durable's info and create.
+  `envoy-infra topology check` compares a consumer's `max_ack_pending` with its row, and in the
+  fresh consumer-name mode it owes only Dispatch's durable to Dispatch: `apply` creates
+  `clickhouse-ci` in either mode.
+time: 2026-12-18T00:55:42Z
+custom:
+  Issue: INFRA-3663

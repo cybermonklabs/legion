@@ -4,6 +4,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },
@@ -19,6 +23,15 @@
     },
     "prefix": {
       "type": "string"
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "revoked_at": {
       "format": "date-time",
@@ -38,6 +51,9 @@
     },
     "token": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
@@ -45,9 +61,11 @@
     "name",
     "prefix",
     "scopes",
+    "projects",
     "created_at",
     "last_used_at",
     "revoked_at",
+    "expires_at",
     "token"
   ],
   "type": "object"

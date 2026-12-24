@@ -12,13 +12,11 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted, hostedCard } from "./ask-blocks-rows";
-import { startAskBack } from "./ask-card";
 import { documentEditor, indexedBlockAsk, pickVersion } from "./editor";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** Picks one of the hosted card's options (a single-choice decision's radio row). */
 async function pickOption(card: Locator, name: string): Promise<void> {
   await card.getByRole("radio", { name }).check();
 }
@@ -91,29 +89,20 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     const hosted = await expectHosted(ask);
     await expect(ask.locator("[data-dispatch-ask-pill]")).toHaveText("High");
     await expect(ask).toHaveAttribute("data-dispatch-ask-urgency", "high");
-    // The block hosts the Inbox's ask card for its indexed ask; the card's provenance line, which
-    // the block draws in its own header, says when it was asked (and by whom, once the server
-    // records the editing actor).
     await expect(ask.locator("time")).toBeVisible();
     await expect(ask.locator("[data-dispatch-ask-asked]")).toHaveCount(0);
-    // The question is the editor's text; the card does not repeat it.
     await expect(ask.getByText("Should we ship?")).toHaveCount(1);
     await expect(hosted.getByRole("radio")).toHaveCount(3);
-    // Nothing chosen yet: nothing to submit, under the answer box that stands in place.
-    const answer = hosted.getByLabel("Your answer");
-    const submit = hosted.getByRole("button", { exact: true, name: "Answer" });
+    const answer = hosted.locator("[data-ask-answer]");
+    const submit = hosted.locator("[data-ask-action]");
+    await expect(submit).toHaveText("Ask back");
     await expect(submit).toBeDisabled();
+    await pickOption(hosted, "Ship Release it");
+    await expect(submit).toHaveText("Answer");
     await answer.fill("Yes.");
     await answer.press("Enter");
     await expect(answer).toHaveValue("Yes.\n");
-    // A note alone is not an answer while the decision has options.
-    await expect(submit).toBeDisabled();
-    await answer.press("Control+Enter");
     await expect(ask).not.toContainText("Answered by");
-    await pickOption(hosted, "Ship Release it");
-    // The note field stays open over its text (the compact card's rule) and the note goes with
-    // the answer.
-    await expect(answer).toHaveValue("Yes.\n");
     await expect(submit).toBeEnabled();
     await answer.press("Control+Enter");
     await expect(ask).toContainText("Answered by alice");
@@ -127,8 +116,7 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
   }
 });
 
-// @pr: The live document: a reader's question threads under a decision block, the decision stays open, and the Inbox row carries the reply.
-test("a reader asks back from a decision block: the question threads under the block, the decision stays open, and the Inbox row shows the reply @pr", async ({
+test("a reader asks back from a decision block: the question threads under the block, the decision stays open, and the Inbox row shows the reply", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -152,7 +140,6 @@ test("a reader asks back from a decision block: the question threads under the b
     { as: "agent" }
   );
   const blockAsk = await indexedBlockAsk(issue.key, "ship-decision");
-  // Written as a reader writes: a question, a list, and a fenced command.
   const question =
     "Ship to staging first, or straight to production?\n\n- staging has the new schema\n- prod does not\n\n```sh\nlegion status CORE\n```";
   const questionLead = "Ship to staging first, or straight to production?";
@@ -163,14 +150,11 @@ test("a reader asks back from a decision block: the question threads under the b
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
     const hosted = await expectHosted(block);
-    // No exchange yet: nothing to disclose.
     await expect(block.getByRole("button", { name: /repl/ })).toHaveCount(0);
-    // The same composer as the Inbox card: Ask back from the split button's menu turns its action
-    // into Ask back, which waits for words.
-    await startAskBack(hosted);
     const askBack = hosted.locator("[data-ask-action]");
+    await expect(askBack).toHaveText("Ask back");
     await expect(askBack).toBeDisabled();
-    await hosted.getByLabel("Your answer").fill(question);
+    await hosted.getByLabel("Ask a question back").fill(question);
     await expect(askBack).toBeEnabled();
     await block.scrollIntoViewIfNeeded();
     await block.screenshot({
@@ -178,16 +162,13 @@ test("a reader asks back from a decision block: the question threads under the b
     });
     await askBack.click();
 
-    // The clarification remains directly visible under the block while the decision stays open.
-    await expect(hosted.getByLabel("Your answer")).toHaveValue("");
+    await expect(hosted.getByLabel("Ask a question back")).toHaveValue("");
     const thread = block.getByTestId(`thread-${blockAsk.id}`);
     await expect(thread).toContainText(questionLead);
-    // The reply is typeset as the Inbox typesets it: a real list and a code box, not bare text.
     await expect(thread.locator(".dispatch-markdown ul")).toHaveCSS("list-style-type", "disc");
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
-    await expect(hosted.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
+    await expect(hosted.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
-    // The turn passed to the asker, and the block says so from the refetched issue asks.
     await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(
       "Waiting on session:e2e-seed…"
     );
@@ -202,8 +183,6 @@ test("a reader asks back from a decision block: the question threads under the b
       path: testInfo.outputPath(`askback-reply-${testInfo.project.name}.png`),
     });
 
-    // The Inbox row for the same ask carries the reply. Reached in the app: the row is drawn
-    // from the same loaded client, and a second document load would prove nothing more.
     await navigateInApp(page, "/");
     const row = page.getByTestId(`ask-${blockAsk.id}`);
     await expect(row).toBeVisible();
@@ -213,10 +192,6 @@ test("a reader asks back from a decision block: the question threads under the b
   }
 });
 
-// On a decision block that takes several answers, the box for the person's own words stands in
-// place on every card: it stays while Other is ticked, a tick of a real option included, and the
-// card draws no control that hides it, since Answer refuses Other without its words. Each absence
-// below is read beside the option it ticked and the box it found.
 test("a decision block that takes several answers keeps the box for the reader's own words while Other is ticked, with no control that hides it, and answers with the option and the words", async ({
   browser,
 }) => {
@@ -236,9 +211,8 @@ test("a decision block that takes several answers keeps the box for the reader's
     const hosted = await expectHosted(block);
     const other = hosted.getByRole("checkbox", { exact: true, name: "Other" });
     const docs = hosted.getByRole("checkbox", { exact: true, name: "Docs" });
-    const box = hosted.getByLabel("Your answer");
+    const box = hosted.locator("[data-ask-answer]");
     const disclosure = hosted.locator("[data-ask-note-disclosure]");
-    // Nothing ticked: the box stands in place, and no disclosure is drawn.
     await expect(box).toBeVisible();
     await expect(disclosure).toHaveCount(0);
 
@@ -259,8 +233,6 @@ test("a decision block that takes several answers keeps the box for the reader's
     await expect(box).toHaveValue("And the release notes.");
     await expect(disclosure).toHaveCount(0);
 
-    // Unticking Other drops its words on an ask that takes several answers (`toggleOther`), and
-    // the box stands in place, empty, with no disclosure drawn.
     await other.uncheck();
     await expect(other).not.toBeChecked();
     await expect(box).toHaveValue("");
@@ -312,7 +284,6 @@ test("a resolved decision block is read-only", async ({ browser }) => {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     const ask = documentEditor(page).locator('[data-dispatch-ask-block="resolved-decision"]');
-    // The hosted card's resolution record, with its reason; no composer.
     const hosted = await expectHosted(ask);
     await expect(hosted.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
     await expect(hosted).toContainText("The decision is no longer needed.");
@@ -344,7 +315,6 @@ test("a failed in-document decision answer reports inside the failed block and c
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Dispatch's verdict: a 5xx would be tried again under the answer's key, not refused.
     await page.route("**/api/v1/asks/*/answer", async (route) => {
       await route.fulfill({
         body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
@@ -449,7 +419,6 @@ const DECISION_SPEC = [
 ].join("\n");
 
 // SLOW(>=2s): four cold loads of the issue document - two widths at two colour schemes - each
-// with its own screenshot, over a spec seeded with three decisions, an answer and a reply.
 test("decision blocks read as urgency-accented cards in the document and its version view", async ({
   browser,
 }, testInfo) => {
@@ -476,7 +445,6 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     { expected_edited_at: null, selected: ["legion"], text: "Short names are for shells." },
     { login: "bob" }
   );
-  // An exchange under the answered decision, written in Markdown as agents write.
   await createComment(
     issue.key,
     { ask_id: naming.id, body: "Noted. Two follow-ups:\n\n- alias `lg`\n- update the docs" },
@@ -517,8 +485,6 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     }
     const storage = editor.locator('[data-dispatch-ask-block="storage"]');
     const context = editor.getByText("Context paragraph before the first decision.");
-    // The rows are the options; the source "- Option: description" list stays folded until the
-    // caret is in the block, and folds again when the caret leaves.
     const source = storage.locator("[data-proof-block-content] ul");
     await expect(source).toBeHidden();
     await storage.getByText("Which storage engine backs the event log?").click();
@@ -528,16 +494,16 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     await context.click();
     await expect(storage).not.toHaveAttribute("data-dispatch-ask-editing", "true");
     await expect(source).toBeHidden();
-    // The hosted card offers the options as the shared choice rows plus Other; nothing to
-    // submit until one is chosen.
     const storageCard = hostedCard(storage);
     await expect(storageCard.getByRole("radio")).toHaveCount(3);
     await expect(storageCard.getByText("Reuse the existing cluster")).toBeVisible();
-    await expect(storageCard.getByRole("button", { exact: true, name: "Answer" })).toBeDisabled();
+    const storageAction = storageCard.locator("[data-ask-action]");
+    await expect(storageAction).toHaveText("Ask back");
+    await expect(storageAction).toBeDisabled();
     await pickOption(storageCard, "Postgres Reuse the existing cluster");
+    await expect(storageAction).toHaveText("Answer");
     await expect(storageCard.getByRole("button", { exact: true, name: "Answer" })).toBeEnabled();
 
-    // The card sits in the prose with the same gap above and below it.
     const gaps = await storage.evaluate((section) => {
       const previous = section.previousElementSibling?.getBoundingClientRect();
       const next = section.nextElementSibling?.getBoundingClientRect();
@@ -555,8 +521,6 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     await expect(answered.locator('li[data-selected="false"]')).toContainText("lg");
     await expect(hostedCard(answered)).toContainText("Short names are for shells.");
     await expect(answered.locator("form")).toHaveCount(0);
-    // The exchange under the record is the card's own list, not document prose: no marker, no
-    // indent, the card's spacing — and the reply's Markdown list keeps its markers.
     const thread = answered.getByTestId(`thread-${naming.id}`);
     const replies = thread.locator("> ul");
     await expect(replies).toHaveCSS("list-style-type", "none");
@@ -565,7 +529,6 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     const replyList = thread.locator(".dispatch-markdown ul");
     await expect(replyList).toHaveCSS("list-style-type", "disc");
     await expect(replyList.locator("li")).toHaveCount(2);
-    // Once answered, the rows are the record and the source list never shows, caret or not.
     const answeredSource = answered.locator("[data-proof-block-content] ul");
     await expect(answeredSource).toBeHidden();
     await answered.getByText("Should the CLI be called").click();
@@ -573,8 +536,6 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     await expect(answeredSource).toBeHidden();
     await context.click();
 
-    // The historical version keeps the block's own record, read-only: options shown, nothing to
-    // answer, no card.
     await page.emulateMedia({ colorScheme: "light" });
     await page.setViewportSize({ width: 1280, height: 900 });
     await pickVersion(page, 2);

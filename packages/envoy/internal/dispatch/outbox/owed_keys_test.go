@@ -32,6 +32,7 @@ import (
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
@@ -43,8 +44,16 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	}{
 		{
 			name:  "the topic family and a session's subject, neither reached",
-			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: projectTopic}, {subject: s1}}},
 			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name: "the legacy subject reached but the project subject still owed",
+			event: batchEvent{
+				delivered:      map[string]struct{}{topic: {}},
+				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
+			},
+			want: []string{model.OwedTopicFamily},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",
@@ -184,7 +193,14 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			// comment, so the rule below reads its role route, not a record older than the comment
 			// (owed_seq behind T-1's last_seq), which would hold every session's copy. Where next
 			// holds the role already, the same scan keys the earlier event's route on next, so the
-			// outbox's own order holds the comment's forward to next behind it.
+			// outbox's own order holds the comment's forward to next behind it. The event's own
+			// back-off is one second on the database's clock (retry.Delay(1)), which a loaded
+			// machine passes before this scan; it would then forward the event to next and owe
+			// nothing (INFRA-7852), so the back-off is moved an hour out first.
+			if _, err := rig.database.Pool.Exec(ctx,
+				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
+				t.Fatalf("hold the earlier event not due: %v", err)
+			}
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int

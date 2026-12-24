@@ -15,6 +15,8 @@ import {
 } from "./api";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { PHONE_WIDTH } from "./reading-pane";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -53,19 +55,32 @@ async function pauseClock(page: Page): Promise<void> {
   await page.clock.pauseAt(Date.now() + 1000);
 }
 
-/** Spends a paused clock a millisecond at a time until `locator` matches `count` elements. A
- *  page whose clock is paused draws no answer of its own accord: TanStack batches every query's
- *  delivery on a zero-delay page timer, and a paused clock fires no timer at all. A millisecond
- *  of page time fires those and leaves the dwell's second, which is what the rows below hold
- *  still, as good as unspent: a page that needs thirty of these steps to draw has spent 30 ms. */
-async function drawn(locator: Locator, count: number): Promise<void> {
+/** Spends a paused clock `step` milliseconds at a time, one by default, until `locator` matches
+ *  `count` elements. A page whose clock is paused draws no answer of its own accord: TanStack
+ *  batches every query's delivery on a zero-delay page timer, and a paused clock fires no timer at
+ *  all. A millisecond of page time fires those and leaves the dwell's second, which is what the
+ *  rows below hold still, as good as unspent: a page that needs thirty of these steps to draw has
+ *  spent 30 ms. */
+async function drawn(locator: Locator, count: number, step = 1): Promise<void> {
   await expect
     .poll(async () => {
-      await locator.page().clock.runFor(1);
+      await locator.page().clock.runFor(step);
       return locator.count();
     }, PROBE)
     .toBe(count);
 }
+
+/** How long React may hold a route's content back after its loading view was drawn, once the
+ *  route's code has loaded. react-dom 19 throttles a render that only retries a suspended
+ *  boundary: when more than 10 ms remain until 300 ms after the last loading view was drawn, it
+ *  commits that render on a page timer at that mark (`globalMostRecentFallbackTime + 300` in its
+ *  work loop), and any other render commits at once. It is a retry throttle, not a minimum every
+ *  reveal waits for. Under a paused clock the throttle outlasts the polling guard at millisecond
+ *  steps: `PROBE`'s ladder polls a few dozen times in the guard's 15 s, which spends a few dozen
+ *  milliseconds of page time. So a row waiting on a page reached by `goto` into a lazy route,
+ *  while nothing else re-renders it and the row arms nothing it holds still, spends the throttle
+ *  whole at each step. */
+const LAZY_ROUTE_REVEAL_MS = 300;
 
 function commentTurn(page: Page, commentId: string): Locator {
   return page.locator(`[data-turn="comment:${commentId}"]`);
@@ -85,6 +100,33 @@ async function openThread(page: Page, commentId: string): Promise<Locator> {
 async function leaveThread(page: Page): Promise<void> {
   await threadView(page).getByRole("button", { name: "Back" }).click();
   await expect(threadView(page)).toHaveCount(0);
+}
+
+/**
+ * Sets the viewport to `size`, on the other side of the phone layout's width from where it was, and
+ * returns once the page has taken the change in. `setViewportSize` returns before that: the page
+ * reads a new width in its next rendering step, which fires the `change` event of each width query
+ * whose answer changed, oldest query first (HTML, "evaluate media queries and report changes").
+ * The query this wait makes is newer than the app's (`useMediaQuery`), so its event comes after
+ * theirs and after the microtask checkpoint that follows each of their listeners, where React
+ * renders the state they set (an update from a native `change` event is synchronous) and runs that
+ * render's effects. One page timer more is what the wait adds for anything those queue.
+ */
+async function resizeAcrossPhoneWidth(
+  page: Page,
+  size: { readonly height: number; readonly width: number }
+): Promise<void> {
+  // The phone layout's query as the app writes it (`PHONE_VIEWPORT_QUERY`, `(max-width: 767px)`).
+  const query = `(max-width: ${PHONE_WIDTH - 1}px)`;
+  // A handle on an object, not on the promise, which `evaluateHandle` would wait for.
+  const change = await page.evaluateHandle((query) => {
+    const list = window.matchMedia(query);
+    const seen = Promise.withResolvers<void>();
+    list.addEventListener("change", () => setTimeout(seen.resolve, 0), { once: true });
+    return { list, seen: seen.promise };
+  }, query);
+  await page.setViewportSize(size);
+  await change.evaluate(({ seen }) => seen);
 }
 
 /** The page's network, taken away and given back. While it is away every opening of the live
@@ -580,7 +622,11 @@ test("on a phone, a thread's own reply out when the viewport widens keeps its th
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
 
-    await page.setViewportSize({ height: 900, width: 1280 });
+    // The send must still be out when the page takes in the new width: a widening it takes in with
+    // no send out closes the view, as Back does (`usePhoneThread`'s `outlived`). The three checks
+    // below hold at the phone width too, so they cannot tell whether it has, and without the wait
+    // the refusal can reach the page first.
+    await resizeAcrossPhoneWidth(page, { height: 900, width: 1280 });
     await expect(thread).toBeVisible();
     await expect(field).toHaveValue("Reply through a widening");
     await expect(back).toBeDisabled();
@@ -1151,7 +1197,9 @@ test("on a phone, a comment link to the newest conversation marks the issue read
     const issueLink = page
       .getByRole("table", { name: "Project issues table" })
       .getByRole("link", { name: issue.key, exact: true });
-    await drawn(issueLink, 1);
+    // The projects page is a lazy route, held back for React's reveal throttle, and it arms
+    // nothing this row holds still: the dwell is the issue page's, armed after the goto below.
+    await drawn(issueLink, 1, LAZY_ROUTE_REVEAL_MS);
     await expect(issueLink).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/comments/${newest.id}`);
@@ -1528,6 +1576,97 @@ test("on a phone, a thread reply Dispatch refused keeps its typed text through C
 
     await form.getByRole("button", { name: "Cancel reply" }).click();
     await expect.poll(() => fieldsHolding(page, typed).then((found) => found.length)).toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a phone a comment's thread opens full-screen, its card in a list
+// under the dialog's Back that scrolls once the thread runs past the screen.
+// SLOW(>=2s): a thread of thirteen comments seeded, the Conversation loaded at 390 px, the thread
+// opened and every Tab stop of the page walked.
+test("the phone Conversation Thread list makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Phone thread taller than its list" });
+  const root = await createComment(issue.key, { body: "Thread root" });
+  await Promise.all(
+    Array.from({ length: 12 }, (_unused, index) =>
+      createComment(issue.key, {
+        body: `Reply ${index + 1} to the thread root, long enough to take a line or two of a phone.`,
+        reply_to: root.id,
+      })
+    )
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(phone);
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const thread = await openThread(page, root.id);
+    // The list under the dialog's head that holds the thread's card: the dialog's one `ol`
+    // child, read by its place, since it carries no mark.
+    const list = thread.locator(":scope > ol");
+    await expect(list, "the phone Thread list is not drawn").toBeVisible();
+    await expect(
+      list.locator(`[data-turn="comment:${root.id}"]`),
+      "the phone Thread list does not hold the thread's card"
+    ).toHaveCount(1);
+    await expect(
+      list.getByRole("button").first(),
+      "the phone Thread list holds no control"
+    ).toBeVisible();
+    await expectRunsPast(list, "the phone Thread list at 390 px", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone Conversation Thread at 390": stops });
+  } finally {
+    await alice.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. A phone thread's reply composer stands in a frame fixed at the foot of
+// the screen, bounded at the screen's height less 6rem (`FOOT_COMPOSER_FRAME_BOUND`). Its field
+// scrolls a long draft inside itself, but on the narrowest phone held sideways the composer's
+// reply line, field and controls run past that bound, so the frame scrolls.
+// SLOW(>=2s): the Conversation loaded at 568 by 320, a thread's Reply opened and typed in, and
+// every Tab stop of the page walked.
+test("a phone reply composer taller than its frame makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Phone reply taller than its frame" });
+  const root = await createComment(issue.key, { body: "Thread root" });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 320, width: 568 });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await commentTurn(page, root.id).getByRole("button", { exact: true, name: "Reply" }).click();
+    const form = threadView(page)
+      .getByRole("form", { name: "Comment composer" })
+      .filter({ has: page.getByRole("textbox", { name: "Comment" }) });
+    await form.getByLabel("Comment").fill("A draft\nover\nfour lines\nof text");
+    await expect(
+      form.getByRole("button", { exact: true, name: "Send" }),
+      "the phone reply composer holds no Send"
+    ).toBeVisible();
+    // The frame `MentionComposer` draws around its form: the form's parent, read by its place,
+    // since it carries no mark, and asserted to be the box that scrolls.
+    const frame = form.locator("xpath=..");
+    await expectRunsPast(frame, "the phone reply composer's frame at 568 by 320", { axis: "y" });
+    await expect(frame, "the phone reply composer's frame does not scroll its content").toHaveCSS(
+      "overflow-y",
+      "auto"
+    );
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone reply composer at 568 by 320": stops });
   } finally {
     await alice.close();
   }

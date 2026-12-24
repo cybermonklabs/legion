@@ -1,31 +1,19 @@
 /** @stack real the checks pill is the server's evaluation of fake GitHub runs */
 import { createIssue, createProject, patchIssue } from "./api";
-import { seedFakeGithub } from "./fake-github-helpers";
+import { type FakeGithubRepo, seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
 
-// The repository is used by no other spec: the server remembers which installation covers a
-// repository it has read, so reusing one another spec expects to be unavailable would leak. Each
-// row reads a pull request of its own, since the server keeps a GitHub answer it read for 15 s
-// whatever the database reset between rows does, and a pull request one row seeded would answer
-// the next row with the first row's head and title.
 const repository = "acme/checks-pill";
 
-/** Seeds pull request `number` of `repository` at `headSHA` with those runs and opens its issue. */
 async function expectChecksPill(
   browser: Browser,
   number: string,
   headSHA: string,
   title: string,
-  checkRuns: {
-    check_suite_id: number;
-    conclusion: string | null;
-    id: number;
-    name: string;
-    status: string;
-  }[],
-  workflowRuns: { check_suite_id: number; event: string; id: number; name: string }[],
+  checkRuns: NonNullable<FakeGithubRepo["check_runs"]>[string],
+  workflowRuns: NonNullable<FakeGithubRepo["workflow_runs"]>[string],
   checks: string
 ): Promise<void> {
   await seedFakeGithub({
@@ -48,7 +36,6 @@ async function expectChecksPill(
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}`);
-    // The issue's pull requests are a row of the header's Details.
     await openIssueDetails(page);
     const link = page.getByRole("link", { name: `#${number} ${title}` });
     await expect(link).toHaveAttribute("title", `${repository}#${number}: ${title}`);
@@ -58,10 +45,7 @@ async function expectChecksPill(
   }
 }
 
-// GitHub's merge reads the newest run of each check, workflow and event: a PR Title run that a
-// newer PR Title run of the same event replaced no longer counts.
-// @pr: Live delivery: the checks pill has to read the newest run of each check, as GitHub's own merge does.
-test("the checks pill ignores a cancelled run its newer run of the same event passed @pr", async ({
+test("the checks pill ignores a cancelled run its newer run of the same event passed", async ({
   browser,
 }) => {
   await expectChecksPill(
@@ -95,8 +79,6 @@ test("the checks pill ignores a cancelled run its newer run of the same event pa
   );
 });
 
-// The newest run per event: a pull_request run that failed still blocks beside a later
-// pull_request_review run of the same check that passed.
 test("the checks pill keeps a check that failed for one event and passed for another", async ({
   browser,
 }) => {
@@ -129,10 +111,6 @@ test("the checks pill keeps a check that failed for one event and passed for ano
   );
 });
 
-// GitHub evaluates a workflow job's check for a pull request only when a push, pull_request,
-// pull_request_review, pull_request_target, deployment or deployment_status event started its run
-// ("Checks from some workflow jobs are not evaluated"): an inline review comment's PR Title run
-// that failed, or a workflow_dispatch run still queued, is not in the pull request's checks.
 test("the checks pill ignores checks of events GitHub does not evaluate for a pull request", async ({
   browser,
 }) => {
@@ -164,5 +142,67 @@ test("the checks pill ignores checks of events GitHub does not evaluate for a pu
       { check_suite_id: 703, event: "workflow_dispatch", id: 903, name: "Build" },
     ],
     "success"
+  );
+});
+
+test("the checks pill keeps a check of no App that failed in one unlisted suite beside a newer pass in another", async ({
+  browser,
+}) => {
+  await expectChecksPill(
+    browser,
+    "10",
+    "4444444444444444444444444444444444444444",
+    "A title check of no App failed in one suite",
+    [
+      { check_suite_id: 1000, conclusion: "success", id: 9301, name: "lint", status: "completed" },
+      {
+        app_id: null,
+        check_suite_id: 1001,
+        conclusion: "failure",
+        id: 9302,
+        name: "pr-title",
+        status: "completed",
+      },
+      {
+        app_id: null,
+        check_suite_id: 1002,
+        conclusion: "success",
+        id: 9303,
+        name: "pr-title",
+        status: "completed",
+      },
+    ],
+    [{ check_suite_id: 1000, event: "pull_request", id: 1100, name: "CI" }],
+    "failure"
+  );
+});
+
+test("the checks pill keeps a GitHub Actions check that failed in one unlisted suite beside a newer pass in another", async ({
+  browser,
+}) => {
+  await expectChecksPill(
+    browser,
+    "11",
+    "5555555555555555555555555555555555555555",
+    "A GitHub Actions title check failed in one suite",
+    [
+      { check_suite_id: 1010, conclusion: "success", id: 9401, name: "lint", status: "completed" },
+      {
+        check_suite_id: 1011,
+        conclusion: "failure",
+        id: 9402,
+        name: "pr-title",
+        status: "completed",
+      },
+      {
+        check_suite_id: 1012,
+        conclusion: "success",
+        id: 9403,
+        name: "pr-title",
+        status: "completed",
+      },
+    ],
+    [{ check_suite_id: 1010, event: "pull_request", id: 1200, name: "CI" }],
+    "failure"
   );
 });

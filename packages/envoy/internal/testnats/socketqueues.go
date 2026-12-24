@@ -11,22 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// noSocketQueues is why RequireSocketQueues skips a row, or fails it in CI.
 const noSocketQueues = "this kernel reports no socket queues in /proc/net/tcp, so a stalled write cannot be proven"
 
-// RequireSocketQueues is for a row that calls HoldStalledWrite, which reads in /proc/net/tcp that its
-// write is stalled for good (stalledForGood). When this kernel reports no socket queues there, as
-// gVisor's does not, it skips the row outside CI and fails it under GITHUB_ACTIONS, on one line
-// naming why: the job that must run these rows runs on a kernel that reports them, so a CI runner
-// that does not is broken, never a green job with the proof gone from it. The rule is the daemon's
-// role-namespace tests' (skipOutsideCI). A row calls it first, on the test's own goroutine, since
-// HoldStalledWrite may run on a hook's goroutine, where a skip would end the hook rather than the
-// test. The kernel is read once per test binary (probeSocketQueues).
 func RequireSocketQueues(t *testing.T) {
 	t.Helper()
 	socketQueues.once.Do(func() { socketQueues.reported, socketQueues.err = probeSocketQueues(t) })
@@ -42,23 +32,14 @@ func RequireSocketQueues(t *testing.T) {
 	t.Skip(noSocketQueues)
 }
 
-// socketQueues is probeSocketQueues' one answer for the test binary.
 var socketQueues struct {
 	once     sync.Once
 	reported bool
 	err      error
 }
 
-// socketQueuesSpare is what probeSocketQueues leaves of the test binary's deadline for the failed
-// test's cleanups.
 const socketQueuesSpare = 30 * time.Second
 
-// probeSocketQueues fills a loopback connection whose server end never reads, and reads the client
-// socket's line in /proc/net/tcp while its writer is parked on it (writeParked) from before the read
-// until after it, with no write returned: the socket's send queue is then full. It reports true when
-// the line shows bytes to send, and false when it shows none, or when no line names the socket. It
-// reads the state of the writer and the kernel, and no time; its one bound is the test binary's
-// deadline less socketQueuesSpare, a guard against a socket that always takes the writes.
 func probeSocketQueues(t *testing.T) (bool, error) {
 	listener, err := testport.ListenLoopback()
 	if err != nil {
@@ -85,7 +66,7 @@ func probeSocketQueues(t *testing.T) (bool, error) {
 	writer := make(chan uint64, 1)
 	var returned atomic.Int64
 	go func() {
-		writer <- goroutinetest.ID()
+		writer <- goroutineID()
 		payload := make([]byte, 64<<10)
 		for {
 			if _, err := client.Write(payload); err != nil {

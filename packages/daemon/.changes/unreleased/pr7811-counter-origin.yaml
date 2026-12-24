@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Tree returns keep counters for owner and default plans written during normal operation.
+  Migration `20261207052831_step_runs` gives a default task to a current generation with no plan
+  when it has a run or recorded handout. It also converts such generations outside `admitted`,
+  `awaiting_person`, `verifying` and `done`.
+  On each tree return, these tasks reset `rounds`, `conflict_rounds`, `backward_moves` and
+  `cap_told`, except when converted at `admitted` or `awaiting_person`. A hold from admitted
+  follows the admitted exception. The root and historical generations stay excluded, and
+  `pass` stays unchanged. The task stores which reset rule applies.
+  Rollback removes that stored rule. Tasks whose plans remain then keep their counters on tree
+  returns, including after the next upgrade. The counters themselves remain stored. The next
+  upgrade records the reset rule only for newly converted tasks.
+time: 2026-12-08T22:54:39Z
+custom:
+  Issue: pr7811

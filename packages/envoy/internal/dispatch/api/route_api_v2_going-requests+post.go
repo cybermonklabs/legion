@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/going-requests", Auth: authAny, Versions: onlyV2,
+		Sight: sightFiltered,
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the %s "+
 			"the run has to answer in - and answers it behind that, each frame of the answer stored for GET "+
@@ -21,13 +22,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"project may ask of any project or of every project. Such a credential gets 404 PROJECT_NOT_FOUND, and "+
 			"records nothing, for a project that does not exist and for a private project that it does not name. The run belongs to the credential that asked it, which the stream "+
 			"compares its reader with, so a credential that names nobody - the deployment's shared token - is "+
-			"refused 403 %s and records nothing. With no model configured the run is recorded all the same and its "+
+			"refused 403 %s and records nothing. Each search the run makes finds only items of the projects that "+
+			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
 			"stream carries the error frame %s.", contracts.GoingRunWindow, contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
 		Handler:  s.createGoingRequestV2,
 		Resource: "going-requests", Kind: kindCollection, Key: "{id}",
-		// project is optional in the body, so a question may belong to no project: a collection
-		// of no one project's, which stands at the top level (R1.2 of dispatch://INFRA-2946/spec).
 		Body:  requestBody{Kind: bodyJSON, Type: createGoingRequestInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: goingRequest{}},
 		Scope: scopeProjectInBody,

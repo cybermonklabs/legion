@@ -19,87 +19,89 @@ measured too few cases of a kind (MINIMUM_N) is void and exits non-zero saying s
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from collections import Counter
+from fractions import Fraction
 
 KIND_NAME = {
     1: "1 a sentence of the issue's own spec -> that issue",
     3: "3 an answered ask, in its own words -> that ask",
 }
 
-# BASELINE is the hybrid route's own numbers on these cases, measured against production on
-# 2026-11-05 with meaning search live: recall at 1, 3, 10 and 20, MRR, absent from the top 50,
-# and how many cases each was measured over. A number the baseline run did not report is None.
+
+
+
 BASELINE = {
     1: {"n": 281, "r1": 0.025, "r3": 0.427, "r10": None, "r20": 0.669, "mrr": None, "absent": 0.263},
     3: {"n": 435, "r1": 0.818, "r3": None, "r10": None, "r20": None, "mrr": None, "absent": None},
 }
-# BASELINE_SERIAL is that run's serial latency, one request at a time, in milliseconds.
+
 BASELINE_SERIAL = {"p50": 1034, "p95": 1522, "n": 120}
 
-# FLOORS, ABSENT_CEILING and the defect ceiling below are the numbers this tree measured on the
-# committed cases. They are nobody's target: they were read off the runs this tree made, so
-# those runs pass them by construction. What makes them a check is the run after a change - a
-# floor missed there is a regression, where without the floors the same regression would have
-# printed as one more row of a table nobody diffed.
-#
-# Each is set where the next harvest cannot cross it for a reason that is not the code, which
-# is a lesson this tree paid for. They were first read to a tenth of a point off one harvest of
-# 4,369 issues; a harvest one day later, of 4,793, read kind 3's R@1 at 79.8% and so missed a
-# floor of 80.0%. The same cases on that same fixture, served by the build of the day before,
-# read 79.8% too - so what moved was the corpus and not the search. A floor a growing corpus
-# steps over says nothing about a change, so each one below now sits a whole point under the
-# lower of the two harvests' readings, except where that reading is already a whole point clear.
+
+
+
+
+
+
+
+
+
+
+
+
+
 FLOORS = {
     1: {"r1": 0.84, "r3": 0.90, "r20": 0.93},
     3: {"r1": 0.79, "r3": 0.83},
 }
-# ABSENT_CEILING is the share of a kind's cases whose answer is nowhere in the top 50: a ceiling,
-# not a floor, since fewer is better. 6%, a point above the 4.8% and 5.2% the two harvests read,
-# for the reason the floors give.
+
+
+
 ABSENT_CEILING = {1: 0.06}
-# LATENCY_BUDGET is what one keyword-path search may cost, in milliseconds of the server's own
-# took_ms, read off the serial run - one request at a time, which is how a person's search is
-# served. It is not the command bar's own latency: a case here is a whole sentence of 8 to 183
-# words, median 77, where the bar type-aheads on the first few a person has typed, and a query's
-# cost grows with the lexemes in it. See the README's section on the budget for what the number
-# is and is not.
-#
-# The median is the one percentile asserted, and 100 ms is a bound two pods and two harvests
-# agree on. On one pod, against a harvest of 4,369 issues, ten serial runs read 29, 30, 30, 31,
-# 31, 31, 43, 44, 45 and 45 ms. On a second pod, against a harvest of 4,793 taken a day later,
-# the same cases read 55, 63 and 69 ms - and the build of the day before read 65 ms on that same
-# fixture, so the move is the corpus and the machine rather than the search. A bound of 45 ms
-# would have refused all four of those runs for nothing a change did. 100 ms is the slack those
-# readings ask for, against the 1,034 ms a hybrid round costs (BASELINE_SERIAL).
-#
-# What it still catches is what it exists for: the same cases on a cold page cache, with
-# issues_search carrying a pending list, read 77, 79, 82, 98 and 449 ms at the median, and an
-# embedding call back in the keystroke path costs about a second.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 LATENCY_BUDGET = {"p50": 100.0}
-# LATENCY_REPORTED are the percentiles the run prints beside the median and does not assert. The
-# tail is not this path's to hold: two of the 104 cases of the serial sample match 16,454 and
-# 20,578 rows and cost seconds on every run whatever the search does, and those same ten runs
-# read p95 anywhere between 428 and 613 ms, against 416 and 480 for two runs of the build before
-# this change on the same database and the same cases. A ceiling over that spread would fail at
-# random, which is worse than no ceiling, and the median already separates this path (31 ms)
-# from both regressions worth catching: the cold, pending-list one above, and an embedding call
-# back in the keystroke path, which costs a second.
+
+
+
+
+
+
+
+
 LATENCY_REPORTED = ("p95", "p99")
-# DEFECT_DEPTHS are the depths the kind-1 defect is held to: the issue's own document on the page
-# while the issue itself is not, which is the defect this measurement was made for. Its ceiling is
-# exactly zero at every one of them, because the fix is that an issue carries its spec's words in
-# its own vector, and a single case defecting means that is no longer true.
+
+
+
+
 DEFECT_DEPTHS = (1, 3, 10, 20, 50)
-# COMMITTED is how many descriptors of each kind cases.json carries, which is the most a run can
-# measure, and what MINIMUM_N is a share of.
+
+
 COMMITTED = {1: 278, 3: 435}
-# MINIMUM_N is how many cases of a kind a run must have measured for its rates to mean anything:
-# nine tenths of the committed descriptors of that kind. A run refuses a case whose text has
-# moved since the descriptors were built, and a few such refusals are normal; a run that measured
-# a handful measured a broken fixture, a half-loaded corpus or a server that stopped answering,
-# and its rates are void rather than a pass.
+
+
+
+
+
 MINIMUM_N = {kind: count * 9 // 10 for kind, count in COMMITTED.items()}
 
 
@@ -326,8 +328,9 @@ def latency_line(rows, column, label):
 
 
 def percentile(values, fraction):
-    """The nearest-rank percentile: the smallest value at or above the fraction of the sample."""
-    index = max(0, min(len(values) - 1, int(round(fraction * len(values) + 0.5)) - 1))
+    """Nearest-rank percentile of sorted values, treating fraction as an exact decimal."""
+    rank = math.ceil(Fraction(str(fraction)) * len(values))
+    index = max(0, min(len(values) - 1, rank - 1))
     return values[index]
 
 

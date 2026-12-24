@@ -14,15 +14,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRollCountFollowsGitsGeometricSplit: of packs sorted by object count, a pass rolls the
-// lightest as git 2.47's split_pack_geometry splits them with factor 2, and rolls none where fewer
-// than two would roll.
 func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -50,46 +49,49 @@ func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 	}
 }
 
-// TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne: on a clone holding one large pack, its
-// first fetch, of a commit deep in history, and several small ones, those of later fetches and of
-// the blobs the merges read, a pass keeps the large pack's file, writes the small packs' objects
-// into one new promisor pack and removes the small packs. git with the worker's promisor
-// configuration then finds the maintained clone connected, reads a blob it lacks from the origin,
-// fetches a commit it lacks and merges two commits, and a fresh handler on the maintained clone
-// alone, with the origin moved away, answers as NewUnchangedHandler did before the move.
-//
-// Not parallel: it sets the package variable maintainEvery.
+func TestTheStoreCheckHoldsTheStoreAtThePeakRate(t *testing.T) {
+	t.Parallel()
+	const unitsPerMinute, bytesPerMinute = 110, 270 << 20
+	perUnit := int64(bytesPerMinute / unitsPerMinute)
+	budget, every := conflicts.StoreBudget(), conflicts.StoreCheckEvery()
+	if peak, limit := budget+every*perUnit, budget+budget/4; peak > limit {
+		t.Fatalf("at %d units and %d bytes a minute, a check every %d units lets the store and trash reach %d bytes, over %d, a quarter above the budget %d", unitsPerMinute, bytesPerMinute, every, peak, limit, budget)
+	}
+}
+
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	main := o.SHA("main")
-	tree := o.Git(t, work, "rev-parse", main+"^{tree}")
-	deep := []string{main}
+	commits, parent := make([]mergewindowtest.ImportedCommit, 0, 307), main
 	for i := range 300 {
-		deep = append(deep, o.Git(t, work, "commit-tree", "-p", deep[len(deep)-1], "-m", fmt.Sprintf("deep %d", i), tree))
+		commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("deep %d", i)})
+		parent = fmt.Sprintf("#%d", i)
 	}
-	tip := deep[len(deep)-1]
-	// Commits the clone fetches one by one after the deep one, each in a pack of its own.
-	var later []string
 	for i := range 6 {
-		later = append(later, o.Git(t, work, "commit-tree", "-p", tip, "-m", fmt.Sprintf("later %d", i), tree))
+		commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("later %d", i)})
 	}
-	// A commit the clone lacks until git fetches it after the pass.
-	unfetched := o.Git(t, work, "commit-tree", "-p", tip, "-m", "fetched after the pass", tree)
+	commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: "fetched after the pass"})
+	shas := o.Import(t, work, commits...)
+	deep := append([]string{main}, shas[:300]...)
+	tip := deep[len(deep)-1]
+	later, unfetched := shas[300:306:306], shas[306]
 	o.Push(t, work, append(append(deep[1:], later...), unfetched)...)
 
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
 	packDir := filepath.Join(clone, "objects", "pack")
-	// promisorGit runs git in the clone with the promisor remote the worker's git names.
 	promisorGit := func(args ...string) string {
 		t.Helper()
 		config := []string{"-c", "remote.origin.url=" + o.URL() + "/o/r.git", "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none", "-c", "protocol.file.allow=always"}
 		return o.Git(t, clone, append(config, args...)...)
 	}
 	h := conflicts.NewHandler(gitDir, o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	t.Cleanup(func() {
+		testwait.Returns(t, "every maintenance pass of h, the handler on the clone, to end", func() { conflicts.WaitMaintenance(h) })
+	})
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
@@ -119,8 +121,6 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	for _, q := range questions {
 		askAll(t, client, main, q)
 	}
-	// p14's tree names a blob, its q.txt, that no pack holds and no merge here reads, so once its
-	// pack is rolled up only the new pack's .promisor keeps the clone connected for git fsck.
 	for _, sha := range append(later, o.SHA("p14")) {
 		forward(sha)
 	}
@@ -143,7 +143,7 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	forward(main)
-	conflicts.WaitMaintenance(h)
+	testwait.Returns(t, "every maintenance pass of h, including the pass forward(main) started at MaintainAfter's threshold, to end before Stats reads them", func() { conflicts.WaitMaintenance(h) })
 	st, ok := conflicts.Stats(h, "o/r")
 	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
 		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
@@ -153,8 +153,6 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	}
 
 	after := clonePacks(t, packDir)
-	// Before anything else reads it, the maintained clone is connected: each object a commit or
-	// tree names is in the clone, or an object of a promisor pack names it, so the origin has it.
 	promisorGit("fsck", "--connectivity-only")
 	checkPromisors(t, packDir, after)
 	if p, ok := after[large]; !ok || !os.SameFile(p.info, first[large].info) {
@@ -184,7 +182,9 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	wantAnswers := askAll(t, conflicts.NewClient(unchangedServer.URL, unchangedServer.Client()), main, questions...)
 	o.MoveAway(t)
 	fresh := conflicts.NewHandler(gitDir, o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(fresh) })
+	t.Cleanup(func() {
+		testwait.Returns(t, "every maintenance pass of fresh, the handler on the maintained clone alone, to end", func() { conflicts.WaitMaintenance(fresh) })
+	})
 	freshServer := httptest.NewServer(fresh)
 	t.Cleanup(freshServer.Close)
 	got := askAll(t, conflicts.NewClient(freshServer.URL, freshServer.Client()), main, questions...)
@@ -193,12 +193,7 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	}
 }
 
-// TestMaintenancePassMovesPackRemnantsAside: a pass moves aside the files of a pack with no .idx,
-// what a pass that stopped while it installed or moved a pack leaves, and git's temporary pack
-// files, what a git stopped while it wrote a pack leaves, keeps those of a pack with no .idx that
-// carries a .keep, as a pack a fetch is writing does, and leaves the clone's packs as they are.
-//
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -220,7 +215,6 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 			t.Fatalf("pair %s: %s", main, r.Answers[0].Error)
 		}
 	}
-	// The first answer makes the clone and fetches main.
 	forward()
 	before := clonePacks(t, packDir)
 	if len(before) != 1 {
@@ -265,8 +259,151 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	}
 }
 
-// askAll asks qs at base of client in one request, and fails the test on a question it does not
-// judge.
+//nolint:paralleltest // it sets the package variables maintainEvery, storeBudget, storeCheckEvery and the pack limits.
+func TestDiskAndPacksStayBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		moves bool
+		packs bool
+	}{
+		{name: "the base stays still"},
+		{name: "the base moves each pass", moves: true},
+		{name: "only the packs pile up", packs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conflicts.SetMaintainEvery(t, 1<<62)
+			conflicts.SetStoreCheckEvery(t, 1)
+			conflicts.SetStoreBudget(t, 1<<40)
+			conflicts.SetPackLimits(t, 1<<30, 1<<30)
+			o := mergewindowtest.NewOrigin(t)
+			work := o.Clone(t)
+			base := o.SHA("main")
+			gitDir := t.TempDir()
+			clone := filepath.Join(gitDir, "o", "r")
+			h := conflicts.NewHandler(gitDir, o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+			server := httptest.NewServer(h)
+			t.Cleanup(server.Close)
+			client := conflicts.NewClient(server.URL, server.Client())
+			unchanged := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(unchanged) })
+			oracle := httptest.NewServer(unchanged)
+			t.Cleanup(oracle.Close)
+			oracleClient := conflicts.NewClient(oracle.URL, oracle.Client())
+
+			measure := func() (derived int64, packs int) {
+				t.Helper()
+				conflicts.WaitMaintenance(h)
+				loose, err := filepath.Glob(filepath.Join(clone, "objects", "[0-9a-f][0-9a-f]"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, dir := range append(loose, filepath.Join(clone, "comparison-objects"), filepath.Join(clone, "maintenance-trash")) {
+					derived += diskUse(t, dir)
+				}
+				return derived, packFiles(t, clone)
+			}
+			pass := func(n int) {
+				t.Helper()
+				if tc.moves && n > 0 {
+					base = o.Commit(t, work, base, fmt.Sprintf("main %d", n), map[string]string{fmt.Sprintf("main/%d.txt", n): "main\n"})
+				}
+				shared := fmt.Sprintf("shared/%d.txt", n)
+				protected := o.Commit(t, work, base, fmt.Sprintf("protected %d", n), map[string]string{
+					shared: "protected\n", fmt.Sprintf("pkg/p%d/protected/f.txt", n): "protected\n"})
+				questions := make([]conflicts.Question, 4)
+				for k := range questions {
+					files := map[string]string{fmt.Sprintf("pkg/p%d/h%d/f.txt", n, k): fmt.Sprintf("head %d %d\n", n, k)}
+					if k%2 == 0 {
+						files[shared] = fmt.Sprintf("head %d\n", k)
+					}
+					questions[k] = conflicts.Question{Head: o.Commit(t, work, base, fmt.Sprintf("head %d %d", n, k), files), Protected: protected}
+				}
+				got := askAll(t, client, base, questions...)
+				if want := askAll(t, oracleClient, base, questions...); !answersEqual(got, want) {
+					t.Fatalf("answers of pass %d: %+v, want the unchanged worker's %+v", n, got, want)
+				}
+			}
+
+			pass(0)
+			firstDerived, firstPacks := measure()
+			pass(1)
+			secondDerived, secondPacks := measure()
+			perPass, packsPerPass := secondDerived-firstDerived, secondPacks-firstPacks
+			if perPass <= 0 || packsPerPass <= 0 {
+				t.Fatalf("the comparisons derived %d bytes and the clone held %d packs after one pass, and %d bytes and %d packs after two, so this test cannot see them grow", firstDerived, firstPacks, secondDerived, secondPacks)
+			}
+			if tc.packs {
+				conflicts.SetPackLimits(t, 2*packsPerPass, secondPacks)
+			} else {
+				conflicts.SetStoreBudget(t, 2*perPass)
+			}
+			derivedBound, packsBound := secondDerived+3*perPass, secondPacks+3*packsPerPass
+			const passes = 12
+			mostDerived, mostPacks := secondDerived, secondPacks
+			for n := 2; n < passes; n++ {
+				pass(n)
+				derived, packs := measure()
+				mostDerived, mostPacks = max(mostDerived, derived), max(mostPacks, packs)
+			}
+			if (!tc.packs && mostDerived > derivedBound) || mostPacks > packsBound {
+				t.Fatalf("over %d passes the comparisons derived %d bytes and the clone held %d packs at most, one pass adding %d bytes and %d packs: want at most %d bytes and %d packs, those after two passes and three passes' worth", passes, mostDerived, mostPacks, perPass, packsPerPass, derivedBound, packsBound)
+			}
+			st, _ := conflicts.Stats(h, "o/r")
+			if tc.packs {
+				if !slices.ContainsFunc(st.Maintenance, func(p conflicts.MaintenancePass) bool { return p.Error == "" }) {
+					t.Fatalf("maintenance passes %+v, want one with no error", st.Maintenance)
+				}
+				return
+			}
+			if !slices.ContainsFunc(st.Maintenance, func(p conflicts.MaintenancePass) bool { return p.DroppedStore && p.Error == "" }) {
+				t.Fatalf("maintenance passes %+v, want one that dropped the comparison store with no error", st.Maintenance)
+			}
+		})
+	}
+}
+
+func diskUse(t *testing.T, dir string) int64 {
+	t.Helper()
+	var used int64
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%s has no stat", info.Name())
+		}
+		used += stat.Blocks * 512
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return used
+}
+
+func packFiles(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(path, ".pack") {
+			n++
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
 func askAll(t *testing.T, client *conflicts.Client, base string, qs ...conflicts.Question) []conflicts.Answer {
 	t.Helper()
 	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})
@@ -281,14 +418,11 @@ func askAll(t *testing.T, client *conflicts.Client, base string, qs ...conflicts
 	return r.Answers
 }
 
-// A clonePack is one pack of a clone, as a test reads it: the FileInfo of its .pack and the
-// names of the objects its .idx lists.
 type clonePack struct {
 	info    os.FileInfo
 	objects map[string]bool
 }
 
-// clonePacks reads each pack of packDir that has a .idx, by its name with no extension.
 func clonePacks(t *testing.T, packDir string) map[string]clonePack {
 	t.Helper()
 	idxs, err := fs.Glob(os.DirFS(packDir), "pack-*.idx")
@@ -307,8 +441,6 @@ func clonePacks(t *testing.T, packDir string) map[string]clonePack {
 	return packs
 }
 
-// idxObjectNames reads the object names of a version-2 pack index: after the magic, the version
-// and 256 four-byte fan-out counts, the last of which counts them, come the 20-byte names.
 func idxObjectNames(t *testing.T, idx string) map[string]bool {
 	t.Helper()
 	data, err := os.ReadFile(idx)
@@ -330,7 +462,6 @@ func idxObjectNames(t *testing.T, idx string) map[string]bool {
 	return names
 }
 
-// checkPromisors fails the test on a pack of packs with no .promisor in packDir.
 func checkPromisors(t *testing.T, packDir string, packs map[string]clonePack) {
 	t.Helper()
 	for stem := range packs {
@@ -340,7 +471,6 @@ func checkPromisors(t *testing.T, packDir string, packs map[string]clonePack) {
 	}
 }
 
-// checkRemoved fails the test on a file left in packDir of a pack of stems.
 func checkRemoved(t *testing.T, packDir string, stems map[string]bool) {
 	t.Helper()
 	for stem := range stems {
@@ -352,8 +482,6 @@ func checkRemoved(t *testing.T, packDir string, stems map[string]bool) {
 	}
 }
 
-// checkRollUp fails the test unless got, the pack a pass wrote, holds the objects of the packs of
-// rolled that no other pack of packs holds, and no other.
 func checkRollUp(t *testing.T, got clonePack, packs map[string]clonePack, rolled map[string]bool) {
 	t.Helper()
 	want := make(map[string]bool)
@@ -370,7 +498,6 @@ func checkRollUp(t *testing.T, got clonePack, packs map[string]clonePack, rolled
 	}
 }
 
-// addedPacks answers the packs of after that before lacks, sorted.
 func addedPacks(after, before map[string]clonePack) []string {
 	var added []string
 	for stem := range after {
@@ -382,8 +509,6 @@ func addedPacks(after, before map[string]clonePack) []string {
 	return added
 }
 
-// rolledPacks answers the packs of packs a pass rolls up, by the rule it follows: sorted by object
-// count, ties by name as the pass lists them, the lightest RollCount names.
 func rolledPacks(packs map[string]clonePack) map[string]bool {
 	stems := slices.Sorted(maps.Keys(packs))
 	slices.SortStableFunc(stems, func(a, b string) int { return cmp.Compare(len(packs[a].objects), len(packs[b].objects)) })

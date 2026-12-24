@@ -4,6 +4,7 @@ go_library(
     name = "githubrest",
     srcs = [
         "activity.go",
+        "compare.go",
         "etags.go",
         "githubrest.go",
         "graphql.go",
@@ -27,6 +28,7 @@ go_test(
         "transport_test.go",
     ],
     embed = [":githubrest"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubtest",

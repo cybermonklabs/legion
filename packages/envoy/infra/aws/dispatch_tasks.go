@@ -2,6 +2,7 @@ package aws
 
 import (
 	"cmp"
+	"path"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
@@ -11,24 +12,13 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The images Dispatch's helper containers run besides Dispatch's own: the AWS CLI every container
-// that calls AWS runs, and the Postgres client the nightly dump runs, both by digest so nothing that
-// reads the whole database moves under it.
 const (
 	awsCliImage       = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
-	postgresDumpImage = "postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
-	// defaultWebDist is the web app folder the asset copy reads when webDist is unset: the one the
-	// image serves by default.
-	defaultWebDist = "/srv/dispatch-web"
-	// backupKeyPrefix is the key prefix of every dump in the backup bucket.
-	backupKeyPrefix = "dispatch"
-	// backupWaitMinutes is how long the backup's first run waits for its task; the Command's timeout
-	// is ten minutes more.
+	defaultWebDist    = "/srv/dispatch-web"
+	backupKeyPrefix   = "dispatch"
 	backupWaitMinutes = 30
 )
 
-// fargateDefinition registers <name>-<part>, the Fargate task definition t with volumes, after
-// waits.
 func (b *dispatchBuild) fargateDefinition(part string, t fargateTask, volumes ecs.TaskDefinitionVolumeArray,
 	waits []pulumi.Resource, extra ...pulumi.ResourceOption,
 ) (*ecs.TaskDefinition, error) {
@@ -40,14 +30,29 @@ func (b *dispatchBuild) fargateDefinition(part string, t fargateTask, volumes ec
 		withOpts(b.child, append([]pulumi.ResourceOption{pulumi.DependsOn(waits)}, extra...)...)...)
 }
 
-// databaseURLSecret is a container's DATABASE_URL, the database_url field of the credentials.
 func databaseURLSecret(credentials string) []core.Object {
 	return []core.Object{secretFrom("DATABASE_URL", credentials+":database_url::")}
 }
 
-// operatorTask registers the execution role's policies, the task role's inline policy and the log
-// group of a task the operator runs by hand: <name>-<part>-execution-policy,
-// <name>-<part>-execution-secrets-read (the credentials) and <name>-<part>-<taskPolicy>.
+func databaseClientScript(host, script string) (string, error) {
+	region := rdsHostRegion(host)
+	if region == "" {
+		return script, nil
+	}
+	bundle, err := regionCABundle(dispatchType, region)
+	if err != nil {
+		return "", err
+	}
+	return "mkdir -p " + path.Dir(brokerRDSCABundle) + "\ncat > " + brokerRDSCABundle + " <<'PEM'\n" + bundle + "\nPEM\n" + script, nil
+}
+
+func (b *dispatchBuild) databaseScriptHost() pulumi.StringInput {
+	if b.args.DatabaseTls == "require" {
+		return pulumi.String("")
+	}
+	return b.db.endpoint
+}
+
 func (b *dispatchBuild) operatorTask(part, taskPolicy string, execution, task *iam.Role, taskDocument pulumi.StringOutput,
 	tagService string,
 ) (*cloudwatch.LogGroup, []pulumi.Resource, error) {
@@ -71,9 +76,6 @@ func (b *dispatchBuild) operatorTask(part, taskPolicy string, execution, task *i
 	return logs, []pulumi.Resource{attachment, read, policy}, nil
 }
 
-// newRestore registers the restore the operator runs by hand: <name>-restore-task, which fetches a
-// dump from the migration bucket and replaces the database with it, refusing while any other
-// client is connected.
 func (b *dispatchBuild) newRestore() error {
 	task, err := b.newTaskRole(dispatchRestoreTaskRole, "-restore")
 	if err != nil {
@@ -87,16 +89,20 @@ func (b *dispatchBuild) newRestore() error {
 		return err
 	}
 	container := b.s.logical("restore")
-	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region).ApplyT(func(v []any) string {
+	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
+		script, err := databaseClientScript(v[3].(string), restoreScript)
+		if err != nil {
+			return "", err
+		}
 		return core.PyJSON([]core.Object{{
 			{Key: "name", Value: container},
-			{Key: "image", Value: postgresImage},
+			{Key: "image", Value: b.s.databaseClientImage},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{restoreScript}},
+			{Key: "command", Value: []string{script}},
 			{Key: "secrets", Value: databaseURLSecret(v[1].(string))},
 			{Key: "logConfiguration", Value: awslogs(v[0].(string), v[2].(string), container)},
-		}}, core.PyJSONOptions{EnsureASCII: true})
+		}}, core.PyJSONOptions{EnsureASCII: true}), nil
 	}).(pulumi.StringOutput)
 	b.restoreLogs = logs
 	b.restoreTask, err = b.fargateDefinition("restore-task", fargateTask{
@@ -106,9 +112,6 @@ func (b *dispatchBuild) newRestore() error {
 	return err
 }
 
-// newBackfill registers the files backfill the operator runs by hand: <name>-backfill-files-task,
-// envoy-dispatch's backfill-files, which moves each uploaded file's bytes from its row to the files
-// bucket.
 func (b *dispatchBuild) newBackfill() error {
 	task, err := b.newTaskRole(dispatchBackfillTaskRole, "-files")
 	if err != nil {
@@ -141,17 +144,12 @@ func (b *dispatchBuild) newBackfill() error {
 	return err
 }
 
-// filesPolicy lets a role list the files bucket and read and write files/*.
 func (b *dispatchBuild) filesPolicy() pulumi.StringOutput {
 	return b.files.Arn.ApplyT(func(arn string) string {
 		return policyDocument(allow("s3:ListBucket", arn), allow([]string{"s3:GetObject", "s3:PutObject"}, arn+"/files/*"))
 	}).(pulumi.StringOutput)
 }
 
-// newAssetCopy registers the copy of the served web app's assets into the assets bucket, which
-// keeps them for tabs a rollout left on an older build: <name>-asset-copy-task, whose first
-// container copies them out of Dispatch's image onto a shared volume and whose second uploads
-// them, and <name>-asset-copy-first-run, which runs it on every change of the task definition.
 func (b *dispatchBuild) newAssetCopy() error {
 	s := b.s
 	execution, err := b.newTaskRole(dispatchAssetExecutionRole, "-assets")
@@ -215,11 +213,6 @@ func (b *dispatchBuild) newAssetCopy() error {
 	return err
 }
 
-// newBackup registers the nightly dump: <name>-backup-task, whose first container dumps the database
-// onto a shared volume and whose second uploads the dump to the backup bucket and publishes its size;
-// its schedule and the role it starts the task as; <name>-backup-first-run, which proves the task
-// inside the apply, after the service has migrated the database; and the alarm that pages when a
-// UTC day passes with no dump.
 func (b *dispatchBuild) newBackup() error {
 	s := b.s
 	attachment, err := b.attachExecutionPolicy("backup-execution-policy", b.roles.backup)
@@ -261,15 +254,19 @@ func (b *dispatchBuild) newBackup() error {
 	}
 	dump, upload, volume := s.logical("backup-dump"), s.logical("backup"), s.logical("backup-dump")
 	environmentName := s.environment(b.args)
-	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.backupBucket.Bucket, b.region).ApplyT(func(v []any) string {
+	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.backupBucket.Bucket, b.region, b.databaseScriptHost()).ApplyT(func(v []any) (string, error) {
 		group, region := v[0].(string), v[3].(string)
+		script, err := databaseClientScript(v[4].(string), backupDumpScript)
+		if err != nil {
+			return "", err
+		}
 		return core.PyJSON([]core.Object{
 			{
 				{Key: "name", Value: dump},
-				{Key: "image", Value: postgresDumpImage},
+				{Key: "image", Value: postgresImage},
 				{Key: "essential", Value: false},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-				{Key: "command", Value: []string{backupDumpScript}},
+				{Key: "command", Value: []string{script}},
 				{Key: "environment", Value: []core.Object{environment("DISPATCH_BACKUP_DUMP_DIR", "/dump")}},
 				{Key: "secrets", Value: databaseURLSecret(v[1].(string))},
 				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/dump", false)}},
@@ -292,7 +289,7 @@ func (b *dispatchBuild) newBackup() error {
 				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/dump", true)}},
 				{Key: "logConfiguration", Value: awslogs(group, region, upload)},
 			},
-		}, core.PyJSONOptions{EnsureASCII: true})
+		}, core.PyJSONOptions{EnsureASCII: true}), nil
 	}).(pulumi.StringOutput)
 	b.backupLogs = logs
 	b.backupTask, err = b.fargateDefinition("backup-task", fargateTask{
@@ -303,8 +300,6 @@ func (b *dispatchBuild) newBackup() error {
 		return err
 	}
 
-	// The schedule's role may run the backup's own task definition on the cluster and pass its two
-	// roles, and nothing else: with scheduleRoleBoundary, a boundary of exactly that.
 	document := pulumi.All(b.cluster, b.backupTask.ArnWithoutRevision, task.Arn, b.roles.backup.Arn).ApplyT(func(v []any) string {
 		return policyDocument(
 			core.Object{{Key: "Effect", Value: "Allow"}, {Key: "Action", Value: []string{"ecs:RunTask"}},
@@ -358,7 +353,7 @@ func (b *dispatchBuild) newBackup() error {
 	firstRun, err := b.runOnce("backup-first-run", b.backupTask, logs,
 		onceTask{containerName: upload, exitContainer: upload, otherContainers: []string{dump}, waitMinutes: backupWaitMinutes},
 		"40m", pulumi.Array{b.backupTask.Arn},
-		pulumi.DependsOn(append([]pulumi.Resource{b.backupTask, b.census, b.service}, b.secretPolicies...)), b.keptPolicies())
+		pulumi.DependsOn(append([]pulumi.Resource{b.backupTask, b.service}, b.secretPolicies...)), b.keptPolicies())
 	if err != nil {
 		return err
 	}
@@ -382,13 +377,10 @@ func (b *dispatchBuild) newBackup() error {
 	return err
 }
 
-// environment is the Environment dimension of the backup's metric and the upload's DISPATCH_ENV:
-// the input of that name, or <namePrefix><name>.
 func (s dispatchSettings) environment(args *DispatchArgs) string {
 	return cmp.Or(args.Environment, s.base)
 }
 
-// scratchVolumes are task volumes of names on the task's own storage.
 func scratchVolumes(names ...string) ecs.TaskDefinitionVolumeArray {
 	volumes := ecs.TaskDefinitionVolumeArray{}
 	for _, name := range names {

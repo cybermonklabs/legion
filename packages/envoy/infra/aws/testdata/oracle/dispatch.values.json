@@ -3,7 +3,6 @@
   "config.agentSecretsHostname": "secrets.internal.example",
   "config.albRulePriority": "50",
   "config.backupBucketName": "example-dispatch-pg-backups",
-  "config.censusReportOnly": "true",
   "config.dispatchWebDist": "/srv/dispatch-web",
   "config.env": "example",
   "config.ephemeral": "false",

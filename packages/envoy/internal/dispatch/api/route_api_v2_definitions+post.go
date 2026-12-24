@@ -12,6 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/definitions", Auth: authAny,
+		Sight: sightUntilPrivate,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
@@ -20,10 +21,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"version of the document the page draws, a whole number from 1 to 2147483647 (the largest version number the store " +
 			"holds), set where it draws a past one; with a decision block's ask_id, the block's question and options are read " +
 			"at that version of its document. An ask_id no ask has is 404 NOT_FOUND, a document no document is 404 " +
-			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. Answers 201 at once " +
-			"with the definition read from Dispatch's record, of every selection: {id, person, ask_id, artifact_id, version, " +
-			"words, inputs, definitions, failure?, agent, calls, created_at}, definitions each {words, meaning, links} and " +
-			"failure why the model gave none. The selections the ask's own text holds also send the session that asked it one " +
+			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
+			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
+			"deleted it and when, before any model call, and no definition is stored. Answers 201 once the definition " +
+			"and its use are stored, without waiting for the model. The initial read has state defining; read its " +
+			"draft with GET /definitions/{id}/stream and its final result (defined or failed) with GET /definitions/{id}. " +
+			"The selections the ask's own text holds also send the session that asked it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +
 			"as shown, a dispatch:// reference also as the card draws it (an issue's as its key), each run of " +
@@ -50,12 +53,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: defineInput{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: definitionRead{}},
 		OAuthScopes: v2PersonScope,
-		// A definition is the calling person's own, as the `me` rows are: it reads the ask or the
-		// document it names as any read does, and writes nothing of theirs (definitions.go).
-		Scope: scopeSession,
+		Scope:       scopeSession,
+		Replay:      replayRecovered(s, s.replayDefinition),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal,
+			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal, definitionMissingRefusal,
 		},
 	}
 })

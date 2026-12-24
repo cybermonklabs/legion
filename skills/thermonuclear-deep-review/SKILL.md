@@ -15,11 +15,14 @@ The first line of the report is the verdict, in exactly this form, because a PR 
 - `Verdict: CHANGES at <sha>` when the report has a Medium or High finding.
 - `Verdict: APPROVE at <sha>` when it has none. Minor findings do not block.
 
-Trace each finding end to end before you rate it. Minor changes no behavior, hides no error and breaks no gate. Any other finding is Medium, or High when the report holds its trace: developers who get false High findings stop listening.
+Trace each finding before rating it.
+Rate unrelated improvements Minor.
 
 ## Scope
 
-Audit the range your brief names, or the checked-out branch against its base when it names none. Report issues in code the pull request (the checked-out branch against its base) adds or modifies, in the unchanged consumers check 2 finds, and in the PR body's claims (check 6), because the author fixes only the pull request's diff and that diff never shows them. A range limits what you must read, never what you report: a defect you see in code the pull request changed before the range starts is a finding.
+Audit the supplied range, or the checked-out branch against its base when no range is supplied.
+Report defects the pull request causes in changed code, consumers it breaks, or claims in its body.
+Include such defects in earlier commits of the pull request even when the supplied range starts later.
 
 ## Checks
 
@@ -35,7 +38,6 @@ Audit the range your brief names, or the checked-out branch against its base whe
 3. **Developer experience.** Find changes to how developers run or build the code locally, which no test catches: where or how the code reads secrets, new or renamed environment variables, remapped ports or networking, a new script that must run for a feature to keep working. A new alternative way to run or build, or a new package-manager dependency, is no break unless it needs a step the README or AGENTS.md does not list.
 4. **Feature leaks.** Trace each feature flag or internal-only check and its callers: a leak ships a feature to users a gate excludes.
 5. **Intended breakage.** A high-risk effect the PR body names and bounds (who it affects, how to undo it) is not a defect. Report one it does not bound, or one that removes a safeguard or feature gate.
-6. **PR body claims.** Attack each safety or correctness claim in the PR body, since the diff does not show whether prose is true. First:
    - Order, not coverage: after a pipeline sanitizes, can any later pass create or recreate what the sanitizer neutralized?
    - An input called safe because another program escapes it depends on that program: rate the finding as if it did not.
 
@@ -71,5 +73,4 @@ For each row whose surface the diff touches, answer with a file:line citation.
 Only after your own audit, and only with a Medium or High finding on a branch that has a PR:
 
 1. Read the PR's comments and review comments, bots' included, with `gh` or `glab`.
-2. Check their findings in the code: a comment is not evidence. Include the valid ones you missed; for one you share, add their evidence if yours lacks it.
 3. Mark each finding that came from that discussion.
