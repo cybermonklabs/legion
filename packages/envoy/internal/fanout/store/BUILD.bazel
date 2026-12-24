@@ -95,6 +95,7 @@ go_test(
         "restore_live_test.go",
         "retirement_live_test.go",
         "rig_live_test.go",
+        "settle_live_test.go",
         "stored_headers_live_test.go",
         "stored_nothing_live_test.go",
         "takeover_reads_live_test.go",
