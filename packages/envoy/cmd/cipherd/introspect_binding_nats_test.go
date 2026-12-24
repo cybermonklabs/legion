@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -204,21 +205,16 @@ func TestTheCompiledBrokerBoundsProvisionalNATSSessions(t *testing.T) {
 				if _, err := tx.Exec(ctx, `lock table oauth_access_tokens in access exclusive mode`); err != nil {
 					t.Fatal(err)
 				}
+				var holder int32
+				if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+					t.Fatal(err)
+				}
 				dialed := make(chan dialResult, 1)
 				go func() {
 					conn, err := dial()
 					dialed <- dialResult{conn, err}
 				}()
-				testwait.Until(t, "compiled callout to spend its ask budget on the token read", func() (struct{}, bool) {
-					var ready bool
-					err := st.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname = current_database()
-						and wait_event_type = 'Lock' and query like 'select request, active from oauth_access_tokens%'
-						and clock_timestamp() - query_start >= interval '1.05 seconds')`).Scan(&ready)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return struct{}{}, ready
-				})
+				awaitTokenReadBehindLock(t, st.Pool, holder, 30*time.Second)
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
@@ -315,5 +311,40 @@ func readCompiledClosedNATSSession(t *testing.T, hub *testnats.Server, cid uint6
 			}
 		}
 		return compiledClosedNATSSession{}, false
+	})
+}
+
+// awaitTokenReadBehindLock waits until a backend has waited at least 1.05 seconds, the callout's ask
+// budget, for a read lock (AccessShareLock) on oauth_access_tokens that holder, this test's
+// transaction, blocks. It reads pg_locks, not the read's SQL text, so a reworded token read still
+// matches; only a read that no longer touches the table stops matching, and then the wait fails
+// within bound, naming every backend that waits on a lock.
+func awaitTokenReadBehindLock(t *testing.T, pool *pgxpool.Pool, holder int32, bound time.Duration) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	began := time.Now()
+	testwait.Until(t, "the compiled callout to spend its ask budget on a token read behind this test's lock", func() (struct{}, bool) {
+		var ready bool
+		err := pool.QueryRow(ctx, `select exists(select from pg_locks l
+			where l.locktype = 'relation' and l.relation = 'oauth_access_tokens'::regclass
+			and l.database = (select oid from pg_database where datname = current_database())
+			and l.mode = 'AccessShareLock' and not l.granted and $1 = any(pg_blocking_pids(l.pid))
+			and l.waitstart <= clock_timestamp() - interval '1.05 seconds')`, holder).Scan(&ready)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ready && time.Since(began) > bound {
+			var waiting string
+			if err := pool.QueryRow(ctx, `select coalesce(string_agg(format('pid %s waits %s for %s on %s since %s: %s', a.pid,
+					coalesce(l.mode, a.wait_event), coalesce(l.locktype, a.wait_event_type), coalesce(l.relation::regclass::text, '-'),
+					coalesce(l.waitstart::text, '-'), left(a.query, 120)), '; '), 'none')
+				from pg_stat_activity a left join pg_locks l on l.pid = a.pid and not l.granted
+				where a.datname = current_database() and a.wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			t.Fatalf("no backend waited 1.05s for a read of oauth_access_tokens behind this test's lock (pid %d) within %s; backends waiting on locks: %s",
+				holder, bound, waiting)
+		}
+		return struct{}{}, ready
 	})
 }
