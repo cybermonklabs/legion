@@ -19,30 +19,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim.Role) []string {
-	return func(app appauth.AppRole, role claim.Role) []string {
+func (p plan) appOwners() func(app appauth.AppRole, role claim.Role) []string {
+	return func(app appauth.AppRole, _ claim.Role) []string {
 		if app == "" {
 			return nil
 		}
 		roles := []appauth.AppRole{app}
-		if runtimeName == "kubernetes" {
-			var err error
-			if roles, err = sandbox.PodAppRoles(role); err != nil {
-				return nil
-			}
-		}
 		owners, read := p.installed.Owners(app)
-		for _, other := range roles {
-			if _, otherRead := p.installed.Owners(other); !otherRead {
-				read = false
-			}
-		}
 		if !read {
 			return nil
 		}
@@ -106,7 +94,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
 		models: cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
-		appOwners:   p.appOwners(cfg.Runtime.Name),
+		appOwners:   p.appOwners(),
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,

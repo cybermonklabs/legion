@@ -354,6 +354,9 @@ func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.
 		}
 		if entry, held := minted[key]; held {
 			bundle.Dirs[dir.name] = entry
+			if dir.name == dir.owner {
+				bundle.InstallationOwners = append(bundle.InstallationOwners, dir.owner)
+			}
 		}
 	}
 	dflt, err := bundleDefault(bundle, appRole, role, dflt, layout, failures)

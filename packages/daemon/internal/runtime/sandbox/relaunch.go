@@ -103,8 +103,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("ensure its sandbox", err)
 	}
-	// Selecting virtual must not delete or strand an existing kept checkout. Its claim belongs
-	// to this Sandbox, so keep using checkout mode even when the previous pod is already gone.
 	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
 		l.virtual = nil
 		r.workspaceCache(&l)
@@ -429,13 +427,36 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	var owners []string
 	if !replace {
-		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
+		credential, held, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
 		defer release()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
 		}
 		l.gitHubCredential = credential
+		owners = held
+	}
+	if covered {
+		if replace {
+			projected, _ := ghProjectionOf(pod, launcherOf(l.slot()))
+			for _, owner := range l.gitHubOwners {
+				if slices.Contains(projected.dirs, owner) {
+					owners = append(owners, owner)
+				}
+			}
+		}
+		specWithReach := l.spec
+		reach := "Your slot has no GitHub credentials."
+		if len(owners) > 0 {
+			reach = "Your slot has GitHub credentials for these owners: " + strings.Join(owners, ", ") +
+				". Each token reaches every repository in its GitHub App installation."
+		}
+		specWithReach.Prompt.Addressing += "\n\n" + reach
+		l.prompt, l.promptArms, err = runtime.ComposeLaunchPrompt(&specWithReach)
+		if err != nil {
+			return fail("compose its prompt for the pod's GitHub credentials", err)
+		}
 	}
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
@@ -1703,8 +1724,13 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		launched := ""
 		if claim.Agent(role) == launching {
 			launched = launchedRecord(l.spec.Generation, l.spec.Role)
+			l.gitHubOwners = bundle.InstallationOwners
 		}
 		meta.Annotations[launchedRoleAnnotation] = launched
+		written := bundle.Dirs[bundle.Default]
+		if role != claim.RoleController {
+			meta.Annotations[builtAppAnnotation] = written.App
+		}
 		if err := r.upsertSecret(ctx, corev1.Secret{
 			ObjectMeta: meta,
 			Type:       corev1.SecretTypeOpaque,
@@ -1716,7 +1742,6 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 			r.log.Info("sandbox runtime: no GitHub owner to act for; the role's gh acts as nobody", "sandbox", s.Name, "role", role)
 			continue
 		}
-		written := bundle.Dirs[bundle.Default]
 		r.log.Info("sandbox runtime: github credential written", "sandbox", s.Name, "role", role, "app", written.App,
 			"expiresAt", written.ExpiresAt, "dirs", l.gitHubDirs[role])
 	}
