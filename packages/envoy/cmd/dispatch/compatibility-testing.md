@@ -11,6 +11,13 @@ The release workflow sets `TWO_BUILDS_PREVIOUS` to compare against the full comm
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
+Cases that can consume most of a shard's deadline run on their own so they do not delay other cases.
+A new dedicated shard leaves the number of shared shards unchanged.
+
+The corpus cases divide the sorted file list into four parts before applying the fixture's existing exclusions.
+Each part writes, reads, and edits its documents in both directions and keeps their sockets open through the room responses.
+The approval and reference checks run separately so they do not compete with corpus writes.
+
 ## Forward repair
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).

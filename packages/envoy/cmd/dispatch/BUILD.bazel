@@ -1057,6 +1057,23 @@ _TWOBUILD_LONG_CASES = [
     "TestTwoBuildsReadAndEditEachOthersDocuments",
 ]
 
+# Serial cases delay the parallel cases in their shard; the parallel cases also share eight server slots.
+# keep
+_TWOBUILD_CONTENDED_CASES = [
+    "TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt",
+    "TestAMainProcessLoadsWhatTheHeadStoredWithAMarker",
+    "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
+    "TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce",
+    "TestTwoBuildsAnswerEachOthersCLI",
+    "TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears",
+    "TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent",
+    "TestTwoBuildsReadAndEditEachOthersCorpusPart1",
+    "TestTwoBuildsReadAndEditEachOthersCorpusPart2",
+    "TestTwoBuildsReadAndEditEachOthersCorpusPart3",
+    "TestTwoBuildsReadAndEditEachOthersCorpusPart4",
+]
+
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -1076,7 +1093,7 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + _TWOBUILD_CONTENDED_CASES + [
             "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
@@ -1086,7 +1103,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 24,
+    shard_count = 24 + len(_TWOBUILD_CONTENDED_CASES),
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -1153,11 +1170,11 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + _TWOBUILD_CONTENDED_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 20,
+    shard_count = 20 + len(_TWOBUILD_CONTENDED_CASES),
     tag = "twobuild",
     tags = [
         "cpu:2",

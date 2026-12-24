@@ -433,30 +433,31 @@ func corpusFiles(t *testing.T, dir string) []string {
 	return files
 }
 
-func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
-	t.Parallel()
+func startDocumentBuilds(t *testing.T) (*twoBuilds, []documentSide, [2]string) {
+	t.Helper()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
-	var directions, projects [2]string
-	var running sync.WaitGroup
-	var afterCorpus [2]func(*testing.T)
+	var projects [2]string
 	for index, writer := range sides {
-		reader := sides[1-index]
-		directions[index] = writer.name + " writes, " + reader.name + " reads"
 		projects[index] = uniqueProjectKey(t, "DOC")
 		writer.process.createProject(t, projects[index], "Two builds")
 	}
+	return builds, sides, projects
+}
+
+func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
+	t.Parallel()
+	builds, sides, projects := startDocumentBuilds(t)
+	var directions [2]string
+	var running sync.WaitGroup
+	var afterReferences [2]func(*testing.T)
 	for index, writer := range sides {
 		reader := sides[1-index]
-		running.Go(func() {
-			t.Run(directions[index]+" corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
-			})
-		})
+		directions[index] = writer.name + " writes, " + reader.name + " reads"
 		running.Go(func() {
 			t.Run(directions[index], func(t *testing.T) {
 				project := projects[index]
@@ -464,17 +465,54 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
 				})
 				t.Run("references", func(t *testing.T) {
-					afterCorpus[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+					afterReferences[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
 				})
 			})
 		})
 	}
 	running.Wait()
-	for index, requireRebuiltEdges := range afterCorpus {
+	for index, requireRebuiltEdges := range afterReferences {
 		if requireRebuiltEdges != nil {
 			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
 		}
 	}
+}
+
+const corpusParts = 4
+
+func TestTwoBuildsReadAndEditEachOthersCorpusPart1(t *testing.T) {
+	t.Parallel()
+	requireTwoBuildsCorpusPart(t, 0)
+}
+
+func TestTwoBuildsReadAndEditEachOthersCorpusPart2(t *testing.T) {
+	t.Parallel()
+	requireTwoBuildsCorpusPart(t, 1)
+}
+
+func TestTwoBuildsReadAndEditEachOthersCorpusPart3(t *testing.T) {
+	t.Parallel()
+	requireTwoBuildsCorpusPart(t, 2)
+}
+
+func TestTwoBuildsReadAndEditEachOthersCorpusPart4(t *testing.T) {
+	t.Parallel()
+	requireTwoBuildsCorpusPart(t, 3)
+}
+
+func requireTwoBuildsCorpusPart(t *testing.T, part int) {
+	t.Helper()
+	builds, sides, projects := startDocumentBuilds(t)
+	var running sync.WaitGroup
+	for index, writer := range sides {
+		reader := sides[1-index]
+		running.Go(func() {
+			t.Run(writer.name+" writes, "+reader.name+" reads corpus", func(t *testing.T) {
+				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index], part)
+			})
+		})
+	}
+	running.Wait()
 }
 
 func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
@@ -568,12 +606,12 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 	}
 }
 
-func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
+func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string, part int) {
 	fleet := builds.fleet(t)
 	type corpusDocument struct{ file, artifactID string }
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
-	created := make([]corpusDocument, len(files))
+	created := make([]corpusDocument, (len(files)+corpusParts-1-part)/corpusParts)
 	const workers = 3
 	t.Run("write corpus", func(t *testing.T) {
 		for worker := range workers {
@@ -581,7 +619,8 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 				t.Parallel()
 				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
 				artifacts := "/api/v1/issues/" + holder + "/artifacts"
-				for index := worker; index < len(files); index += workers {
+				for row := worker; row < len(created); row += workers {
+					index := row*corpusParts + part
 					file := files[index]
 					markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
 					if err != nil {
@@ -599,7 +638,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 					if version != 1 {
 						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
 					}
-					created[index] = corpusDocument{file: file, artifactID: artifactID}
+					created[row] = corpusDocument{file: file, artifactID: artifactID}
 				}
 			})
 		}
