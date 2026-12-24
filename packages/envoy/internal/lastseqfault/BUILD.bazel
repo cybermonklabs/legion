@@ -15,6 +15,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lastseqfault/asks",
+        "//packages/envoy/internal/lastseqfault/window",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsversion",

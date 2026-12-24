@@ -51,7 +51,8 @@ type MeasureEvent struct {
 	// meta.apply, msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
-	// JETSTREAM, SYSTEM, ACCOUNT).
+	// JETSTREAM, SYSTEM, ACCOUNT). At lastseq.read Client is the name of the client whose message
+	// get made the read, as its request names it, and "" for a read no client's get made.
 	Client string
 	Kind   string
 	// Recovering is set at stream.apply and meta.apply while the server replays its log at start.
@@ -78,6 +79,14 @@ func measure(ev *MeasureEvent) {
 	if h := MeasureHook.Load(); h != nil {
 		(*h)(ev)
 	}
+}
+
+// MeasureSourceDigest is the sha256, in hex, of the source tree of the module copy this server was
+// built from, its hooks applied, which forced-order.sh computes and writes beside this file
+// (zz_measure_digest.go): every server of one build answers the same, a restarted one included, and
+// the servers of two builds whose sources differ answer two.
+func MeasureSourceDigest() string {
+	return measureSourceDigest
 }
 
 // MeasureDecodeConsumerState decodes an o.dat state file with the server's own decoder.

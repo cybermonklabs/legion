@@ -26,28 +26,62 @@ index 1353a68..4aee329 100644
  			}
  			o.ackMsgs.recycle(&acks)
 diff --git a/server/filestore.go b/server/filestore.go
-index c563581..774239f 100644
+index c563581..6a1bc2d 100644
 --- a/server/filestore.go
 +++ b/server/filestore.go
-@@ -9784,7 +9784,7 @@ func (fs *fileStore) loadLast(subj string, sm *StoreMsg) (lsm *StoreMsg, err err
+@@ -9772,19 +9772,23 @@ func (fs *fileStore) LoadMsg(seq uint64, sm *StoreMsg) (*StoreMsg, error) {
+ }
+ 
+ // loadLast will load the last message for a subject. Subject should be non empty and not ">".
+-func (fs *fileStore) loadLast(subj string, sm *StoreMsg) (lsm *StoreMsg, err error) {
++func (fs *fileStore) loadLast(subj string, sm *StoreMsg, client string) (lsm *StoreMsg, err error) {
+ 	if fs.isClosed() {
+ 		return nil, ErrStoreClosed
+ 	}
+ 
+ 	fs.mu.RLock()
+ 	defer fs.mu.RUnlock()
+-	return fs.loadLastLocked(subj, sm)
++	return fs.measureLoadLastLocked(subj, sm, client)
+ }
  
  // Lock should be held.
  func (fs *fileStore) loadLastLocked(subj string, sm *StoreMsg) (lsm *StoreMsg, err error) {
 -	mb, l, err := fs.lastSeqLocked(subj)
-+	mb, l, err := fs.measureLastSeqLocked(subj, measureLastSeqRead)
++	return fs.measureLoadLastLocked(subj, sm, "")
++}
++
++func (fs *fileStore) measureLoadLastLocked(subj string, sm *StoreMsg, client string) (lsm *StoreMsg, err error) {
++	mb, l, err := fs.measureLastSeqLocked(subj, measureLastSeqRead, client)
  	if err != nil || l == 0 {
  		return nil, err
  	}
-@@ -9956,7 +9956,7 @@ func (fs *fileStore) LoadLastSeq(subject string) (uint64, error) {
+@@ -9929,10 +9933,14 @@ func (fs *fileStore) updateLastBlock(filter string, wc bool, i uint32, mb *msgBl
+ // LoadLastMsg will return the last message we have that matches a given subject.
+ // The subject can be a wildcard.
+ func (fs *fileStore) LoadLastMsg(subject string, smv *StoreMsg) (sm *StoreMsg, err error) {
++	return fs.measureLoadLastMsg(subject, smv, "")
++}
++
++func (fs *fileStore) measureLoadLastMsg(subject string, smv *StoreMsg, client string) (sm *StoreMsg, err error) {
+ 	if subject == _EMPTY_ || subject == fwcs {
+ 		sm, err = fs.msgForSeq(fs.lastSeq(), smv)
+ 	} else {
+-		sm, err = fs.loadLast(subject, smv)
++		sm, err = fs.loadLast(subject, smv, client)
+ 	}
+ 	if sm == nil {
+ 		err = ErrStoreMsgNotFound
+@@ -9956,7 +9964,7 @@ func (fs *fileStore) LoadLastSeq(subject string) (uint64, error) {
  	}
  
  	fs.mu.RLock()
 -	_, seq, _ := fs.lastSeqLocked(subject)
-+	_, seq, _ := fs.measureLastSeqLocked(subject, measureLastSeqCheck)
++	_, seq, _ := fs.measureLastSeqLocked(subject, measureLastSeqCheck, "")
  	fs.mu.RUnlock()
  	if seq == 0 {
  		return 0, ErrStoreMsgNotFound
-@@ -13858,6 +13858,7 @@ type consumerFileStore struct {
+@@ -13858,6 +13866,7 @@ type consumerFileStore struct {
  	writing bool
  	dirty   bool
  	closed  bool
@@ -55,7 +89,7 @@ index c563581..774239f 100644
  }
  
  func (fs *fileStore) ConsumerStore(name string, created time.Time, cfg *ConsumerConfig) (ConsumerStore, error) {
-@@ -13903,6 +13904,8 @@ func (fs *fileStore) ConsumerStore(name string, created time.Time, cfg *Consumer
+@@ -13903,6 +13912,8 @@ func (fs *fileStore) ConsumerStore(name string, created time.Time, cfg *Consumer
  		return nil, fmt.Errorf("could not create hash: %v", err)
  	}
  	o.hh = hh
@@ -64,7 +98,7 @@ index c563581..774239f 100644
  
  	// Check for encryption.
  	if o.prf != nil {
-@@ -14000,6 +14003,7 @@ func (fs *fileStore) ConsumerStore(name string, created time.Time, cfg *Consumer
+@@ -14000,6 +14011,7 @@ func (fs *fileStore) ConsumerStore(name string, created time.Time, cfg *Consumer
  	if err = o.loadState(); err != nil {
  		return nil, err
  	}
@@ -72,7 +106,7 @@ index c563581..774239f 100644
  
  	// Assign to filestore.
  	if err = fs.AddConsumer(o); err != nil {
-@@ -14085,6 +14089,7 @@ func (o *consumerFileStore) kickFlusher() {
+@@ -14085,6 +14097,7 @@ func (o *consumerFileStore) kickFlusher() {
  // flushLoop watches for consumer updates and the quit channel.
  func (o *consumerFileStore) flushLoop(fch, qch chan struct{}) {
  
@@ -80,7 +114,7 @@ index c563581..774239f 100644
  	defer close(o.fdch)
  
  	// Maintain approximately 10 updates per second per consumer under load.
-@@ -14123,6 +14128,7 @@ func (o *consumerFileStore) flushLoop(fch, qch chan struct{}) {
+@@ -14123,6 +14136,7 @@ func (o *consumerFileStore) flushLoop(fch, qch chan struct{}) {
  				return
  			}
  			buf, err := o.encodeState()
@@ -88,7 +122,7 @@ index c563581..774239f 100644
  			if err != nil {
  				o.mu.Unlock()
  				return
-@@ -14145,6 +14151,7 @@ func (o *consumerFileStore) SetStarting(sseq uint64) error {
+@@ -14145,6 +14159,7 @@ func (o *consumerFileStore) SetStarting(sseq uint64) error {
  	o.state.Delivered.Stream = sseq
  	o.state.AckFloor.Stream = sseq
  	buf := encodeConsumerState(&o.state)
@@ -96,7 +130,7 @@ index c563581..774239f 100644
  	return o.writeStateLocked(buf, true)
  }
  
-@@ -14162,10 +14169,12 @@ func (o *consumerFileStore) UpdateStarting(sseq uint64) {
+@@ -14162,10 +14177,12 @@ func (o *consumerFileStore) UpdateStarting(sseq uint64) {
  	}
  	// Make sure we flush to disk.
  	o.kickFlusher()
@@ -109,7 +143,7 @@ index c563581..774239f 100644
  	o.mu.Lock()
  	o.state = ConsumerState{}
  	o.mu.Unlock()
-@@ -14528,6 +14537,7 @@ func (o *consumerFileStore) writeState(buf []byte) error {
+@@ -14528,6 +14545,7 @@ func (o *consumerFileStore) writeState(buf []byte) error {
  func (o *consumerFileStore) writeStateLocked(buf []byte, current bool) error {
  	// Don't write after being stopped or deleted, otherwise we could recreate the state file.
  	if o.closed {
@@ -117,7 +151,7 @@ index c563581..774239f 100644
  		return ErrStoreClosed
  	}
  	// Check if we have the index file open.
-@@ -14536,6 +14546,7 @@ func (o *consumerFileStore) writeStateLocked(buf []byte, current bool) error {
+@@ -14536,6 +14554,7 @@ func (o *consumerFileStore) writeStateLocked(buf []byte, current bool) error {
  		if len(buf) > 0 {
  			o.kickFlusher()
  		}
@@ -125,7 +159,7 @@ index c563581..774239f 100644
  		return nil
  	}
  
-@@ -14555,9 +14566,11 @@ func (o *consumerFileStore) writeStateLocked(buf []byte, current bool) error {
+@@ -14555,9 +14574,11 @@ func (o *consumerFileStore) writeStateLocked(buf []byte, current bool) error {
  	}
  	ifn := o.ifn
  	o.mu.Unlock()
@@ -138,7 +172,7 @@ index c563581..774239f 100644
  
  	o.mu.Lock()
  	if err != nil {
-@@ -14954,6 +14967,7 @@ func (o *consumerFileStore) Stop() error {
+@@ -14954,6 +14975,7 @@ func (o *consumerFileStore) Stop() error {
  	if len(buf) > 0 {
  		err = o.fs.writeFileWithOptionalSync(ifn, buf, defaultFilePerms)
  	}
@@ -146,7 +180,7 @@ index c563581..774239f 100644
  	return err
  }
  
-@@ -14989,6 +15003,7 @@ func (o *consumerFileStore) delete(streamDeleted bool) error {
+@@ -14989,6 +15011,7 @@ func (o *consumerFileStore) delete(streamDeleted bool) error {
  	o.closed = true
  	fs := o.fs
  	o.mu.Unlock()
@@ -154,7 +188,7 @@ index c563581..774239f 100644
  
  	// If our stream was not deleted this will remove the directories.
  	if odir != _EMPTY_ && !streamDeleted {
-@@ -15003,6 +15018,7 @@ func (o *consumerFileStore) delete(streamDeleted bool) error {
+@@ -15003,6 +15026,7 @@ func (o *consumerFileStore) delete(streamDeleted bool) error {
  		}
  	}
  
@@ -163,10 +197,19 @@ index c563581..774239f 100644
  }
  
 diff --git a/server/jetstream_api.go b/server/jetstream_api.go
-index e62fc05..43bb08b 100644
+index e62fc05..b38c5ef 100644
 --- a/server/jetstream_api.go
 +++ b/server/jetstream_api.go
-@@ -1066,6 +1066,7 @@ func (s *Server) processJSAPIRoutedRequests() {
+@@ -849,6 +849,8 @@ type JSApiMsgGetRequest struct {
+ 	UpToTime *time.Time `json:"up_to_time,omitempty"`
+ 	// Only return the message payload, excluding headers if present.
+ 	NoHeaders bool `json:"no_hdr,omitempty"`
++
++	measureClient string // forced-order hooks (zz_measure_write.go): the name of the client that sent the request
+ }
+ 
+ type JSApiMsgGetResponse struct {
+@@ -1066,6 +1068,7 @@ func (s *Server) processJSAPIRoutedRequests() {
  		// others will be starved of work.
  		if r, ok := ipq.popOne(); ok && r != nil {
  			client.pa = r.pa
@@ -174,7 +217,7 @@ index e62fc05..43bb08b 100644
  			start := time.Now()
  			r.jsub.icb(r.sub, client, r.acc, r.subject, r.reply, r.msg)
  			if dur := time.Since(start); dur >= readLoopReportThreshold {
-@@ -4048,6 +4049,7 @@ func (s *Server) jsMsgGetRequest(sub *subscription, c *client, _ *Account, subje
+@@ -4048,6 +4051,7 @@ func (s *Server) jsMsgGetRequest(sub *subscription, c *client, _ *Account, subje
  	var seq uint64
  	if req.StartTime != nil {
  		seq = mset.store.GetSeqFromTime(*req.StartTime)
@@ -182,6 +225,15 @@ index e62fc05..43bb08b 100644
  	} else {
  		seq = req.Seq
  	}
+@@ -4057,7 +4061,7 @@ func (s *Server) jsMsgGetRequest(sub *subscription, c *client, _ *Account, subje
+ 	} else if req.NextFor != _EMPTY_ {
+ 		sm, _, err = mset.store.LoadNextMsg(req.NextFor, subjectHasWildcard(req.NextFor), seq, &svp)
+ 	} else {
+-		sm, err = mset.store.LoadLastMsg(req.LastFor, &svp)
++		sm, err = measureLoadLastMsg(mset.store, req.LastFor, &svp, ci.Name)
+ 	}
+ 	if err != nil {
+ 		resp.Error = NewJSNoMessageFoundError()
 diff --git a/server/jetstream_cluster.go b/server/jetstream_cluster.go
 index 25ceed6..03b7e27 100644
 --- a/server/jetstream_cluster.go
@@ -251,7 +303,7 @@ index 4f08e7e..e12f68b 100644
  	// If we are running any raftNodes transfer leaders.
  	if hadTransfers := s.transferRaftLeaders(); hadTransfers {
 diff --git a/server/stream.go b/server/stream.go
-index 3b7cb52..d99006f 100644
+index 3b7cb52..bedcf07 100644
 --- a/server/stream.go
 +++ b/server/stream.go
 @@ -2840,6 +2840,7 @@ func (mset *stream) updateWithAdvisory(config *StreamConfig, sendAdvisory bool,
@@ -270,7 +322,32 @@ index 3b7cb52..d99006f 100644
  }
  
  // storeMsgId will store the message id for duplicate detection.
-@@ -8511,6 +8513,7 @@ func (mset *stream) signalConsumersLoop() {
+@@ -6266,6 +6268,7 @@ func (mset *stream) processDirectGetRequest(_ *subscription, c *client, _ *Accou
+ 		return
+ 	}
+ 
++	req.measureClient = measureRequestClient(c, hdr)
+ 	inlineOk := c.kind != ROUTER && c.kind != GATEWAY && c.kind != LEAF
+ 	if !inlineOk {
+ 		dg := dgPool.Get().(*directGetReq)
+@@ -6329,6 +6332,7 @@ func (mset *stream) processDirectGetLastBySubjectRequest(_ *subscription, c *cli
+ 		req.LastFor = key
+ 	}
+ 
++	req.measureClient = measureRequestClient(c, hdr)
+ 	inlineOk := c.kind != ROUTER && c.kind != GATEWAY && c.kind != LEAF
+ 	if !inlineOk {
+ 		dg := dgPool.Get().(*directGetReq)
+@@ -6518,7 +6522,7 @@ func (mset *stream) getDirectRequest(req *JSApiMsgGetRequest, reply string) {
+ 			seq++
+ 		} else {
+ 			// Batch is not applicable here, this is checked before we get here.
+-			sm, err = store.LoadLastMsg(req.LastFor, &svp)
++			sm, err = measureLoadLastMsg(store, req.LastFor, &svp, req.measureClient)
+ 		}
+ 		if err != nil {
+ 			// For batches, if we stop early we want to do EOB logic below.
+@@ -8511,6 +8515,7 @@ func (mset *stream) signalConsumersLoop() {
  			for _, m := range cms {
  				seq, subj := m.seq, m.subj
  				m.returnToPool()

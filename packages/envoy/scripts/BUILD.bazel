@@ -1,11 +1,11 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
@@ -412,6 +412,36 @@ go_srcs(
     deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
+# keep
+tool_harness_test(
+    name = "forced_order_script_test",
+    size = "medium",
+    src = "forced-order.test.sh",
+    args = ["$(rootpath :forced_order_script_plan)"],
+    data = glob(["testdata/forced-order/**"]) + [
+        "forced-order.sh",
+        ":forced_order_script_plan",
+        "//.github/scripts:test-lib.sh",
+    ],
+    tags = ["cpu:2"],
+    tools = [
+        "go_sdk",
+        "jq",
+        "patch",
+    ],
+)
+
+# keep
+go_binary(
+    name = "forced_order_script_plan",
+    testonly = True,
+    srcs = ["testdata/forced-order/plan/main.go"],
+    deps = [
+        "//packages/envoy/internal/lastseqfault/window",
+        "@org_golang_x_mod//module",
+    ],
+)
+
 hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
@@ -727,4 +757,9 @@ harness_test(
         "//.github/scripts:test-lib.sh",
         "//bazel:change-base.sh",
     ],
+)
+
+exports_files(
+    ["lastseqfault.bzl"],
+    visibility = ["//packages/envoy/internal/lastseqfault:__subpackages__"],
 )
