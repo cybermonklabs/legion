@@ -442,8 +442,9 @@ private theorem completesEarlyProposals (merge : OpaqueMerge.State) :
   rw [answerCommutesWithProposal, answerCommutesWithProposal]
   exact .next (.next .initial (firstEarlyProposal merge)) (secondEarlyProposal merge)
 
-private theorem ordinaryCoverage (merge : OpaqueMerge.State) :
-    ((typedSettled merge).native.drain.ledger (typedSettled merge).fleet 0).covered := by
+private theorem ordinaryRowsCovered (merge : OpaqueMerge.State) :
+    ∀ addr effect, ((ordinarySettled merge).native.drain.rows 0).effects addr = some effect →
+      ∃ result, ((ordinarySettled merge).native.drain.rows 0).dispositions addr = some result := by
   intro addr effect known
   have casesOfAddress : addr = (.admissionGrant 0, 3) ∨ addr = (.start, 3) ∨
       addr = (.executionGrant, 3) ∨ addr = (.personAsk, 5) ∨ addr = (.personAsk, 6) := by
@@ -478,6 +479,14 @@ private theorem ordinaryCoverage (merge : OpaqueMerge.State) :
         (fun _ => (if decide (5 = id ∧ _) && _ then _ else none).orElse (fun _ => none)) = some effect at known
       simp [Ne.symm five, Ne.symm six] at known
   rcases casesOfAddress with rfl | rfl | rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
+
+private theorem ordinaryCoverage (merge : OpaqueMerge.State) :
+    ((typedSettled merge).native.drain.ledger (typedSettled merge).fleet 0).covered := by
+  intro addr effect known
+  change ((typedSettled merge).native.drain.rows 0).effects addr = some effect at known
+  change ∃ d, ((typedSettled merge).native.drain.rows 0).dispositions addr = some d
+  simp only [typedSettled, proposed] at known ⊢
+  exact ordinaryRowsCovered merge addr effect known
 
 private theorem typedResolves (merge : OpaqueMerge.State) (id : Nat) (which : id = 4 ∨ id = 7)
     (early : Bool := false) :
@@ -1231,8 +1240,11 @@ theorem lateReverseTapeInstallNoTypedRows (merge : OpaqueMerge.State) :
 /-- All five ordinary entries of this prefix have recorded receipts
 and actual completion by cut 24. -/
 theorem lateReverseTapeOrdinaryCovered (merge : OpaqueMerge.State) :
-    ((lateReverseTapeState merge 24).native.drain.ledger (lateReverseTapeState merge 24).fleet 0).covered :=
-  ordinaryCoverage merge
+    ((lateReverseTapeState merge 24).native.drain.ledger (lateReverseTapeState merge 24).fleet 0).covered := by
+  have atCut : lateReverseTapeState merge 24 = ordinarySettled merge := rfl
+  rw [atCut]
+  intro addr effect known
+  exact ordinaryRowsCovered merge addr effect known
 
 #print axioms lateReverseTapeOrdinaryCovered
 
