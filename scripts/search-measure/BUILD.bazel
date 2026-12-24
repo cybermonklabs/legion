@@ -1,20 +1,46 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-tool_harness_test(
+_UNITTEST_INPUTS = glob(
+    ["**"],
+    exclude = ["unittest.test.sh"],
+) + [
+    "//packages/envoy/scripts:reads_scripts_search_measure",
+    "//scripts/e2e/lib:reads_scripts_search_measure",
+]
+
+test_suite(
     name = "unittest_test",
-    size = "medium",
-    src = "unittest.test.sh",
-    data = glob(
-        ["**"],
-        exclude = ["unittest.test.sh"],
-    ) + [
-        "//packages/envoy/scripts:reads_scripts_search_measure",
-        "//scripts/e2e/lib:reads_scripts_search_measure",
+    tests = [
+        ":unittest_copy_test",
+        ":unittest_judge_test",
+        ":unittest_measure_test",
     ],
-    parts = "--list",
+)
+
+tool_harness_test(
+    name = "unittest_copy_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["copy"],
+    data = _UNITTEST_INPUTS,
+)
+
+tool_harness_test(
+    name = "unittest_judge_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["judge"],
+    data = _UNITTEST_INPUTS,
+)
+
+tool_harness_test(
+    name = "unittest_measure_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["measure"],
+    data = _UNITTEST_INPUTS,
     services = ["postgres"],
-    shard_count = 3,
     tools = ["postgresql"],
 )
 
