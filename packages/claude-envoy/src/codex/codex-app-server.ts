@@ -3,16 +3,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { connect, type Socket } from "node:net"
 import { join } from "node:path"
 
-/**
- * A JSON-RPC conversation with a Codex app server, reached either of the two ways `codex queue`
- * reaches one (tui/src/session_queue_commands.rs at rust-v0.171.0): the control socket of the local
- * app-server daemon, a WebSocket carrying one JSON-RPC message in each text frame
- * (app-server-transport/src/transport/unix_socket.rs), or a `codex app-server` of the caller's own,
- * one JSON-RPC message a line on its stdio. A message from the server that answers no request of
- * the caller's, a notification or a request of the server's own, is not read.
- */
 export interface AppServerConnection {
-  /** Sends the request `method` and resolves with its result, or rejects naming `method` and why. */
   request(method: string, params: unknown): Promise<Record<string, unknown>>
   notify(method: string): void
   close(): void
@@ -87,17 +78,12 @@ function rpcPeer(write: (text: string) => void, end: () => void): RpcPeer {
   }
 }
 
-/** Where the local app-server daemon of the Codex home `codexHome` listens
- *  (`app_server_control_socket_path`, app-server-transport/src/transport/mod.rs:67). */
 export function appServerControlSocket(codexHome: string): string {
   return join(codexHome, "app-server-control", "app-server-control.sock")
 }
 
-/** How long a look for the daemon waits for its socket to take a connection. */
 const DAEMON_PROBE_MS = 1_000
 
-/** Whether a local app-server daemon takes connections at `socket` now, as `codex queue` asks
- *  (`maybe_probe_default_daemon_socket`, tui/src/lib.rs:466). */
 export function daemonAnswers(socket: string): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>()
   const probe = connect(socket)
@@ -112,7 +98,6 @@ export function daemonAnswers(socket: string): Promise<boolean> {
   return promise
 }
 
-/** The GUID RFC 6455 section 1.3 has a server append to the client's key. */
 const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 const TEXT = 0x1
@@ -121,13 +106,8 @@ const CLOSE = 0x8
 const PING = 0x9
 const PONG = 0xa
 
-/** The longest message this client reads from an app server: Codex's own bound on one WebSocket
- *  message (`MAX_DECOMPRESSED_MESSAGE_SIZE`, app-server-transport/src/transport/websocket.rs:58 at
- *  rust-v0.171.0). A frame or a message that says it is longer ends the connection, rather than
- *  have it wait for bytes that never come. */
 const MESSAGE_MAX_BYTES = 64 << 20
 
-/** One frame from this client: final, masked, as RFC 6455 section 5.3 requires of a client. */
 function clientFrame(opcode: number, payload: Buffer): Buffer {
   const length = payload.length
   const header =
@@ -145,11 +125,6 @@ function clientFrame(opcode: number, payload: Buffer): Buffer {
   return Buffer.concat([header, mask, masked])
 }
 
-/**
- * Opens the daemon's control socket at `socket` as a WebSocket client and resolves once the server
- * accepted the upgrade. Bun's own WebSocket client takes a socket only by a URL, which cannot name
- * a path holding a space, `?` or `#`, so the upgrade and the frames are this module's.
- */
 export function connectAppServerDaemon(socket: string): Promise<AppServerConnection> {
   const { promise, resolve, reject } = Promise.withResolvers<AppServerConnection>()
   const stream: Socket = connect(socket)
@@ -273,8 +248,6 @@ export function connectAppServerDaemon(socket: string): Promise<AppServerConnect
   return promise
 }
 
-/** Starts `executable app-server` in the environment `env`, an app server of the caller's own,
- *  which ends when the connection closes. */
 export function startAppServer(
   executable: string,
   env: Readonly<Record<string, string>>,
@@ -309,7 +282,6 @@ export function startAppServer(
   child.stderr.on("data", (chunk: Buffer) => {
     stderr = (stderr + chunk.toString()).slice(-2000)
   })
-  // A write to an app server that has died raises EPIPE here; its `close` says why it ended.
   child.stdin.on("error", () => undefined)
   child.on("error", (error) => {
     peer.fail(new Error(`could not run ${executable} app-server: ${error.message}`))

@@ -1,7 +1,3 @@
-// Who put each row of a Legion pane in, as the live view draws it: only the plugin's record of a
-// line it wrote, matched by the bridge's report of the uuid of that line's input
-// (`../src/legion-inbox.ts`), or the bridge's report that it put the input in itself, names a row.
-// Every other pane prompt takes the stated unknown, never Legion and never the person.
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import type { AgentStreamFrame, AgentStreamMessage } from "@legion/contracts"
@@ -25,7 +21,6 @@ import {
 import { waitFor } from "./channel-session-harness"
 import { type PaneInbox, paneInbox } from "./pane-bridge"
 
-// The bridge's inbox socket goes where its path fits (`socketRoot`), as `./pane-bridge` says.
 const bridgeDirectory = temporaryDirectories("claude-pane-rows", {
   root: socketRoot("pane-rows.test.ts's pane bridge", (root) =>
     socketPathRefusal(join(root, "claude-pane-rows-XXXXXX", "inbox.sock")),
@@ -40,7 +35,6 @@ function words(text: string): ModContentBlock[] {
   return [{ text, type: "text" }]
 }
 
-/** The row Claude Code writes for one of the bridge's inputs, as the mod reports it. */
 function inputRow(
   uuid: string,
   at: number,
@@ -62,7 +56,6 @@ function drawn(frames: readonly AgentStreamFrame[]) {
     .map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])
 }
 
-/** The router of a person's messages, which records the row the pane's records name a Send. */
 function router(state: UserTurnState) {
   return createUserTurnRouter({
     dispatch: async () => undefined,
@@ -81,8 +74,6 @@ function router(state: UserTurnState) {
   })
 }
 
-/** Writes a person's Send of `body` as the router's pane branch writes one, answers it as taken,
- *  and returns the id of its line. */
 async function writeSend(pane: PaneInbox, body: string, messageId: string): Promise<string> {
   const index = pane.bridge.lines.length
   const sent = pane.paneCards.notification({ content: body, messageId })
@@ -104,9 +95,6 @@ function livePane(pane: PaneInbox, state: UserTurnState) {
   })
 }
 
-// A line any client of the inbox writes, under the Send's own Dispatch id and with its words, is
-// put in by the bridge as an input like any other: only the report of the line the plugin wrote
-// names a row the Send.
 test("a pane's Send is the person's row, and a hand-written line of its words and Dispatch id takes the stated unknown", async () => {
   const pane = await paneInbox(bridgeDirectory())
   const state = userTurnState(join(stateDirectory, "send.json"), {
@@ -146,10 +134,6 @@ test("a pane's Send is the person's row, and a hand-written line of its words an
   }
 })
 
-// A restarted plugin holds no record of the lines the process before it wrote, and the bridge's
-// backlog reports such a line's input again under the old line's id. Where the router's saved
-// match of that row is gone too, nothing names the row: it takes the stated unknown, while a row
-// whose match is saved is still the person's.
 test("a Send whose saved match is gone after a restart takes the stated unknown", async () => {
   const pane = await paneInbox(bridgeDirectory())
   const state = userTurnState(join(stateDirectory, "restart.json"), {
@@ -190,9 +174,6 @@ test("a Send whose saved match is gone after a restart takes the stated unknown"
   }
 })
 
-// Legion's rows are the daemon's task, which the bridge reports it put in itself, and the plugin's
-// phase reminder, which its record names. A one-block row of the same shape that no record names
-// is no longer Legion's by elimination.
 test("a bridge task and a phase reminder are Legion's, and a one-block row no record names takes the stated unknown", async () => {
   const pane = await paneInbox(bridgeDirectory())
   const state = userTurnState(join(stateDirectory, "legion.json"), {
@@ -251,8 +232,6 @@ test("a bridge task and a phase reminder are Legion's, and a one-block row no re
   }
 })
 
-// A bridge from before the inputs watch refuses it and reports nothing, so a task it puts in has no
-// record: it takes the stated unknown at once, never Legion, and nothing waits for a report.
 test("beside an older bridge a task, which no report names, takes the stated unknown", async () => {
   const pane = await paneInbox(bridgeDirectory(), undefined, "older")
   const state = userTurnState(join(stateDirectory, "older.json"), {
@@ -288,8 +267,6 @@ test("beside an older bridge a task, which no report names, takes the stated unk
   }
 })
 
-// The bridge queues an input's report just before the input, on a writer of its own, so the
-// report can reach the plugin after the row: the row waits for it and is named by it.
 test("a Send whose report comes after its row is still the person's row", async () => {
   const pane = await paneInbox(bridgeDirectory())
   const state = userTurnState(join(stateDirectory, "late.json"), {

@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { OmpLiveRuns } from "./omp-live-runs";
 
-/** The session S1's own subagent W and W's own subagent G, both bound in this process from `t0`
- *  on, and G's first run, the one W's call `w1` began, ended: the bindings, G's lifecycle frame on
- *  W's bus, a `/resume` of the host's agent from one session to another, and whether a run of G
- *  this process saw start owns G's own work G.x begun at `at`. */
 function nested(live: OmpLiveRuns, t0: number) {
   const main = live.bind(() => undefined, 0);
   const agent = { id: "Main", kind: "main" } as const;
@@ -52,8 +48,6 @@ function nested(live: OmpLiveRuns, t0: number) {
   return { away, child, frame, main, own, owned, worker };
 }
 
-/** A run's last reply at `at` calling a terminal `yield`, and that call's result a millisecond
- *  later, the messages of an `agent_end` the release may park the run at. */
 function yielded(at: number) {
   return [
     {
@@ -66,13 +60,6 @@ function yielded(at: number) {
   ];
 }
 
-/** The session S1's own subagent W from `t0` on, bound in this process unless `bound` says not,
- *  else one a worker thread runs, which reports only through its lifecycle frames; its first run
- *  ended, and after a `/resume` away and back, where `back` runs, a later run of it, a wake's,
- *  started at `t0 + 40`: the bindings, W's lifecycle frame on the session's bus while the host is
- *  on `hostFile`, a move of the host's agent from one session to another, a `/resume` unless
- *  `reason` names another, whether a run of W this process saw start owns W's own work begun at
- *  `at`, and whether a record of W's own file written at `at` is this process's. */
 function woken(
   live: OmpLiveRuns,
   t0: number,
@@ -141,9 +128,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect([bound, stopped]).toEqual([[held, undefined], undefined]);
   });
 
-  // A run starts only once a switch returned (`session/agent-session.ts:20309-20313`, `:20473`),
-  // so a turn that starts while the host's id is still the session the switch left ends a switch
-  // another extension cancelled, which sends no event (`:20092-20094`).
   test("a turn after a switch another extension cancelled ends the switch, so a call under the id a heal then gives is that serving's", () => {
     const live = new OmpLiveRuns();
     const main = live.bind(() => undefined, 0);
@@ -371,9 +355,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect(runs?.map(({ start }) => start)).toEqual([30]);
   });
 
-  // G parks a later run at a terminal `yield`, which a `/resume` away and back carries into the
-  // session's next serving, where its end frame finalizes it; the host then moves away again with
-  // the view kept, and another process's run of G starts G.x.
   test("a later run a move carried into the session's next serving owns no work begun after it ended, read from a view kept while the host is away as after the next move back", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -398,8 +379,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // The first message of a later run's turn dates its start where the release recorded it, before
-  // the start frame arrived, after what was kept of that run as the view went.
   test("a later run whose turn's first message moved its start after its session's view was dropped ran from that start on, owns no work begun after it ended, and runs no record of its own past its binding's stop", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -454,10 +433,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // The release ends a run past its last reply's calls, at a terminal `yield` or at the run's
-  // deadline (`packages/agent/src/agent-loop.ts:2664-2666`, `:2728-2731`), so their results, and
-  // the work those calls began, are dated after the stamp of that reply (`:4637`,
-  // `session/agent-session.ts:7301`), the time the run's end keeps.
   test("a run owns the work its last reply's calls began after that reply, until the run settled, also once a later run started", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -505,8 +480,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect([held, letGo]).toEqual([true, [true, true]]);
   });
 
-  // The move away cancels the job of W's wake, which ends that run alone; its `agent_end` comes
-  // once the host is back, in a serving that carried no run of W.
   test("a later run whose end came only in a later serving owns no work begun after that end, its session's view dropped meanwhile", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -524,8 +497,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect(seen).toEqual([true, false, true]);
   });
 
-  // W's binding hears no end of its wake's run, which the move's cancel ended, before its next
-  // wake starts once the host is back.
   test("a bound subagent's later run whose end this process never heard owns no work begun after its next run started, while its binding runs on", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -554,9 +525,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect(seen).toEqual([true, false, false]);
   });
 
-  // A kept-alive subagent's later run sends its end frame before its binding goes
-  // (`task/executor.ts:3232-3243`, `:3949-3953`), which writes its records, its dispose's exit
-  // among them, until then.
   test("a bound subagent's later run whose end frame came only in a later serving owns no work begun after it, while its records are this process's own until its binding stops, with the session's view kept or dropped meanwhile", () => {
     const reads = (keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();
@@ -674,8 +642,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect([reads(true), reads(false)]).toEqual([false, false]);
   });
 
-  // A view built after the move back forgets W past its limit, while W's binding still reports to
-  // the serving before that move, so the wake that comes next lands in no facts.
   test("a bound subagent the session's work forgot in a later serving than the one its binding reports to runs no record of its own past that binding's stop, with the host on the session, or away with its view dropped", () => {
     const reads = (keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();
@@ -699,8 +665,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // The move away cancels the job of W's wake; the `agent_end` that parks that run comes once the
-  // host is back, in a serving that carried no run of W.
   test("a later run parked only in a later serving owns the work begun until it settled, and none after, once its end frame finalized it or a notice turn ended it, with the session's view kept or dropped meanwhile", () => {
     const reads = (keepView: boolean, ended: "frame" | "notice"): unknown[] => {
       const live = new OmpLiveRuns();
@@ -737,11 +701,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // W's wake parks at a terminal yield; the end frame that finalizes it comes while the host is on
-  // S2, where no serving places it by its call. A fork's copy holds every record of S1 and the
-  // conversation goes on there (`session/agent-session.ts:18464`, `session/session-tools.ts:
-  // 5282-5294`), W with it, so the run is read on S2 while the host is there, and S1, which the
-  // /resume back reaches as the file the fork left, holds no run of W.
   test("a later run the release parked at a terminal yield and finalized while the host was away owns no work begun after it settled, read before the host comes back, on the fork where the conversation went, and after, after a fork or a /resume, with the session's view kept or dropped", () => {
     const reads = (reason: "fork" | "resume", keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();
@@ -763,8 +722,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
       main.stop();
       return [before, back, end && [end.at - t0, end.state]];
     };
-    // With the view dropped and the host away, the session has no serving that owns work; back on
-    // it, a take-up reads the run's own end, the parked reply's, with the frame's judgment.
     expect([
       reads("fork", true),
       reads("fork", false),
@@ -786,10 +743,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // W's wake parks at a terminal yield, and the release goes on from it with its notice turn, a
-  // prompt inside the run (`task/executor.ts:2845-2868`); no reply of that turn comes before the
-  // end frame finalizes the run, so its last reply is the yield's. A /resume away cuts the wake's
-  // job, and the frame comes while the host is on S2.
   test("a later run the release went on from with a notice turn after parking it at a terminal yield ends at that yield's agent_end once its end frame finalizes it, read in the serving, and by a take-up after a /resume away, with the session's view kept or dropped", () => {
     const reads = (host: "stays" | "kept" | "dropped"): unknown => {
       const live = new OmpLiveRuns();
@@ -818,9 +771,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // W's wake starts the worker C and ends while C runs on. A move away and back carries C's run into
-  // the session's next serving, but not W's, so W's binding goes on reporting to the serving before,
-  // whose facts of C the next serving shares; then the host leaves again.
   test("a worker child of a bound subagent whose binding reports to an earlier serving runs no record of its own past its end frame, with the session's view kept or dropped as the host leaves again, and with that subagent forgotten in the session's next serving", () => {
     const reads = (end: "kept" | "dropped" | "forgotten"): unknown[] => {
       const live = new OmpLiveRuns();
@@ -852,10 +802,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // The host's list at the move away gives no job of W's wake as cut, so only the file W's own file
-  // lies beside places its end frame, sent while the host is on S2; W wakes again once the host is
-  // back. A /resume to another session cancels the wake's job, a fork none; after a fork, W's run
-  // is the fork's (`session/agent-session.ts:18464`), read on S2.
   test("a worker subagent's later run whose end frame came while the host was away runs records until that frame, and owns work until it, or until the move where that move cut its job, and none past the start of its next run, after a fork, read on the fork, or a /resume, with the session's view kept or dropped meanwhile", () => {
     const reads = (reason: "fork" | "resume", keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();
@@ -904,12 +850,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // A fork cancels no job of the session it leaves, and the conversation goes on in its copy, W's
-  // wake with it (`session/agent-session.ts:18464`, `session/session-tools.ts:5282-5294`), so the
-  // run is read on S2; the /resume from S2 back to S1 then cancels every job the agent owns, W's
-  // wake among them (`#cancelOwnAsyncJobs`, `session/agent-session.ts:5343-5356`, `:20584`), as a
-  // /resume away from S1 does, which ends the work it owns for good, while the release writes its
-  // records until it sends its end frame, after the take-up or never.
   test("a worker subagent's later run a fork carried runs on until the next move cuts its job, while one a /resume cut owns no work past that move, its records running to its end frame, read back on the session that holds the run before that frame and after it or with no frame at all, with the view of the session it left kept or dropped meanwhile", () => {
     const reads = (reason: "fork" | "resume", keepView: boolean, late: boolean): unknown[] => {
       const live = new OmpLiveRuns();
@@ -947,10 +887,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // W's own child G ends its first run with no end frame yet; the host leaves with a /resume, which
-  // cancels only the jobs of the session's own agent, so G's run goes on, and the session's view
-  // goes; then the release's reminder to answer through `yield` goes on with that run
-  // (`task/executor.ts:2736-2790`).
   test("a subagent's own child's run the release went on with after its end, once its session's facts went, gives a take-up no end", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -989,8 +925,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect([ended === undefined ? undefined : ended - t0, earlier]).toEqual([20, undefined]);
   });
 
-  // After the move back, the release moves the session to a new id, as it does when another process
-  // takes its file, with no event (`session/session-manager.ts:3879-3925`).
   test("a worker subagent's later run a /resume cut owns no work past that move under the id a later heal gives the session, its records running on, with the session's view kept or dropped meanwhile", () => {
     const reads = (keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();
@@ -1014,9 +948,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // The host's list at the /resume gives W's job as cancelled; back on S1, the release moves the
-  // session to a new id, with no event, or a fork copies the whole session to one, where the
-  // conversation goes on with its jobs (`session/agent-session.ts:18464`).
   test("a job a move away cut is the cut of the session under the id a later heal or whole-session fork gives it", () => {
     const reads = (move: "heal" | "fork"): unknown => {
       const live = new OmpLiveRuns();
@@ -1038,9 +969,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // A's job is cut by the /new before A launched, so the release sends A's aborted end frame with
-  // no run of A begun (`task/executor.ts:3231-3245`); it comes once the host is back on S1, where
-  // only the file A's own lies beside places it. A fork of the whole session then copies S1.
   test("an end frame placed only by the file it lies beside, of a subagent no run of which this process saw, lists no run of it, before or after a whole-session fork, whose list gives its job's cut", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -1070,8 +998,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect(seen).toEqual([undefined, undefined, { at: 10, here: true, later: false }]);
   });
 
-  // W's wake ends before a /resume away and back, which carries no run of W into S1's next
-  // serving; then the release parks W, whose binding stops reporting to that serving.
   test("a bound subagent whose binding stops in a serving that holds no run of it gives a take-up there the end its last run had", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -1090,8 +1016,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect(seen).toEqual([[], [50, "completed"]]);
   });
 
-  // The fork's copy holds every record of S1 and the conversation goes on there with its jobs
-  // (`session/agent-session.ts:18464`), so the serving of S1 goes on under the fork's id.
   test("a whole-session fork ends no serving: the serving goes on under the fork's id from the start it had", () => {
     const live = new OmpLiveRuns();
     const t0 = Date.now() - 60_000;
@@ -1105,8 +1029,6 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect([earlier, start - t0]).toEqual([[], 0]);
   });
 
-  // The move's cut ends W's wake, the release drops its end frame, and W's own file records its end
-  // at t0 + 51; another process may wake W after that.
   test("a worker subagent's later run whose end frame never came runs records only until the first end its own file records after its start, with the session's view kept or dropped meanwhile", () => {
     const reads = (keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();

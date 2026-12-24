@@ -424,7 +424,6 @@ test("read-only still draws a typed block whose forged server attribute the sche
   }
 });
 
-/** The editor's schema the read-only parse builds from the server's block schema. */
 async function serverSchema(): Promise<Schema> {
   return (await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true })).schema;
 }
@@ -474,8 +473,6 @@ test("a typed block's content rule as data takes exactly the children the schema
   expect(disagreements).toEqual([]);
 });
 
-/** `node` as its block types and their words: a text block as its type and text, any other as
- *  its type and its children's. */
 function shape(node: ProseMirrorNode): unknown[] {
   if (node.isTextblock) return [node.type.name, node.textContent];
   const children: unknown[] = [];

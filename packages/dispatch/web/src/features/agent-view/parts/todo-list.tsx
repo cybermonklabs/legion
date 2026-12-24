@@ -135,7 +135,6 @@ export function TodoList({
       )}
       <ul className="flex flex-col gap-1">
         {phaseRuns(plan.entries).map((run, index) =>
-          // Oh My Pi and Codex keep no id for an entry and send the whole list each time.
           "entry" in run ? (
             <TodoItem entry={run.entry} key={run.entry.id ?? index} />
           ) : (

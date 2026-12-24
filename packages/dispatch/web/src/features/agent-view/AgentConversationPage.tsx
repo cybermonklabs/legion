@@ -238,7 +238,6 @@ export function AgentConversationPage({
   const [windowRead, setWindowRead] = useState<number>();
   const { refetch: readStored } = stored;
   const onWindowEnd = useCallback(async () => {
-    // Before the read: a time taken once it answered can be past an accept its rows do not show.
     const at = dispatchNow();
     let read = await readStored();
     while (read.isFetching) read = await readStored({ cancelRefetch: false });
@@ -545,7 +544,8 @@ export function AgentConversationPage({
                     stopTurn === null
                       ? undefined
                       : {
-                          busy: (stopPress !== null && stopPress.result === undefined) || stopEnding,
+                          busy:
+                            (stopPress !== null && stopPress.result === undefined) || stopEnding,
                           press: () => void onStop(stopTurn),
                         },
                   outcome: stopOutcome,

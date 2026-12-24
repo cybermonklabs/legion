@@ -24,8 +24,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// What a page draws in a box of its own bounds a word: a block, a diagram's text, each part of a
-// typed block's header, a flex row's item, and an element the stylesheet sets `display: block`.
 const BLOCKS: Record<string, true> = {
   BLOCKQUOTE: true,
   BR: true,
@@ -59,10 +57,6 @@ const BLOCKS: Record<string, true> = {
 
 const UNDRAWN: Record<string, true> = { STYLE: true, desc: true, style: true, title: true };
 
-// An ask's card frames per-message state the held form leaves out: its header (the urgency, the
-// word "Decision", the state), the answer, the text-only notice and the tick of a chosen option.
-// Of the card only each option row's label and description stand, and the app's stylesheet hides
-// the list they are read from.
 const CARD_STATE = [
   "[data-dispatch-ask-header]",
   "[data-dispatch-ask-text-only]",
@@ -111,8 +105,6 @@ function emptyCache(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
-// As the app draws a body: its references resolved from `cache`, whose reads never answer, and an
-// ask's card mounted.
 async function fullWords(
   markdown: string,
   { cache = emptyCache(), figures = 0 }: { cache?: QueryClient; figures?: number } = {}
@@ -157,7 +149,6 @@ async function fullWords(
 
 const OPEN_DIRECTIVES = Array.from({ length: 32 }, (_, depth) => `:::d${depth}`).join("\n");
 
-// Held words must be the full form's, in order, so find reaches each and none moves at the swap.
 const CASES: readonly (readonly [string, string])[] = [
   [
     "an unclosed `<!--` mid-line is text and keeps every later line",
@@ -537,9 +528,6 @@ for (const [name, markdown] of CASES) {
   });
 }
 
-// Hand-built input no writer makes may differ from the full form in markup characters alone: a
-// character reference, an ordered list's marker, a delimiter run, a quote or bullet marker. It
-// never drops or adds a word, a run of letters or digits.
 const CONTRIVED: readonly (readonly [string, string])[] = [
   [
     "an attribute's character reference with no `;`",
@@ -614,7 +602,6 @@ for (const [name, markdown, held] of REFUSED_CONTENT) {
 const DRAWN_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/><text x="1" y="4">Start here</text><text x="1" y="8">Stop</text></svg>';
 
-// happy-dom has no Worker; like a worker's messages, each answer arrives after the call returns.
 function diagramWorker(answer: DrawnSource): typeof Worker {
   return class {
     private readonly listeners: ((event: { data: MermaidReply }) => void)[] = [];
@@ -971,8 +958,6 @@ const REFERENCED: readonly (readonly [string, string])[] = [
   ],
 ];
 
-// The full form names these from the agent registry: the rows hold while it has not answered, as
-// the full form then keeps the words written too.
 const UNNAMED: readonly (readonly [string, string])[] = [
   [
     "a session, a mention of it and a role stay as written",

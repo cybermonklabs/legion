@@ -1,9 +1,3 @@
-/**
- * The tasks a Claude Code session's subagent creates in the session's one to-do list: a
- * subagent's rows carry no record of the task a create made, so the session's records look it up
- * in Claude Code's task store, one create after another. Driven through the records over a
- * constructed session and task store.
- */
 import { expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -27,8 +21,6 @@ import { waitFor } from "./channel-session-harness"
 
 const temp = temporaryDirectories("claude-subagent-tasks-")
 
-/** A subagent's TaskCreate of `subject` that Claude Code ran as the call `id`, at `offset`: the
- *  row of its call and of its result, in the background child's own file. */
 function childCreate(id: string, subject: string, offset: number): Row[] {
   return [
     backgroundChildRow(offset, `${id}-call`, {
@@ -50,12 +42,6 @@ function childCreate(id: string, subject: string, offset: number): Row[] {
   ]
 }
 
-/**
- * The records of a session, caught up on an empty transcript, whose publisher keeps each list it is
- * handed; then the session's rows `sessionRows`, and its start of the background child, whose file
- * holds `childRows`, over the store's tasks `stored`, each `[id, subject]`. `readThrough` stands
- * in for the follower's read of the session's transcript through to its end.
- */
 async function recordsWithChild(
   stored: readonly (readonly [string, string])[],
   childRows: readonly Row[],
@@ -131,14 +117,10 @@ async function recordsWithChild(
       type: "user",
     }),
   )
-  // The child's file is written whole before it is followed, and one read hands over all its rows,
-  // so a list that counts `count` calls of the child comes after their results too.
   const created = (count: number) => lists.at(-1)?.[0]?.toolCount === count
   return { created, fed, plans, records, warnings }
 }
 
-/** The session's own TaskCreate of `subject` as the call `id`: its call's row, and the row of its
- *  result, which names the task `task` Claude Code created. */
 function sessionCreate(id: string, subject: string, task: string) {
   return {
     call: chainRow(`${id}-call`, null, 5, {
@@ -160,9 +142,6 @@ function sessionCreate(id: string, subject: string, task: string) {
   }
 }
 
-// A subagent's TaskCreate names no task of its own, so its task is looked up in the store by its
-// subject. The session's own create of that subject holds one of the store's tasks of it, which
-// only that create's result names: the subagent's waits for that result, and never takes it.
 test("a subagent's TaskCreate never takes the task the session's own create of its subject holds", async () => {
   const own = sessionCreate("toolu_own", "Check the date", "1")
   let readsThrough = 0
@@ -182,8 +161,6 @@ test("a subagent's TaskCreate never takes the task the session's own create of i
     await waitFor(async () => created(1), "the subagent's create read")
     await waitFor(async () => readsThrough > 0, "the session's transcript read through")
     fed(own.result)
-    // The store's own list goes out first, as a taken-up session's does; the fold of the
-    // creates, in the order Claude Code applied them, goes out after it.
     const folded = () => plans.at(-1)?.entries.map(({ content, id }) => [id, content])
     await waitFor(async () => folded()?.length === 2 && folded()?.[0]?.[0] === "2", "the fold")
     expect(folded()).toEqual([
@@ -195,8 +172,6 @@ test("a subagent's TaskCreate never takes the task the session's own create of i
   }
 })
 
-// The subagent creates wait on the store one after another. A read that fails loses its own create,
-// and says so, and the creates after it are still read.
 test("a subagent's create whose read fails is lost alone, and the creates after it are still read", async () => {
   let readsThrough = 0
   const { created, plans, records, warnings } = await recordsWithChild(

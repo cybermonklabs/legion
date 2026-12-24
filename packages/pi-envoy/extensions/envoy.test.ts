@@ -20623,8 +20623,6 @@ describe("envoy OMP extension", () => {
       const reads: Reads = new Map();
       const branch = storedSession(400, reads, "e", session);
       const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
-      // A call's start and an async-result notice's job list are the body of the row that shows
-      // them: the key of each such stored read, and the call or row a frame draws them under.
       const bodies = new Map<string, string>();
       const noteBodies = (entries: readonly Record<string, unknown>[]) =>
         entries.forEach((entry, index) => {
@@ -21018,11 +21016,6 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
-    // The release appends a reply as its `message_end` copy holds it and can rewrite the reply's
-    // `errorId` on the object its entry holds after that, which a reload never reads (`replyStop`).
-    // Each row walks the branch in that gap, before the journal reader took the entry: the copy
-    // `message_end` handed holds `AIError.Flag.UserInterrupt`, under which the terminal draws no
-    // line, and the rewrite leaves only `AIError.Flag.Abort`.
     const INTERRUPTED = {
       content: [{ text: "Reading the", type: "text" }],
       errorId: 0x0400_0000,
@@ -21033,7 +21026,6 @@ describe("envoy OMP extension", () => {
       stopReason: "aborted",
     };
     const ABORT_FLAG = 0x0800_0000;
-    /** A branch of message entries, each the child of the one before it. */
     const messageBranch = () => {
       const branch: Record<string, unknown>[] = [];
       const append = (message: Record<string, unknown>) => {
@@ -22178,8 +22170,6 @@ describe("envoy OMP extension", () => {
       );
     });
 
-    // As Oh My Pi keeps an entry before a compaction's cut (`convertToColdEntry`): a message's
-    // `role` stays in memory, and its `content` and `details` are read back from the store.
     const withBody = (
       entry: Record<string, unknown>,
       field: "message" | "content",

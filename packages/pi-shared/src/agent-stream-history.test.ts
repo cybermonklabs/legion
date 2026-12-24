@@ -861,9 +861,6 @@ test("a page edge inside a run of rows its host placed itself brings each row on
   expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
 });
 
-// A viewer can hold a call's result from a transcript page while the work the call started runs
-// on. Redrawing an unknown call key, such as a call whose result has not come or a child's own
-// call, reads nothing, while a moved transcript-page result is read alone and sent again.
 test("a redraw of a transcript-page result the ring no longer holds goes out again under a new seq, and unknown call keys read nothing", async () => {
   let status: "completed" | "in_progress" = "in_progress";
   const published: AgentStreamFrame[] = [];
@@ -921,9 +918,6 @@ test("a redraw of a transcript-page result the ring no longer holds goes out aga
   expect(reads).toBe(paging + 1);
 });
 
-// A viewer that watched holds each result it was sent, also one the ring then dropped for newer
-// rows: when the work its call started moves that result, its redraw reads it once from the
-// history source and sends it under a new `seq`.
 test("a redraw of a result a watching viewer was sent and the ring then dropped reads it once and sends it again under a new seq", async () => {
   let status: "completed" | "in_progress" = "in_progress";
   const published: AgentStreamFrame[] = [];

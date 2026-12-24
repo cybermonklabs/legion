@@ -18,7 +18,6 @@ import { FakeNats } from "./channel-session-harness"
 export const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 export const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
 
-// Spelled out, not imported, so a change of the words a reader sees fails the rows that check it.
 export const PANE_SENDER_NOT_RECORDED =
   "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs"
 

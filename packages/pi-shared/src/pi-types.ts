@@ -18,8 +18,6 @@ export interface HostSessionStorage {
   ) => Promise<{ readonly text: string; readonly size: number }>;
   readonly readStoredSize?: (path: string) => Promise<number>;
   readonly listFilesSync: (dir: string, pattern: string) => string[];
-  /** Under SQL storage `listFilesSync` lists a folder's keys as this last loaded them
-   *  (`session/session-storage.ts:534-560` at v18.18.6-sami.20261219-064046). */
   readonly refresh?: (scope?: { readonly dirs?: readonly string[] }) => Promise<void>;
 }
 
@@ -45,9 +43,6 @@ export interface SessionContext {
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
-    /** Absent from the declared `ReadonlySessionManager`, though the live manager the release
-     *  hands an extension has it (`session/session-manager.ts:1085-1113`, `:9997-10000` at
-     *  v18.18.6-sami.20261219-064046). */
     readonly getStorage?: () => HostSessionStorage;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;

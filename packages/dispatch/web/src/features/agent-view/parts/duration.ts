@@ -32,7 +32,6 @@ export function formatDuration(durationMs: number): string {
   const duration = Math.floor(Math.min(Math.max(durationMs, 0), Number.MAX_SAFE_INTEGER));
   if (duration < 1000) return `${duration}ms`;
   if (duration < 60_000) {
-    // 59.95s rounds to 60s, which belongs to the next unit: stay at 59.9s.
     const seconds = Math.min(Math.round(duration / 100), 599) / 10;
     return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)}s`;
   }

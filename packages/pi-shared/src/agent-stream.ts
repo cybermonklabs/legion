@@ -193,8 +193,6 @@ type AgentStreamPlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
 
 type AgentStreamSubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
 
-/** An ended child is left out before a running one, since the bar pins only a child that still
- *  runs; a child left out keeps its state where the adapter holds it, so its call's status stays. */
 export function fitSubagents(
   subagents: readonly AgentStreamSubagent[],
   omitted: number,
@@ -266,15 +264,12 @@ interface ListedCommands {
 
 const SEQ_PER_MS = 1_000;
 
-/** The pages a viewer reads and the rows the ring drops, a few hundred each, rarely pass this
- *  within one conversation. */
 const RESULTS_OUTSIDE_RING_MAX = 4_096;
 
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
   readonly #frameFor: FrameOf;
   readonly #answerer: HistoryAnswerer;
-  /** For this process's life: a cursor in a state frame or a view outlives a history attachment. */
   readonly #adapterSecret = randomBytes(32);
   readonly #history = new Map<string, RingEntry>();
   #historySource: AttachedHistory | undefined;
@@ -538,8 +533,6 @@ export class AgentStreamPublisher {
     }
   }
 
-  /** Its idle edge ends no turn: a host can report idle where only its link to the runtime
-   *  dropped while a call still runs, so only a boundary its runtime records ends one. */
   setTurn(subject: string, state: AgentStreamTurnState): void {
     const json = JSON.stringify(
       Object.fromEntries(Object.entries(state).sort(([left], [right]) => left.localeCompare(right)))
@@ -749,7 +742,6 @@ export class AgentStreamPublisher {
     const kept = this.#record(subject, raw, streaming, dispatchMessageId, source, written);
     const ending = streaming ? undefined : this.#deps.failedReply?.(raw);
     if (ending !== undefined) {
-      // The notice has no host place of its own: it stands where the order puts it, after the reply.
       const journal = typeof source === "string" ? source : undefined;
       this.#record(subject, ending, false, undefined, journal, written);
     }
@@ -794,8 +786,6 @@ export class AgentStreamPublisher {
     this.#showAgain(subject, { ...previous, message: { ...slot.message, host } });
   }
 
-  /** A viewer keeps no frame of a cleared conversation that is not numbered above its fence, so
-   *  every row the ring keeps goes out again above the new one. */
   #withdraw(subject: string, key: string): void {
     this.#history.delete(key);
     this.#settled.delete(key);
@@ -878,7 +868,6 @@ export class AgentStreamPublisher {
           JSON.stringify(Object.assign(frame, { publishedAt: this.#deps.now(), seq }))
         );
       },
-      // A read that fails leaves the copy a page drew, as a read of a page that fails does.
       () => undefined
     );
   }
@@ -896,8 +885,6 @@ export class AgentStreamPublisher {
     }
   }
 
-  /** The newest boundary holds through a clear, a replacement and a restore, which change the rows
-   *  the ring holds but not which of the session's turns ended. */
   turnEnded(subject: string, through: number): void {
     const before = this.#turnEndedThrough;
     if (before !== undefined && through <= before) return;
@@ -919,7 +906,6 @@ export class AgentStreamPublisher {
     return { answered: (id) => this.#history.has(`t:${id}`), through: this.#turnEndedThrough };
   }
 
-  /** A viewer keeps a frame only when its `seq` beats the one it already applied. */
   #showAgain(subject: string, previous: RingEntry, at = previous.at): void {
     const entry = { ...previous, at, seq: ++this.#seq };
     this.#history.set(entry.key, entry);
@@ -1235,9 +1221,6 @@ export class AgentStreamPublisher {
     this.#evict();
   }
 
-  /** The projection's stop hook (`transcriptMessageStream`), an arrow so a walk passes it unbound:
-   *  fixes the stop of the reply `raw` at the ring's copy of it, where the ring holds one
-   *  (`keepHeardStop`). */
   readonly keepHeardStop = (raw: unknown): void => {
     if (typeof raw !== "object" || raw === null || (raw as HostMessage).role !== "assistant")
       return;
@@ -1296,8 +1279,6 @@ export class AgentStreamPublisher {
     const stillStreaming = message.role === "assistant" && streaming;
     const previous = this.#history.get(key);
     const firstCommit = committed && previous?.committed !== true;
-    // A notice the ring heard with its reply is committed with the reply's record, its words as
-    // heard, or it would stay a draft that every later row's count pushes past.
     const heardEvent = firstCommit && previous !== undefined;
     if (
       this.#settled.has(key) &&
@@ -1383,8 +1364,6 @@ export class AgentStreamPublisher {
     }
   }
 
-  /** The `plan` and `subagents` frames ride only where `stateFrames` names them: a viewer older
-   *  than them counts a frame it does not know in a replay as an unreadable record. */
   replay(
     sessionID: string,
     stateFrames: readonly AgentStreamStateFrameName[] = []
@@ -1567,7 +1546,6 @@ export class AgentStreamPublisher {
       boundary
     );
     if (selection === undefined) return undefined;
-    // A result outside the ring answers a call too.
     const settling: CallSettling = {
       answered: (id) => this.#history.has(`t:${id}`) || index.rows.row(`t:${id}`) !== undefined,
       through: this.#turnEndedThrough,
@@ -1585,8 +1563,6 @@ export class AgentStreamPublisher {
     );
   }
 
-  /** One served or dropped again is the newest a viewer can hold, so it moves to the end, where
-   *  `rememberBounded` alone would keep its first place. */
   #noteOutsideRing(key: string): void {
     if (!key.startsWith("t:")) return;
     this.#resultsOutsideRing.delete(key);

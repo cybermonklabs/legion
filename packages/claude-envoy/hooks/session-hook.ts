@@ -86,7 +86,6 @@ const DispatchFirstInput = z.object({
   session_id: z.string().optional(),
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
   cwd: z.string().optional(),
-  // Codex hands null for a session that keeps no rollout.
   transcript_path: z.string().nullable().optional(),
 })
 const AnswersInput = DispatchFirstInput.extend({ session_id: z.string().min(1) })

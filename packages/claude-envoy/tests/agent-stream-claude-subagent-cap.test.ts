@@ -1,9 +1,3 @@
-/**
- * The subagents a Claude Code session starts past the most a `subagents` frame lists: the records
- * let go of a child and count it once, and a child they let go of while it ran counts as running,
- * and holds its call in progress, until a record of its end or the end of the session's process.
- * Driven through the records over constructed sessions.
- */
 import { expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -16,12 +10,6 @@ import { waitFor } from "./channel-session-harness"
 
 const temp = temporaryDirectories("claude-subagent-cap-")
 
-/**
- * The records of a session, caught up on an empty transcript, whose calls start one subagent more
- * than a `subagents` frame lists, each found by its meta file, and whose calls' results then end
- * each of them: so the records let go of the oldest, and count it. Each list the publisher is
- * handed, with its counts.
- */
 async function endedPastTheCap() {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -102,7 +90,6 @@ async function endedPastTheCap() {
         }),
       )
     }
-    // The records publish a change they schedule on the next microtask.
     await Promise.resolve()
   } catch (error) {
     records.stop()
@@ -111,8 +98,6 @@ async function endedPastTheCap() {
   return { fed, lists, records }
 }
 
-// A meta file is read at each poll while its child's call runs, and the call's result joins the
-// call to its child: neither finds again a child the records forgot past the cap.
 test("a subagent forgotten past the cap is linked again by neither its meta file nor its call's result, and is counted once", async () => {
   const { lists, records } = await endedPastTheCap()
   try {
@@ -125,8 +110,6 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
   }
 })
 
-// A child left out past the cap that has ended leaves the frame's count at the session's next
-// turn, as each child the frame lists leaves its list, so no count of ended children stays.
 test("once every subagent past the cap has ended, the session's next turn takes each from the frame and the one left out from its count", async () => {
   const { fed, lists, records } = await endedPastTheCap()
   try {
@@ -147,19 +130,8 @@ test("once every subagent past the cap has ended, the session's next turn takes 
 
 const childOf = (index: number) => `a${index.toString(16).padStart(16, "0")}`
 const launchOf = (index: number) => `toolu_left_out_${index}`
-/** What a result's own row says, which `result` gives back for a call that started no work. */
 const OWN = { status: "completed" } as const
 
-/**
- * The records of a session, caught up on an empty transcript, that start one running subagent
- * more than a `subagents` frame lists, in order: so the records let go of the oldest, child 0,
- * while it runs. Each runs in the background where `background`, and the result of its call
- * launches it; else Claude Code runs each in the foreground, where its call's result is its end,
- * so none has a result yet and each is found by its meta file. Where `foundLate`, the records find
- * the session's transcript, and the folder of its subagents' files, only after that. Each list the
- * publisher is handed, with its counts, each result it is asked to draw again after the records
- * let go of child 0, and the messages of each page it is asked to draw.
- */
 async function pastTheCap(background: boolean, foundLate = false) {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -240,7 +212,6 @@ async function pastTheCap(background: boolean, foundLate = false) {
         join(subagents, `agent-${childOf(index)}.meta.json`),
         JSON.stringify({ agentType: "general-purpose", toolUseId: launchOf(index) }),
       )
-      // One meta file at a time, so the records find the children in the order of their calls.
       await waitFor(
         async () =>
           lists.at(-1)?.ids.includes(childOf(index)) === true || lists.at(-1)?.omitted === 1,
@@ -255,8 +226,6 @@ async function pastTheCap(background: boolean, foundLate = false) {
   return { fed, lists, paged, records, redrawn, redrawnAtCap, subagents }
 }
 
-/** The task notification Claude Code hands the session as the background child `index` stops,
- *  at `offset`, with the summary `summary`. */
 function stopped(index: number, offset: number, summary: string): Row {
   return chainRow(`notified-${offset}`, null, offset, {
     message: {
@@ -276,10 +245,6 @@ function stopped(index: number, offset: number, summary: string): Row {
   })
 }
 
-// The frame lists no child the records let go of, so no reader can take the end of one from the
-// list: the frame counts those that run apart, and the call that started one reads as that count
-// does. The child's rows are read no more, so only its notification's words tell a stop that
-// waits on work of its own from its end.
 test("a background subagent left out while it runs counts as running, and its call reads in progress, until its notification says it finished", async () => {
   const { fed, lists, records, redrawn } = await pastTheCap(true)
   try {
@@ -293,7 +258,6 @@ test("a background subagent left out while it runs counts as running, and its ca
     expect(records.result(launchOf(0), OWN)).toEqual({ status: "in_progress" })
 
     fed(stopped(0, 1_000, `Agent "Task 0" is waiting on its own background work`))
-    // The records publish a change they schedule on the next microtask.
     await Promise.resolve()
     expect(lists.at(-1)?.runningOmitted).toBe(1)
     expect(records.result(launchOf(0), OWN)).toEqual({ status: "in_progress" })
@@ -312,8 +276,6 @@ test("a background subagent left out while it runs counts as running, and its ca
   }
 })
 
-// Claude Code records no time for its process's end, so the work it ran ends when the session's
-// events end, its calls with it.
 test("a background subagent left out while it runs, a kept one, and their calls read incomplete, ended when the session's process ended, with no record of their end", async () => {
   const { lists, records } = await pastTheCap(true)
   try {
@@ -328,9 +290,6 @@ test("a background subagent left out while it runs, a kept one, and their calls 
   }
 })
 
-// The row of the call that started a child keeps it once the records let go of it past the cap,
-// as that row showed it then, in the state the work still gives it: so a replay or a page still
-// draws it, and the cap leaves that row as it was drawn.
 test("a background subagent left out past the cap keeps its row on the call that started it, which the cap does not draw again", async () => {
   const { records, redrawnAtCap } = await pastTheCap(true)
   try {
@@ -345,8 +304,6 @@ test("a background subagent left out past the cap keeps its row on the call that
   }
 })
 
-// A child the records let go of past the cap keeps its page: a cursor of its own rows still reads
-// its file, which the records kept as they let go of it, and no other child's.
 test("a background subagent left out past the cap keeps the page of its own rows", async () => {
   const { paged, records, subagents } = await pastTheCap(true)
   const childRow = (uuid: string, offset: number, fields: Row): Row => ({
@@ -383,7 +340,6 @@ test("a background subagent left out past the cap keeps the page of its own rows
   }
 })
 
-// The records can let go of a child before they find the folder its file lies in.
 test("a background subagent left out past the cap before the records found the session's transcript keeps the page of its own rows once they find it", async () => {
   const { records, subagents } = await pastTheCap(true, true)
   try {
@@ -407,8 +363,6 @@ test("a background subagent left out past the cap before the records found the s
   }
 })
 
-// Claude Code writes a foreground child's call's result as the child returns, and the records read
-// it as that child's end also for a child they let go of while it ran.
 test("a foreground subagent left out while it runs counts as running until its call's result", async () => {
   const { fed, lists, records } = await pastTheCap(false)
   try {

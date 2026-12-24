@@ -74,8 +74,6 @@ export interface CodexAgentStreamOptions {
   readonly codexStarted?: number
 }
 
-// Codex keeps at most this many processes open at once (core/src/unified_exec/mod.rs:77 at
-// rust-v0.171.0).
 const RUNNING_COMMANDS = 64
 
 const LISTED_RESULTS = AGENT_STREAM_TOOL_LIMITS.subagents
@@ -214,9 +212,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       ...(facts.subagentIds !== undefined && { subagentIds: facts.subagentIds }),
     }
   }
-  // Codex writes a subagent's notice to its parent without starting a turn
-  // (core/src/agent/control.rs:582-587 at rust-v0.171.0), so a subagent that ended stays listed
-  // until the next turn starts.
   const publishSubagents = (listed = subagents.list()): void => {
     const pinned = listed.list.filter((child) => agentStreamSubagentPinned(child, turnStartedAt))
     publisher.setSubagents(framesSubject(), pinned, listed.omitted, listed.runningOmitted)

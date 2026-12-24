@@ -27,7 +27,6 @@ import { TodoList } from "./parts/todo-list";
 import { pinnedPlan, pinnedSubagents, progressWords, subagentCounts } from "./plan-subagents";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
-/** The pane's container query repeats this width: Tailwind reads a class only as written whole. */
 export const ACTIVITY_PANE_FITS_PX = 768;
 
 export function useDrawnAtLeast(ref: RefObject<HTMLElement | null>, px: number): boolean {
@@ -178,8 +177,6 @@ export function ActivityPane({
   const subagentsShown =
     subagents !== undefined && subagentCounts(subagents).total > 0 ? subagents : undefined;
   return (
-    // The container query takes the pane away a render before `wide` does; for that frame the
-    // pane would squeeze the transcript and carry the reader's place off.
     <aside
       aria-label="Activity"
       className={`flex min-h-0 w-xs shrink-0 flex-col border-l pl-4 @max-[768px]:hidden ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}

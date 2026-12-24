@@ -1,11 +1,3 @@
-/**
- * A Claude Code session's subagents that run in the background (`run_in_background`): each runs
- * on past its call's result, which reads as the child, and ends only as Claude Code's task
- * notification says, also where it stops with background work of its own still running, which
- * runs it again. Driven through the stream's runner over constructed sessions and real Claude
- * Code 2.1.310 sessions (`./fixtures/claude-2.1.310-waiting`, `./fixtures/claude-2.1.310-moved`,
- * `./fixtures/claude-2.1.310-taskstop`).
- */
 import { expect, test } from "bun:test"
 import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -48,7 +40,6 @@ import { waitFor } from "./channel-session-harness"
 
 const temp = temporaryDirectories("claude-background-")
 
-/** A response of the background child's that says `text`. */
 function backgroundAnswer(offset: number, uuid: string, text: string): Row {
   return backgroundChildRow(offset, uuid, {
     message: {
@@ -61,13 +52,6 @@ function backgroundAnswer(offset: number, uuid: string, text: string): Row {
   })
 }
 
-/**
- * A session taken up after it started a subagent in the background (`run_in_background`), which
- * Claude Code launched to run on (`status: "async_launched"`) and which has read its prompt and
- * said one thing, by a Claude Code process that started after those rows, followed live: the
- * session's transcript and the child's file, and the latest subagents and result of the call that
- * started it.
- */
 async function backgroundSession() {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -133,8 +117,6 @@ async function backgroundSession() {
   try {
     await live.control(SESSION, watchRequest)
     await replayNaming(live, "_INBOX.taken-up", SESSION)
-    // No record ended the child, so it ended with the process that wrote its rows so far; a row of
-    // its own written since this process started runs it.
     await waitFor(
       async () => subagents()[0]?.activity === "Reading the build log.",
       "the taken-up background subagent",
@@ -161,11 +143,6 @@ async function backgroundSession() {
   return { childFile, launch, live, subagents, transcript }
 }
 
-// The call that started a subagent in the background has its result at once, and the child runs
-// on: the result reads in progress while the child runs, and then as the child ended, when it did,
-// and its view names the child in each state. The notice that ends the child names it by its id
-// and starts a turn, through which the child stays pinned; the prompt after that turn's reply
-// starts the next turn and takes it off.
 test("a background subagent runs once its rows grow and ends with its task notification, and its call's result reads as the child", async () => {
   const { launch, live, subagents, transcript } = await backgroundSession()
   try {
@@ -254,9 +231,6 @@ test("a background subagent runs once its rows grow and ends with its task notif
   }
 })
 
-// A child's entry can change while the status of the call that started it stays: here its kind of
-// agent, which only its meta file names, is read after the call's result went out, while another
-// call's child is still to be found. The result is drawn again with the entry as it is now.
 test("a subagent call's result is drawn again when its child's entry changes and the call's status does not", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -343,9 +317,6 @@ test("a subagent call's result is drawn again when its child's entry changes and
   }
 })
 
-// A subagent call's input that asks Claude Code to run the child on in the background
-// (`run_in_background`) says so where the result's row carries no record of it (`async_launched`):
-// the result does not end the child, which runs on until its notification.
 test("a subagent whose call asked to run it in the background runs on past a result with no record of its launch, until its notification", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -436,10 +407,6 @@ test("a subagent whose call asked to run it in the background runs on past a res
   }
 })
 
-// A task a person stops mid-turn is notified as a command Claude Code queues, an attachment of the
-// transcript inside its system reminder, with no origin of the notification's own. Its status,
-// `killed` or `stopped`, says nothing of how the child's work went: that record ends the child as
-// incomplete, and nothing follows the child's file after it.
 test.each(["killed", "stopped"])(
   "a background subagent stopped mid-turn reads incomplete from the notification Claude Code queued with the status %s, and its file is followed no more",
   async (status) => {
@@ -478,8 +445,6 @@ test.each(["killed", "stopped"])(
         "the launch's result drawn again",
       )
 
-      // A row of the child's written after its end is not read, though the session's own row written
-      // after it is.
       await appendFile(childFile, jsonl([backgroundAnswer(70, "child-late", "Still watching.")]))
       await appendFile(
         transcript,
@@ -507,17 +472,6 @@ test.each(["killed", "stopped"])(
   },
 )
 
-/**
- * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-waiting`, recorded in step 5 of the
- * live view's checks) whose background subagent waits on background work of its own. The subagent
- * starts a `Monitor` watch and stops, and Claude Code notifies the session that it completed and
- * "is waiting on its own background work". Thirty minutes later the watch expires, the subagent
- * starts a second watch and stops, and the same notification comes; the second watch ends, the
- * subagent stops, and the notification says it finished. The fixture keeps the session's rows of
- * the call, its result and the three notifications, and the subagent's rows of its prompt, its two
- * watches, their notices and each response's words, each row cut to the fields the records read and
- * linked to the kept row before it, and the subagent's meta file as Claude Code left it.
- */
 const WAITING = join(import.meta.dir, "fixtures", "claude-2.1.310-waiting")
 const WAITING_SESSION = "c282d3aa-d11e-4e9e-aba8-55495a1a54f9"
 const WAITING_AGENT = "ac3250b334705da93"
@@ -525,7 +479,6 @@ const WAITING_CALL = "toolu_018CkoGKjdkYfGJ2YxQAEWYA"
 const FIRST_WATCH = "toolu_01SjiyJv9izcvz9Tr5pgsT5V"
 const SECOND_WATCH = "toolu_01JXCDFsUB4GbTHE9HhthrXz"
 
-/** The file of the subagent `agent` of the session `session` under the Claude config `root`. */
 const childFileOf = (root: string, session: string, agent: string, suffix: string): string =>
   join(root, "projects", PROJECT, session, "subagents", `agent-${agent}${suffix}`)
 
@@ -543,7 +496,6 @@ function subagentsOf(frames: readonly AgentStreamFrame[]): readonly AgentStreamS
   )
 }
 
-/** Every state the published `subagents` frames of `live` have given the child so far. */
 function statesSoFar(live: Running, session = WAITING_SESSION): Set<string> {
   return new Set(
     live
@@ -554,12 +506,6 @@ function statesSoFar(live: Running, session = WAITING_SESSION): Set<string> {
   )
 }
 
-/**
- * The view of the recorded session `session` of the Claude config `root`, whose background
- * subagent is `agent`, watched while its transcript is still empty, so the subagent the test then
- * starts runs in this process: its rows and the session's, each appended as Claude Code wrote
- * them.
- */
 async function recordedSession(root: string, session: string, agent: string) {
   const configDir = temp()
   const transcript = join(configDir, "projects", PROJECT, `${session}.jsonl`)
@@ -581,8 +527,6 @@ async function recordedSession(root: string, session: string, agent: string) {
     live.mod.close()
     throw error
   }
-  /** Appends the session's rows of the subagent call and of its result, and the mod's report of
-   *  that result, from which the live view draws it. */
   const launch = async () => {
     const started = (row: Row) => blocks(row).find((block) => block["name"] === "Agent")
     const call = rows.find((row) => started(row) !== undefined)
@@ -601,8 +545,6 @@ async function recordedSession(root: string, session: string, agent: string) {
     })
     await appendFile(transcript, jsonl([call ?? {}, launched ?? {}]))
   }
-  /** Appends the session's rows `written`, the last of them a notification, and waits for the
-   *  view to draw that one. */
   const notify = async (...written: (Row | undefined)[]) => {
     const kept = written.filter((row): row is Row => row !== undefined)
     const uuid = String(kept.at(-1)?.["uuid"])
@@ -615,7 +557,6 @@ async function recordedSession(root: string, session: string, agent: string) {
       `the notification ${uuid}`,
     )
   }
-  /** The page of the subagent's own rows its transcript cursor `cursor` names. */
   const page = async (cursor: string): Promise<AgentStreamHistoryPage> => {
     const reply = `_INBOX.recorded-page-${replies++}`
     await live.control(session, historyRequest(cursor), reply)
@@ -627,14 +568,6 @@ async function recordedSession(root: string, session: string, agent: string) {
 
 const waitingSession = () => recordedSession(WAITING, WAITING_SESSION, WAITING_AGENT)
 
-// Claude Code says a subagent it runs in the background completed at each of its stops, also where
-// it stopped with a watch of its own still running and runs again once the watch ends, and it
-// writes the meta file's `finished` at each such stop. Only the summary's words tell the two
-// apart, so the subagent reads running, and its call's result in progress, through each stop and
-// past its last final response, until the notification that says it finished; and each watch
-// reads in progress until the notice among the subagent's rows that ends it: the second one's
-// names its call and status, the first one's, at the watch's deadline, names only its task, which
-// the watch's result names in its words.
 test("a background subagent waiting on a watch of its own reads running through each stop until Claude Code says it finished, and each watch reads in progress until its notice", async () => {
   const { childRows, configDir, launch, live, notify, page, replay, rows } = await waitingSession()
   const [, , waiting, waitingAgain, finished] = rows
@@ -718,9 +651,6 @@ test("a background subagent waiting on a watch of its own reads running through 
   }
 })
 
-// Only the summary's words of the subagent's notifications say whether it stopped waiting on work
-// of its own or finished, since Claude Code writes `completed` for both: they decide also where
-// none of the subagent's own rows is read, here since it has no file.
 test("a background subagent none of whose rows is read reads running while its notifications say it waits on its own work, and ends with the one that says it finished", async () => {
   const { launch, live, notify, replay, rows } = await waitingSession()
   const [, , waiting, waitingAgain, finished] = rows
@@ -756,8 +686,6 @@ test("a background subagent none of whose rows is read reads running while its n
   }
 })
 
-// The session's process can end while its subagent waits on work of its own: no record then ends
-// the subagent, which reads incomplete, and so does the call that started it.
 test("a background subagent still waiting on its own work when the session's events end reads incomplete, and so does its call", async () => {
   const { launch, live, notify, rows } = await waitingSession()
   const [, , waiting] = rows
@@ -784,8 +712,6 @@ test("a background subagent still waiting on its own work when the session's eve
   }
 })
 
-/** The row of the task notification Claude Code hands the session as its background child
- *  `agent`, started by the call `call`, stops, at `offset`, with the summary `summary`. */
 function childStopped(uuid: string, offset: number, agent: string, call: string, summary: string) {
   return chainRow(uuid, null, offset, {
     message: {
@@ -806,13 +732,6 @@ function childStopped(uuid: string, offset: number, agent: string, call: string,
   })
 }
 
-// A Claude Code process wrote every row of this session, then died, and a later process takes it
-// up. Of its two background subagents, the first finished, a message (`SendMessage`) resumed it,
-// and Claude Code then said it waits on background work of its own, which the process ended
-// with: no record says how it ended, so it reads incomplete, and so does its call. The second
-// finished and nothing ran it again, so it reads completed, at its notification's time. Each
-// notification starts a turn: a child stays listed through the turn that took its end, and the
-// rows are read in two parts, so each child's state is read before the turn that takes it off.
 test("a taken-up session's background subagent that a message resumed after it finished and its process left waiting reads incomplete, and so does its call, while one that finished reads completed", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -935,7 +854,6 @@ test("a taken-up session's background subagent that a message resumed after it f
   try {
     await live.control(SESSION, watchRequest)
     const shown = async () => replayNaming(live, `_INBOX.resumed-${Date.now()}`, SESSION)
-    // Through the turn of the second child's notification, which took its end.
     await waitFor(async () => {
       const children = subagentsOf((await shown()).frames)
       return (
@@ -950,9 +868,6 @@ test("a taken-up session's background subagent that a message resumed after it f
     ])
     expect(toolResults(first.frames).get(BACKGROUND_CALL)?.status).toBe("incomplete")
 
-    // The notice that the first child waits starts a later turn: the first child, which ran on
-    // until the process ended, stays listed, and the second, which ended a turn before, leaves,
-    // its call's row keeping its last state.
     await appendFile(transcript, jsonl(sessionRows.slice(resume)))
     await waitFor(
       async () =>
@@ -979,18 +894,6 @@ test("a taken-up session's background subagent that a message resumed after it f
   }
 })
 
-/**
- * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-moved`, recorded in step 5 of the
- * live view's checks), whose fixture holds only user, assistant and queue-operation rows and the
- * subagent's meta file: the session's rows of the subagent call, its result, two notifications
- * and their queue operations, and every user and assistant row of the subagent's own, each user
- * or assistant row linked to the kept row before it. The subagent runs a foreground `Bash` with a
- * 600 s timeout that waits for a file; Claude Code moves the command to the background at its
- * timeout, the subagent runs it again, it prints "ready" and the subagent replies "ready". The
- * moved command's task then ends, and Claude Code hands its notice to the subagent, which runs
- * again, while it tells the session that the subagent "is waiting on its own background work";
- * once the subagent stops again, it tells the session that it "finished".
- */
 const MOVED = join(import.meta.dir, "fixtures", "claude-2.1.310-moved")
 const MOVED_SESSION = "7be9d13e-5192-4638-a508-e3bcb2a09f7a"
 const MOVED_AGENT = "ad2f70b3ff1cb8a40"
@@ -1084,17 +987,12 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
   }
 })
 
-/** Case c of the Claude Code 2.1.310 `TaskStop` runs (`./fixtures/claude-2.1.310-taskstop`): the
- *  session starts a subagent in the background, which runs `sleep 633` with `run_in_background`,
- *  stops it with `TaskStop` and replies; Claude Code writes no notice of that stop. */
 const STOPPING = join(import.meta.dir, "fixtures", "claude-2.1.310-taskstop", "case-c")
 const STOPPING_SESSION = "c3f3e415-fbb2-4a71-8dcb-9bc21510d4e4"
 const STOPPING_AGENT = "a3785c83e2b21c008"
 const STOPPED_COMMAND = "toolu_01UhCDiQR2wqBk7K49aFUVAc"
 const SUBAGENT_STOP = "toolu_01Srb8FP1YGx4y7LzFUNzppy"
 
-// The subagent's own page draws the command's result as the session's work gives it, in progress
-// until the result of the subagent's `TaskStop`, and then incomplete at that result.
 test("from a fixture of user, assistant and queue-operation rows, a background subagent's command its TaskStop ends reads in progress on the subagent's page until that stop, and incomplete from its result", async () => {
   const { childRows, configDir, launch, live, page } = await recordedSession(
     STOPPING,
@@ -1141,24 +1039,16 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
   }
 })
 
-/**
- * Case e of the Claude Code 2.1.310 runs (`./fixtures/claude-2.1.310-taskstop/case-e`), whose
- * fixture holds only user, assistant and queue-operation rows and the subagent's meta file: the
- * session starts a subagent in the background, Claude Code says it finished, a `SendMessage` call
- * resumes it, it replies again, and Claude Code says it finished again under that call.
- */
 const RESUMED = join(import.meta.dir, "fixtures", "claude-2.1.310-taskstop", "case-e")
 const RESUMED_SESSION = "96f664a8-8bc1-4d73-a66d-8f7d6559f469"
 const CHILD_E = "a3159317870bd0f67"
 const STARTED_E = "toolu_01UALcBydfDBQtqx65tAWeDm"
 const RESUME_E = "toolu_01PpAE8Z3nszB2Ex9iMXnf1c"
 
-/** The rows of case e's notifications, each as the session wrote it to its own file. */
 function noticesOf(rows: readonly Row[]): Row[] {
   return rows.filter((row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification")
 }
 
-/** The time of the row of case e's session that holds the block of `type` naming the call `id`. */
 function rowOf(rows: readonly Row[], type: "tool_result" | "tool_use", id: string): number {
   return timeOfRow(
     rows.find((row) =>
@@ -1170,12 +1060,6 @@ function rowOf(rows: readonly Row[], type: "tool_result" | "tool_use", id: strin
   )
 }
 
-/** What the frames say of case e's subagent and its two calls once the SendMessage call resumed it
- *  (`ended`: and Claude Code ended it again). The child's entry is the resumed run's, from the
- *  resume's result, under the call that started the child; that run is the SendMessage call's
- *  work, so the call reads as it does; the call that started the child keeps its own run, from its
- *  call's row to the first notification, with its result's words, and still lists the child, as it
- *  is now, since it started it, while the SendMessage call started none and lists none. */
 function expectResumed(
   frames: readonly AgentStreamFrame[],
   resumedRows: readonly Row[],
@@ -1219,8 +1103,6 @@ function expectResumed(
   expect(results.get(RESUME_E)?.view).toBeUndefined()
 }
 
-/** The time of the first row of the response of case e's session that holds the call `id`: where
- *  the mod's first snapshot of that step stands at the latest. */
 function responseStart(rows: readonly Row[], id: string): number {
   const holder = rows.find((row) =>
     blocks(row).some((block) => block["type"] === "tool_use" && block["id"] === id),
@@ -1229,7 +1111,6 @@ function responseStart(rows: readonly Row[], id: string): number {
   return timeOfRow(rows.find((row) => (row["message"] as Row | undefined)?.["id"] === response))
 }
 
-/** The mod's report of case e's step that holds only the call `id`, as Claude Code streamed it. */
 function callStep(rows: readonly Row[], id: string, turnId: string): ModEvent {
   const block = rows.flatMap(blocks).find((candidate) => candidate["id"] === id)
   return {
@@ -1250,10 +1131,6 @@ function callStep(rows: readonly Row[], id: string, turnId: string): ModEvent {
   }
 }
 
-/** Case e driven live as Claude Code wrote it, through the result of the SendMessage call, whose
- *  row `change` rewrites: the subagent call as Claude Code streams it, the launch, the first
- *  notification, the SendMessage call as Claude Code streams it, the resumed run's first row and
- *  the call's result. */
 async function resumedLive(change: (row: Row) => Row = (row) => row) {
   const session = await recordedSession(RESUMED, RESUMED_SESSION, CHILD_E)
   const { childRows, configDir, launch, live, notify } = session
@@ -1284,8 +1161,6 @@ async function resumedLive(change: (row: Row) => Row = (row) => row) {
     await waitFor(async () => child()?.state === "completed", "the first notification")
     expect(toolResults((await session.replay()).frames).get(STARTED_E)?.status).toBe("completed")
 
-    // Claude Code streams the SendMessage call, then writes the resumed run's first row before the
-    // result of that call.
     live.mod.push(callStep(rows, RESUME_E, "resume"))
     await appendFile(childFile, jsonl([childRows[secondRun] ?? {}]))
     const resumed = rows[resumedRow]
@@ -1311,7 +1186,6 @@ async function resumedLive(change: (row: Row) => Row = (row) => row) {
     live.mod.close()
     throw error
   }
-  /** Appends the session's rows through its second notification. */
   const notifyAgain = () => notify(...rows.slice(resumedRow + 1, secondNotice + 1))
   return { child, live, notifyAgain, page: session.page, replay: session.replay, rows }
 }
@@ -1328,8 +1202,6 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     result?.view?.kind === "subagent" ? result.view.started?.[0]?.state : undefined
   try {
     await waitFor(async () => child()?.activity === "DONE-2", "the resumed run's reply")
-    // Before the resume the first call's result listed the child ended; the resume draws it again
-    // live with the child running.
     expect(startedResults().some((result) => listed(result) === "completed")).toBe(true)
     await waitFor(
       async () => listed(startedResults().at(-1)) === "running",
@@ -1342,7 +1214,6 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     await waitFor(async () => child()?.state === "completed", "the second notification")
     expectResumed(live.frames(RESUMED_SESSION), rows)
     expectResumed((await replay()).frames, rows)
-    // The child's own page is reached from its card.
     const own = await page(child()?.transcript ?? "")
     expect(
       own.frames.some(
@@ -1357,9 +1228,6 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
   }
 })
 
-/** A recorded session's rows with each row whose parent the fixture dropped (the attachment rows
- *  the session's chain ran through) following the row before it, as the session's whole chain did,
- *  so the transcript reader draws every kept row on the active chain. */
 function relinked(recorded: readonly Row[]): Row[] {
   const kept = new Set(recorded.map((row) => row["uuid"]))
   let previous: unknown = null
@@ -1373,9 +1241,6 @@ function relinked(recorded: readonly Row[]): Row[] {
   })
 }
 
-/** The view of case e's files, read whole by a runner started after they were written, with the
- *  resume's record changed by `change`, and `later` user rows written after them, the session's
- *  rows relinked (`relinked`). */
 async function resumedTakenUp(change: (row: Row) => Row = (row) => row, later = 0) {
   const configDir = temp()
   await cp(RESUMED, configDir, { recursive: true })
@@ -1476,8 +1341,6 @@ test.each([
   },
 )
 
-// The second notification starts a turn after the one that took the child's end, so the child is
-// read from the frame before it, and from the row of the call that started it after it.
 test.each([
   ["whose record names an agent this session did not start", foreignAgent],
   ["whose result is an error", failedResume],
@@ -1512,18 +1375,10 @@ test.each([
   },
 )
 
-/**
- * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-nested`), whose fixture holds only
- * user, assistant and queue-operation rows and each subagent's meta file: the session starts a
- * subagent in the background, which starts a subagent of its own in the background and replies;
- * Claude Code keeps the second one's files beside the first's, its meta file naming its parent
- * (`parentAgentId`) and the call that started it, and tells the session that each finished.
- */
 const NESTED = join(import.meta.dir, "fixtures", "claude-2.1.310-nested")
 const NESTED_SESSION = "638c00e3-d9d8-4734-b383-e82cc5632720"
 const CHILD_G = "a1086db7cc924ddaf"
 const GRANDCHILD_G = "a9fc88c7afdbdae4f"
-/** The session's call that starts the child, and the child's own call that starts the grandchild. */
 const START_G = "toolu_01Y7rZgsf4rMUG866nrnTQVK"
 const OWN_START_G = "toolu_017jFhwmbDzb4zew1yXNvFMJ"
 
@@ -1538,8 +1393,6 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
         `<task-id>${GRANDCHILD_G}</task-id>`,
       ),
   )
-  // Relinked, so the replay draws the call that started the child, whose row keeps the child's
-  // cursor once the child leaves the frame.
   await writeFile(
     join(configDir, "projects", PROJECT, `${NESTED_SESSION}.jsonl`),
     jsonl(relinked(rows)),
@@ -1580,9 +1433,6 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
       ),
     ).toContain("DONE-G")
 
-    // Claude Code hands the session both notices, the child's and then the grandchild's, before
-    // the one reply that answers them, so they start one turn, which took both ends and keeps both
-    // children; the row of the call that started the child keeps its cursor too.
     let tail = await replay()
     await waitFor(async () => {
       tail = await replay()
@@ -1598,15 +1448,11 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
       status: "completed",
       view: { children: [GRANDCHILD_G], kind: "subagent" },
     })
-    // The session's transcript is read whole before the child's rows that start the grandchild, so
-    // the grandchild's notice is drawn naming no subagent; once those rows link the grandchild, the
-    // notice is drawn again naming it.
     const notice = tail.frames.findLast(
       (frame) => frame.kind === "message" && frame.message.id === `e:${String(notified?.["uuid"])}`,
     )
     expect(notice?.kind === "message" && notice.message.subagentIds).toEqual([GRANDCHILD_G])
 
-    // The session's next prompt, after that reply, starts the next turn, which takes both.
     const last = rows.at(-1)
     await appendFile(
       join(configDir, "projects", PROJECT, `${NESTED_SESSION}.jsonl`),
@@ -1633,25 +1479,13 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
   }
 })
 
-/**
- * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-nested-taskstop`), whose fixture
- * holds only user, assistant and queue-operation rows, the `queued_command` attachment of a notice
- * delivered mid-turn and each subagent's meta file: the session starts a subagent in the
- * background, which starts a subagent of its own in the background, waits 20 s, stops it with
- * `TaskStop` and replies. Claude Code refuses that stop with an error, the second subagent runs on,
- * waiting on a background command of its own, and the session is told that the first finished; no
- * row records the second one's end.
- */
 const REFUSED = join(import.meta.dir, "fixtures", "claude-2.1.310-nested-taskstop")
 const REFUSED_SESSION = "eb031160-b2e1-42d8-b3f0-d8ee4bf1928c"
 const CHILD_H = "a0b33ef827c5f7172"
 const GRANDCHILD_H = "a328d5a417a27d70e"
-/** The child's own call that starts the grandchild, and its `TaskStop` of it. */
 const OWN_START_H = "toolu_011CyBes8wGDGreRiNHcXVVT"
 const OWN_STOP_H = "toolu_01NCDDe5oDTF26CHZStJkTkJ"
 
-// Claude Code 2.1.310 lets a subagent stop only a task it owns, and a background subagent's task is
-// its own, so it refuses the subagent's stop: the subagent that stop named runs on.
 test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a subagent a background subagent started in the background, whose TaskStop of it Claude Code refused, runs on through the refusal and its parent's end", async () => {
   const configDir = temp()
   await cp(REFUSED, configDir, { recursive: true })
@@ -1690,28 +1524,12 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   }
 })
 
-/**
- * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-nested-mid-turn`), recorded for
- * this test, whose fixture holds only user, assistant and queue-operation rows, the
- * `queued_command` attachment of each notice taken mid-turn and each subagent's meta file: the
- * session starts a subagent in the background and runs a 75 s command; that subagent starts one of
- * its own in the background and runs a 30 s command, during which the second replies and finishes.
- * Claude Code hands the second one's notice to the first, which takes it mid-turn once its command
- * returns, as an attachment of its own rows; the session's rows hold only the queue's `enqueue`
- * and `remove` of it.
- */
 const MID_TURN = join(import.meta.dir, "fixtures", "claude-2.1.310-nested-mid-turn")
 const MID_TURN_SESSION = "61066fcf-20fd-48f3-adea-6a9acd33f371"
 const CHILD_K = "a26921e336f25ee54"
 const GRANDCHILD_K = "ac6ff7da135c1a611"
-/** The child's own call that starts the grandchild. */
 const OWN_START_K = "toolu_01J6yvtHtuBoG3iuHwM9Hw2b"
 
-/**
- * The view of the mid-turn session, its child's rows each changed by `change`, read whole until
- * the child's rows are read through and the child has ended; `launchOnPage` is the result of the
- * child's own call that started the grandchild, on the child's page.
- */
 async function midTurnRead(change: (row: Row) => Row = (row) => row) {
   const configDir = temp()
   await cp(MID_TURN, configDir, { recursive: true })
@@ -1748,7 +1566,6 @@ async function midTurnRead(change: (row: Row) => Row = (row) => row) {
   return { launchOnPage, listed, live }
 }
 
-// The attachment in the child's rows is the only record of the grandchild's end.
 test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a subagent a background subagent started in the background ends with Claude Code's notice of it that the background subagent took mid-turn", async () => {
   const childRows = await recordedRows(childFileOf(MID_TURN, MID_TURN_SESSION, CHILD_K, ".jsonl"))
   const taken = childRows.find((row) => row["type"] === "attachment")
@@ -1767,8 +1584,6 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   }
 })
 
-// Only an attachment Claude Code writes in the task-notification mode is a notice: the same words
-// queued as a prompt, as a person's typed line is, are that prompt's words and end nothing.
 test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a prompt a background subagent took mid-turn whose words are a notice that its own subagent finished leaves that subagent running", async () => {
   const { launchOnPage, listed, live } = await midTurnRead((row) => {
     const attachment = row["attachment"] as Row | undefined
@@ -1790,26 +1605,12 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   }
 })
 
-/**
- * A real Claude Code 2.1.311 session killed (`kill -USR1`) and resumed while two background
- * subagents ran (`./fixtures/claude-2.1.311-restart`, the API request records dropped, each
- * attachment row cut to its type and the run's paths replaced): `RESTART_WAITING`, which Claude
- * Code had reported completed while it waits on work of its own, and `RESTART_STOPPED`, started
- * in the last turn before the kill. At the resume Claude Code writes its notice that
- * `RESTART_STOPPED` didn't finish, to the transcript alone (`queueTranscriptOnly`), and the
- * person's next prompt starts the next turn.
- */
 const RESTART = join(import.meta.dir, "fixtures", "claude-2.1.311-restart")
 const RESTART_SESSION = "028c9d51-8fa6-4d2c-8e53-56648db03710"
 const RESTART_STOPPED = "a4b33346f64a50752"
 const RESTART_WAITING = "ada15a073aaf7f505"
-/** A start of the resumed process: between the last row the killed process wrote (14:41:03.763)
- *  and the first the new one wrote (14:41:52.542), at or before its first MCP log (14:41:50.381). */
 const RESTARTED_AT = Date.parse("2026-12-21T14:41:50.000Z")
 
-/** The recorded session's rows, its transcript written through the row before the resume's
- *  queue records of the notice, and the options of a view that takes it up as the resumed
- *  process does. */
 async function resumedSession() {
   const configDir = temp()
   await cp(RESTART, configDir, { recursive: true })
@@ -1833,14 +1634,12 @@ async function resumedSession() {
   }
 }
 
-/** Each subagent the newest `subagents` frame of `frames` pins, as its id, state and end. */
 function pinnedEnds(frames: readonly AgentStreamFrame[]): unknown[] {
   return subagentsOf(frames)
     .map(({ endedAt, id, state }) => [id, state, endedAt])
     .sort()
 }
 
-/** The frame of `frames` that draws the row `uuid` as an event, where one does. */
 function eventFrame(frames: readonly AgentStreamFrame[], uuid: unknown) {
   const frame = frames.find(
     (each) => each.kind === "message" && each.message.id === `e:${String(uuid)}`,
@@ -1848,9 +1647,6 @@ function eventFrame(frames: readonly AgentStreamFrame[], uuid: unknown) {
   return frame?.kind === "message" ? frame.message : undefined
 }
 
-// Claude Code's notice at the resume is its own row under the task-notification origin, with no
-// `turnOrigin`: the view draws it as Claude Code's notice naming the subagent it is about, with
-// its summary alone, live and in a later process's replay, never as a prompt.
 test("Claude Code 2.1.311's notice at a resume that a background subagent didn't finish is drawn as its notice naming that subagent, with its summary alone, live and after a reload", async () => {
   const { afterNotice, noticeRow, options, transcript } = await resumedSession()
   const id = noticeRow["uuid"]
@@ -1889,9 +1685,6 @@ test("Claude Code 2.1.311's notice at a resume that a background subagent didn't
   const reloaded = running(undefined, RESTART_SESSION, options)
   try {
     await reloaded.control(RESTART_SESSION, watchRequest)
-    // The reloaded runner links the subagent once it reads its file, after the transcript, and
-    // sends the notice's event again then, naming it: a replay before that draws the notice
-    // unnamed, as the frame that follows it names it.
     await waitFor(
       async () =>
         subagentsOf(reloaded.frames(RESTART_SESSION)).some(({ id }) => id === RESTART_STOPPED),
@@ -1912,10 +1705,6 @@ test("Claude Code 2.1.311's notice at a resume that a background subagent didn't
   }
 })
 
-// A viewer's watch restores the transcript at once, while the session's records read it on their
-// own follower: here that follower finds the transcript only once the restore has read the
-// notice, so the records link the subagent the notice names (its call's result row, before the
-// notice) after the restore drew the notice naming none.
 test("Claude Code 2.1.311's notice at a resume that a restore draws before the session's records link the subagent it names is drawn naming that subagent once they do", async () => {
   const { afterNotice, noticeRow, options, transcript } = await resumedSession()
   await appendFile(transcript, jsonl(afterNotice))
@@ -1950,11 +1739,6 @@ test("Claude Code 2.1.311's notice at a resume that a restore draws before the s
   }
 })
 
-// A finished subagent leaves the pins at the turn after the one that took its end. The restart
-// ended both subagents with the killed process, at its end, in its last turn; the notice, which
-// Claude Code writes to the transcript alone and answers in no turn of its own, ends the one it
-// names at its own time and starts no turn. So both stay pinned, incomplete, until the person's
-// next prompt starts a turn, live and after a reload.
 test("two background subagents a restart of Claude Code 2.1.311 cut stay pinned as incomplete through its notice at the resume, the noticed one ended at the notice, until the person's next prompt, live and after a reload", async () => {
   const { afterNotice, fromPrompt, noticeRow, options, transcript } = await resumedSession()
   const cut = [
@@ -2011,10 +1795,6 @@ test("two background subagents a restart of Claude Code 2.1.311 cut stay pinned 
   }
 })
 
-// A prompt joins the turn that is open, as each notice of a batch does, and a turn closes at a
-// response or at the row Claude Code writes where a person interrupts it: a turn a person
-// interrupted before any answer is over, so the person's next prompt starts a turn of its own, and
-// a subagent that ended in the interrupted turn leaves the pins there.
 test("a prompt after a turn a person interrupted before any answer starts a turn of its own, and a subagent that ended in the interrupted turn leaves the pins", async () => {
   const lists: string[][] = []
   const records = new ClaudeSessionRecords({
@@ -2073,7 +1853,6 @@ test("a prompt after a turn a person interrupted before any answer starts a turn
         type: "user",
       }),
       prompt("second", "launched", 1_000),
-      // Claude Code hands a notice that comes while a turn runs to that turn, as a queued command.
       chainRow("notified", "second", 1_500, {
         attachment: {
           commandMode: "task-notification",

@@ -84,8 +84,6 @@ function cold(entry: Record<string, unknown>, reads: Reads): Record<string, unkn
 
 const words = (count: number, seed: number) => `${"word ".repeat(count)}${seed}`;
 
-/** The stamps a retry saga sets on an attempt a later one superseded and on one it recovered
- *  (`#writeRecoveryStamps`, `session/turn-recovery.ts:1955-1960` at the pinned tag). */
 export const SUPERSEDED = {
   attempt: 1,
   kind: "auto-retry",
@@ -153,10 +151,6 @@ export function storedSession(
             stopReason: "error",
             errorMessage: "429 Too Many Requests",
             timestamp: time,
-            // The release holds the first attempt as it stamped it in place; the second is read
-            // back from the file as it was first written. The first's error is longer than the 64
-            // characters the release keeps in memory (`COLD_STRING_MAX_UNITS`,
-            // `session/cold-entries.ts:58`).
             ...(attempt === 1 && {
               errorDisplayMessage: "Rate limited: 429 Too Many Requests",
               errorId: 42,
@@ -183,8 +177,6 @@ export function storedSession(
         timestamp: time,
       },
     });
-    // The record a retry saga appends as it stamps the attempts it settled: a file read back
-    // holds the stamps in this record alone.
     if (stamps.length > 0) {
       put({ type: "custom", customType: "entry_patch", data: { patches: stamps } });
     }

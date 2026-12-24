@@ -114,8 +114,6 @@ test("an edit's diff draws each line in the colours the app's highlighter gives 
       ["dark", "#eeeeee"],
     ] as const) {
       device.prefersColorScheme = reader;
-      // happy-dom keeps an element's computed style until the document changes, which a change
-      // of scheme is not, so the sheet goes in after it.
       document.head.append(stylesheet);
       expect(getComputedStyle(first).color).toBe(colour);
       stylesheet.remove();

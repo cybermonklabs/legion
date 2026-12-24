@@ -45,8 +45,6 @@ function childEnv(command: CodexCommand): Record<string, string> {
 
 const QUEUE_MAX_MS = 30_000
 
-// Codex's own words where `codex queue` would write through an embedded app server while the
-// daemon runs beside it (tui/src/session_queue_commands.rs:51 at rust-v0.171.0).
 const EMBEDDED_BESIDE_DAEMON =
   "cannot queue through an embedded app server while a local app-server daemon is running"
 
@@ -69,7 +67,6 @@ export async function queueMessage(
       return
     }
     connection = opened
-    // `thread/queue/add` is one of Codex's experimental requests.
     await opened.request("initialize", {
       capabilities: { experimentalApi: true },
       clientInfo: { name: "codex-envoy-queue", version: "1" },

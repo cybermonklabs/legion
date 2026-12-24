@@ -1,17 +1,3 @@
-/**
- * Records what Dispatch's live socket hands a page for each agent view it names: the responder
- * verdict, the replay and every live frame, one JSON line each, as `scripts/e2e/envoy-session-delivery.sh
- * --serve` serves them. A fixture recorded this way holds the frames a session's real publisher
- * sent through the real relay, never frames a test wrote.
- *
- *   bun scripts/e2e/lib/record-live-agent.ts --dispatch <url> --user <person> --out <dir>
- *       --session <id> [--session <id> ...] [--seconds <n>] [--no-state-frames]
- *
- * `--user` is the person the served Dispatch takes from `X-Dispatch-User`. Each view names the
- * `plan` and `subagents` state frames, as a page of this build does, unless `--no-state-frames`
- * asks as an older page. It writes `<dir>/<session>.jsonl` and stops after `--seconds` (default
- * 600) or on SIGINT.
- */
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -34,12 +20,8 @@ if (dispatch === undefined || user === undefined || out === undefined || session
   throw new Error("give --dispatch, --user, --out and at least one --session");
 }
 mkdirSync(out, { recursive: true });
-// A signed-in caller names its page's build; `dev` is no entry chunk, so no retirement applies.
 const url = new URL("/ws/live?web_build=dev", dispatch);
 url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-// Bun's WebSocket takes request headers (https://bun.sh/docs/api/websockets#connect-to-a-websocket-server),
-// and the served Dispatch knows its person only from this one; the global type is the DOM's,
-// which knows only protocols.
 const options = { headers: { "X-Dispatch-User": user } } as unknown as string[];
 const socket = new WebSocket(url, options);
 socket.addEventListener("open", () => {

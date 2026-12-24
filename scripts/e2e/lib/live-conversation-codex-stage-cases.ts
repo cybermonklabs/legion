@@ -14,23 +14,12 @@ import {
 } from "./live-conversation-runtime";
 import { earlierPresses, user } from "./live-conversation-scenarios";
 
-// The senders the step's own text gives each line, written out so the check does not read them
-// from the plugin it judges: a line no record names, a hook context no record names, and the
-// head plugin's own SessionStart contexts, which the head's web heads `Codex hook:`.
 const unrecordedLine = "sender not recorded: a person, another session, Dispatch or a notice";
 const unrecordedContext =
   "senders not recorded: a hook, a person, another session, Dispatch or a notice";
 const pluginHook = "Codex hook";
 const cardSender = `Envoy message from ${tester}`;
 
-/**
- * What step 6's operations know of the lines they made, each by the byte its rollout row starts
- * at: on `main`'s plugin, the card it queued, by its listener event id, the hand-run line of words
- * W, the person's message of W, by its stored Send, and the two pairs; on #6995's, a hand-run line
- * and a card; on the head's, a pair, a typed line, a hand-run line, a card with its words, a
- * person's message, and the hand-run lines of that message's words before and after it. An
- * operation that failed leaves its part out.
- */
 export type StageFacts = {
   main?: {
     card: { id: string; offset: number };
@@ -50,7 +39,6 @@ export type StageFacts = {
   same?: { before: number; person: { stored: StoredSend; offset: number }; after: number };
 };
 
-/** Step 6's operations, which name each case's operation in its report. */
 export const stageOperations = {
   main: "main's plugin: an agent's card, then words W hand-run and sent",
   main1: "main's plugin: the first pair",
@@ -61,21 +49,12 @@ export const stageOperations = {
   same: "the head's plugin: a person's words hand-run before and after it",
 } as const;
 
-/** The sender step 6 expects of a line: one of its labels, an agent's card under its sender with
- *  the card's words, the person's Send, or the person's own row of the line's words. */
 type Expected =
   | { sender: "label"; source: string }
   | { sender: "card"; words: string }
   | { sender: "send"; stored: StoredSend }
   | { sender: "person" };
 
-/**
- * The case of the line at `at` of `rows`, as the head's host publishes it: a user message, where
- * `at` names no part, under its item's id; else a hook context's part, under its row's id and,
- * where the row holds more parts, the part's index; each delivery a context carries under that
- * id and the delivery's index in it (`hookContext` in lib/live-conversation-native-sender.ts),
- * and the context itself, where no record names what it carries, under the context's id.
- */
 function stageCase(
   kind: string,
   operation: string,
@@ -128,17 +107,6 @@ function stageCase(
   }
 }
 
-/**
- * A case for each line step 6 names, from what its operations know (`facts`) and the rollout
- * (`rows`), each under the sender the step expects. A line no record names, which a plugin before
- * the head's queued or a person hand-ran under it, shows its whole event under the step's label
- * for it, and so does each hook context of `main`'s second pair, whose `taken/` files are gone,
- * under the label for a hook's. Every other delivery shows under its own sender: a card under its
- * session, a person's message as the person's Send. Under the head's plugin, the typed line and
- * each hand-run line show as the person's own, and each SessionStart context as the plugin's
- * hook's. A pair's delivery that no one hook context carries has no line to build its case on, so
- * a failed report stands for that case among the step's `reports`.
- */
 export function stepSixCases(
   facts: StageFacts,
   rows: readonly RolloutLine[],
@@ -280,11 +248,6 @@ export function stepSixCases(
   return cases;
 }
 
-/**
- * Step 6's `cases` judged on `view` as it draws the thread now, live and then after a reload. The
- * live view draws the lines the earlier plugins made from the replay the head's host sent once it
- * started, beside the live frames of the lines made since (`liveReplay`).
- */
 export function judgeLive(view: ConversationPage, journal: Journal, cases: Check[]) {
   return checkPhase({
     baseline: false,
@@ -298,12 +261,6 @@ export function judgeLive(view: ConversationPage, journal: Journal, cases: Check
   });
 }
 
-/**
- * Step 6's `cases` judged on `view` just opened, once every line is older than the replay: each
- * absent from the opening replay, a press of "Load earlier turns" read, the presses back to the
- * session's start, and each line drawn from those pages above every row the replay drew; and again
- * after a reload.
- */
 export function judgeEarlier(view: ConversationPage, journal: Journal, cases: Check[]) {
   return checkPhase({
     baseline: false,

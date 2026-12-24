@@ -44,7 +44,6 @@ export function turnsDrawn(): TurnsDrawn {
   const full = new Set<string>();
   const swaps = new Map<string, Swap>();
   const listeners = keyedListeners();
-  // One task: time for the commit that draws the full form, or draws it again, to claim the hold.
   const unclaimedGoes = (turn: string) => {
     setTimeout(() => {
       const swap = swaps.get(turn);
@@ -155,7 +154,6 @@ export function FullTurn({ children, turn }: { children: ReactNode; turn: string
       childList: true,
       subtree: true,
     });
-    // A body the parse worker takes marks itself pending in the commit after this one.
     queueMicrotask(formatted);
     return () => {
       watching = false;
@@ -184,7 +182,6 @@ export function useSwapWhenNear(turn: string, root: RefObject<HTMLElement | null
       setReaderIn(true);
       return;
     }
-    // A turn near as it mounts gets no report to take the hold in.
     hold.take();
     const swap = () => drawn.swap(turn, hold.handOver());
     if (!theReaderIsScrolling()) {

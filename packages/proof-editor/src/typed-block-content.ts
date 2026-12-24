@@ -28,11 +28,8 @@
  * SOFTWARE.
  */
 
-// No editor stack: the web app's held text decides by these which typed blocks the read-only
-// parse draws as text.
 import type { BlockSchema, BlockTypeSchema } from "@legion/contracts";
 
-// pmdoc's TypedContent. A type naming parents is in no node group, so it stands only there.
 export function admittedAfterContent(schema: BlockSchema, parent: string): string[] {
   return schema.types
     .filter((type) => type.parents?.includes(parent) === true)
@@ -43,7 +40,6 @@ export function typedBlockContent(type: BlockTypeSchema, admitted: readonly stri
   return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
 }
 
-// The editor's presets declare these nodes; the read-only suite holds the list to the parse's.
 export const BLOCK_GROUP_NODES: readonly string[] = [
   "paragraph",
   "heading",
@@ -92,8 +88,6 @@ function contentTerms(schema: BlockSchema, type: BlockTypeSchema): ContentTerm[]
   });
 }
 
-// As NodeType.createAndFill builds a block: the nodes its rule asks for are filled before the first
-// child and after the last, never between two.
 export function contentFits(
   schema: BlockSchema,
   name: string,
@@ -102,8 +96,6 @@ export function contentFits(
   const type = schema.types.find((candidate) => candidate.name === name);
   if (type === undefined) return true;
   const terms = contentTerms(schema, type);
-  // Each state is a term's index and how many children it has taken, at most 2, as no term asks
-  // for more than one; before the first child, filled nodes may have taken each term's least.
   let states = closed(
     terms,
     terms.map((term, index) => [index, term.min] as const)
@@ -122,7 +114,6 @@ export function contentFits(
   return true;
 }
 
-// A type naming parents is in no node group, so the editor builds it only in one of them.
 export function standsIn(schema: BlockSchema, name: string, holder: string | undefined): boolean {
   const parents = schema.types.find((candidate) => candidate.name === name)?.parents ?? [];
   return parents.length === 0 || (holder !== undefined && parents.includes(holder));

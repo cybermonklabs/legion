@@ -148,7 +148,6 @@ async function openEveryCall(page: Page): Promise<void> {
 }
 
 async function expectNoAxeFinding(page: Page, what: string): Promise<void> {
-  // The colour ease would put a scan inside a transition.
   await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; }" });
   const findings: string[] = [];
   for (const colorScheme of ["light", "dark"] as const) {
@@ -194,7 +193,6 @@ function pinnedOrder(plan: AgentStreamPlan): AgentStreamPlanStatus[] {
 }
 
 // SLOW(>=2s): a replay of about fifty calls drawn, every header opened, then the frames that end
-// the last turn published live.
 test("each call's status shows as words in its header, and no raw arguments show until a raw toggle is pressed", async ({
   browser,
 }) => {
@@ -314,7 +312,6 @@ test("a to-do update and a subagent's start are each a row in the transcript, ne
 });
 
 // SLOW(>=2s): a replay of about fifty calls drawn in a wide view, scrolled, then the pane closed,
-// the page reloaded, and the pane opened again.
 test("the activity pane at the right of the transcript pins the to-do list and the subagents under both counts, stays when the transcript scrolls, and stays closed once the person closes it", async ({
   browser,
 }) => {
@@ -387,8 +384,6 @@ test("the activity pane at the right of the transcript pins the to-do list and t
   }
 });
 
-/** Each row's title line: its title one line, and its words beside the title, in the transcript
- *  always, in the activity pane where the title's first 6rem and the words fit. */
 async function rowLines(page: Page, cell: string): Promise<string[]> {
   return partsView(page).evaluate((view, cell) => {
     const problems: string[] = [];
@@ -461,7 +456,6 @@ test("a subagent's row and a call's header are each one line where the view's wi
 });
 
 // SLOW(>=2s): a replay of about fifty calls drawn in a wide view, then the subagents' frame
-// published live.
 test("once subagents finish, the pane folds them under Finished N below those still running, and their rows in the transcript say done", async ({
   browser,
 }) => {
@@ -503,8 +497,6 @@ test("once subagents finish, the pane folds them under Finished N below those st
   }
 });
 
-// Playwright drives no find bar, and `window.find` fires no `beforematch` (`Editor::FindString`
-// in Blink's `editor.cc`), so the row fires the event find fires at the hidden box.
 // SLOW(>=2s): a replay of about fifty calls drawn, then the event find fires.
 test("a folded run's member is hidden until found, and the beforematch the browser's find fires at it opens the whole run", async ({
   browser,
@@ -550,7 +542,6 @@ async function viewAt(page: Page, width: number): Promise<void> {
 }
 
 // SLOW(>=2s): a replay of about fifty calls drawn in a wide view, a long to-do list published
-// live, then the viewport sized twice to set the view's width.
 test("the activity pane's header stays in view while a list longer than the pane scrolls to its end, and the pane stands from a view 768 px wide, the pills one pixel under it", async ({
   browser,
 }) => {
@@ -595,8 +586,6 @@ test("the activity pane's header stays in view while a list longer than the pane
   }
 });
 
-/** Each drawn call header, brought to the middle of the thread, its fold's press area read at
- *  its corners and just past them; the fold's mark starts the header's line. */
 async function foldPressAreas(page: Page): Promise<{ readonly name: string }[]> {
   return partsView(page).evaluate((view) =>
     [...view.querySelectorAll<HTMLElement>('[data-testid="agent-tool-header"]')]
@@ -673,7 +662,6 @@ test("on a phone each call header's fold press area is 44 px wide and its 44 px 
 });
 
 // SLOW(>=2s): the split view opened, its line dragged, and a replay of about fifty calls drawn in
-// the narrow pane.
 test("in a 390 px pane of a split view the pills stand in the pane's place, the to-do pill reads N/M done alone, and a pill's list opens as a sheet", async ({
   browser,
 }) => {
@@ -721,8 +709,6 @@ async function expectPillsAndSheet(page: Page): Promise<void> {
   await expect(press).toBeFocused();
 }
 
-/** A pill's sheet stands across the foot of the view that drew the pill: its own column or pane,
- *  never another beside it. */
 async function sheetOffTheView(page: Page, cell: string): Promise<string[]> {
   const placed = await partsView(page).evaluate((view) => {
     const edges = (element: Element | null) => {
@@ -851,7 +837,6 @@ async function sheetProblems(
 }
 
 // SLOW(>=2s): a replay of about fifty calls drawn, then read in four layouts, with the pane closed
-// and opened again and the Open agents column dragged, reset and collapsed.
 test("the activity pane, the to-do pill's popover and its sheet stand inside the page's column, clear of the Navigation and the Open agents column or its rail, at 1440 and 1280 px", async ({
   browser,
 }) => {
@@ -924,7 +909,6 @@ test("the activity pane, the to-do pill's popover and its sheet stand inside the
 });
 
 // SLOW(>=2s): three axe scans of a drawn replay of about fifty calls beside the activity pane,
-// with a run of calls opened: in each state of its last turn, then with a subagent's page open.
 test("the parts view with its activity pane has no axe finding in light or dark, while the last turn runs, once it has ended, and on a subagent's page", async ({
   browser,
 }) => {

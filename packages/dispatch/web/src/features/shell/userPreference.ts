@@ -4,7 +4,6 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 import { whoAmIQuery } from "../../api/queries";
 
 export type UserPreference =
-  /** Whether this reader keeps an agent's live view's activity pane open. */
   | "agents.activity-pane"
   | "inbox.folded-groups"
   | "inbox.pane-width"

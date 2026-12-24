@@ -1,14 +1,9 @@
-// The pictures an Oh My Pi message holds inline, as the live view lists them and answers their
-// bytes: each named by its message, its place in it, and the child whose own file holds it.
 import type { AgentStreamHostImage } from "@legion/pi-shared/agent-stream";
 import { fields, text } from "./omp-tool-kinds";
 import { isTime } from "./omp-turn-rules";
 
-/** Oh My Pi's prefix for an image its session file keeps in its blob store, not inline. */
 const BLOB_REFERENCE = "blob:";
 
-/** The key an image's cursor names its message by: a tool result by its call, any other message
- *  by its role and time. */
 function imageOwner(message: Record<string, unknown>): string | undefined {
   if (message.role === "toolResult") {
     const toolCallId = text(message.toolCallId);
@@ -19,7 +14,6 @@ function imageOwner(message: Record<string, unknown>): string | undefined {
     : undefined;
 }
 
-/** The inline base64 bytes of an image part, and its type. */
 function inlineImage(
   raw: unknown
 ): { readonly data: string; readonly mimeType: string } | undefined {
@@ -32,9 +26,6 @@ function inlineImage(
     : { data, mimeType };
 }
 
-/** A message's inline images, `content` its parts, in its order, each named by its message and
- *  place, and by `child`, the child whose own file holds it ("" for the session's own), for the
- *  publisher to list and answer. */
 export function messageImages(
   message: Record<string, unknown>,
   content: unknown,
@@ -55,7 +46,6 @@ export function messageImages(
   return images.length === 0 ? undefined : images;
 }
 
-/** The inline image at `part` of the newest message `owner` names in `branch`. */
 export function imageIn(
   branch: readonly unknown[],
   owner: string,

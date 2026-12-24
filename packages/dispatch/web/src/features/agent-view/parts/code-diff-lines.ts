@@ -50,8 +50,6 @@ function ownSide(line: AgentStreamDiffLine): DiffSide {
   return line.kind === "removed" ? "before" : "after";
 }
 
-/** Each side of each hunk is read apart, so a comment or a string a removed line or a hunk opens
- *  colours no line of the other side or of the next hunk. */
 export function sideSource(hunk: AgentStreamDiffHunk, side: DiffSide): string {
   return hunk.lines
     .flatMap((line) => (line.kind === "context" || ownSide(line) === side ? [line.text] : []))

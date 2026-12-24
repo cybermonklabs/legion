@@ -673,7 +673,6 @@ test("a part whose turn the reader leaves three screens behind stays formatted, 
 });
 
 // SLOW(>=2s): a read through the transcript, two window widths, a scroll to the transcript's top
-// and back down, and two more widths, each waiting for the held block to take its height.
 test("a held block is the estimate's height at the column's width, and a part held again takes the height its body drew while the column keeps the width it drew at", async ({
   page,
 }) => {
@@ -731,7 +730,6 @@ test("a held block is the estimate's height at the column's width, and a part he
 });
 
 // SLOW(>=2s): a replay of 200 messages near the stream's byte limit read through, every part's
-// words read and two finds.
 test("every word of every open part is in the element its toggle controls, held or formatted, and the browser's find reaches a word only a held part holds @webkit", async ({
   page,
 }) => {

@@ -2603,8 +2603,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claudeRuntimeId = claudeSessionId({
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   })
-  // The parent is the Claude Code process: a restart of this server inside it does not end the
-  // process that writes the session's records.
   const claudeStarted = processStartedAt(process.ppid)
   const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox)
 

@@ -1,7 +1,3 @@
-// When each call of an Oh My Pi session started and ended, how it ended and its intent: from the
-// host's live `tool_execution_*` events, the journal's `tool_execution_start` entries and each
-// call's result, and for the older part of a restored branch, from the entries the projection walk
-// of the branch indexed under each reply (`ReplyIndex`), read only for a reply a page draws.
 import { readOnce } from "@legion/pi-shared/read-once";
 import { fields, text } from "./omp-tool-kinds";
 import { callEnd, isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
@@ -19,8 +15,6 @@ interface CallStart {
   readonly intent?: string;
 }
 
-/** A `tool_execution_start` entry's call, read once per process: the release keeps the entry's
- *  data in its store, so each read parses the stored record. */
 const callStart = readOnce((value: object): CallStart | undefined => {
   const data = fields(fields(value)?.data);
   const toolCallId = text(data?.toolCallId);
@@ -39,13 +33,6 @@ interface ReplySpan {
   readonly results: unknown[];
 }
 
-/**
- * The start and result entries that follow each reply on a session's branch, by the reply's stamp,
- * from the entries a walk of the branch passes, in their order: each reply opens a span that each
- * later start and result entry joins, read from each entry's type and role alone, so the walk
- * reads no stored record. A walk of the whole branch begins it again (`begin`); a walk of the
- * entries the branch gained since goes on from where the last walk ended.
- */
 export class ReplyIndex {
   readonly #spans = new Map<number, ReplySpan>();
   #open: ReplySpan | undefined;
@@ -72,8 +59,6 @@ export class ReplyIndex {
     }
   }
 
-  /** The span of the reply stamped `stamp`, which the index then lets go of: a reply's calls are
-   *  noted from it once. */
   take(stamp: number): ReplySpan | undefined {
     const span = this.#spans.get(stamp);
     this.#spans.delete(stamp);
@@ -83,18 +68,14 @@ export class ReplyIndex {
 
 export class OmpCallRecords {
   readonly #calls = new Map<string, CallRecord>();
-  /** Filled by the projection walk of the session's branch (`transcriptMessageStream`). */
   readonly replies = new ReplyIndex();
 
-  /** Forgets every call and every reply indexed, then reads the calls of the live part of
-   *  `branch` (from `liveStart`). */
   restore(branch: readonly unknown[], liveStart: number): void {
     this.#calls.clear();
     this.replies.begin();
     for (let index = liveStart; index < branch.length; index += 1) this.note(branch[index]);
   }
 
-  /** A call's start from its journal entry, or its end from its result's. */
   note(raw: unknown): void {
     const entry = fields(raw);
     if (entry?.type === "custom" && entry.customType === TOOL_EXECUTION_START) {
@@ -120,14 +101,12 @@ export class OmpCallRecords {
     call.ended ??= end.isError ? "failed" : "completed";
   }
 
-  /** The host's `tool_execution_start`, at `at`. */
   started(toolCallId: string, intent: unknown, at: number): void {
     const call = this.#call(toolCallId);
     call.startedAt ??= at;
     call.intent ??= text(intent);
   }
 
-  /** The host's `tool_execution_end`, at `at`: the call's record with its end. */
   ended(toolCallId: string, isError: boolean, at: number): CallRecord {
     const call = this.#call(toolCallId);
     call.endedAt ??= at;
@@ -135,14 +114,10 @@ export class OmpCallRecords {
     return call;
   }
 
-  /** A call's record as read so far. */
   get(toolCallId: string): CallRecord | undefined {
     return this.#calls.get(toolCallId);
   }
 
-  /** A call's record, noting, for a call of the reply stamped `timestamp`, the start and result
-   *  entries the projection walk indexed under that reply alone (`replies`), at the first such
-   *  read of that reply's calls. */
   record(toolCallId: string, timestamp: unknown): CallRecord | undefined {
     const known = this.#calls.get(toolCallId);
     if (known?.startedAt !== undefined) return known;

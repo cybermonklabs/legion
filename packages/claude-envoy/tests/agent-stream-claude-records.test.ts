@@ -1,14 +1,3 @@
-/**
- * What a Claude Code session's own records add to its live view: each call's kind, title and
- * views, the one to-do list its task tools and its subagent's keep, its subagent and the
- * subagent's own transcript. Driven through the stream's runner over a real Claude Code 2.1.310
- * session (`./fixtures/claude-2.1.310-tasks`, recorded in the session that step 1 of the live
- * view's design read): the session keeps three tasks, starts one subagent that runs `date`,
- * creates a fourth task and closes it, and closes its own three. The fixture keeps the rows of the
- * session's chain and the subagent's, each attachment row cut to its type, which is all it needs
- * there, Claude Code's task store and the subagent's meta file. What a result of a task tool or
- * `TodoWrite` draws of the list is in `agent-stream-claude-todo.test.ts`.
- */
 import { expect, test } from "bun:test"
 import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -45,11 +34,9 @@ const TOOL_SEARCH = "toolu_01Jm8xMHpMxuukR1CC3hDijn"
 const FIRST_CREATE = "toolu_01QVWfx8Ju8hfV4XanjKbmc3"
 const READ = "toolu_0148bv3iKQYP1Z9K9WiDhntd"
 const FIRST_DONE = "toolu_01DtqsdwbQnnubV9bKtXLYCq"
-/** The session's first update after the subagent call's result: task #2 started. */
 const SECOND_STARTED = "toolu_01AWKRRkb8hJqEqsn78hn9EV"
 const LAST_UPDATE = "toolu_01JLfg2r7Jo9tREjapxdmbj7"
 const CHILD_BASH = "toolu_01HEFHz4L33CvbwTU94dDUTf"
-/** The subagent's create, written in the same response as its Bash call, after it. */
 const CHILD_CREATE = "toolu_01Le5sKx3pAt6xYFYQAvbZGa"
 const CHILD_UPDATE = "toolu_01RQi35CFoDUrsnXYyGoCivQ"
 
@@ -60,7 +47,6 @@ const transcriptFile = (configDir: string): string =>
 const subagentFile = (configDir: string, suffix: string): string =>
   join(configDir, "projects", PROJECT, SESSION_ID, "subagents", `agent-${AGENT}${suffix}`)
 
-/** The list Claude Code's own task store holds at the end of the recorded session. */
 async function storedList(): Promise<AgentStreamPlanEntry[]> {
   const entries: AgentStreamPlanEntry[] = []
   for (const id of ["1", "2", "3", "4"]) {
@@ -82,7 +68,6 @@ async function storedList(): Promise<AgentStreamPlanEntry[]> {
   return entries
 }
 
-/** The time of the row of `rows` that `match` names. */
 function rowTime(rows: readonly Row[], match: (row: Row) => boolean): number {
   const row = rows.find(match)
   if (row === undefined) throw new Error("Expected the recorded row")
@@ -151,8 +136,6 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
       transcript: expect.any(String),
     })
 
-    // The subagent's create takes its id from the task store once the subagent's rows are read,
-    // and the session's last update then names the whole list.
     let replay: AgentStreamReplay | undefined
     let attempt = 0
     await waitFor(async () => {
@@ -200,15 +183,11 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
         },
       },
     })
-    // A replay draws each update with what it changed in the list before it, read from the
-    // updates before it, so a page that lacks the earlier list still says what changed.
     expect(results.get(LAST_UPDATE)?.view).toEqual({
       changes: [{ content: "Report the findings", from: "in_progress", to: "completed" }],
       kind: "plan",
       plan: { entries: stored },
     })
-    // The call's row keeps its child's title, kind, state and cursor once the child leaves the
-    // frame.
     expect<unknown>(results.get(AGENT_CALL)?.view).toEqual({
       children: [AGENT],
       kind: "subagent",
@@ -252,8 +231,6 @@ test("a subagent's transcript cursor pages its own rows, each call from its own 
     const forged = cursor.replace(`s:${AGENT}`, "s:a0000000000000000")
     expect(forged).not.toBe(cursor)
     await live.control(SESSION_ID, historyRequest(forged), "_INBOX.forged")
-    // The subagent's create takes its id from the task store once its rows are read, so the page
-    // is asked again until its update names the list with that task.
     let page: AgentStreamHistoryPage | undefined
     let attempt = 0
     await waitFor(async () => {
@@ -289,7 +266,6 @@ test("a subagent's transcript cursor pages its own rows, each call from its own 
       ["result", "TaskUpdate", "Updated task #4 status"],
       ["assistant", "reasoning", "text"],
     ])
-    // The Bash call and the create share one response, each written in a row of its own.
     expect(toolCalls(page.frames).get(CHILD_BASH)).toMatchObject({
       startedAt: rowTime(childRows, callRow(CHILD_BASH)),
       title: "Print today's date",
@@ -298,7 +274,6 @@ test("a subagent's transcript cursor pages its own rows, each call from its own 
     expect(toolCalls(page.frames).get(CHILD_CREATE)?.startedAt).toBe(
       rowTime(childRows, callRow(CHILD_CREATE)),
     )
-    // The subagent's update names the session's one list, the update applied.
     expect(toolResults(page.frames).get(CHILD_UPDATE)?.view).toMatchObject({
       kind: "plan",
       plan: {
@@ -311,9 +286,6 @@ test("a subagent's transcript cursor pages its own rows, each call from its own 
   }
 })
 
-// Claude Code runs this subagent in the foreground: its call's result, which Claude Code writes as
-// the subagent returns, is its end, and neither its final response nor its meta file's `finished`
-// ends it.
 test("a subagent runs from its meta file and its rows, reads running past its final response, and ends with its call's result", async () => {
   const configDir = temp()
   const rows = await recordedRows(join(RECORDED, "projects", PROJECT, `${SESSION_ID}.jsonl`))
@@ -352,8 +324,6 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     ])
 
     await appendFile(transcriptFile(configDir), jsonl(rows.slice(firstDone + 1, agentCall + 1)))
-    // The records read again a meta file that names no kind of agent, so the later one that says
-    // the subagent finished is read too.
     const { agentType, ...untyped } = meta
     await writeFile(
       subagentFile(configDir, ".meta.json"),
@@ -377,7 +347,6 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     ])
     expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
 
-    // Claude Code's store holds the task the subagent creates before the row of its result.
     await mkdir(join(configDir, "tasks", SESSION_ID), { recursive: true })
     await cp(
       join(RECORDED, "tasks", SESSION_ID, "4.json"),
@@ -402,8 +371,6 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     })
     expect(lastSubagents(live)[0]?.state).toBe("running")
 
-    // The subagent's final response does not end it, nor does its meta file's `finished`, which
-    // Claude Code writes before its call's result.
     await appendFile(subagentFile(configDir, ".jsonl"), jsonl(childRows.slice(childFinal)))
     const lastWords = String(
       blocks(childRows.at(-1) ?? {}).find((block) => block["type"] === "text")?.["text"],
@@ -451,10 +418,6 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
   }
 })
 
-// A session taken up by a Claude Code process that started after the one that ran it: its
-// subagent's call has no result, and its rows, its final response among them, and its meta file
-// say nothing of an end Claude Code recorded, so the subagent ended with the earlier process, as
-// incomplete, at that process's end, and leaves the frame at the session's next turn.
 test("a subagent of an earlier process that no record of Claude Code's ended reads incomplete, whatever its own rows say, ended where that process ended, and leaves at the next turn", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
@@ -501,9 +464,6 @@ test("a subagent of an earlier process that no record of Claude Code's ended rea
   }
 })
 
-// A session taken up by a Claude Code process that started while its subagent's foreground `Bash`
-// ran: the subagent ended with the earlier process, and so did that call, which has no result. Its
-// own page reads the call incomplete, as the session's own call that started it does.
 test("a subagent of an earlier process cut during its foreground Bash reads that call incomplete on its page", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
@@ -549,9 +509,6 @@ test("a subagent of an earlier process cut during its foreground Bash reads that
   }
 })
 
-// The recorded session's one turn closes every task and ends its subagent. Both stay pinned through
-// that turn; the prompt of the next one takes the done list and the ended subagent off the frames,
-// live and for a process that takes the session up after it, and the subagent's call keeps its row.
 test("the session's next turn takes its done list and its ended subagent off the frames, live and after a reload, and the subagent's call keeps its last state", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })

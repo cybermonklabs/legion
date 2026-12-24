@@ -307,8 +307,6 @@ describe("a plan and the subagents", () => {
     expect(readAgentStreamSubagents([child])).toEqual([child]);
     expect(readAgentStreamSubagents([{ ...child, toolCallId: undefined }])).toBeUndefined();
     expect(readAgentStreamSubagents([{ ...child, state: "sleeping" }])).toBeUndefined();
-    // An older publisher's final words and last calls are fields this build does not read, so
-    // they refuse nothing, past the three calls an older build kept too.
     const older = {
       ...child,
       outcome: "Done.",

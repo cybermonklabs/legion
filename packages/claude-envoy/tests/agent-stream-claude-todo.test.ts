@@ -1,8 +1,3 @@
-/**
- * What a Claude Code session's task tools and `TodoWrite` add to its live view: the to-do list a
- * result draws and what it changed, read from the session's own rows, with the mod's report of a
- * result drawn before the follower read its row, and the list a taken-up session pins.
- */
 import { expect, jest, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -27,8 +22,6 @@ import { waitFor } from "./channel-session-harness"
 
 const temp = temporaryDirectories("claude-todo-")
 
-/** The rows of the session's call `id` of the task tool `name` with `input`, and of its result,
- *  whose record is `record`, at `offset` and after it. */
 function taskRows(id: string, name: string, input: Row, record: Row, offset: number): Row[] {
   return [
     chainRow(`call-${id}`, null, offset, {
@@ -50,9 +43,6 @@ function taskRows(id: string, name: string, input: Row, record: Row, offset: num
   ]
 }
 
-/** The session's records with no publisher behind them, caught up, and the table of kinds over
- *  them: `fed` hands them a row, and `drawn` draws the call `id` of the task tool `name` with
- *  `input` as the step's snapshot does, then gives the view of its result each time it is drawn. */
 function drawnTaskCalls() {
   const records = new ClaudeSessionRecords({
     configDir: temp(),
@@ -95,10 +85,6 @@ function drawnTaskCalls() {
   }
 }
 
-// The mod reports a result as Claude Code handles it, and the follower can read its row only
-// later. A task tool's result drawn in between draws no list, since only its row records whether
-// Claude Code refused it, and says what it changed once that row is read; a `TodoWrite`'s, whose
-// call is the whole new list, says it from its call.
 test("a task tool's result drawn before the records read its row draws no list until its row is read, and a TodoWrite's draws its call's list", () => {
   const { drawn, fed, records } = drawnTaskCalls()
   try {
@@ -135,10 +121,6 @@ test("a task tool's result drawn before the records read its row draws no list u
   }
 })
 
-// Claude Code records an update it refused as `success: false`, with no `is_error`, which the
-// mod's report of the result does not carry: the update's result draws no list before its row is
-// read, and once its row is read it draws the list as it stood, with no change, as a read of the
-// list does; a later update says what it changed without the refused change.
 test("a refused to-do update's result draws no list before its row is read, the list as it stood with no change after, and a later update leaves the refused change out", () => {
   const { drawn, fed, records } = drawnTaskCalls()
   try {
@@ -175,9 +157,6 @@ test("a refused to-do update's result draws no list before its row is read, the 
   }
 })
 
-// A read of the list where the records hold no task change before it, as the session's first task
-// call, draws the empty list with no change, before its row is read and after: never the call's
-// status where change words go.
 test.each([
   ["TaskList", {}, { tasks: [] }],
   ["TaskGet", { taskId: "1" }, { task: null }],
@@ -196,8 +175,6 @@ test.each([
   },
 )
 
-/** A step of the turn `turn` whose one part is the call `id` of the tool `name` with `args`, as the
- *  mod reports it once the step is done. */
 function callStep(
   index: number,
   id: string,
@@ -216,7 +193,6 @@ function callStep(
   }
 }
 
-/** The row of the result `words` of the call `id` of the tool `tool`, as the mod reports it. */
 function resultReport(
   id: string,
   tool: string,
@@ -237,19 +213,12 @@ function resultReport(
   }
 }
 
-/** The view of each frame of `frames` that drew the result of the call `id`, in the order they
- *  went out. */
 function resultViews(frames: readonly AgentStreamFrame[], id: string): unknown[] {
   return frames.flatMap((frame) =>
     frame.kind === "tool-result" && frame.result.toolCallId === id ? [frame.result.view] : [],
   )
 }
 
-// Live, the follower can read a row later than a reported row waits for its place
-// (`AGENT_STREAM_HELD_ROW_MS`), and the result then goes out first. Only a task tool's row records
-// whether Claude Code applied the update, so its first frame draws no list and the row shows its
-// call's status; once the follower reads the rows, each result goes out again saying what it
-// changed.
 test("live, a task tool's result the follower has not read the row of draws no list in its first frame, and says what it changed once the row is read", async () => {
   const configDir = temp()
   const transcript = join(configDir, "projects", PROJECT, `${SESSION}.jsonl`)
@@ -337,9 +306,6 @@ test("live, a task tool's result the follower has not read the row of draws no l
   }
 })
 
-/** A call of a Claude Code 2.1.311 session's task tool and its result, as the tester's recorded
- *  session holds them (trimmed): the call `id` of `name` with `input`, at `offset`, and its result
- *  row of the words `words` and the record `record`, 10 ms later. */
 interface RecordedCall {
   readonly id: string
   readonly name: string
@@ -349,9 +315,6 @@ interface RecordedCall {
   readonly offset: number
 }
 
-/** The transcript rows of `calls`, as Claude Code 2.1.311 writes them, each call's row after the
- *  row before it, the first after the row `parent`: a reload reads the chain back from its last
- *  row. */
 function recordedRows(calls: readonly RecordedCall[], parent: string): Row[] {
   let before = parent
   return calls.flatMap(({ id, input, name, offset, record, words }) => {
@@ -380,8 +343,6 @@ function recordedRows(calls: readonly RecordedCall[], parent: string): Row[] {
   })
 }
 
-/** A task done earlier in the turn, then the two creates the tester's session made before its
- *  `TaskList` (`toolu_01Fwo1LeRJ5FfSxVzBUfyqtA`), each with its recorded input and record. */
 const BEFORE_READ: readonly RecordedCall[] = [
   {
     id: "toolu_notes",
@@ -422,9 +383,6 @@ const BEFORE_READ: readonly RecordedCall[] = [
   },
 ]
 
-/** A `TaskList`, whose record lists the store's tasks, and a `TaskGet`, whose record is the one
- *  task it names (Claude Code 2.1.311's `TaskGet`: `{task: {id, subject, description, status,
- *  blocks, blockedBy}}`, its words `Task #<id>: <subject>`, `Status:` and `Description:`). */
 const READS: readonly (readonly [string, RecordedCall])[] = [
   [
     "TaskList",
@@ -465,7 +423,6 @@ const READS: readonly (readonly [string, RecordedCall])[] = [
   ],
 ]
 
-/** The list every call of `BEFORE_READ` makes, as a read after them draws it. */
 const READ_VIEW = {
   kind: "plan",
   plan: {
@@ -477,7 +434,6 @@ const READ_VIEW = {
   },
 }
 
-/** A create the session makes after its read, which the list the read drew does not hold. */
 const AFTER_READ: RecordedCall = {
   id: "toolu_gamma",
   input: { description: "Gamma check", subject: "Gamma check" },
@@ -487,10 +443,6 @@ const AFTER_READ: RecordedCall = {
   words: "Task #4 created successfully: Gamma check",
 }
 
-// A `TaskList` or `TaskGet` reads the list and changes nothing: its result draws the list as it
-// stood when the call read it, from the session's own task records, with no change, live, also
-// where the mod's report of the result goes out before the follower reads its row, and after a
-// reload, where a create read after it is no part of that list.
 test.each(READS)(
   "a %s after two creates draws the list as it read it with no change, live and after a reload",
   async (_name, read) => {
@@ -579,9 +531,6 @@ test.each(READS)(
   },
 )
 
-// A taken-up session pins Claude Code's task store, which can differ from the fold of the
-// transcript's updates; a turn's start pins that same list again, never the fold's, so an open
-// stored list stays where the fold reads done.
 test("a taken-up session's next turn keeps the open list its task store pinned, though the transcript's updates fold to a done one", async () => {
   const configDir = temp()
   const store = join(configDir, "tasks", SESSION)
@@ -647,8 +596,6 @@ test("a taken-up session's next turn keeps the open list its task store pinned, 
   }
 })
 
-// A list leaves the frame at a turn's start only once every entry is done: one with an open entry
-// that an earlier turn updated stays, as a session taken up after that turn began pins it.
 test("a taken-up session pins a list with an open entry that a turn before the newest one updated", async () => {
   const plans: unknown[] = []
   const records = new ClaudeSessionRecords({

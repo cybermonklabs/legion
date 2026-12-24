@@ -64,9 +64,6 @@ export interface EventsLiveView {
 export interface AgentLiveView {
   readonly kind: "agent";
   readonly session_id: string;
-  /** The state frames the page reads, which Dispatch names in each replay request for this view
-   *  (`AgentStreamControlMessage.frames`); a page that names none gets none in a replay. An older
-   *  Dispatch ignores the member. */
   readonly frames?: readonly AgentStreamStateFrameName[];
 }
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;

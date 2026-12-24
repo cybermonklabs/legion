@@ -5,8 +5,6 @@ import {
   capAgentStreamDiff,
 } from "@legion/contracts";
 
-/** One file's change, as text before and after: `before` undefined for a file the change creates,
- *  `after` undefined for one it deletes. */
 export interface FileChange {
   readonly path: string;
   readonly before: string | undefined;
@@ -14,19 +12,14 @@ export interface FileChange {
 }
 
 interface NumberedLine extends AgentStreamDiffLine {
-  /** Old lines before this one. */
   readonly oldBefore: number;
-  /** New lines before this one. */
   readonly newBefore: number;
 }
 
 const CONTEXT_LINES = 3;
 
-/** The most cells the exact middle diff may fill; a larger middle is shown removed then added,
- *  which is a correct diff, only not the shortest. */
 const MAX_TABLE_CELLS = 250_000;
 
-/** The lines of `text`, the empty one a final newline leaves after it not among them. */
 function lines(text: string | undefined): string[] {
   if (text === undefined || text === "") return [];
   const split = text.split("\n");
@@ -34,8 +27,6 @@ function lines(text: string | undefined): string[] {
   return split;
 }
 
-/** The changed middle of `before` and `after` as removed, added and kept lines, shortest by
- *  common subsequence where its table is small enough. */
 function middle(before: readonly string[], after: readonly string[]): AgentStreamDiffLine[] {
   const rows = before.length;
   const columns = after.length;
@@ -45,7 +36,6 @@ function middle(before: readonly string[], after: readonly string[]): AgentStrea
       ...after.map((text) => ({ kind: "added" as const, text })),
     ];
   }
-  // common[i * (columns + 1) + j]: the longest common subsequence of before[i..] and after[j..].
   const width = columns + 1;
   const common = new Uint32Array((rows + 1) * width);
   for (let i = rows - 1; i >= 0; i -= 1) {
@@ -78,7 +68,6 @@ function middle(before: readonly string[], after: readonly string[]): AgentStrea
   return out;
 }
 
-/** Every line of the change, numbered. */
 function numbered(change: FileChange): NumberedLine[] {
   const before = lines(change.before);
   const after = lines(change.after);
@@ -112,8 +101,6 @@ function numbered(change: FileChange): NumberedLine[] {
   });
 }
 
-/** The hunks of one change, each with up to three lines of context on either side, numbered as a
- *  unified diff numbers them: a hunk with no old lines starts at the old line before it. */
 function hunks(change: FileChange): AgentStreamDiffHunk[] {
   const all = numbered(change);
   const out: AgentStreamDiffHunk[] = [];
@@ -123,7 +110,6 @@ function hunks(change: FileChange): AgentStreamDiffHunk[] {
     if (index === all.length) break;
     const start = Math.max(0, index - CONTEXT_LINES);
     let end = index;
-    // A run of context longer than both sides' context ends the hunk.
     for (let quiet = 0; end < all.length && quiet <= 2 * CONTEXT_LINES; end += 1) {
       quiet = all[end]?.kind === "context" ? quiet + 1 : 0;
     }
@@ -144,8 +130,6 @@ function hunks(change: FileChange): AgentStreamDiffHunk[] {
   return out;
 }
 
-/** The changes as the contract's diff, capped as `capAgentStreamDiff` caps one. Undefined where
- *  no file changed. */
 export function agentStreamDiff(changes: readonly FileChange[]): AgentStreamDiff | undefined {
   return capAgentStreamDiff(changes.map((change) => ({ hunks: hunks(change), path: change.path })));
 }

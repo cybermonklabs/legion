@@ -1,20 +1,3 @@
-/** The frames of the live view's parts page: one fake session's conversation that holds a call of
- *  each kind in each status, the to-do list in each entry status, the subagents a call starts, and
- *  every other part a session draws, written against `packages/contracts/src/agent-stream.ts` and
- *  `agent-stream-tools.ts`.
- *
- *  The titles, the to-do entries and the subagents are those of a recorded Oh My Pi session that
- *  kept a to-do list and started two subagents with one `task` call (ChronicPerch and
- *  DefiniteSparrow), beside one Claude Code subagent (`general-purpose`, keyed by its agent id).
- *
- *  The conversation stands in two states. In the first the last turn runs: its calls are pending
- *  or in progress. In the second the turn has ended: its last snapshot sends each of its calls
- *  that has no result as incomplete, as every publisher sends a call with no result once its turn
- *  ended (`settledCallStatus`, `packages/pi-shared/src/call-status.ts`), and the person's later
- *  message and the `turn` frame that says no turn runs follow it.
- *
- *  Only types and the constants `main`'s contracts already export are imported, so a checkout of
- *  `main` can run the spec beside this file as the instrument's control. */
 import {
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
@@ -38,12 +21,9 @@ type PlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
 type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
 type ToolCallPart = Extract<AgentStreamPart, { type: "tool-call" }>;
 
-/** The parts page's session, and the one beside it in the split view. */
 export const PARTS_SESSION_ID = "01a0e2a6-0000-7000-8000-000000000601";
 export const BESIDE_SESSION_ID = "01a0e2a6-0000-7000-8000-000000000602";
 
-/** The kinds in the contract's order (`AGENT_STREAM_TOOL_KINDS`), spelt here for the reason the
- *  file's head gives. */
 const PART_KINDS = [
   "read",
   "edit",
@@ -56,16 +36,13 @@ const PART_KINDS = [
   "question",
 ] as const satisfies readonly AgentStreamToolKind[];
 
-/** One call the page draws, and the status its header shows in each state of the conversation. */
 export interface PartsCall {
   readonly id: string;
   readonly messageId: string;
   readonly kind: AgentStreamToolKind;
   readonly title: string;
   readonly argsText: string;
-  /** While the last turn runs. */
   readonly running: AgentStreamToolStatus;
-  /** Once the person's later message has ended that turn. */
   readonly ended: AgentStreamToolStatus;
 }
 
@@ -76,8 +53,6 @@ const LONG_ENTRY =
   "report.md later can tell which figures came from a tool and which from the model's reading, " +
   "and nothing in the report needs the session's transcript to be understood.";
 
-/** The session's to-do list: one entry in each status, a blocked one with its blocker, and a long
- *  one under `planEntryChars`. */
 export const PARTS_PLAN: AgentStreamPlan = {
   entries: [
     { content: "Read a.txt", phase: "Tasks", status: "completed" },
@@ -93,7 +68,6 @@ export const PARTS_PLAN: AgentStreamPlan = {
   ],
 };
 
-/** A subagent's own list, pinned on its own page. */
 const CHILD_PLAN: AgentStreamPlan = {
   entries: [
     { content: "Run date", status: "completed" },
@@ -101,8 +75,6 @@ const CHILD_PLAN: AgentStreamPlan = {
   ],
 };
 
-/** The history cursor of ChronicPerch's own transcript, which the page answers with its rows
- *  (`seedParts`); DefiniteSparrow's runtime records none. */
 export const CHILD_TRANSCRIPT = "c:ChronicPerch";
 
 const READ_LINES = Array.from({ length: 30 }, (_, index) => `build step ${index + 1}: ok`);
@@ -142,8 +114,6 @@ const REPORT_DIFF = {
   ],
 } as const;
 
-/** What one call says, by its kind and the status it ends in: its tool's name, title and
- *  arguments, the view of its arguments, and what its result holds. */
 interface Sample {
   readonly toolName: string;
   readonly title: string;
@@ -299,8 +269,6 @@ function sample(kind: AgentStreamToolKind, outcome: "completed" | "failed" | "op
   }
 }
 
-/** The Claude Code subagent's starting call, in the turn that runs: it overrides the in-progress
- *  subagent call's sample, so the session's subagents come from two calls. */
 const CLAUDE_TASK: Sample = {
   args: {
     description: "Check the date format in the report",
@@ -316,7 +284,6 @@ const CLAUDE_TASK: Sample = {
   },
 };
 
-/** The cut, empty and long cases, each a completed call of the first turn. */
 const CASES: readonly (Sample & { readonly id: string; readonly kind: AgentStreamToolKind })[] = [
   {
     args: { i: "Reading build.log", path: "build.log" },
@@ -349,17 +316,14 @@ const CASES: readonly (Sample & { readonly id: string; readonly kind: AgentStrea
   },
 ];
 
-/** Each call's id, by the status it is drawn in while the last turn runs and the kind. */
 function callId(status: AgentStreamToolStatus, kind: AgentStreamToolKind): string {
   return `${status}-${kind}`;
 }
 
-/** The call whose result holds the session's to-do list, and the two that start subagents. */
 export const PLAN_CALL_ID = callId("completed", "plan");
 export const TASK_CALL_ID = callId("completed", "subagent");
 export const CLAUDE_TASK_CALL_ID = callId("in_progress", "subagent");
 
-/** The message each group of calls is drawn in. */
 export const MESSAGE_IDS = {
   completed: "a1",
   failed: "a2",
@@ -408,19 +372,16 @@ const CASE_CALLS = CASES.map((sampled) => ({
 
 const ALL_CALLS = [...MATRIX, ...CASE_CALLS];
 
-/** Every call the page draws, in the order of its turns. */
 export const PARTS_CALLS: readonly PartsCall[] = ALL_CALLS.map(
   ({ sample: _sample, ...call }) => call
 );
 
-/** The subagents, keyed by the runtime's own ids. */
 const SUBAGENT_IDS = {
   claude: "a03c15fd2674e562b",
   date: "ChronicPerch",
   hostname: "DefiniteSparrow",
 } as const;
 
-/** ChronicPerch's own rows, as a page of its transcript holds them. */
 export const CHILD_ROWS: readonly AgentStreamFrame[] = [
   {
     kind: "message",
@@ -448,28 +409,20 @@ export const CHILD_ROWS: readonly AgentStreamFrame[] = [
   },
 ];
 
-/** Two earlier `task` calls, in a turn of their own, each of which started one subagent that has
- *  since ended and left the `subagents` frame: a run of subagent starts, which the notice of the
- *  second one's end, tied to it by id, folds into. */
 export const RUN_CALL_IDS = ["run-task-1", "run-task-2"] as const;
 export const RUN_CHILDREN = [
   { id: "QuietLark", state: "completed", title: "Count the words of a.txt" },
   { id: "BoldHeron", state: "completed", title: "Count the lines of a.txt" },
 ] as const;
 
-/** The ids of the turn that holds the run, and of the notice that folds into it. */
 export const RUN_MESSAGE_ID = "a1b";
 export const RUN_NOTICE_ID = "e:async-result-1";
 
-/** The conversation's place in time: a turn every minute or so, the last one about three minutes
- *  before `now`, which is the moment the page's clock reads. */
 function timeline(now: number) {
   const start = now - 20 * 60_000;
   return (minutes: number, seconds = 0) => start + minutes * 60_000 + seconds * 1_000;
 }
 
-/** The part of `call`, saying `status` where one is given: a call whose result has come says
- *  none, since its result holds its status. */
 function toolPart(
   call: (typeof ALL_CALLS)[number],
   status?: AgentStreamToolStatus,
@@ -530,14 +483,9 @@ const REASONING = [
   "prints the date by hand is no longer needed once ChronicPerch starts.",
 ].join("\n");
 
-/** What the person typed with `!`, and the report the session publishes for it
- *  (`shellCommandReport` in `packages/pi-envoy/src/typed-shell.ts`). */
 export const SHELL_LINE = "!date";
 export const SHELL_REPORT = `${SHELL_LINE}\n\n\`\`\`\nThu Dec 18 08:47:00 UTC 2026\n\`\`\``;
 
-/** The image the person's message holds: its bytes come back on a history request for `cursor`,
- *  one piece (`AgentStreamImagePiece`). 96 by 64 pixels, so the baselines show a picture a reader
- *  can see where a 1-pixel one draws nothing visible. */
 export const PARTS_PICTURE =
   "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAlUlEQVR42u3YsQ2AMAxFQS/BAgyGWI5R6DJRKibAUnCDkpPeBFfZP86rKykQAAIECBAgQH+ot+0tQJlOxShWoKkwAZodaEjng1GspjNqBAgQIECAAAECBMgl7RfzrAKyB1kUbdKAAAkQIECAAAECBEiAAFWB9vtQEiBAgAABAgQIECABAgQIECBAgAAJECBAgAABmqIHj2k1hDylrOkAAAAASUVORK5CYII=";
 export const PARTS_IMAGE = {
@@ -547,30 +495,15 @@ export const PARTS_IMAGE = {
 } as const;
 
 export interface PartsConversation {
-  /** The frames of the first state, oldest first, as a replay holds them. */
   readonly running: readonly AgentStreamFrame[];
-  /** The frames that end the last turn: its final snapshot, the person's later message and the
-   *  `turn` frame that says no turn runs. */
   readonly ending: readonly AgentStreamFrame[];
-  /** The `turn` frame of the first state. */
   readonly turn: TurnFrame;
-  /** The session's to-do list, as a state frame. */
   readonly plan: PlanFrame;
-  /** The subagents, with one of them running. */
   readonly oneRunning: SubagentsFrame;
-  /** The subagents, with all three running. */
   readonly severalRunning: SubagentsFrame;
-  /** The id of each row of the first state the page draws under its message's own id: every
-   *  message but the `!` report, which the page can draw under the id of the Dispatch message
-   *  that asked for it. */
   readonly rowIds: readonly string[];
 }
 
-/**
- * The conversation, its timestamps set from `now`, the moment the page's clock reads. The `!`
- * message carries `shellMessageId`, the id of the Dispatch message that asked for it, where the
- * row stored one.
- */
 export function partsConversation(now: number, shellMessageId?: string): PartsConversation {
   const at = timeline(now);
   let seq = 0;

@@ -539,7 +539,6 @@ test("agent live composer: a narrower screen makes the box taller for a draft th
   await page.setViewportSize(WIDE_SCREEN);
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "agent live composer");
-  // The open activity pane takes the width at 1600 px, so the row closes it to compare the box alone.
   await page.getByRole("button", { name: "Close the activity pane" }).click();
   await expect(page.getByTestId("agent-activity-pane")).toHaveCount(0);
   await load(field, WRAPPING);

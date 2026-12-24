@@ -142,8 +142,6 @@ function picked<K extends string>(
   return copy;
 }
 
-/** How many of the fields `readers` names `fields` holds, or undefined where one of them would
- *  read as something else or is held as undefined, so that a copy would differ. */
 function heldFields(fields: object, readers: FieldReaders): number | undefined {
   let held = 0;
   for (const [name, read] of readers) {
@@ -254,8 +252,6 @@ function renderableResult(value: unknown): AgentStreamToolResult | undefined {
   return withReadFields(copy as AgentStreamToolResult, result, RESULT_FIELDS);
 }
 
-/** A frame reading drops nothing from comes back as given, so a frame read again costs no copy and
- *  keeps the identity the view's caches key on. */
 export function readRenderableFrame(value: unknown): RenderableFrame | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const frame = value as AgentStreamFrame;

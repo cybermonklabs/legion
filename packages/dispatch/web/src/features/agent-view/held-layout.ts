@@ -12,7 +12,6 @@ const GAP_STEP_PX = 8;
 
 const TURN = "[data-message-id]";
 
-/** `data-[held-layout]` is `HELD_LAYOUT_ATTRIBUTE`, written whole as Tailwind reads a class. */
 export const HELD_BOX = "[content-visibility:auto] data-[held-layout]:[content-visibility:visible]";
 
 export interface HeldLayouts {
@@ -27,23 +26,13 @@ function offScreen(box: HTMLElement): number {
 }
 
 export function heldLayouts(): HeldLayouts {
-  // The frame that lands a page of earlier turns lays none of them out.
   const drawn = new Set<HTMLElement>();
   const waiting = new Set<HTMLElement>();
-  // Ordered again only once boxes join or the reader's scroll moved the page: ordering reads
-  // every box's place.
   let order: HTMLElement[] = [];
   let ordered = true;
   let laidOut: HTMLElement[] = [];
-  // Laid out in the scroll that brought them on screen, until the reader's scroll ends: Chromium
-  // finds a `content-visibility: auto` box relevant only in a frame after the one it comes on
-  // screen in, and draws it empty until then, for as long as the frames after a fling's landing
-  // take.
   let onScreen: HTMLElement[] = [];
   let perFrame = 1;
-  // The least a frame of the layout ahead took since boxes last joined the thread, first from a
-  // frame that laid out one box: the thread's own layout, which costs more with each page that
-  // joins it.
   let leastTook = Number.POSITIVE_INFINITY;
   let front = false;
   let frame: number | undefined;
@@ -96,7 +85,6 @@ export function heldLayouts(): HeldLayouts {
       laidOut.push(box);
     }
     if (laidOut.length > 0) {
-      // A read, so the boxes lay out now and their time is this frame's.
       laidOut[0]?.getBoundingClientRect();
       const took = performance.now() - started;
       leastTook = Math.min(leastTook, took);
@@ -141,8 +129,6 @@ export function heldLayouts(): HeldLayouts {
       const rect = thread.getBoundingClientRect();
       const x = rect.left + rect.width / 2;
       const found: HTMLElement[] = [];
-      // All the reads before any mark: a mark changes the box's style, and a hit test after it
-      // would lay the page out again.
       for (let y = rect.top + 1; y < rect.bottom; ) {
         const hit = document.elementFromPoint(x, y);
         let box: Element | null = hit;

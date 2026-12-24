@@ -61,7 +61,6 @@ export function bareAddressEnd(text: string, at: number): number {
   return path < 0 ? -1 : pathEnd(text, path);
 }
 
-// GFM takes no domain with an underscore in either of its last two parts.
 function domainEnd(text: string, from: number): number {
   let at = from;
   let seen = false;
@@ -98,7 +97,6 @@ function domainEnd(text: string, from: number): number {
 
 const PATH_TRAILING = /[!"&')*,.:;<?\]_~]/;
 
-// GFM ends a path before trailing characters, a `)` with no `(` of its own among them.
 function pathEnd(text: string, from: number): number {
   let at = from;
   let opened = 0;
@@ -123,7 +121,6 @@ function pathEnd(text: string, from: number): number {
   }
 }
 
-// The renderer also trails a character reference and a `]` with no `(`, `[` or space after it.
 function trailStop(text: string, from: number): number {
   let at = from;
   for (;;) {
@@ -146,7 +143,6 @@ function trailStop(text: string, from: number): number {
   }
 }
 
-// micromark's normalizeIdentifier: only ASCII white space collapses, and case folds in full.
 export function labelKey(label: string): string {
   return label
     .replace(/[\t\n\r ]+/g, " ")
@@ -155,7 +151,6 @@ export function labelKey(label: string): string {
     .toUpperCase();
 }
 
-// A footnote's label as the renderer draws it: escapes and character references decoded.
 export function labelText(label: string): string {
   if (!label.includes("\\") && !label.includes("&")) return label;
   let text = "";
@@ -180,8 +175,6 @@ export function labelText(label: string): string {
 const SPAN_OPEN = /^<span\b([^>]*)>$/i;
 const SPAN_CLOSE = /^<\/span\s*>$/i;
 
-// The parse pairs Proof's mark spans (remarkProofMarks) and then Dispatch's, each kind apart, and
-// a paired tag draws nothing.
 export class MarkSpans {
   private proof = 0;
   private dispatch = 0;

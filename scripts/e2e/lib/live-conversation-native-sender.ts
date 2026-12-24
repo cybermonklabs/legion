@@ -106,7 +106,6 @@ async function delivery(
   const record = await waitFor(
     "the installed plugin's queued-delivery fact",
     async () => {
-      // The plugin keeps each line it queues under the very client id it gave the line.
       const entries = await kept(join(inbox(runtime, target), "sent", `${clientId}.json`)).catch(
         (error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT") return [];

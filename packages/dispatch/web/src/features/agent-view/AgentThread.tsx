@@ -864,9 +864,7 @@ export function AgentThread({
                   ref={floorSpacer}
                 />
               </ThreadPrimitive.Viewport>
-              {/* Mounted at the live end too: a new positioned child of this column makes WebKit
-                  lay the whole column out again, scroller and turns, in the frame after a fling
-                  leaves the end. */}
+              {}
               <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2">
                 {follow.atEnd || reading ? null : (
                   <div className="pointer-events-auto rounded-md shadow-lg">

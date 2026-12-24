@@ -93,8 +93,6 @@ func (r *rig) idleWatch() *inboxClient {
 	return w
 }
 
-// inputsWatch asks, on a connection of its own as a plugin that asks does, for a report of each
-// input the bridge writes to Claude Code, and reads the bridge's acceptance.
 func (r *rig) inputsWatch(id string) *inboxClient {
 	r.t.Helper()
 	c := r.dialInbox()
@@ -103,9 +101,6 @@ func (r *rig) inputsWatch(id string) *inboxClient {
 	return c
 }
 
-// inputReport reads an inputs watch's next line, which must be the report of one input and carry
-// nothing else: the watch's id, the uuid Claude Code read the input under and who put it in, with
-// the inbox line's id only where an inbox line put it in.
 func (c *inboxClient) inputReport(id, uuid, source, line string) {
 	c.t.Helper()
 	var got map[string]any
@@ -119,7 +114,6 @@ func (c *inboxClient) inputReport(id, uuid, source, line string) {
 	}
 }
 
-// rawLine is the client's next line as the bridge wrote it, its newline included.
 func (c *inboxClient) rawLine() string {
 	c.t.Helper()
 	if err := c.conn.SetReadDeadline(time.Now().Add(deadlineWait(c.t))); err != nil {
@@ -132,8 +126,6 @@ func (c *inboxClient) rawLine() string {
 	return line
 }
 
-// inputUUID is the uuid of the user message whose one text block is text, once Claude Code has
-// read it.
 func (r *rig) inputUUID(text string) string {
 	r.t.Helper()
 	r.sawInput(`"text":"` + text + `"`)
@@ -974,20 +966,15 @@ func TestAClientThatDoesNotAskForInputsGetsTheAnswersItGotBefore(t *testing.T) {
 // oldest first.
 func TestALaggingInputsWatchIsClosedAndAReopenedOneGetsTheBacklog(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
-	// One large watch id fills the socket with the acceptance alone, so every report waits.
 	lagging := r.dialInbox()
 	lagging.writeLine(map[string]string{"id": strings.Repeat("w", 1<<20), "kind": "inputs"})
 	r.logged("input watch subscribed")
-	// The acceptance's first byte shows that its handler has taken it off the queue and is blocked
-	// writing the rest, so the queue's whole room is left for the reports.
 	if err := lagging.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.ReadFull(lagging.conn, make([]byte, 1)); err != nil {
 		t.Fatalf("the inputs watch's acceptance did not start: %v", err)
 	}
-	// The queue holds the acceptance, the backlog and as many reports again: the input after a
-	// full queue is one too many.
 	inputs := 1 + inputBacklog + inboxPending + 1
 	for i := range inputs {
 		if i == inputs-1 && strings.Contains(r.log.String(), "closing an input watch that stopped reading") {

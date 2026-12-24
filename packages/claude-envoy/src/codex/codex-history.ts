@@ -386,9 +386,6 @@ export interface RolloutFollowing {
   readonly pollMs?: number
 }
 
-// Codex writes a subagent's rollout as it writes the session's
-// (`rollout-<time>-<thread id>.jsonl`), under the day the subagent started
-// (`sessions/<yyyy>/<mm>/<dd>/`).
 function childRollout(path: string, thread: string): string | undefined {
   if (!threadIdShape(thread)) return undefined
   const name = `rollout-*-${thread}.jsonl`

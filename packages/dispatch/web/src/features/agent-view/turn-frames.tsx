@@ -147,9 +147,6 @@ function useRootProps(held: HeldRoot | undefined, className: string) {
       };
 }
 
-/** Each a string or a flag selected alone: `useAuiState` compares a selector's return by
- *  `Object.is`, and a rebuild writes a new marks object, which would draw every person's turn
- *  again on every update. */
 export interface PersonMarks {
   readonly dispatchTurn: string | undefined;
   readonly heldSendRowKey: string | undefined;
@@ -214,7 +211,7 @@ export function PersonFrame({
         {unsaved ? <PendingSendLabel /> : null}
         {children}
       </div>
-      {/* The held form draws no controls, so only the full form says how a held send stands. */}
+      {}
       {held !== undefined || heldSendRowKey === undefined ? null : (
         <LiveSendStatus rowKey={heldSendRowKey} />
       )}

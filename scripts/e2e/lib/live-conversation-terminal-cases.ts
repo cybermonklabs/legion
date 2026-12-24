@@ -36,29 +36,24 @@ import {
   user,
 } from "./live-conversation-scenarios";
 
-/** The Claude Code terminal's inputs the driver already starts it with (`startNativeTerminal`). */
 export type ClaudeTerminalInputs = {
   scratch: string;
   cli: string;
   plugin: string;
   envoyConfig: string;
 };
-/** The interactive Oh My Pi terminal's inputs (`startPiTerminal`). */
 export type PiTerminalInputs = {
   scratch: string;
   omp: string;
   plugin: string;
   envoyConfig: string;
 };
-/** Both terminals' inputs, which `terminalSenderOrigin` starts one of each with, and the directory
- *  that keeps each one's evidence (`terminalEvidence`). */
 export type TerminalInputs = {
   claude: ClaudeTerminalInputs;
   pi: PiTerminalInputs;
   evidence: string;
 };
 
-/** The words of row `row`'s message: its text, or its text parts joined. */
 function messageWords(row: TranscriptRow): string {
   const { content } = fields(row.message);
   return typeof content === "string"
@@ -68,8 +63,6 @@ function messageWords(row: TranscriptRow): string {
         .join("\n");
 }
 
-/** Whether `row` is a person's input: Claude Code's user row that is no meta row and no tool
- *  result, or Oh My Pi's user message. */
 function personInput(row: TranscriptRow): boolean {
   const message = fields(row.message);
   if (row.type === "user") {
@@ -80,12 +73,6 @@ function personInput(row: TranscriptRow): boolean {
   return row.type === "message" && message.role === "user";
 }
 
-/**
- * Whether the turn of the input on row `line` ended: a reply after it that ends the turn, Claude
- * Code's with a stop reason other than a tool call's or its API error row, or Oh My Pi's that
- * stopped other than for a tool call, an abort among them; or Claude Code's record that the person
- * interrupted it, `[Request interrupted by user]`, with `for tool use` where it fell on a call.
- */
 export function turnEnded(rows: readonly TranscriptRow[], line: number): boolean {
   return rows.some((row) => {
     if (row.line <= line) return false;
@@ -108,12 +95,6 @@ export function turnEnded(rows: readonly TranscriptRow[], line: number): boolean
   });
 }
 
-/**
- * The case of a person's whole block `body` typed or pasted at a Claude Code (`cc`) or Oh My Pi
- * (`pi`) terminal: the session's first row of exactly those words past line `after`, drawn as the
- * person's own row under the id its plugin gives it, `u:<uuid>` or `u<time>`, with the block's
- * every word.
- */
 export function typedBlockCase(
   runtime: "cc" | "pi",
   kind: string,
@@ -135,7 +116,6 @@ export function typedBlockCase(
   };
 }
 
-/** `reports` with each case whose operation failed (`failures`) failed with it. */
 export function judged(reports: Report[], failures: ReadonlyMap<string, string>): Report[] {
   for (const report of reports) {
     const failed = failures.get(report.operation);
@@ -146,16 +126,9 @@ export function judged(reports: Report[], failures: ReadonlyMap<string, string>)
   return reports;
 }
 
-/** How long a person's input may take: its row to reach the session's transcript, the turn it
- *  opens to end, and a turn the person interrupted to end. */
 export type InputBounds = { reach: number; turn: number; interrupt: number };
 const inputBounds: InputBounds = { reach: 60_000, turn: 300_000, interrupt: 30_000 };
 
-/**
- * The session's row of exactly `body` past line `after`, once its transcript holds it, within
- * `bounds.reach`. Otherwise the wait fails naming each input that reached the session instead,
- * as a paste joined to a block the composer still held does.
- */
 export async function reached(
   journal: Journal,
   scope: (rows: TranscriptRow[]) => TranscriptRow[],
@@ -183,12 +156,6 @@ export async function reached(
   }
 }
 
-/**
- * Waits until the turn of the input on row `line` ended (`turnEnded`), within `bounds.turn`, so the
- * terminal takes no input while a turn runs. A turn still running then is interrupted with
- * Escape, as a person stops it, and the wait fails naming it once that turn ended, or once
- * `bounds.interrupt` passed.
- */
 export async function turnOver(
   terminal: Pick<PersonInputs, "keys">,
   journal: Journal,
@@ -214,13 +181,6 @@ export async function turnOver(
   );
 }
 
-/**
- * A person's paste of `body` at a terminal, confirmed from the session's own transcript: once the
- * terminal shows the block in its composer and Return goes (`PersonInputs.paste`), the session's
- * row of exactly the block must follow line `after` (`reached`), and the turn it opens must end
- * (`turnOver`) before the terminal takes anything more. `keep` keeps the screen before the paste
- * and after the turn. Answers the block's row.
- */
 export async function pasteBlock(
   terminal: Pick<PersonInputs, "paste" | "keys">,
   journal: Journal,
@@ -246,11 +206,6 @@ export async function pasteBlock(
   return row;
 }
 
-/**
- * Where a terminal phase keeps its evidence, in `directory`: each screen it captures from
- * `terminal`, numbered in order and named by `label`, and the session's transcript, copied from
- * `journal` before the terminal's own directory is removed at its stop.
- */
 export function terminalEvidence(
   directory: string,
   terminal: Pick<PersonInputs, "capture">
@@ -275,7 +230,6 @@ export function terminalEvidence(
   };
 }
 
-/** A report that `operation` of `phase` failed before any case of it could be made. */
 function failedStart(phase: string, operation: string, error: unknown): Report {
   return {
     baseline: "shown",
@@ -286,16 +240,6 @@ function failedStart(phase: string, operation: string, error: unknown): Report {
   };
 }
 
-/**
- * c-sender-origin step 2's typed half on a Claude Code and an interactive Oh My Pi terminal, each
- * on the served stack's model as the stack's own sessions run (`servedModelProvider`): the person
- * pastes each of `pasted`, a whole Envoy card block, a realtime delegation block and a Claude Code
- * command-output block, into each terminal in one bracketed paste (`pasteBlock`), and each must
- * show as the person's own row, with every word, live, after a reload, and in the earlier turns
- * behind padding that asks the model nothing: the Claude Code terminal's `!` commands and Oh My
- * Pi's visible cards. Each terminal's window is judged too (`windowReport`), and its screens and
- * transcript are kept under `terminals.evidence` (`terminalEvidence`).
- */
 export async function terminalSenderOrigin(
   view: ConversationPage,
   pasted: readonly { kind: string; body: string }[],
@@ -333,9 +277,6 @@ export async function terminalSenderOrigin(
   ];
 }
 
-/** The Claude Code terminal's half of `terminalSenderOrigin`. A call that would ask the person's
- *  permission is refused at once (`dontAsk`), as the card's `envoy_send` reply would otherwise
- *  hold its turn open on a dialog. */
 async function claudeTerminalBlocks(
   view: ConversationPage,
   pasted: readonly { kind: string; body: string }[],
@@ -429,7 +370,6 @@ async function claudeTerminalBlocks(
   }
 }
 
-/** The Oh My Pi terminal's half of `terminalSenderOrigin`. */
 async function piTerminalBlocks(
   view: ConversationPage,
   pasted: readonly { kind: string; body: string }[],
@@ -453,7 +393,6 @@ async function piTerminalBlocks(
   try {
     let opened: { id: string; journal: Journal };
     try {
-      // The terminal writes its session file, and so registers its session, at its first message.
       const ready = `CONVERSATION-PI-TERMINAL-READY-${randomUUID().slice(0, 8)}. Reply OK only.`;
       await terminal.submit(ready);
       opened = await terminal.session();
@@ -529,13 +468,11 @@ async function piTerminalBlocks(
   }
 }
 
-/** The questions a question case asks, each with its choices, in order. */
 const questionForm = (tag: string): FormQuestion[] => [
   { question: `Which color should CONVERSATION-QUESTION-${tag} use?`, choices: ["Blue", "Green"] },
   { question: `Which size should CONVERSATION-QUESTION-${tag} use?`, choices: ["Small", "Large"] },
 ];
 
-/** Claude Code's `AskUserQuestion` call on `row`, by its tool use: its id and arguments. */
 export function questionCall(
   row: TranscriptRow
 ): { id: string; input: Record<string, unknown> } | undefined {
@@ -546,8 +483,6 @@ export function questionCall(
   return part === undefined ? undefined : { id: text(part.id), input: fields(part.input) };
 }
 
-/** Claude Code's tool result for call `id` on `row`: its words and whether it is an error
- *  (`is_error`); undefined for another row. */
 function toolResult(row: TranscriptRow, id: string): { words: string; error: boolean } | undefined {
   if (row.type !== "user") return undefined;
   const part = blocks(fields(row.message).content).find(
@@ -564,13 +499,6 @@ function toolResult(row: TranscriptRow, id: string): { words: string; error: boo
   return { words, error: part.is_error === true };
 }
 
-/**
- * The cases of an `AskUserQuestion` call that asks `asked`, the call and its answer, as the
- * session's record of the call names them (`operation`): the call's card is headed by the
- * question kind's words and the first line of `asked`'s first question, its frame's form and the
- * form its opened card draws hold each question of `asked` with its choices, in order, and the
- * answer's card holds the tool result's words.
- */
 export function questionCases(
   operation: string,
   after: number,
@@ -612,19 +540,9 @@ export function questionCases(
   }));
 }
 
-// How Claude Code 2.1.310 decides whether a session offers `AskUserQuestion`, read from its
-// binary: the tool's `isEnabled` and the function it calls, which is false only in a session that
-// is not interactive, as the bridge's stream-json session is.
 const questionGate =
   "isEnabled(){return H4()}; function H4(){if(X_().length>0&&ye())return!1;if(ye()&&!JEe(mT()))return!1;return!0}; function ye(){return!n().host.launchOptions.isInteractive()}";
 
-/**
- * Which page of Claude Code 2.1.310's `AskUserQuestion` form the terminal's `screen` shows: the
- * question of `questions` it asks, by its index, where it offers that question's choices ("Enter
- * to select"), or `"submit"` on its review page ("Ready to submit your answers?" over "Submit
- * answers"); undefined where it shows none. Only the form drawn last counts, from its tab bar's
- * `Submit →` on, so a question's words in the prompt above the form are no page.
- */
 export function formPage(
   screen: string,
   questions: readonly string[]
@@ -641,19 +559,6 @@ export function formPage(
   return index < 0 ? undefined : index;
 }
 
-/**
- * The person's answer, at Claude Code's terminal `session`, to the `AskUserQuestion` form that
- * `prompt` asks the model for with the questions and choices of `asked`: Return on each question's
- * highlighted first choice and on Submit answers, each once the screen shows that page
- * (`formPage`), and never twice on one page, so each press after the first waits for the form to
- * draw its next page. Claude Code writes the call's row only once the form is answered, so the
- * form is read from the screen. Answers the result's row once Claude Code wrote, past line
- * `after`, the call with exactly `asked`'s questions and choices, in order, and an answer to it
- * that is no error, written after the driver pressed Submit answers, whose words name each choice
- * chosen; fails otherwise, so a refused call answered at once fails, and fails a session that
- * answered without the tool, naming its answer and the code of Claude Code that decides the
- * tool's offer. `keep` keeps the screen at each press.
- */
 export async function answerQuestionForm(
   session: Pick<NativeTerminal, "submit" | "keys" | "capture" | "journal">,
   scope: (rows: TranscriptRow[]) => TranscriptRow[],
@@ -738,16 +643,6 @@ export async function answerQuestionForm(
   return resultRow;
 }
 
-/**
- * c-shown-local step 1's question kind: in the driver's Claude Code terminal, an interactive
- * session on the served stack's model, the person asks the model to call `AskUserQuestion` with two
- * questions and answers both through Claude Code's own form in the terminal, as a person does
- * (`answerQuestionForm`), and the turn must end (`turnOver`) before the earlier turns' `!`
- * commands. Each must show in place, the call headed by its first question with every question
- * the prompt asked and its choices in its frame's form and in its opened card, live, after a
- * reload and in the earlier turns (`questionCases`); beside `main`'s view, as `main` drew them.
- * The screen at each step and the transcript are kept under `evidence`.
- */
 export async function claudeQuestionScenario(
   view: ConversationPage,
   baseline: boolean,

@@ -154,7 +154,6 @@ function SubagentTranscript({
     void readAgentHistoryPage(sessionId, cursor, reading.signal).then(
       async (newest) => {
         if (queryClient.getQueryData(key) === undefined) {
-          // A first read still out was asked before this change: this read takes its place.
           await queryClient.cancelQueries({ exact: true, queryKey: key });
           queryClient.setQueryData<TranscriptPages>(key, { pageParams: [cursor], pages: [newest] });
         } else {
@@ -242,7 +241,6 @@ export function SubagentPage({
   subagents: readonly AgentStreamSubagent[] | undefined;
 }): ReactNode {
   const back = useRef<HTMLButtonElement>(null);
-  // Read as the page first draws, so closing it gives the focus back to the control that opened it.
   const [opener] = useState(() => document.activeElement);
   useEffect(() => {
     back.current?.focus();

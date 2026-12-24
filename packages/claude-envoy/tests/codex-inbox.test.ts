@@ -89,7 +89,6 @@ describe("the Codex inbox", () => {
     expect(await discardWaiting(join(root, "missing"))).toBe(0)
   })
 
-  // If this test fails because it is brittle, delete it.
   test("the session id is one path segment, whatever it holds", () => {
     expect(codexInboxDirectory("/state", "a/../b")).toBe("/state/codex-inbox/a%2F..%2Fb")
   })
@@ -98,7 +97,6 @@ describe("the Codex inbox", () => {
     expect(await takeInbox(join(root, "missing"), "hook")).toEqual([])
   })
 
-  // If this test fails because it is brittle, delete it.
   test("the hook's context quotes every message whole, in order", () => {
     expect(inboxContext([{ content: "one" }, { content: "two\nlines" }])).toBe(
       "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\none\n\ntwo\nlines",
@@ -268,7 +266,6 @@ describe("a SessionStart context", () => {
     expect(inboxDeliveries(state, SESSION).context(text, 0)).toBeUndefined()
   })
 
-  // Past this cap Codex hands the model a preview and a file path in place of the text.
   test("one past Codex's cap hands the start that fits, and the rest reaches the session as a later line, whole", async () => {
     const state = pluginState()
     const directory = inbox(state)

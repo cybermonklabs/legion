@@ -22,12 +22,9 @@ import {
   readImageCursor,
 } from "./agent-stream-history";
 
-/** What answering a history request reads of the publisher that answers it. */
 export interface HistoryAnswerer {
-  /** The key the publisher signs the adapter's cursors and image cursors with. */
   readonly secret: Uint8Array;
   readonly watched: () => boolean;
-  /** The conversation's older turns (`AgentStreamPublisher.history`). */
   readonly history: (
     sessionID: string,
     before: string
@@ -40,22 +37,8 @@ export interface HistoryAnswerer {
     | undefined;
 }
 
-/** The base64 characters of one image piece: a multiple of four, so each piece decodes alone,
- *  leaving room in the history page's budget for the piece's other fields and the next piece's
- *  cursor. */
 const IMAGE_PIECE_CHARS = Math.floor((AGENT_STREAM_LIMITS.historyBytes - 1024) / 4) * 4;
 
-/**
- * A page of rows an adapter read from a record of its own, such as a subagent's session file,
- * built as the session's own rows are, by the publisher's `frameFor`: the newest of `messages`
- * (host messages, oldest first, as `record` takes them) that fit a history page, oldest first,
- * each at its own time or a millisecond after the row before it, as copies read from a transcript
- * (`AGENT_STREAM_TRANSCRIPT_SEQ`). `earlier(start)` gives the cursor of the page before, called
- * only when the messages before index `start` did not fit. `ended` says the record's owner, such
- * as a subagent, has ended: each of its calls with no result among `messages` then goes out
- * `incomplete` where the adapter gave it no end of its own.
- * `start` is the index of the oldest of `messages` the page holds a frame of.
- */
 export function buildAdapterPage(
   frameFor: FrameOf,
   sessionID: string,
@@ -107,9 +90,6 @@ export function buildAdapterPage(
     const built =
       entry === undefined ? undefined : frameFor(entry, undefined, undefined, false, settling);
     if (built !== undefined) {
-      // A row whose frame alone passes a page is clipped to one, as a page of the session's own
-      // rows clips it, and one that cannot be is stepped past: the page before starts below
-      // it, so no cursor names this same row again.
       const { bytes: size, frame } = fitHistoryFrame(built);
       if (size <= MAX_HISTORY_FRAME_BYTES) {
         const cost = size + (frames.length > 0 ? 1 : 0);
@@ -135,9 +115,6 @@ export function buildAdapterPage(
   };
 }
 
-/** The answer to a history request: a piece of an image the adapter listed
- *  (`AgentStreamHostImage`), a page the adapter answers for a cursor it minted (`mintCursor`),
- *  else the conversation's older turns (`history`). */
 export async function answerHistoryRequest(
   answerer: HistoryAnswerer,
   sessionID: string,
@@ -152,8 +129,6 @@ export async function answerHistoryRequest(
   return answerer.watched() ? answer : undefined;
 }
 
-/** The piece at `offset` of the image the adapter names `locator`, read again now, with the
- *  cursor of the next piece. An image of no bytes answers one empty piece. */
 async function imagePiece(
   answerer: HistoryAnswerer,
   sessionID: string,

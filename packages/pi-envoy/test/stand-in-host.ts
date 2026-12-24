@@ -48,7 +48,6 @@ export type SessionContext = {
     readonly getBranch?: () => readonly unknown[];
     readonly getEntries: () => readonly unknown[];
     readonly getSessionFile: () => string | undefined;
-    /** The header the session was made with (`ReadonlySessionManager.getHeader`). */
     readonly getHeader?: () => Record<string, unknown> | undefined;
     readonly ensureOnDisk: () => Promise<void>;
   };
@@ -101,8 +100,6 @@ export type TestPi = {
   ) => void;
   readonly sendUserMessage: (content: string, options?: unknown) => void;
   readonly appendEntry: PiApi["appendEntry"];
-  /** The session's event bus (`pi.events`, Oh My Pi's `EventBus`), on which the host sends a
-   *  subagent's lifecycle frames (`task:subagent:lifecycle`). */
   readonly events: {
     readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
     readonly emit: (channel: string, data: unknown) => void;

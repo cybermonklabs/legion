@@ -61,21 +61,15 @@ export const piPersonId = (row: TranscriptRow) => {
     ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
     : "";
 };
-/** Oh My Pi's stream keys an assistant message so on `main` as at the head (`keyFor` in
- *  packages/pi-shared/src/agent-stream-frames.ts): a reply case names its row by that id, so
- *  another reply of the same words is never taken for it. */
 export const piAssistantId = (row: TranscriptRow) => {
   const { role, timestamp } = fields(row.message);
   return row.type === "message" && role === "assistant" && typeof timestamp === "number"
     ? `a${timestamp}`
     : "";
 };
-// Main's publisher keys a person's row of Claude Code by the row's own uuid.
 const oldClaudePersonId = (row: TranscriptRow) =>
   typeof row.uuid === "string" ? `u:${row.uuid}` : "";
 export const envoySource = "Envoy message from conversation-driver";
-// The label of a pane row no record names, written out so the check does not read it from the
-// plugin it judges.
 const paneSenderNotRecorded =
   "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs";
 const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
@@ -332,7 +326,6 @@ export function bashCall(row: TranscriptRow, runtime: "pi" | "cc", command: stri
   return text(part?.id);
 }
 
-/** As each plugin of this checkout titles a shell call. */
 export function bashTitle(row: TranscriptRow, runtime: "pi" | "cc", id: string): string {
   const part = blocks(fields(row.message).content).find((part) => part.id === id);
   const firstLine = (value: unknown) =>
@@ -445,9 +438,6 @@ export function endedOnError(row: TranscriptRow): boolean {
   );
 }
 
-/** The head's Oh My Pi plugin sends this notice (`failedReplyEvent` in
- *  packages/pi-shared/src/agent-stream-frames.ts) as a row of a kind `main`'s web knows
- *  (c-old-clients step 2). */
 export function failedReplyNotice(operation: string): Check {
   return {
     ...event(
@@ -485,8 +475,6 @@ function picture(operation: string, input: string): Check {
   };
 }
 
-/** The driver writes this picture line at the bridge's inbox itself, so no record of the plugin's
- *  names its sender; `main` drew it as the person's row. */
 function unrecordedPicture(operation: string, input: string): Check {
   return {
     ...event(
@@ -506,8 +494,6 @@ function unrecordedPicture(operation: string, input: string): Check {
   };
 }
 
-/** The picture crosses as an image block, so the row's text may hold the picture's line or not,
- *  and both sides are read without it (`comparableLines`). */
 export function pictureSendRow(row: TranscriptRow, body: string): boolean {
   if (row.type !== "user" || roleOf(row) !== "user") return false;
   const content = blocks(fields(row.message).content);
@@ -572,7 +558,6 @@ export function holdsCard(row: TranscriptRow, eventId: string): boolean {
   );
 }
 
-/** The lines `deliver` in packages/daemon/internal/claudebridge/bridge.go logs. */
 function bridgeDeliveries(
   log: string
 ): { form: "starts a turn" | "waits for the next step"; line: number }[] {
@@ -645,8 +630,6 @@ export async function padWithCards(
   };
 }
 
-/** `/effort` is a local command, so none asks the model; each writes its echo, which `main`'s view
- *  draws too, and its output, which the head's view draws beside it. */
 export async function padWithEfforts(
   runtime: Runtime,
   journal: Journal,
@@ -656,7 +639,6 @@ export async function padWithEfforts(
   const commands = AGENT_STREAM_LIMITS.historyMessages + 1;
   await waitIdle(runtime, signal);
   const floor = (await journal.read()).length;
-  // Each command moves the level, so none leaves it where it was.
   for (let index = 1; index <= commands; index++) {
     await padWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
   }
@@ -670,7 +652,6 @@ export async function padWithEfforts(
     60000,
     signal
   );
-  // A command's output row names its echo as its parent (`commandOutput`).
   const echoes = new Set(rows.filter(echo).map((row) => text(row.uuid)));
   const written = rows.filter(
     (row) => echoes.has(text(row.uuid)) || echoes.has(text(row.parentUuid))
@@ -682,13 +663,10 @@ export async function padWithEfforts(
   };
 }
 
-// Each `!` command writes two rows the view draws, so half as many commands as one row more than
-// the replay keeps messages push every older row out of it.
 const terminalPadCommands = Math.ceil((AGENT_STREAM_LIMITS.historyMessages + 1) / 2);
 export const terminalPadOperation = `Claude Code terminal ${terminalPadCommands} ! commands`;
 const paneEffortsOperation = `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`;
 
-/** The terminal's settings turn off `respondToBashCommands`, so no `!` command asks the model. */
 export async function padWithBashCommands(
   session: { journal: Journal; submit(prompt: string): Promise<void> },
   scope: (rows: TranscriptRow[]) => TranscriptRow[],
@@ -1157,7 +1135,6 @@ export async function scenarios(
       }
     }
     reports.push(...result);
-    // The earlier turns select this check's cases again from the rows it read.
     const ceiling = (await journal.read()).length;
     judgedPhases.push({
       cases,
@@ -1234,8 +1211,6 @@ export async function scenarios(
       dispatch: stored,
     };
   };
-  // `assess` reads a picture Send's frame against the session's own row: its text, then the
-  // `[image]` its image block became.
   const pictureSend = (operation: string, marker: string): Check => {
     const stored = sends.get(marker);
     return {
@@ -1918,9 +1893,6 @@ export async function scenarios(
       custom("continue-reminder"),
       customBody
     ),
-    // The reply the proxy cuts ends on an error. A run of the head's plugins on an older web
-    // (c-old-clients step 2) judges the notice of it without a gateway too, where no reply fails
-    // and the case fails unseen, since that run must judge every row of a kind the web knows.
     ...(process.env.ANTHROPIC_BASE_URL || (view.olderDispatch && !baseline)
       ? [failedReplyNotice(continuation)]
       : []),
@@ -2174,9 +2146,6 @@ export async function scenarios(
       const callId = bashCall(call, "cc", busyCommand);
       const callRow = text(call.uuid);
       if (!callRow) throw new Error("The active Claude Code Bash invocation has no journal ID");
-      // The bridge logs the delivery under the id of the inbox line claude-envoy wrote it in, the
-      // plugin's own, so the event's line is the first delivery it logs after the send; any other
-      // logged with it would leave the case unable to tell which line is the event's.
       const before = bridgeDeliveries(await readFile(rig.cc.stderr, { encoding: "utf8", signal }));
       const { event_id } = await envoySend(rig, rig.cc, queuedMarker, signal);
       const eventId = text(event_id);
@@ -2785,7 +2754,6 @@ export async function claudeCommandScenario(
     report.failures.push(`native operation: ${failed}`);
     delete report.verdict;
   }
-  // The padding's `/effort` commands are local commands, so no turn runs on the model picked.
   const ceiling = (await journal.read()).length;
   reports.push(
     ...(await paneEarlierTurns({

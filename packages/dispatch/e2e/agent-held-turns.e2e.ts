@@ -33,8 +33,6 @@ import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 
 // SLOW(>=2s): a replay of 200 messages and a page of 200 more near the stream's byte limit, the
-// page loaded and landed ten times, each landing read frame by frame until its near turns are
-// drawn in full, a find and a read of the accessibility tree.
 test("a page of 200 earlier turns lands in one frame, the ninth smallest of ten loads within 200 ms of its read in Chromium, each turn holding all its words, the turn at the top of the screen keeps its place within a line as the page lands and its near turns are drawn in full, and the browser's find and the accessibility tree reach a word only a held turn holds @webkit", async ({
   browserName,
   page,
@@ -103,8 +101,6 @@ test("a page of 200 earlier turns lands in one frame, the ninth smallest of ten 
       `load ${load + 1}: px the top turn moved, against one line`
     ).toBeLessThanOrEqual(reading.line);
   }
-  // Soft and Chromium's alone: WebKit's times are only attached, and a slow load still leaves the
-  // place, the replay and the find checked.
   if (browserName === "chromium") {
     expect
       .soft(
@@ -143,9 +139,6 @@ test("a page of 200 earlier turns lands in one frame, the ninth smallest of ten 
 });
 
 // SLOW(>=2s): eight issues with their comments and documents made, a replay of 200 messages dense
-// with references and a page of 200 more, the page loaded and landed ten times once the turns near
-// the reader have read the records it names, each landing read frame by frame until its near turns
-// are drawn in full.
 test("200 earlier turns dense with references land in one frame, named from what the turns near the reader read, the ninth smallest of ten loads within 200 ms of its read in Chromium, each turn holding all its words and the turn at the top of the screen keeping its place within a line @webkit", async ({
   browserName,
   page,
@@ -274,8 +267,6 @@ async function openFrames(page: Page, id: string, frames: MessageFrame[]): Promi
   return view;
 }
 
-/** Waits two frames: a turn holding the selection is laid out as on screen
- *  (`content-visibility: auto`). */
 async function selectIn(turn: Locator): Promise<void> {
   await turn.evaluate((element) => {
     const range = document.createRange();
@@ -482,8 +473,6 @@ async function flingToLaterAnswer(
         read.heldAtWheel = turns().filter((each) => each.hasAttribute("data-turn-held")).length;
       }
       if (began !== undefined) {
-        // Not a hit test, which lands on a held turn's own box while the browser skips its
-        // contents as it comes on screen.
         const answer = turn?.querySelector('[data-turn-part="3"]')?.getBoundingClientRect();
         read.frames.push({
           line: answer !== undefined && answer.top <= reading && reading < answer.bottom,
@@ -531,7 +520,6 @@ async function flingToLaterAnswer(
 }
 
 // SLOW(>=2s): 120 turns, each laid out ahead of the reader, a fling of the thread and its frames
-// read for 2.5 s.
 test("a fling that brings a later part of a held turn taller than its estimate to the reading line travels its delta within one line, the words there moving away from where it puts them by no more than a line in any painted frame as the turns are laid out and swap to their full forms @webkit", async ({
   page,
 }) => {
@@ -560,7 +548,6 @@ test("a fling that brings a later part of a held turn taller than its estimate t
 });
 
 // SLOW(>=2s): a replay of 2,000 turns, which the page draws in one commit and lays out ahead for
-// seconds after, a fling of the thread right after it lands and its frames read for 2.5 s.
 test("a fling right after a long thread lands, before the held turns it passes are all laid out ahead of the reader, brings the later part of a held turn taller than its estimate to the reading line and settles the words there within one line of where its delta puts them @webkit", async ({
   page,
 }) => {
@@ -574,8 +561,6 @@ test("a fling right after a long thread lands, before the held turns it passes a
   await publishAgentStreamFrame(id, { frames, session_id: id, v: 1 }, "replay");
   await page.goto(`/agents/${id}/live`);
   const view = frontLiveView(page);
-  // In the page at each frame, so the fling comes in the first frames after the thread lands,
-  // not after a visibility wait's polling.
   await page.waitForFunction(
     (newest) => document.querySelector(`[data-message-id="${newest}"]`) !== null,
     frames.at(-1)?.message.id,
@@ -650,10 +635,6 @@ test("a fling that lands the reading line deep in a held turn's long answer keep
   ).toBeLessThanOrEqual(20);
 });
 
-/** A held answer whose reading line will start at `Q<index>`, right before a comment's address,
- *  under a paragraph of more: the held form names each comment by its address alone and the full
- *  form adds its author, so the letters change right after the line's first letter, the
- *  paragraph above it grows, and the letters before it repeat in each paragraph above. */
 function addressedTurn(index: number, at: number, addresses: readonly string[]): MessageFrame {
   const filler = Array.from(
     { length: 5 },
@@ -667,15 +648,12 @@ function addressedTurn(index: number, at: number, addresses: readonly string[]):
 }
 
 // SLOW(>=2s): 200 comments, then eight flings, each onto a held turn's reference addresses, each
-// read for 2.5 s.
 test("a fling that lands the reading line on a held turn's line that starts right before a comment's address, under a paragraph of addresses, keeps the words at the line within one line across the swap that names their authors, each of eight times @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
-  // Each turn's comments are on an issue of its own, so no turn's authors are read before its own
-  // swap.
   const addressed: string[][] = [];
   for (let index = 0; index < 8; index++) {
     const { key } = await createIssue({ project: "CORE", title: `Read batch ${index}'s limits` });
@@ -716,8 +694,6 @@ test("a fling that lands the reading line on a held turn's line that starts righ
 
 interface LandingRead {
   done: boolean;
-  /** Each frame's time, scroll offset and count of held turns on screen whose words the browser
-   *  skips (`content-visibility: auto`), which that frame draws as empty boxes. */
   readonly frames: { at: number; scrollTop: number; skipped: number }[];
   readonly held: boolean;
 }
@@ -728,11 +704,9 @@ declare global {
   }
 }
 
-/** A fixed bound for each engine: a run serves one web build, so it cannot time main's beside it. */
 const LANDING_GAP_MS: Record<string, number> = { chromium: 50, webkit: 150 };
 
 // SLOW(>=2s): a replay of 2,000 turns laid out ahead of the reader, a deep fling of the thread and
-// its frames read for 1.5 s.
 test("a deep fling into a held long answer above 2,000 turns draws the next frame after the one it lands in within a fixed bound, and no frame draws a held turn on screen empty, in both engines @webkit", async ({
   browserName,
   page,
@@ -759,8 +733,6 @@ test("a deep fling into a held long answer above 2,000 turns draws the next fram
     };
     window.landingRead = read;
     const since = performance.now();
-    // The turns the fling lands among: reading every held turn of 2,000 would cost the frames it
-    // times.
     const landedAmong = ["a-long", "a-later-0", "a-later-1", "a-later-2"].map((id) =>
       scroller.querySelector(`[data-message-id="${id}"]`)
     );
@@ -811,7 +783,6 @@ interface JumpRead {
   heldAtEnd: number;
   lineInTurn: boolean;
   readonly moves: number[];
-  /** How much the turn the reading line fell in grew as it swapped. */
   readingTurnGrew: number;
   readonly turn: string;
 }

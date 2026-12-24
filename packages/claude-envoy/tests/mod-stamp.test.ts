@@ -1,6 +1,3 @@
-// The mod names the row of a person's Send it writes by a stamp on that row's own event
-// (`../hooks/mod-writer.ts`, `RowStamp`), and the server names the row from that stamp alone: a
-// row of the same words that the mod did not write is not the Send.
 import { expect, test } from "bun:test"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
@@ -30,7 +27,6 @@ function writer() {
   const written = createMessageWriter({
     engine: () => engine,
     send: (event) => void sent.push(event),
-    // No wait of the writer's ends within a row: each entry it watches stays until claimed.
     sleep: () => new Promise(() => {}),
     sessionId: () => "session",
   })
@@ -52,9 +48,6 @@ test("the prompt row of a person's Send an idle session took is stamped with the
   )
 })
 
-// Claude Code gives a prompt any plugin submits the origin `plugin`, so another plugin's prompt of
-// the Send's words, or one that quotes them among words of its own, is no row of this mod's: only
-// the row whose whole text is the Send, under this plugin's name, is stamped with it.
 test("a prompt of another plugin, or one that holds the Send's words among others, is not stamped with the Send", async () => {
   const { engine, written } = writer()
   await written.writeMessage(engine, {
@@ -75,8 +68,6 @@ test("a prompt of another plugin, or one that holds the Send's words among other
   )
 })
 
-// A card the idle session took as a prompt is written with Claude Code's frame in front of it, and
-// its row is that whole text.
 test("the prompt row of a card an idle session took is the card under Claude Code's frame, and the card's words alone are not it", async () => {
   const { engine, written } = writer()
   const card = "envoy:\n  from: alice\n  message: The card's words."
@@ -123,8 +114,6 @@ test("the row a person's Send became in a running turn is stamped with the Send,
   expect(sent[1]).not.toHaveProperty("person")
 })
 
-// A person's words can open as a card does. The row the mod stamped as their Send is drawn as
-// their own row, tagged with the Send, never as a card the plugin delivered.
 test("a person's Send the mod wrote is drawn as their row whatever its words open with", () => {
   const drawn: StreamInput[] = []
   const stream = createClaudeAgentStream({

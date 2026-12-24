@@ -1,10 +1,3 @@
-/**
- * Claude Code's tool names on the table of kinds (`../src/claude-tool-kinds`), for the argument
- * shapes of Claude Code's built-in tools a recorded session cannot reach all of
- * (`./agent-stream-claude-records.test.ts` reads the recorded ones), and the to-do list's fold
- * (`../src/claude-task-list`). Every view is read back through the contract's own readers, as the
- * publisher reads it, so a view the viewer would drop fails here.
- */
 import { expect, test } from "bun:test"
 import {
   AGENT_STREAM_TOOL_LIMITS,
@@ -78,7 +71,6 @@ test("an edit's arguments give its file and the hunk of each replacement", () =>
       ],
     },
   })
-  // A file written whole, or a notebook cell, names its file and no replacement.
   expect(described("Write", { content: "all", file_path: "/work/new.ts" })).toEqual({
     kind: "edit",
     title: "/work/new.ts",
@@ -157,9 +149,6 @@ test("a call whose arguments are still streaming takes its kind alone", () => {
   expect(claudeCallFields("Bash", '{"command": "da')).toEqual({ kind: "execute" })
 })
 
-// The form asks each of its questions: the first is the view's question, which an older viewer
-// draws alone, and the later ones follow in order. Each list past its cap keeps its first items and
-// counts the rest.
 test("a question call sends every question of its form, and counts the choices and questions past their caps", () => {
   const { questionChoices, questions } = AGENT_STREAM_TOOL_LIMITS
   const asked = (index: number, choices = 2) => ({
@@ -274,7 +263,6 @@ test("the list folds creates and updates by their time, drops a deleted task, an
     kind: "update",
     status: "completed",
   })
-  // A subagent's create, read after the update that came later.
   list.add(20, "create-2", { activeForm: undefined, content: "Check", id: "2", kind: "create" })
   expect(list.latest()).toEqual({
     plan: {

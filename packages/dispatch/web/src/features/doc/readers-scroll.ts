@@ -236,8 +236,6 @@ export function aLinkMadeTheScroll(): boolean {
 function followsALink(event: Event): void {
   if (!(event.target instanceof Element) || event.target.closest("a[href]") === null) return;
   if (followedLink !== undefined) window.cancelAnimationFrame(followedLink);
-  // A link's scroll lands in the next frame, before that frame's callbacks, whether a click or
-  // Enter followed it.
   followedLink = window.requestAnimationFrame(() => {
     followedLink = undefined;
   });

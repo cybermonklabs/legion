@@ -26,21 +26,6 @@ import {
 } from "./live-conversation-codex-stage-thread";
 import { fields, readObject, text } from "./live-conversation-runtime";
 
-/**
- * c-sender-origin step 6 on `stack`: one native Codex thread, with one state directory, on the
- * three plugins the stack installs in turn, each move held to the build it names
- * (`installedPluginProblem`). On `main`'s: an agent's card, a hand-run `codex queue` of words W
- * and, once that line's turn ended, a person's Dispatch message of W; then two pairs of an agent's
- * card and a person's message while a turn runs, each delivery in a hook context of its own
- * (`deliverPair`), and the second pair's `taken/` files removed (`removeTaken`). On #6995's: a
- * hand-run `codex queue` and a card put in while idle. On the head's: a pair, its `taken/` files
- * removed before the reading, a typed message, a hand-run `codex queue`, a card, a person's
- * message, and that message's words hand-run before and after it within 30 s. Each line the step
- * names is a case (`stepSixCases`), judged live and after a reload (`judgeLive`), and, once
- * padding past one replay has pushed every one of them out of it, in the earlier turns
- * (`judgeEarlier`); each pair's hook contexts (`pairContextProblems`) and each operation are
- * judged too. Snapshots of the rows along the way are kept for the step's reading.
- */
 async function codexStages(
   view: ConversationPage,
   stack: ServedCodexStack,
@@ -146,9 +131,6 @@ async function codexStages(
     await log("p2 sent", { files: await readdir(join(thread.inbox, "sent")).catch(() => []) });
   });
   await operation("#6995's rows", () => snapshot("s2-live"));
-  // The head's host replays the whole thread once it starts, and the live view draws the thread
-  // from that replay: the frames the earlier plugins published, under ids of their own, are none
-  // of the head's, and a person's message among them would stand beside the head's frame of it.
   view.clearCapture();
   await operation("move to the head's plugin", () => nextPlugin(thread, "head", 2));
   await operation(stageOperations.headPair, async () => {
@@ -224,8 +206,6 @@ async function codexStages(
   });
   await operation("padding past one replay", async () => {
     const floor = await end();
-    // Each call's output enters the model's next prompt, so max_output_tokens at 1 keeps the 110
-    // calls far under the window.
     await type(
       "SO6 PADDING. Run the shell command `seq 1 1500` 110 times, each time as its own separate exec_command call with max_output_tokens set to 1; you may put several calls in one response, but never combine two runs into one command. Use no other tool. After all 110 runs, reply only DONE."
     );
@@ -245,25 +225,16 @@ async function codexStages(
     }
     throw new Error("earlier turns were still offered after 40 presses");
   });
-  // Every line the step names is older than the replay now, so a view opened anew must draw none
-  // of them from its opening replay, and each from the pages "Load earlier turns" reads.
   await operation("each line's sender in the earlier turns", async () => {
     await view.open(stack.thread);
     reports.push(...(await judgeEarlier(view, journal, cases)));
   });
-  // A turn the model refused for its window leaves every line after it unproved.
   reports.push(windowReport(stepSix, thread.rollout, await journal.read()));
   return reports;
 }
 
-/** The deliveries of step 6's three pairs, a card and a person's message each. */
 const PAIR_DELIVERIES = 6;
 
-/**
- * Whether `reports` drove step 6: one report for each delivery of its three pairs, found by the
- * pair's operation, since a sender case of a hook context ends its kind in the same words as a
- * delivery's report does, and no report with a failure.
- */
 export function stagesDriven(reports: readonly Report[]): boolean {
   const pairs = reports.filter(({ operation }) => isPairOperation(operation));
   return (
@@ -271,14 +242,6 @@ export function stagesDriven(reports: readonly Report[]): boolean {
   );
 }
 
-/**
- * The `--codex-stages` mode of `live-conversation.ts`: c-sender-origin step 6 on the served
- * `stack` (`codexStages`), with one Chromium page, its trace and the step's evidence in a fresh
- * directory under `scratch`. Answers the exit status: 0 where each delivery of the three pairs,
- * two on `main`'s plugin and one on the head's, landed in a hook context of its own, each line the
- * step names showed under its expected sender live, after a reload and in the earlier turns,
- * every operation passed and the page logged no error, 2 otherwise.
- */
 export async function runCodexStages(
   stack: ServedCodexStack,
   scratch: string,

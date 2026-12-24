@@ -66,8 +66,6 @@ export interface ClaudeStreamPart {
   readonly id?: string
   readonly name?: string
   readonly arguments?: unknown
-  // Claude Code writes each block of a response as a row of its own and runs a call once its row
-  // is written, so the calls of one response start at times of their own.
   readonly startedAt?: number
 }
 

@@ -43,14 +43,10 @@ import { type DispatchReferenceRoute, issueOfRoute, parseNodeReference, shortFor
 import { WHOLE_TEXT } from "./task-comments";
 import { prefixReference } from "./text-references";
 
-// The full form's names by its own steps over the reads the query cache holds, with no read of
-// its own. What the full form names from the agent registry, which holds its names outside the
-// cache, keeps its author's words here.
 export function cachedReferenceNames(client: QueryClient): ReferenceNameLookup {
   return namesFrom(cacheReader(client, undefined));
 }
 
-// A title refetched while the turn stays held must read as the full form's would now.
 export function useCachedReferenceNames(settled: boolean): ReferenceNameLookup | undefined {
   const client = useQueryClient();
   const [, drawAgain] = useReducer((count: number) => count + 1, 0);
@@ -58,7 +54,6 @@ export function useCachedReferenceNames(settled: boolean): ReferenceNameLookup |
   useLayoutEffect(() => {
     if (reads.size === 0) return;
     const cache = client.getQueryCache();
-    // A read that answered between this draw and its commit makes no event the listener sees.
     for (const [hash, read] of reads) {
       if (answeredAnew(read, cache.get(hash)?.state)) {
         drawAgain();
@@ -83,8 +78,6 @@ function answeredAnew(
 
 type AnswerListener = (hash: string, now: QueryState<unknown>) => void;
 
-// One cache listener for every held turn of a client: each event of a page of 2,000 held turns
-// would otherwise call each turn's listener.
 const answerListeners = new WeakMap<
   QueryClient,
   { readonly byHash: Map<string, Set<AnswerListener>>; readonly stop: () => void }
@@ -172,7 +165,6 @@ function cachedName(read: CacheReader, reference: string): ReferenceName | undef
   const data = cachedData(read, given, route, prefixAnswer);
   const own = authoredText(given, data);
   const cites = citesPost(given);
-  // Only a block of a document reads by the head of its text here: a post reads as its citation.
   const drawn =
     cites || !isDocumentBlock(given) || own.tree === undefined
       ? undefined

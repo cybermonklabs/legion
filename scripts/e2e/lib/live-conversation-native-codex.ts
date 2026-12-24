@@ -257,12 +257,6 @@ async function pinnedCodexVersion(): Promise<string> {
   return version;
 }
 
-/** How the native turn `turn` of `thread` ended, from the app server's notifications `packets` and
- *  the thread's rollout `rows`, or undefined while it runs. A turn the app server started ends at
- *  its `turn/completed`. Codex persists a turn it runs without inference, the realtime transcript
- *  tail it keeps at an explicit stop, to the rollout alone, with no turn notification
- *  (codex-rs/core/src/realtime_conversation/transcript_tail.rs:83-84 at rust-v0.171.0), so a turn
- *  the app server never started ends at the rollout's `task_complete`. */
 export function nativeTurnEnd(
   packets: readonly Fields[],
   rows: readonly Fields[],

@@ -9,8 +9,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { currentPlanEntry } from "./plan-subagents";
 
-/** No call's status: it is text in the call's header, and a region that read it would read the
- *  whole thread aloud as it streams. */
 export interface Watched {
   readonly plan: AgentStreamPlan | undefined;
   readonly subagents: readonly AgentStreamSubagent[] | undefined;

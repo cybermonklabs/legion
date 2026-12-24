@@ -149,8 +149,6 @@ export function SubagentFacts({ child }: { child: CallChild }): ReactNode {
 
 const NO_TRANSCRIPT = "no transcript recorded";
 
-/** A subagent's row: its title, the link that opens its page where its runtime records a
- *  transcript, with `children` beside it on its line and its last activity under it. */
 export function SubagentOpener({
   activity,
   child,
@@ -165,7 +163,6 @@ export function SubagentOpener({
   const open = child.transcript === undefined ? undefined : onOpen;
   return (
     <Row
-      // The page opens over the transcript: the fragment only names the subagent.
       href={open === undefined ? undefined : `#subagent-${encodeURIComponent(child.id)}`}
       onNavigate={
         open === undefined

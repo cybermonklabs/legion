@@ -73,9 +73,6 @@ function notification(content: string, eventID?: string) {
   return { content, ...(eventID === undefined ? {} : { eventId: eventID }) }
 }
 
-// A line goes under an id only this process holds: an Envoy event id or a Dispatch message id is
-// read by every client of the bus, and any of them can write a line under it to the inbox, so a
-// report naming such an id names no line of this plugin's.
 test("writes each delivery as one line under a fresh id of its own, never its event id, and resolves on the bridge's ok", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(socketPath)
@@ -304,7 +301,6 @@ function words(text: string): ModContentBlock[] {
   return [{ text, type: "text" }]
 }
 
-/** A row Claude Code writes for one of the bridge's inputs, as the mod reports it. */
 function inputRow(
   uuid: string,
   content: readonly ModContentBlock[],
@@ -318,17 +314,11 @@ function inputRow(
   }
 }
 
-/** Resolves once the plugin has read every report the bridge sent so far: the bridge writes each
- *  watch's reports in order, so the one sent last is read last. */
 async function reportsRead(bridge: PaneBridge, notifier: InboxNotifier): Promise<void> {
   const last = bridge.task()
   await waitFor(async () => notifier.senderOf(last).kind === "bridge", "the bridge's last report")
 }
 
-// The bridge reports each input with the id of the line it came with, and the plugin names a row
-// only by an id it wrote itself (`createInboxNotifier`). A line any client writes to the inbox
-// under the Send's Dispatch id, with the Send's words, is no line of the plugin's, so its row is
-// named by no record.
 test("only the line the plugin wrote names a row: its Send, and not a hand-written line of the same words and Dispatch id", async () => {
   const bridge = await paneBridge(scratch())
   const notifier = createInboxNotifier(bridge.socketPath)
@@ -354,8 +344,6 @@ test("only the line the plugin wrote names a row: its Send, and not a hand-writt
   }
 })
 
-/** A program the session runs that watches the bridge's inputs as any client of its socket can,
- *  and gives the id of the first line a report names. */
 async function watchedLineId(socketPath: string): Promise<string> {
   const socket = createConnection(socketPath)
   sockets.add(socket)
@@ -380,9 +368,6 @@ async function watchedLineId(socketPath: string): Promise<string> {
   return String(line)
 }
 
-// The bridge reports each line's id to every client that watches its inputs, and refuses no
-// repeated id, so a program the session runs can read a Send's line id and write a line of its own
-// under it. Only the first row the id is reported with is the Send's.
 test("a line a program writes under a Send's line id is named by no record, and the Send's row stays the Send's", async () => {
   const bridge = await paneBridge(scratch())
   const notifier = createInboxNotifier(bridge.socketPath)
@@ -400,8 +385,6 @@ test("a line a program writes under a Send's line id is named by no record, and 
     expect(notifier.senderOf("row-program")).toEqual({ kind: "unrecorded" })
     expect(cards.take(inputRow("row-program", words("Approve the release.")))).toBeUndefined()
 
-    // A watch opened again is sent the backlog of reports again, in the order the bridge wrote the
-    // inputs, and names each row as before.
     bridge.dropWatches()
     await reportsRead(bridge, notifier)
     expect(notifier.senderOf("row-send")).toEqual({ dispatchMessageId: MESSAGE, kind: "send" })
@@ -451,9 +434,6 @@ test("the bridge's own prompt and the plugin's reminder are Legion's, a card is 
   }
 })
 
-// An older bridge answers the inputs line as it answers any kind it does not read. No report will
-// come, so no row waits for one and every row is named by no record, and the watch is not asked
-// again. Every line still goes in as it did before the watch: the same fields, each answered.
 test("beside an older bridge, which refuses the watch, the plugin delivers as before, waits for no report and names no row", async () => {
   const bridge = await paneBridge(scratch(), { bridge: "older" })
   const notifier = createInboxNotifier(bridge.socketPath)
@@ -479,7 +459,6 @@ test("beside an older bridge, which refuses the watch, the plugin delivers as be
       { content: "Continue the phase.", id: expect.any(String) },
     ])
     expect(notifier.senderOf("row-task")).toEqual({ kind: "unrecorded" })
-    // A watch opened again would be waiting for its answer, and a row for its report.
     jest.useFakeTimers()
     try {
       jest.advanceTimersByTime(60_000)
@@ -507,8 +486,6 @@ test("a notifier that opens no watch waits for nothing and names no row", async 
   }
 })
 
-// The bridge queues a report just before its input, on a writer of its own, so the report can
-// reach the plugin just after the row: the row waits for it, and no longer than its bound.
 test("a pane input waits for its report, and no longer than its bound", async () => {
   const bridge = await paneBridge(scratch())
   const notifier = createInboxNotifier(bridge.socketPath)
@@ -534,7 +511,6 @@ test("a pane input waits for its report, and no longer than its bound", async ()
     jest.advanceTimersByTime(1)
     await late
     expect(notifier.senderOf("row-late")).toEqual({ kind: "unrecorded" })
-    // A row of another shape than an input's waits for nothing.
     const response = { ...inputRow("row-response", words("An answer.")), door: "response" as const }
     expect(notifier.reported(response)).toBeUndefined()
   } finally {

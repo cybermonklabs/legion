@@ -244,33 +244,20 @@ export function runtimeTranscriptOrder(
   return { entries, end: branch.length };
 }
 
-/** What a session's branch gained since the newest entry its live view drew (`transcriptGain`). */
 export type TranscriptGain =
   | { readonly kind: "replace"; readonly branch: readonly unknown[] }
   | {
       readonly kind: "fill";
       readonly branch: readonly unknown[];
-      /** The place on `branch` past the newest entry the view may draw now. */
       readonly end: number;
     }
   | {
       readonly kind: "append";
       readonly branch: readonly unknown[];
       readonly end: number;
-      /** The entries that follow the view's newest, up to `end`, in the order the runtime wrote
-       *  them. */
       readonly entries: readonly unknown[];
     };
 
-/**
- * What `branch` gained since `previous`, the id of the newest entry the live view drew: nothing;
- * a branch that replaces the view's conversation, one a move or a reset gave (`replace`); a branch
- * the view holds none of (`fill`); or the entries that follow its newest, in the order the runtime
- * wrote them, where `settled` says the branch grows no more (`runtimeTranscriptOrder`). The
- * release takes a reply it retries off the branch after this reader may have read it, with a
- * marker from the reply's parent (`discardedEntryId`): the reader goes on from that parent, the
- * marker drawing the reply where it was.
- */
 export function transcriptGain(
   branch: readonly unknown[],
   previous: string | undefined,
@@ -848,12 +835,6 @@ export interface TranscriptProjection {
   readonly placedByWholeBranch: boolean;
 }
 
-/** Each failed reply is followed by the notice of its failure (`failedReplyEvent`), in the words
- *  the newest retry stamp of the reply gives: a transcript read from the storage, as a subagent's
- *  own page reads it, holds that stamp only in its record. The ring's `message_end` copy holds a
- *  reply's stop as appended, before the release's in-place rewrites (`replyStop`), so the walk
- *  calls `keepHeardStop` before reading its notice. `replies` indexes each reply's call entries
- *  as the walk passes them. */
 export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],

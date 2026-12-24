@@ -147,8 +147,6 @@ describe("the built Codex plugin", () => {
       "Stop",
       "UserPromptSubmit",
     ])
-    // The hook that puts lines into a turn runs at each prompt too, for the rest of a start
-    // context past Codex's cap.
     expect(hooks.hooks["UserPromptSubmit"]).toEqual(hooks.hooks["PostToolUse"])
     const stopHooks = (
       hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]

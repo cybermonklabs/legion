@@ -146,8 +146,6 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
     return 0;
   }
   if (values["codex-stages"] !== undefined) {
-    // c-sender-origin step 6 drives a stack already served with --real-sessions and
-    // --codex-plugins-from, whose evidence directory DIR is, and whose banner names the rest.
     const named = (flag: string, value: string | undefined) => {
       if (!value)
         throw new Error(`--codex-stages needs --${flag}, as the served stack's banner names it`);
@@ -155,8 +153,6 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
     };
     const scratch = process.env.TMPDIR;
     if (!scratch) throw new Error("Set TMPDIR to the evidence volume");
-    // Loaded once the arguments are read, as the driver's other modules are: it brings in
-    // Playwright, which `--help` and a refused argument must not need.
     const { runCodexStages } = await import("./lib/live-conversation-codex-stages");
     return runCodexStages(
       {
@@ -256,7 +252,6 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
       "--main-web goes with --baseline --plugins-from --web-dist and SESSION_DELIVERY_MAIN_DISPATCH_BIN alone, the regular cases on the head's web beside main's"
     );
   }
-  // c-old-clients step 2: the head's plugins on main's server and web, the regular cases alone.
   const stepTwo =
     values["older-dispatch"] === true &&
     values["web-dist"] !== undefined &&
@@ -423,9 +418,6 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
     (rev !== undefined &&
       (focused.includes("claude-stop") || focused.includes("claude-commands")) &&
       (await servesHistoryPages(rev, historyMainRevision, resolve(import.meta.dir, "../.."))));
-  // A web draws an event frame as a person's row where it is built from a revision before the
-  // first that draws event rows. A web the stack builds itself comes from the plugins' revision,
-  // or from this checkout with none, and --codex-old-plugin's is the merge base's.
   const predatesEventRows = async (revision: string) =>
     !(await builtFromOrAfter(
       revision,
@@ -595,8 +587,6 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
           view.beside.recordsReference = true;
           mainPage = view.beside;
         }
-        // The driver's Claude Code terminal, as `historyPageScenario` starts it, for the cases a
-        // person types or answers there.
         const claudeTerminal = {
           scratch: temp,
           cli: join(work, "bin/claude"),
@@ -803,8 +793,6 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
       process.removeListener("SIGTERM", interrupt);
     }
   }
-  // Each session's largest prompt, and a turn its model refused for its window, which leaves
-  // every case after it unproved: the stack's sessions keep their transcripts under its evidence.
   const windows = await sessionWindows(join(work, "sessions")).catch((error: unknown) => {
     failures.push(`The sessions' transcripts could not be read: ${String(error)}`);
     return [];

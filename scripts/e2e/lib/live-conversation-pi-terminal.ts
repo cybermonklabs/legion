@@ -8,17 +8,11 @@ import {
 } from "./live-conversation-native-terminal";
 import { Journal, waitFor } from "./live-conversation-runtime";
 
-/** A started interactive Oh My Pi (`startPiTerminal`). */
 export type PiTerminal = PersonInputs & {
-  /** The session's id, which its file's name ends in, and the file the TUI writes. */
   session(): Promise<{ id: string; journal: Journal }>;
   stop(): Promise<void>;
 };
 
-/**
- * The words of a model's id that Oh My Pi's status line shows of it once the terminal is ready:
- * `claude-haiku-4-5` shows as Haiku.
- */
 export function modelWords(model: string): string[] {
   return model
     .split("-")
@@ -26,16 +20,6 @@ export function modelWords(model: string): string[] {
     .map((word) => word.toLowerCase());
 }
 
-/**
- * Oh My Pi as a person runs it, its own terminal UI in a pseudo-terminal, with this run's pi-envoy
- * (`plugin`) and the conversation test extension, on the served stack's model (`provider`), in a
- * HOME of its own whose `.config/legion/envoy.json` is the stack's Oh My Pi's (`envoyConfig`), so
- * it registers with the served stack as that session does. Its first-run setup is recorded as done
- * (`setupVersion`, Oh My Pi's current setup version 3), so the terminal opens at its prompt, ready
- * once its status line names the model. It runs no rules, skills or thinking, and no tools unless
- * `tools` asks for Oh My Pi's built-in ones, so each turn asks the model little. The TUI writes its
- * session file at its first message, which `session` waits for.
- */
 export async function startPiTerminal(options: {
   scratch: string;
   omp: string;
@@ -43,7 +27,6 @@ export async function startPiTerminal(options: {
   envoyConfig: string;
   provider: ModelProvider;
   signal: AbortSignal;
-  /** Oh My Pi's built-in tools, `ask` among them, which the terminal otherwise runs without. */
   tools?: boolean;
 }): Promise<PiTerminal> {
   const { scratch, omp, plugin, envoyConfig, provider, signal } = options;

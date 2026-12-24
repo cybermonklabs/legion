@@ -199,7 +199,6 @@ export function useLiveFollow({
       const kept = reading.current;
       const onPage = (point: HeldLine[number]) => onThePage(element, point);
       const relined = kept === null || kept.every(onPage) ? kept : relinedTurn(element, kept);
-      // Relined to its turn alone, the line has lost the block the reader was reading.
       if (relined === null || (relined !== kept && relined.length < 2)) {
         takeReading(element);
         return;

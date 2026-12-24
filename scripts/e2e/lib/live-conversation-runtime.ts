@@ -42,13 +42,10 @@ export type Rig = {
   nativeModelUrl?: string;
   stackPid: number;
   dispatchLog: string;
-  /** `main`'s Dispatch beside this build's (`SESSION_DELIVERY_MAIN_DISPATCH_BIN`): its origin,
-   *  its log, and the SHA-256 of its binary and of its web app's tree, as the stack took them. */
   mainUrl?: string;
   mainDispatchLog?: string;
   mainDispatchSha256?: string;
   mainWebSha256?: string;
-  /** The full commit `--plugins-from` resolved to, the plugins' revision, where it names one. */
   pluginsRevision?: string;
   manifest: string;
   launches: { pi: number; cc: number };
@@ -205,7 +202,6 @@ export class Journal {
   private partial = "";
   private readonly decoder = new TextDecoder();
   private readonly rows: TranscriptRow[] = [];
-  /** The byte after each row's newline, by the row's line less one. */
   private readonly ends: number[] = [];
   private readonly first: number;
   private reading: Promise<TranscriptRow[]> | undefined;
@@ -224,7 +220,6 @@ export class Journal {
     return this.reading;
   }
 
-  /** The byte of the file at which row `line`, one this journal has read, starts. */
   startOf(line: number): number {
     const start = line === 1 ? this.first : this.ends[line - 2];
     if (start === undefined || line > this.ends.length) {
@@ -456,13 +451,6 @@ export function claudeInput(
   );
 }
 
-/**
- * An inputs watch on the Claude Code bridge's inbox (`inbox.go` in
- * packages/daemon/internal/claudebridge): once the bridge accepts it, the bridge reports each input
- * it writes to Claude Code, the last ones it wrote first, with the uuid of the row the input
- * becomes and, for an inbox line, the id its client wrote the line under. `lines` maps each such
- * row's uuid to that line id as the reports come, until `close`.
- */
 export function watchPaneInputs(
   socketPath: string,
   signal: AbortSignal

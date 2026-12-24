@@ -30,7 +30,6 @@ const require = createRequire(new URL("../../../packages/dispatch/package.json",
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 const HELD_TURN_DRAW_MS = 5000;
-/** These no longer hold once the driver's own fetch has decoded the body. */
 const REENCODED_HEADERS: Readonly<Record<string, true>> = {
   "content-encoding": true,
   "content-length": true,
@@ -135,8 +134,6 @@ export type Row = {
   reasoning: string[];
   testId: string;
   text: string[];
-  /** `main`'s older card names no call (`callId` null) and names its tool in its button, with no
-   *  title. */
   tools: {
     callId: string | null;
     name: string;
@@ -164,8 +161,6 @@ export class ConversationPage {
   readonly url: string;
   session = "";
   olderDispatch = false;
-  /** Such a web draws an event frame or an Oh My Pi Envoy card as a person's row, its source
-   *  heading first. */
   predatesEventRows = false;
   recordsReference = false;
   beside: ConversationPage | undefined;
@@ -191,13 +186,10 @@ export class ConversationPage {
       this.historyProbeErrors.push(at);
       this.documentProbes.historyProbeErrors.push(at);
     });
-    // Playwright delivers the main frame's navigation in order with the requests, answers and
-    // console messages around it, so each event after it is the new document's.
     page.on("framenavigated", (frame) => {
       if (frame !== page.mainFrame()) return;
       this.document++;
       this.foldedBodies.clear();
-      // Its own capture alone: `main`'s view beside it keeps the frames its own document took.
       this.clearOwnCapture();
       this.probesInFlight.clear();
       this.documentProbes.historyProbeErrors.length = 0;
@@ -273,9 +265,6 @@ export class ConversationPage {
     );
   }
 
-  /** Chromium can report a fetch the thread read to its end as aborted and then keep no body for
-   *  the page's `Response`, so a capture read from that response can lose a page the thread drew:
-   *  the driver fetches each history page itself and captures it from those bytes. */
   async routeHistoryPages(): Promise<void> {
     await this.page.route(
       (url) => historyPageSession(url, this.url) !== undefined,
@@ -283,8 +272,6 @@ export class ConversationPage {
     );
   }
 
-  /** The thread may have dropped its read meanwhile (a reload, or its own abort), which leaves the
-   *  route nothing to answer. */
   private async answerHistoryPage(route: Route): Promise<void> {
     const document = this.document;
     const session = historyPageSession(new URL(route.request().url()), this.url);
@@ -1066,15 +1053,11 @@ export class ConversationPage {
                   const output = visibleText(
                     card.querySelector('[data-testid="agent-tool-result"]')
                   );
-                  // A to-do update's row and a subagent start's rows have no header
-                  // (packages/dispatch/web/src/features/agent-view/parts/activity-rows.tsx).
                   const line = card.querySelector(
                     ':scope > [data-testid="agent-plan-row"], :scope > [data-testid="agent-subagent-call"], :scope > [data-testid="agent-subagent-row"]'
                   );
                   if (line !== null) {
                     const kind = line.getAttribute("data-testid");
-                    // One subagent's words are its row's first element, the press that opens the
-                    // subagent's transcript.
                     const words = kind === "agent-subagent-row" ? line.firstElementChild : line;
                     const [lead = null, next = null] = Array.from(
                       words?.querySelectorAll(":scope > span") ?? []
@@ -1084,7 +1067,6 @@ export class ConversationPage {
                       callId: card.getAttribute("data-tool-call-id"),
                       args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
                       name,
-                      // A call that started several subagents says so in its lead, after its name.
                       title:
                         kind === "agent-subagent-call"
                           ? visibleText(lead)
@@ -1106,8 +1088,6 @@ export class ConversationPage {
                       form: [],
                     };
                   }
-                  // The head draws the header as a design `Row`, whose title is the call's kind
-                  // word; a merge base's web draws the kind word and the title as its own spans.
                   const kindWord = header.querySelector('[data-row-part="title"]');
                   const [name, title] =
                     kindWord === null
@@ -1122,8 +1102,6 @@ export class ConversationPage {
                       card.querySelector('[data-testid="agent-tool-result"]') ??
                         card.querySelector('[data-testid="agent-terminal"] pre')
                     ),
-                    // As `FormWords` in packages/dispatch/web/src/features/agent-view/parts/
-                    // question-form.tsx draws an answered question's form in the opened card.
                     form: Array.from(
                       card.querySelectorAll(':scope > [data-slot="tool-fallback-content"] > p'),
                       (question) => {
@@ -1141,8 +1119,6 @@ export class ConversationPage {
             };
           };
           const held = (node: Element) => node.hasAttribute("data-turn-held");
-          // Each turn keyed by its id and the number of turns before it of the same id, so a
-          // turn drawn twice is read twice.
           const turns = () => {
             const seen = new Map<string, number>();
             return Array.from(root.querySelectorAll("[data-message-id]"), (node) => {
@@ -1152,16 +1128,10 @@ export class ConversationPage {
               return { id, key: `${nth} ${id}`, node };
             });
           };
-          // A fold inside a folded run is hidden with the run's box (`RunMemberBox`, packages/
-          // dispatch/web/src/features/agent-view/parts/tool-group.tsx), which keeps the member's
-          // turn in the page under its id: a read that leaves runs folded reads that turn in its
-          // place and waits on none of its folds.
           const inFoldedRun = '[data-slot="tool-group-content"][hidden]';
           const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
           const folds = [
             '[data-testid="agent-reasoning-toggle"][aria-expanded="false"]',
-            // A notice draws its words only while its fold is open, and a long event its whole
-            // words, so every event's fold opens.
             eventFold,
             ...(openRuns
               ? ['button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]']
@@ -1174,8 +1144,6 @@ export class ConversationPage {
             );
             return { event: all.find((fold) => fold.matches(eventFold)) ?? null, all };
           };
-          // A run's fold can stand in an earlier turn, so a turn holding a member of a folded run
-          // is read once the run has opened.
           const runFolded = (node: Element) => openRuns && node.querySelector(inFoldedRun) !== null;
           const opening = turns().filter(
             ({ node }) => held(node) || node.getClientRects().length > 0
@@ -1200,10 +1168,6 @@ export class ConversationPage {
           if (pending.size === 0) {
             return { kind: "read" as const, order, rows: [...rows], previews };
           }
-          // A held turn draws its folds only once it is drawn in full. The browser's clicks of
-          // `#openFolds` on every held turn of a long thread would outlast an observation's bound,
-          // so the folds open here, each after the checks Playwright makes before its own click:
-          // Playwright scrolls again, centred, where something covers the fold.
           const unclickable = (fold: HTMLElement): string | undefined => {
             if (fold.getClientRects().length === 0) return "is visible";
             if (fold.hasAttribute("disabled") || fold.getAttribute("aria-disabled") === "true") {
@@ -1227,17 +1191,11 @@ export class ConversationPage {
             return promise;
           };
           const find = (key: string) => turns().find((turn) => turn.key === key);
-          // `ImageGenerating` (packages/dispatch/web/src/features/agent-view/parts/image.tsx) tells
-          // only a screen reader that a picture's bytes are still on their way; its failed state
-          // loads no further.
           const picturesLoading = (node: Element) =>
             node.querySelector('[data-slot="image-preview-loading"]') !== null ||
             Array.from(node.querySelectorAll('[data-slot="image-generating"]')).some(
               (slot) => slot.querySelector(".sr-only") !== null
             );
-          // The view formats a part's words only once it nears the screen, and marks it
-          // `data-markdown-pending` until then: the read brings each such part near, as a reader's
-          // scroll does, and reads its turn once it has formatted.
           const nearSince = new Map<Element, number>();
           const top = root.scrollTop;
           try {
@@ -1260,13 +1218,9 @@ export class ConversationPage {
                   }
                 }
                 let opened = false;
-                // A fold that fails a check this pass: Playwright would wait on it, and so the
-                // read waits, until its bound.
                 let refused: { id: string; check: string } | undefined;
                 let loading: string | undefined;
                 const drawnTurns = turns();
-                // Each of the opening's turns by its place among them alone, so a turn drawn since
-                // the opening moves none of them.
                 const standing = drawnTurns.flatMap(({ key: drawnKey }) =>
                   places.has(drawnKey) ? [drawnKey] : []
                 );
@@ -1276,8 +1230,6 @@ export class ConversationPage {
                   if (standing.indexOf(drawnKey) !== places.get(drawnKey)) {
                     return { kind: "misplaced" as const, id };
                   }
-                  // A turn whose element was replaced as a fold's check scrolled: the next pass
-                  // reads it.
                   if (!node.isConnected) {
                     opened = true;
                     continue;
@@ -1306,9 +1258,6 @@ export class ConversationPage {
                       opened = true;
                       continue;
                     }
-                    // A turn drawn in full from its held form draws its pictures from their
-                    // bytes, which load a moment later: a turn drawn in full since the last pass
-                    // waits on its new element's pictures.
                     if (picturesLoading(node)) {
                       loading = id;
                       opened = true;
@@ -1318,8 +1267,6 @@ export class ConversationPage {
                     pending.delete(drawnKey);
                     continue;
                   }
-                  // What an event's closed fold draws of its body is read before the fold opens:
-                  // none of it, for a notice or a compaction.
                   if (eventClosed !== null) {
                     previews.push([
                       id,
@@ -1327,8 +1274,6 @@ export class ConversationPage {
                     ]);
                   }
                   for (const fold of closed) {
-                    // A fold an earlier click took out of the turn, or opened, is not one to click
-                    // now: the next pass finds what the turn holds then.
                     if (
                       !(fold instanceof HTMLElement) ||
                       !node.contains(fold) ||
@@ -1406,8 +1351,6 @@ export class ConversationPage {
     }
   }
 
-  /** Every event's fold opens in the page instead (`rows`), once the read has taken what that fold
-   *  draws while closed. */
   async #openFolds(
     thread: Locator,
     budget: Budget,
@@ -1415,17 +1358,12 @@ export class ConversationPage {
     eventIds: ReadonlySet<string>
   ): Promise<void> {
     if (expandTools || eventIds.size > 0) {
-      // A run of calls of one kind hides each call, and its own fold, until the run opens, and a
-      // run of subagent calls hides the notices it holds.
       const runs = thread
         .getByTestId("agent-tool-group-toggle")
         .and(thread.locator('button[aria-expanded="false"]'));
       await openEach(runs, budget);
     }
     if (expandTools) {
-      // A card's header opens its result, and so does a to-do or subagent row's `result` control,
-      // and then its raw arguments' toggle and an execute call's lines past its terminal's first
-      // twenty each open their own.
       const collapsed = thread
         .getByTestId("agent-tool-call")
         .locator('button[aria-expanded="false"]');
@@ -1440,11 +1378,6 @@ export class ConversationPage {
 
 const FOLD_CLICK_MS = 1_000;
 
-/**
- * A toggle can leave the page between the count and the click, as the thread draws a row again or
- * windows it out, and a click whose target never comes would wait out the whole budget: so each
- * click waits a second at most, and a click that times out counts the folds again.
- */
 async function openEach(folded: Locator, budget: Budget): Promise<void> {
   while ((await folded.count()) > 0) {
     try {
@@ -1455,10 +1388,6 @@ async function openEach(folded: Locator, budget: Budget): Promise<void> {
   }
 }
 
-/**
- * The test sessions talk to their model separately, so the page reaches only `url`'s origin.
- * Closing the page when `signal` aborts also cancels an in-flight Playwright wait.
- */
 async function conversationPage(
   browser: Browser,
   url: string,
@@ -1471,7 +1400,6 @@ async function conversationPage(
     if (new URL(route.request().url()).origin === url) await route.continue();
     else await route.abort();
   });
-  // DOM snapshots preserve what Chromium drew without the screencast's large JPEGs.
   await context.tracing.start({ snapshots: true, sources: false });
   const page = await context.newPage();
   const stop = () => {

@@ -89,19 +89,10 @@ export type AgentStreamPart =
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
-      /** What the call does, from the publisher's table of kinds (`agent-stream-tools.ts`). A
-       *  call from an older publisher has none, and draws by its name and arguments. */
       readonly kind?: AgentStreamToolKind;
-      /** ACP's one-line title of the call, such as the command it runs or the file it reads: the
-       *  tool's name where the publisher has nothing better. An older publisher may send none. */
       readonly title?: string;
-      /** How the call stands when this snapshot went out: `pending` while its arguments stream,
-       *  `in_progress` once the runtime runs it. Its result's `status`, once a result exists,
-       *  stands over it. */
       readonly status?: AgentStreamToolStatus;
-      /** Epoch ms on the session's clock when the runtime started the call. */
       readonly startedAt?: number;
-      /** What the arguments say, by the call's kind. */
       readonly view?: AgentStreamToolCallView;
     };
 
@@ -192,18 +183,9 @@ export interface AgentStreamMessage {
   readonly dispatchMessageId?: string;
   readonly sender?: string;
   readonly model?: string;
-  /** The images the message holds, each with a cursor for its bytes, at most
-   *  `AGENT_STREAM_TOOL_LIMITS.images`, in the message's order; its parts carry a placeholder for
-   *  each, as an older viewer shows them. */
   readonly images?: readonly AgentStreamImage[];
-  /** The images past `images`' cap, left out. */
   readonly imagesOmitted?: number;
-  /** On a runtime event (an `e:` id), what kind of event its runtime's record says it is: a
-   *  `compaction`, whose body is the summary the runtime kept, which a viewer draws as a divider,
-   *  or a `notice`, the default. A viewer that does not know the field draws the event as before. */
   readonly eventKind?: AgentStreamEventKind;
-  /** On a runtime event about subagents (an end notice), the ids of the children it is about
-   *  (`AgentStreamSubagent.id`), so a viewer ties it to their rows by id, never by its words. */
   readonly subagentIds?: readonly string[];
 }
 
@@ -219,19 +201,10 @@ export interface AgentStreamToolResult {
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
-  /** How the call stands now: `completed` or `failed`, as `isError` says, or `incomplete` for a
-   *  call whose session process ended before the work it started did. It is `in_progress` while
-   *  the runtime's own record says the work the call started still runs (a job the call put in
-   *  the background), and a later frame of the same result, under a higher `seq`, carries the
-   *  status the runtime's record of the work's end gives. */
   readonly status?: AgentStreamToolStatus;
-  /** Epoch ms on the session's clock when the call ended. */
   readonly endedAt?: number;
-  /** What only the result says, by the call's kind. */
   readonly view?: AgentStreamToolResultView;
-  /** The images the result holds, as on a message. */
   readonly images?: readonly AgentStreamImage[];
-  /** As on a message. */
   readonly imagesOmitted?: number;
 }
 
@@ -329,55 +302,21 @@ export type AgentStreamFrame =
       readonly seq: number;
       readonly commands: readonly AgentStreamCommand[];
     }
-  /**
-   * The session's newest to-do list, whole, each time it changes, kept in every replay that names
-   * it (`AgentStreamControlMessage.frames`) after `context` and before `commands`, so a viewer pins
-   * the current plan after a reload even when the list's last update is older than the replay. An
-   * empty list is the runtime's own clearing of it, or the publisher's removal of a done list
-   * (`agentStreamPlanDone`) when the session's next turn starts, so the frame holds only what a
-   * viewer pins. An older viewer gets it only live, and drops a frame of a kind it does not know.
-   */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "plan";
       readonly seq: number;
       readonly plan: AgentStreamPlan;
-      /** The call whose update this is, where a call made it. */
       readonly toolCallId?: string;
     }
-  /**
-   * The subagents the session started, newest last, each time one changes, kept in every replay
-   * that names it, after `plan`: a child that still runs stays pinned after a reload even when
-   * the call that started it is older than the replay. When the session's next turn starts, the
-   * publisher removes each child whose end an earlier turn took (`agentStreamSubagentPinned`), so
-   * the frame holds only what a viewer pins. A list past its cap leaves out finished children,
-   * oldest first, before any child that still runs (`capAgentStreamSubagents`), keeps its order,
-   * and counts what it left out in `omitted`.
-   */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "subagents";
       readonly seq: number;
       readonly subagents: readonly AgentStreamSubagent[];
-      /** The children the session started that `subagents` leaves out. */
       readonly omitted?: number;
-      /** Of `omitted`, those with no recorded end, which a viewer counts as running beside the
-       *  ones `subagents` lists. A publisher that counts them sends it with every `omitted`, 0
-       *  included; an older viewer ignores it. */
       readonly runningOmitted?: number;
     }
-  /**
-   * How much of its context window the session fills now, as the host's own `getContextUsage()`
-   * reports it (INFRA-812). The publisher sends it after each message of a turn, at each turn
-   * start and after a compaction, at most one time in each of its own intervals, and keeps in
-   * every replay the newest reading or the `context-cleared` frame, whichever came last. The frame
-   * carries the two figures, and may carry the number of the interval it went out in; the share
-   * the figures make is the viewer's to draw.
-   *
-   * They travel in a frame of their own rather than beside the model on `settings` because a
-   * viewer drops a whole frame whose fields do not validate, and a bad figure here would take
-   * the model picker and the thinking level down with it.
-   */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "context";
@@ -400,9 +339,6 @@ export type AgentStreamFrame =
 export interface AgentStreamControlMessage {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly type: "replay" | "watch";
-  /** On a replay, the state frames the viewer reads (`AGENT_STREAM_STATE_FRAMES`): the replay
-   *  carries a `plan` or `subagents` frame only when its request names it. An older publisher
-   *  ignores the field, and an older relay sends none. */
   readonly frames?: readonly AgentStreamStateFrameName[];
 }
 
@@ -537,10 +473,6 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
-  /** This session streams the card that delivers a person's Dispatch message as a `message` frame
-   *  naming that message (`dispatchMessageId`). A replay that lacks it says nothing of the
-   *  session's cards: such a session can take a message as a card that no frame shows. A viewer
-   *  that does not know the field reads the replay as before. */
   readonly dispatchCards?: true;
 }
 
@@ -552,16 +484,11 @@ export interface AgentStreamHistoryPage {
   readonly earlier?: string;
 }
 
-/** A history page as a viewer reads it: its frames as sent, each read as the viewer reads a live
- *  frame, and the cursor of the page before it, where it names one. */
 export interface AgentStreamHistoryPageRead {
   readonly frames: readonly unknown[];
   readonly earlier?: string;
 }
 
-/** The history page of `sessionID` that `value` holds, or undefined for any other shape, for
- *  another session's page, and for an image piece, which a viewer reads as no page of turns
- *  (`readAgentStreamImagePiece`). */
 export function readAgentStreamHistoryPage(
   value: unknown,
   sessionID: string
@@ -583,11 +510,6 @@ export function readAgentStreamHistoryPage(
   };
 }
 
-/**
- * Keeps up to `limit` UTF-16 code units without splitting a surrogate pair, then marks any cut.
- * Text ending with the marker stays unchanged if its length is at most `limit` plus the marker length.
- * Applying the same cap again therefore preserves its output.
- */
 export function capAgentStreamText(text: string, limit: number): string {
   if (text.length <= limit) return text;
   if (
@@ -613,7 +535,6 @@ export function dispatchEventBody(body: string): { readonly body: string; readon
   return { body: line > 0 ? head.slice(0, line) : head, cut: true };
 }
 
-/** The reason used when the host has moved to another session, in reports and refusals. */
 export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
 
 export const MOVED_ACCEPTED_SEND_REPLY =

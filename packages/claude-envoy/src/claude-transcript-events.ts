@@ -615,11 +615,8 @@ export function claudeTimelineRow(
   }
 }
 
-// Claude Code 2.1.310 runs a response's calls whatever its stop reason (binary byte 256092233),
-// so `max_tokens` and the other stop reasons end no turn.
 const TURN_END_STOP_REASONS: Readonly<Record<string, true>> = { end_turn: true, refusal: true }
 
-// Claude Code 2.1.310's interrupt markers (binary byte 239365300); its others are a call's result.
 const INTERRUPT_ROWS: Readonly<Record<string, true>> = {
   "[Request interrupted by user]": true,
   "[Request interrupted by user for tool use]": true,
@@ -633,8 +630,6 @@ function listed(table: Readonly<Record<string, true>>, value: unknown): boolean 
 export function claudeTurnEnds(row: Record<string, unknown>): boolean {
   const message = fields(row["message"])
   if (row["type"] === "assistant") return listed(TURN_END_STOP_REASONS, message?.["stop_reason"])
-  // Claude Code 2.1.310 writes `promptSource` on a prompt (byte 251725032) and never on its
-  // interrupt row (byte 251725307), so a prompt of the interrupt's words ends no turn.
   if (
     row["type"] !== "user" ||
     row["isMeta"] === true ||

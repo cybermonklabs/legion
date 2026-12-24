@@ -1041,7 +1041,6 @@ describe("a call the runtime adapter describes", () => {
 
   test("an adapter's row larger than a page is clipped to one, so the page before never names it again", () => {
     const publisher = new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
-    // A character JSON escapes costs six bytes, so six capped parts pass a page together.
     const part = { text: "\u0001".repeat(AGENT_STREAM_LIMITS.partChars), type: "text" };
     const rows = [
       { content: [{ text: "before", type: "text" }], role: "user", timestamp: 1 },
@@ -1421,7 +1420,6 @@ describe("a call whose turn ended with no result", () => {
 
   test("a boundary recorded before a restore ends the restored calls at or before it while no turn runs", () => {
     const { publisher } = describing();
-    // Claude Code's runner reports an idle turn before its restore fills the ring.
     publisher.setTurn(SUBJECT, idle);
     publisher.turnEnded(SUBJECT, 3);
     publisher.restore([user(1, "first"), called(2, "c1"), called(4, "c2")]);
@@ -1483,7 +1481,6 @@ describe("a call whose turn ended with no result", () => {
 
   test("a page the ring answers reads a call the boundary reached incomplete", async () => {
     const { publisher } = describing();
-    // Rows the ring holds whole, too large for one replay, so the replay leaves the call to a page.
     const large = Array.from({ length: 4 }, () => ({
       text: "x".repeat(AGENT_STREAM_LIMITS.partChars),
       type: "text",
@@ -1541,7 +1538,6 @@ describe("a call whose turn ended with no result", () => {
     const key = agentStreamKey(call);
     const place = key === null ? undefined : publisher.placeOf(key);
     expect([place, publisher.placeOf("m:a99"), publisher.newestPlace()]).toEqual([6, undefined, 6]);
-    // The call's own stamp stands before the place its row took, so it would end no call.
     publisher.turnEnded(SUBJECT, 5);
     expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual(["in_progress"]);
     publisher.turnEnded(SUBJECT, place ?? 0);
@@ -2527,10 +2523,6 @@ const HELD_CALL =
 const REFUSAL =
   "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
 
-// Oh My Pi's terminal draws the turn-ending `Error: …` line under a failed reply
-// (`tui/src/chat/assistant-message.ts:2159-2171`, the line at `:1731-1743`, at the pinned tag), and
-// nothing else of a reply that failed before any word: the live view shows those words as an
-// `Oh My Pi:` notice in the reply's place, and no empty row with a model line.
 describe("a reply Oh My Pi ended in an error", () => {
   for (const [name, ending, words] of [
     ["held call", { errorMessage: HELD_CALL, heldByModelCallGuard: true }, `Error: ${HELD_CALL}`],
@@ -2607,11 +2599,6 @@ describe("a reply Oh My Pi ended in an error", () => {
     expect(replayedRows(publisher)).toEqual(held);
   });
 
-  // A person's interrupt and a silent abort draw no line (`resolveAssistantErrorPresentation`,
-  // `tui/src/chat/transcript-render-helpers.ts:397-400`; `shouldRenderAbortReason`,
-  // `tui/src/chat/messages.ts:103-109`); any other abort draws its reason, or `Operation aborted`
-  // for one with none (`resolveAbortLabel`, `messages.ts:129-141`), with no `Error:` before it
-  // (`assistant-message.ts:2156-2158`).
   test("an interrupt shows no notice, and another abort shows its reason", () => {
     const { published, publisher } = failureHarness();
     const aborted = (timestamp: number, ending: Record<string, unknown>, content: unknown[] = []) =>
@@ -2657,10 +2644,6 @@ describe("a reply Oh My Pi ended in an error", () => {
     expect(replayedRows(publisher)).toEqual(held);
   });
 
-  // A retry saga stamps each attempt it settled (`#markPendingRetryErrors`,
-  // `session/turn-recovery.ts:1839-1898` at the pinned tag), and the terminal then draws a recovered
-  // attempt as its note and a superseded one as nothing (`transcript-render-helpers.ts:389-396`,
-  // `assistant-message.ts:2152-2154`), live at the saga's end (`event-controller.ts:3168-3179`).
   test("an attempt a retry recovered shows the retry's note under the same id, live and in a replay", () => {
     const { published, publisher } = failureHarness();
     const attempt = failedReply(50, { errorMessage: "429 Too Many Requests", errorStatus: 429 });
@@ -2740,10 +2723,6 @@ describe("a reply Oh My Pi ended in an error", () => {
     expect(rowsOf(replayedRows(resumed.publisher))).toEqual(rowsOf(held));
   });
 
-  // Oh My Pi appends a reply as its `message_end` copy holds it, then can set the `AIError.Flag.Abort`
-  // bit of its `errorId` on the object the entry holds (`session/turn-recovery.ts:2431` at the pinned
-  // tag), which a reload never reads; a walk of the journal can reach the entry before the journal's
-  // commit of it does.
   test("a reply the ring heard end reads its stop as that copy held it, in a walk that reaches it before the journal commits it", () => {
     const { publisher } = failureHarness();
     const appended = {
@@ -2791,8 +2770,6 @@ describe("a reply Oh My Pi ended in an error", () => {
   });
 });
 
-// A runtime can learn which subagents a notice is about after the notice went out: Claude Code's
-// notice of a subagent's own subagent can be read before the rows that start that subagent.
 test("a notice revised only to name its subagents goes out again under its id and place, live and in a replay", () => {
   const { published, publisher } = failureHarness();
   const notice = {

@@ -1,10 +1,3 @@
-/**
- * The images a Claude Code session's rows hold, in a prompt and in a tool result, and those of a
- * subagent's own rows: each goes out as its type, its size and a cursor, which the session's
- * records answer with its bytes, read from the row that holds it, the transcript's or the
- * subagent's file's, one piece at a time. Driven through the stream's runner over constructed
- * sessions.
- */
 import { expect, spyOn, test } from "bun:test"
 import { mkdir, open, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -39,7 +32,6 @@ const image = (data: string) => ({
 test("an image of a prompt and of a tool result goes out as its type, size and a cursor of its bytes", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
-  // Two pieces' worth of base64, and a small one.
   const big = "QUJD".repeat(160_000)
   const small = "iVBORw0KGgo="
   const rows = [
@@ -122,11 +114,8 @@ test("an image of a prompt and of a tool result goes out as its type, size and a
   }
 })
 
-/** A subagent's prompt picture: two pieces' worth of base64. */
 const CHILD_PROMPT_PICTURE = "QUJD".repeat(160_000)
 
-/** The rows of the subagent's file: its prompt, which holds `CHILD_PROMPT_PICTURE`, and a `Read`
- *  call and its result, which holds `small`. */
 function childRows(small: string): Record<string, unknown>[] {
   return [
     backgroundChildRow(20, "child-picture", {
@@ -162,11 +151,6 @@ function childRows(small: string): Record<string, unknown>[] {
   ]
 }
 
-/**
- * A watched session whose background `Agent` call started a subagent whose file holds `rows`,
- * `toolCount` calls of its own among them: that file, the cursor of the subagent's rows, its
- * page, and `answer`, which asks a history request and waits for its answer.
- */
 async function childPictures(rows: Record<string, unknown>[], toolCount = 1) {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -228,8 +212,6 @@ async function childPictures(rows: Record<string, unknown>[], toolCount = 1) {
   return { answer, cursor, file, live, page }
 }
 
-// A subagent's page lists the images of its own rows as the session's rows list theirs, each by
-// the subagent's file and its row, so its bytes are read from that row of that file.
 test("an image of a subagent's own prompt and tool result goes out on its page as its type, size and a cursor of its bytes", async () => {
   const small = "iVBORw0KGgo="
   const { answer, live, page } = await childPictures(childRows(small))
@@ -261,8 +243,6 @@ test("an image of a subagent's own prompt and tool result goes out on its page a
   }
 })
 
-// A subagent's picture is read again from its row only while the subagent's file still holds the
-// bytes its page read there: a row written over since, in the same bytes' room, answers nothing.
 test("a subagent's picture whose row was written over since its page read it answers nothing", async () => {
   const { answer, cursor, file, live, page } = await childPictures(childRows("iVBORw0KGgo="))
   try {
@@ -270,7 +250,6 @@ test("a subagent's picture whose row was written over since its page read it ans
     expect(picture).toMatchObject({ bytes: 8 })
     await writeFile(file, jsonl(childRows("AAAAAAAAAAA=")))
     await live.control(SESSION, historyRequest(picture?.cursor ?? ""), "_INBOX.written-over")
-    // The picture's read takes one line of the file, and the page asked after it the whole file.
     await answer<AgentStreamHistoryPage>(cursor)
     expect(live.answered("_INBOX.written-over")).toBeUndefined()
   } finally {
@@ -279,11 +258,8 @@ test("a subagent's picture whose row was written over since its page read it ans
   }
 })
 
-/** The picture of the `index`th `Read` call of `manyPictureRows`. */
 const pictureOf = (index: number): string => Buffer.from(`picture ${index}`).toString("base64")
 
-/** A subagent's `count` `Read` calls, each answered with a picture of its own (`pictureOf`) and
- *  `text`, where given. The default has more pictures than the session keeps the place of. */
 function manyPictureRows(count = 600, text?: string): Record<string, unknown>[] {
   return Array.from({ length: count }, (_, index) => [
     backgroundChildRow(20 + 2 * index, `child-read-call-${index}`, {
@@ -321,10 +297,6 @@ function manyPictureRows(count = 600, text?: string): Record<string, unknown>[] 
   ]).flat()
 }
 
-// A subagent's page keeps the place of the pictures of the rows it returns alone, and a picture
-// whose place is no longer kept is found again in the subagent's file, so reading the subagent's
-// newer pages, which hold more pictures than the session keeps the place of, loses no picture of
-// an earlier one.
 test("a picture on the first page of a subagent with 600 picture rows loads, also once every newer page is read again", async () => {
   const { answer, cursor, live, page: newest } = await childPictures(manyPictureRows(), 600)
   let replies = 0
@@ -351,8 +323,6 @@ test("a picture on the first page of a subagent with 600 picture rows loads, als
   }
 })
 
-// A page keeps the place of the pictures it returns and of no other picture row. Here its byte
-// bound cuts it short of the newest 200 messages, whose 100 results each hold a picture.
 test("the newest page of a subagent, cut short by its byte bound, keeps the place of its own pictures alone", async () => {
   const { answer, cursor, live } = await childPictures(manyPictureRows(150, "x".repeat(8_000)), 150)
   const hashed = spyOn(fileLines, "lineDigest")
@@ -371,8 +341,6 @@ test("the newest page of a subagent, cut short by its byte bound, keeps the plac
   }
 })
 
-// A session's picture is read again from its row only while the transcript still holds the bytes
-// the records read there: a row written over since, in the same bytes' room, answers nothing.
 test("a session's picture whose row was written over since the records read it answers nothing", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")

@@ -1,5 +1,3 @@
-// What the tests of a Claude Code session's own records share: the rows of a recorded session's
-// files and of a constructed session, and what the live view sent of the session's calls.
 import { readFile } from "node:fs/promises"
 import {
   AGENT_STREAM_PROTOCOL,
@@ -13,7 +11,6 @@ import { waitFor } from "./channel-session-harness"
 
 export type Row = Record<string, unknown>
 
-/** The project directory of the recorded sessions (`./fixtures/claude-2.1.310-*`). */
 export const PROJECT = "-work-project"
 
 export async function recordedRows(path: string): Promise<Row[]> {
@@ -32,7 +29,6 @@ export function blocks(row: Row): Row[] {
   return Array.isArray(content) ? (content as Row[]) : []
 }
 
-/** Whether `row` is a row of a subagent's final response, which ends its turn: its run. */
 export const finalResponse = (row: Row) =>
   row["type"] === "assistant" && (row["message"] as Row | undefined)?.["stop_reason"] === "end_turn"
 
@@ -60,7 +56,6 @@ export function toolResults(
   )
 }
 
-/** The tool calls the frames' messages hold, by id. */
 export function toolCalls(
   frames: readonly AgentStreamFrame[],
 ): Map<string, Extract<AgentStreamPart, { type: "tool-call" }>> {
@@ -75,7 +70,6 @@ export function toolCalls(
   )
 }
 
-/** One row of a constructed session's main chain. */
 export function chainRow(
   uuid: string,
   parentUuid: string | null,
@@ -92,11 +86,9 @@ export function chainRow(
   }
 }
 
-/** The call of a constructed session that starts a subagent in the background, and its child. */
 export const BACKGROUND_CALL = "toolu_background"
 export const BACKGROUND_AGENT = "a0123456789abcdef"
 
-/** One row of the background child's own file. */
 export function backgroundChildRow(offset: number, uuid: string, fields: Row): Row {
   return {
     agentId: BACKGROUND_AGENT,

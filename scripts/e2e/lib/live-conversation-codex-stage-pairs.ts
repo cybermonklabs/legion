@@ -10,11 +10,6 @@ import {
 } from "./live-conversation-codex-stage-thread";
 import { blocks, type Fields, fields, text, waitFor } from "./live-conversation-runtime";
 
-/**
- * One delivery of a step-6 pair to a running turn: an agent's card, named by its listener event
- * id, or a person's Dispatch message, by its Dispatch message id; its words; and, in ms from the
- * pair's prompt, when it was made, when the inbox first held it waiting, and when a hook took it.
- */
 export type PairDelivery = {
   path: "card" | "message";
   id: string;
@@ -24,16 +19,10 @@ export type PairDelivery = {
   taken?: number;
 };
 
-/** A hook context of the rollout: the byte its row starts at, and its part's index among that
- *  row's content parts. */
 export type ContextAt = { offset: number; part: number };
 
-/** A hook context of a pair's turn, with its words: one part of a row, since a row can hold several
- *  and each is a line of its own to the head's host (`stageCase`). */
 export type PairContext = ContextAt & { words: string };
 
-/** Each hook context of the rollout's `lines`, one for each part Codex marks as a hook's
- *  `additionalContext`. */
 export function pairContexts(lines: readonly RolloutLine[]): PairContext[] {
   return lines.flatMap(({ offset, row }) => {
     const content = blocks(fields(row.payload).content);
@@ -45,8 +34,6 @@ export function pairContexts(lines: readonly RolloutLine[]): PairContext[] {
   });
 }
 
-/** The one hook context of `contexts` that carries `words`, or undefined where none or more
- *  than one does, which fails the delivery of those words (`pairContextProblems`). */
 export function soleCarrier(
   contexts: readonly PairContext[],
   words: string
@@ -57,12 +44,6 @@ export function soleCarrier(
     : { offset: carrier.offset, part: carrier.part };
 }
 
-/**
- * Why `delivery`'s hook context fails: of the hook contexts Codex recorded in the pair's turn
- * (`contexts`), exactly one must carry the delivery's words, and that one no other delivery's of
- * `pair`, since every plugin writes a line only once a hook took the one before. A failure names
- * the delivery's id and its timings.
- */
 export function pairContextProblems(
   delivery: PairDelivery,
   pair: readonly PairDelivery[],
@@ -83,42 +64,24 @@ export function pairContextProblems(
   ];
 }
 
-/**
- * What a pair made: the agent's card, by its listener event id and its words, and the person's
- * message, each with the one hook context that carried it, where one alone did; and the hook
- * contexts Codex wrote at the pair's prompt, ahead of it, as it writes a plugin's SessionStart
- * contexts at the first prompt after the plugin starts.
- */
 export type PairFacts = {
   card: { id: string; words: string; context?: ContextAt };
   message: { stored: StoredSend; context?: ContextAt };
   starts: ContextAt[];
 };
 
-/** The words before and after a pair's label in the operation of each report of its deliveries. */
 const PAIR_OPERATION = ["deliver the ", " pair while a turn runs"] as const;
 
 function pairOperation(label: string): string {
   return `${PAIR_OPERATION[0]}${label}${PAIR_OPERATION[1]}`;
 }
 
-/** Whether `operation` is that of a report of a pair's delivery (`deliverPair`). */
 export function isPairOperation(operation: string): boolean {
   return operation.startsWith(PAIR_OPERATION[0]) && operation.endsWith(PAIR_OPERATION[1]);
 }
 
 const pairCommands = 6;
 
-/**
- * A pair, `label`, on `thread`: while a turn runs commands that each end inside their call's
- * yield, so that each one's PostToolUse hook runs as it returns, an agent's card and then, once a
- * hook took the card's line, a person's message, each seen waiting before a later return lets a
- * hook take it. Each call asks for `yield_time_ms: 30000`, the most Codex allows: its default is
- * 10 s (`default_exec_yield_time_ms` in core/src/tools/handlers/unified_exec.rs at rust-v0.171.0),
- * at which a `sleep 20` call returns still running, and no hook runs until a `write_stdin` poll.
- * Each delivery's report, its hook context judged (`pairContextProblems`), goes to `reports`; the
- * pair fails where it stopped at its card.
- */
 export async function deliverPair(
   thread: CodexThread,
   label: string,

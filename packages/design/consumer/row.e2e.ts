@@ -96,8 +96,6 @@ test("the general Row's title link has 4.5:1 contrast in both schemes", async ({
   }
 });
 
-// The fine pointer of the desktop project: the target is the fold's own where no coarse pointer
-// asks it. Its last letters' width lies under the title link, which takes them.
 test("the general Row's fold takes a target from its mark to the words, as tall as its line, at every width", async ({
   page,
 }) => {
@@ -167,8 +165,6 @@ test("a press on the general Row title link's first letter follows the link, not
   }
 });
 
-// Rows with no gap between them: each fold's target stays inside its own row, so a press near a
-// row's edge reaches that row's fold or words, never its neighbour's.
 test("stacked fold rows keep each fold's target inside its own row", async ({ page }) => {
   for (const width of [1440, 1024]) {
     await openRows(page, width);
@@ -194,8 +190,6 @@ test("stacked fold rows keep each fold's target inside its own row", async ({ pa
   }
 });
 
-// The press area read at its corners and just past them: 44 px from the mark, the row's own
-// height (28 px with a mouse at md+, 36 px with a coarse pointer), and nothing outside the row.
 for (const coarse of [false, true]) {
   test.describe(`${coarse ? "coarse" : "fine"} pointer, a fold's press area`, () => {
     test.use({ hasTouch: coarse });

@@ -1,4 +1,3 @@
-// Shared by reference-target.ts's hooks and the held text's cache read, so both name alike.
 import { ApiError, artifactVersionPath, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import type { ReferenceTargetsAnswer } from "../../api/queries";

@@ -22,80 +22,47 @@ import {
   transcriptReader,
 } from "./codex-transcript"
 
-/** Codex's models, as the page names a model: `provider/id`. */
 export const CODEX_PROVIDER = "openai"
 
-/**
- * What the live view knew of the session when it drew a row, which a history page draws the row
- * with again: a new object at each change, so each row keeps the one it was drawn with and never
- * one the session learned later.
- */
 export interface CodexRowContext {
-  /** Every directory and workspace root the session had named, in the order first named, hidden
-   *  from an event's words: a path stays hidden after the session leaves it, as Claude Code's
-   *  live view keeps a changed directory's old value. */
   readonly paths: readonly string[]
-  /** The model the session's turns ran on, which an assistant message names. */
   readonly model: string | undefined
 }
 
-/** An event of the rollout that draws a row of its own. */
 export type CodexRowTranscriptEvent = Extract<
   CodexTranscriptEvent,
   { kind: "event" | "user" | "assistant" | "reasoning" | "tool-call" | "tool-result" }
 >
 
-/** A record Codex completed for a call (`item_completed`). */
 export type CodexToolItemEvent = Extract<CodexTranscriptEvent, { kind: "tool-item" }>
 
-/** A record Codex completed that is a call's own record (`isCodexCallItem`). */
 export type CodexCallItemEvent = CodexToolItemEvent & { readonly item: CodexCallItem }
 
-/** What a row shows: an event of the rollout; Codex's note for a local file that the
- *  UserMessage after it told apart (`attachmentNote`); or the call, or the result, of a
- *  code-mode script's nested call, which Codex records only as the record it completes for it. */
 export type CodexRowEvent =
   | CodexRowTranscriptEvent
   | { readonly kind: "note"; readonly note: CodexAttachmentNote }
   | { readonly kind: "item-call" | "item-result"; readonly item: CodexCallItemEvent }
 
-/** What the live view knew of a call when it drew one of its rows, beside the row's own record,
- *  and of the children a subagent's notice names. */
 export interface CodexRowFacts {
-  /** For a result, the tool its call named; none for an output no call of the session names,
-   *  which shows as Codex's own row. */
   readonly toolName?: string
-  /** For a result, the record Codex completed for its call. */
   readonly item?: CodexToolItem
-  /** For an `update_plan` call's result, its list and the list before it. */
   readonly plan?: CodexPlanUpdate
-  /** For a call drawn from its arguments, how the record Codex completed for it says it ended,
-   *  where that record came (a subagent's page, as its card reads that record). */
   readonly end?: CodexCallEnd
-  /** For a subagent's notice to its parent, the child it is about, as the `subagents` frame names
-   *  it (`CodexSubagents.threadOf`). */
   readonly subagentIds?: readonly string[]
 }
 
-/** A row's message, as the shared publisher reads a host's message. */
 export interface CodexRowMessage {
   readonly role: "user" | "assistant" | "event" | "toolResult"
-  /** The row's place in the conversation (`at` below). */
   readonly timestamp: number
   readonly [field: string]: unknown
 }
 
-/** One conversation row, as the shared publisher records it (`AgentStreamPublisher.record`). */
 export interface CodexRow {
   readonly message: CodexRowMessage
-  /** The Dispatch message a person's row is, which the publisher keeps beside its message. */
   readonly dispatchMessageId: string | undefined
-  /** The message lists pictures (`images`, its own or its tool's), each read again from the
-   *  row's line. */
   readonly pictured?: true
 }
 
-/** The arguments a nested call's row shows, from the record Codex completed for it. */
 function nestedArguments(item: CodexCallItem): unknown {
   switch (item.type) {
     case "command":
@@ -124,7 +91,6 @@ function nestedArguments(item: CodexCallItem): unknown {
   }
 }
 
-/** A call's arguments as Codex records them: JSON where they parse, else the text they are. */
 export function callArguments(raw: string): unknown {
   try {
     return JSON.parse(raw)
@@ -133,14 +99,6 @@ export function callArguments(raw: string): unknown {
   }
 }
 
-/**
- * The row `event` draws at `timestamp`, its place, with what the session knew then (`context`)
- * and of the row's call (`facts`). This is the one projection of a rollout's rows: the live view
- * records what it gives, and a history page draws a row again with it from the row's line and what
- * the live view kept (`./codex-history`). A call's and a result's message carry the facts the
- * table of kinds reads them with (`CodexCallFacts`, `CodexResultFacts`); an execute call's result
- * shows the command's own output, where Codex recorded it.
- */
 export function codexRow(
   event: CodexRowEvent,
   timestamp: number,
@@ -165,7 +123,6 @@ export function codexRow(
       }
     case "note": {
       const { note } = event
-      // The path's own place shows `[local path]` already; what Codex filled in may name it too.
       const filled = redactFields(note.filled, [...context.paths, note.path])
       return {
         dispatchMessageId: undefined,
@@ -318,16 +275,11 @@ export function codexRow(
   }
 }
 
-/** A row of a subagent's rollout, and where its line is in that rollout where the row holds a
- *  picture, which a picture of it is read again from, through the file its rollout's follower
- *  holds (`CodexRollout.withChildFile`, `lineBytes`). */
 export interface CodexChildRow {
   readonly message: CodexRowMessage
   readonly picture?: FileLine
 }
 
-/** Each event of the subagent's rollout `body` with the line it was read from, by one reader, so
- *  a forked child's copied history is skipped (`transcriptReader`). */
 function* childEvents(
   body: Uint8Array,
 ): Generator<{ readonly event: CodexTranscriptEvent; readonly line: LineAt }> {
@@ -345,8 +297,6 @@ function* childEvents(
   }
 }
 
-/** Where the row `key` of the subagent's rollout `body` is, where that row lists pictures. No
- *  picture row needs the rows before it drawn: a result names its tool by its call alone. */
 export function codexChildPicture(body: Uint8Array, key: string): FileLine | undefined {
   const names = new Map<string, string>()
   const context: CodexRowContext = { model: undefined, paths: [] }
@@ -361,19 +311,10 @@ export function codexChildPicture(body: Uint8Array, key: string): FileLine | und
   return undefined
 }
 
-/**
- * The rows of the subagent `thread`'s rollout `body`, oldest first, read by the session's reader
- * and drawn by its projection, each at its own time or a millisecond after the row before it. A
- * call's record reaches its result as it does live, and a command whose record has yet to come
- * reads as the session's work says (`codexToolDescriber`); a nested call is a call and a result
- * of its own; a to-do update's result says what it changed in the subagent's own list before it.
- * Each row names `thread`, which its pictures are listed under (`codexImageLocator`).
- */
 export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[] {
   const events = [...childEvents(body)]
   const names = new Map<string, string>()
   const items = new Map<string, CodexToolItem>()
-  /** The list each `update_plan` call wrote, and the subagent's list before it. */
   const plans = new Map<string, CodexPlanUpdate>()
   let plan: AgentStreamPlan | undefined
   for (const { event } of events) {
@@ -426,7 +367,6 @@ export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[
         push(codexRow(event, place(event.at), context), line)
         break
       case "tool-call": {
-        // Only a record of a call ends it: a subagent's activity under the call's id is its own.
         const item = items.get(event.callId)
         const ended = item !== undefined && isCodexCallItem(item) ? codexItemEnd(item) : undefined
         push(

@@ -26,8 +26,6 @@ import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
 const POPOVER = "flex w-xs flex-col gap-2 font-normal";
 
-/** The live view's root, which the pills' sheet stands in: it covers the foot of its own view and
- *  no column or pane beside it. */
 export const PillSheetContainer = createContext<RefObject<HTMLElement | null> | undefined>(
   undefined
 );

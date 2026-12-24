@@ -21,7 +21,6 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
-/** The stop hook of a walk whose messages no ring heard. */
 const NO_RING = () => undefined;
 
 // If this test fails because it is brittle, delete it.
@@ -127,8 +126,6 @@ test("a user turn the transcript holds with no time reaches the live view a mill
   expect(JSON.stringify(shown[1]?.parts)).toContain("Legion daemon");
 });
 
-// A compaction's summary is drawn as a divider in the conversation, a branch summary as a notice:
-// only the compaction's frame says so, from the kind of the host's own record.
 test("a compaction's summary reaches the live view as a compaction, a branch summary as a notice", () => {
   const branch = [
     {
@@ -165,8 +162,6 @@ test("a compaction's summary reaches the live view as a compaction, a branch sum
 
 const SUBJECT = "agentstream.s1.frames";
 
-/** A publisher as pi-envoy's extension builds one: rows in journal order, and a reply's failure read
- *  as Oh My Pi's (`failedReplyEvent`). */
 function ompPublisher() {
   const published: AgentStreamFrame[] = [];
   const publisher = new AgentStreamPublisher({
@@ -181,9 +176,6 @@ function ompPublisher() {
   return { published, publisher };
 }
 
-// Oh My Pi delivers a background job's end in an `async-result` message whose details list each
-// job it reports, a `task` job by the agent it ran (`session/async-job-delivery.ts:173-200` at the
-// pinned release); the fixture's is one a session recorded.
 test("an async-result names the children whose end it reports, by the ids the subagents frame gives them, live and in a replay", () => {
   const recorded = readFileSync(
     join(import.meta.dir, "../test/fixtures/omp-subagents/session.jsonl"),
@@ -195,7 +187,6 @@ test("an async-result names the children whose end it reports, by the ids the su
     .find((entry) => entry.customType === "async-result");
   if (recorded === undefined) throw new Error("the fixture holds no async-result");
   const { jobs } = recorded.details as { readonly jobs: readonly unknown[] };
-  // A background command's job runs no child.
   const delivered = {
     ...recorded,
     details: { jobs: [...jobs, { jobId: "bg_1", status: "completed", type: "bash" }] },
@@ -213,7 +204,6 @@ test("an async-result names the children whose end it reports, by the ids the su
   expect(replayed?.kind === "message" && replayed.message.subagentIds).toEqual(["ChronicPerch"]);
 });
 
-/** A row a viewer holds: its id, place, model and parts. */
 interface Row {
   readonly at: number;
   readonly id: string;
@@ -221,8 +211,6 @@ interface Row {
   readonly parts: readonly object[];
 }
 
-/** The rows a viewer that applied `frames` holds, each its newest frame, none from before the newest
- *  conversation-cleared fence, in place order. */
 function rows(frames: readonly AgentStreamFrame[]): Row[] {
   const held = new Map<string, Extract<AgentStreamFrame, { kind: "message" }>["message"]>();
   for (const frame of frames) {
@@ -234,7 +222,6 @@ function rows(frames: readonly AgentStreamFrame[]): Row[] {
     .map(({ at, id, model, parts }) => ({ at, id, model, parts }));
 }
 
-/** The rows a process that takes the session up replays, its ring filled from the branch. */
 function replayedRows(branch: readonly unknown[], entryOf: (id: string) => unknown) {
   const resumed = ompPublisher();
   resumed.publisher.restore(
@@ -243,8 +230,6 @@ function replayedRows(branch: readonly unknown[], entryOf: (id: string) => unkno
   return rows(resumed.publisher.replay("s1").frames);
 }
 
-/** Records what the session's records give as pi-envoy's extension does: a message the host ends,
- *  then each new record of the branch its journal reader reads, `entryOf` reading any entry. */
 function liveSession(entryOf: (id: string) => unknown) {
   const { published, publisher } = ompPublisher();
   return {
@@ -285,7 +270,6 @@ const DONE = {
   stopReason: "stop",
   timestamp: 300,
 };
-/** A reply Oh My Pi ended with an `error` stop, as its `message_end` and its journal hold it. */
 function failed(errorMessage: string, more: Record<string, unknown> = {}) {
   return {
     content: [],
@@ -309,9 +293,6 @@ const ERROR_NOTICE = (words: string) => ({
   ],
 });
 
-// A failed reply stays in the session's file with its error, and the error is drawn in its place
-// after a reload as live: the reply's own row draws nothing (no words, no model line) and the
-// notice carries the words.
 test("a failed reply's error replays in the place and under the id it had live", () => {
   const words = "429 Too Many Requests";
   const branch = [
@@ -341,13 +322,6 @@ test("a failed reply's error replays in the place and under the id it had live",
   expect(replayedRows(branch, entryOf)).toEqual(shown);
 });
 
-// The release retries a held call on another route and takes the held reply off the branch
-// (`#dropRefusedTurn`, `session/turn-recovery.ts:3270-3301` at the pinned tag): the entry stays in
-// the file, and an empty `branch_summary` from the reply's parent names it
-// (`discardEntryDurably`, `session/session-manager.ts:11434-11457`; `branchWithSummary`,
-// `:11501-11518`). The terminal that ran the turn keeps the reply and its `Error:` line
-// (`modes/controllers/event-controller.ts:2215-2236`, `:1414-1422`, `:3089-3104`), so the replay keeps
-// them too, read from the entry the marker names.
 test("a held reply the release dropped on its retry replays as it was shown live", () => {
   const words =
     "The route is cooling; no request goes to anthropic/claude-opus-5 until 2026-12-20T15:04:00.000Z (rate limited).";
@@ -366,7 +340,6 @@ test("a held reply the release dropped on its retry replays as it was shown live
   const live = liveSession(entryOf);
   live.ended(PROMPT);
   live.journal(branch[0]);
-  // The journal reader had not reached the held reply when the release moved the branch past it.
   live.ended(held.message);
   live.ended(DONE);
   live.journal(marker);
@@ -387,12 +360,6 @@ test("a held reply the release dropped on its retry replays as it was shown live
   expect(replayedRows(branch, entryOf)).toEqual(shown);
 });
 
-// Oh My Pi hands the extensions a copy of a reply at its `message_end`
-// (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts:142-152`) and appends
-// the reply as it was then. As it classifies a failed reply at the run's end it rewrites the
-// reply's `errorId` on the object the entry holds (`#classifyRetryMessage` and
-// `isRetryableReasonlessAbort`, `session/turn-recovery.ts:2373-2390`, `:2410-2433`, called at
-// `session/agent-session.ts:7845`), and no record writes that to the session's file.
 test("an aborted reply whose errorId the release rewrites after its message_end draws its appended line live, in a walk of its entry before the journal reads it and after a reload", () => {
   const appended = {
     content: [{ text: "Reading the", type: "text" }],
@@ -410,8 +377,6 @@ test("an aborted reply whose errorId the release rewrites after its message_end 
   live.ended(PROMPT);
   live.journal(branch[0]);
   live.ended(structuredClone(appended));
-  // `AIError.Flag.Abort` (`packages/ai/src/error/flags.ts:41`), by which the terminal reads the
-  // reply as one that gave no reason.
   Object.assign(aborted.message, { errorId: 0x0800_0000 });
   expect(
     transcriptMessages(branch, branch, live.keepHeardStop, undefined, entryOf).messages
@@ -431,10 +396,6 @@ test("an aborted reply whose errorId the release rewrites after its message_end 
   expect(replayedRows(stored, entries(...stored))).toEqual(shown);
 });
 
-// At its cap of empty-stop retries the release sets the reply's `errorMessage` on the object the
-// entry holds (`#handleEmptyAssistantStop`, `session/turn-recovery.ts:1996-2012`) and takes the turn
-// off the branch with a marker that records that `errorMessage`, since the file keeps the reply as
-// appended (`discardEntryDurably`, `session/session-manager.ts:11458-11497`).
 for (const readFirst of [true, false]) {
   test(`a reply the release takes off the branch at its retry cap draws the error its marker records, live ${readFirst ? "once the journal read the reply" : "where the journal reached the marker first"} and after a reload`, () => {
     const appended = {
@@ -474,9 +435,6 @@ for (const readFirst of [true, false]) {
   });
 }
 
-/** The entry_patch record a retry saga writes as it settles (`#writeRecoveryStamps`,
- *  `session/turn-recovery.ts:1955-1960`; `patchEntries`, `session/session-manager.ts:10921-10990`,
- *  whose record `utils/src/entry-patches.ts:37-94` shapes, at the pinned tag). */
 function retryStamp(entryId: string, retryRecovery: Record<string, unknown>) {
   return {
     customType: "entry_patch",
@@ -488,10 +446,6 @@ function retryStamp(entryId: string, retryRecovery: Record<string, unknown>) {
   };
 }
 
-// A retry saga stamps each failed attempt it settled, in the entry's message and in an entry_patch
-// record after it (`#markPendingRetryErrors`, `session/turn-recovery.ts:1839-1898`), and the terminal
-// then draws a recovered attempt as its note and a superseded one as nothing
-// (`tui/src/chat/transcript-render-helpers.ts:389-396`, `tui/src/chat/assistant-message.ts:2152-2154`).
 for (const status of ["recovered", "superseded"] as const) {
   test(`an attempt a retry ${status} shows the terminal's final form live once the stamp is written, and in a replay of the session or of its file`, () => {
     const asked = messageEntry("u1", null, PROMPT);
@@ -505,7 +459,6 @@ for (const status of ["recovered", "superseded"] as const) {
       live.journal(entry);
     }
     const retryRecovery = status === "recovered" ? RECOVERED : SUPERSEDED;
-    // The release sets the field on the entry it holds, then appends the record.
     Object.assign(attempt.message, { retryRecovery });
     const stamp = retryStamp("f1", retryRecovery);
     branch.push(stamp);
@@ -526,7 +479,6 @@ for (const status of ["recovered", "superseded"] as const) {
       },
     ]);
     expect(replayedRows(branch, entries(...branch))).toEqual(shown);
-    // The file keeps the reply's line as it was first written, so its stamp is in the record alone.
     const stored = [
       asked,
       messageEntry("f1", "u1", failed("429 Too Many Requests", { errorStatus: 429 })),
@@ -565,9 +517,6 @@ test("a retry stamp's patches are read once for the live view and every walk, an
   expect(contentReads).toBe(0);
 });
 
-// The frames Dispatch's agent view draws for a reply that failed after its words and a call, and for
-// one a person interrupted: no run writes the file, so a change to what the host publishes changes
-// it by hand, where its review reads each frame that moved.
 test("publishes the committed frames of a failed and an interrupted reply", () => {
   const { published, publisher } = ompPublisher();
   const reply = {

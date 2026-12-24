@@ -1,6 +1,3 @@
-// Claude Code's tool names on the table of kinds every Legion publisher shares
-// (`@legion/contracts/agent-stream-tools`), and what each call and result says beyond its name and
-// text, read from the arguments Claude Code holds and the records it writes, never from prose.
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamDiff,
@@ -30,13 +27,8 @@ import type {
 import type { AgentWorkResult } from "@legion/pi-shared/agent-work"
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 
-/** The most to-do update calls the table keeps for their results (`claudeToolDescriber`): a result
- *  comes within its turn, so a few hundred cover any burst of updates. */
 const PLAN_CALLS_MAX = 512
 
-/** Claude Code's built-in tools by kind; every other tool, `ToolSearch` and an MCP server's among
- *  them, is `other`. `TodoWrite` keeps the list where `CLAUDE_CODE_ENABLE_TASKS=0`, the task tools
- *  everywhere else. `SendMessage` acts on a subagent, which it resumes where it had ended. */
 const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   Agent: "subagent",
   AskUserQuestion: "question",
@@ -59,13 +51,10 @@ const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   Write: "edit",
 }
 
-/** The tools that start a subagent: of the `subagent` kind, `SendMessage` starts none. */
 export function isClaudeSubagentTool(name: string | undefined): boolean {
   return name === "Agent" || name === "Task"
 }
 
-/** The tool whose call starts a watch that runs on in the background: Claude Code answers it at
- *  once with the watch's task (`toolUseResult.taskId`) and ends it with a task notification. */
 export const CLAUDE_MONITOR_TOOL = "Monitor"
 
 export function claudeToolKind(name: string | undefined): AgentStreamToolKind {
@@ -78,24 +67,18 @@ export function fieldsOf(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-/** A string field Claude Code may leave out or leave empty. */
 export function stringOf(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined
 }
 
-/** The first line of `value` with words in it (`agentStreamFirstLine`), where it is a string that
- *  holds any. */
 export function firstLine(value: unknown): string | undefined {
   return typeof value === "string" ? agentStreamFirstLine(value) || undefined : undefined
 }
 
-/** A plan entry's status as Claude Code spells it, or undefined for any other word: `deleted`
- *  removes an entry rather than marking it. */
 export function claudePlanStatus(value: unknown): AgentStreamPlanStatus | undefined {
   return value === "pending" || value === "in_progress" || value === "completed" ? value : undefined
 }
 
-/** One plan entry, with no field it does not hold: `capAgentStreamPlan` cuts its texts. */
 export function planEntry(entry: {
   readonly id?: string | undefined
   readonly content: string
@@ -110,7 +93,6 @@ export function planEntry(entry: {
   }
 }
 
-/** `TodoWrite`'s whole list, from its `todos`, each `{content, status, activeForm}`. */
 export function todoWriteEntries(input: unknown): AgentStreamPlanEntry[] | undefined {
   const todos = fieldsOf(input)?.["todos"]
   if (!Array.isArray(todos)) return undefined
@@ -123,7 +105,6 @@ export function todoWriteEntries(input: unknown): AgentStreamPlanEntry[] | undef
   })
 }
 
-/** The lines of `text`, without the empty one a final newline leaves after it. */
 function linesOf(text: string): string[] {
   if (text === "") return []
   const split = text.split("\n")
@@ -131,12 +112,6 @@ function linesOf(text: string): string[] {
   return split
 }
 
-/**
- * One hunk from an edit's `old_string` and `new_string`: the lines both share at either end as
- * context, the rest removed and then added. The arguments hold no line number in the file, so the
- * hunk numbers its lines from the start of the text it replaces; the result's own patch carries the
- * file's numbers (`claudeResultView`).
- */
 function replacementHunk(before: string, after: string): AgentStreamDiffHunk {
   const old = linesOf(before)
   const next = linesOf(after)
@@ -163,8 +138,6 @@ function replacementHunk(before: string, after: string): AgentStreamDiffHunk {
   }
 }
 
-/** The diff an `Edit` or `MultiEdit` call's arguments give, where they give both texts of each
- *  replacement. */
 function argumentDiff(path: string, input: Record<string, unknown>): AgentStreamDiff | undefined {
   const replacements = Array.isArray(input["edits"]) ? input["edits"] : [input]
   const hunks: AgentStreamDiffHunk[] = []
@@ -178,7 +151,6 @@ function argumentDiff(path: string, input: Record<string, unknown>): AgentStream
   return capAgentStreamDiff([{ hunks, path }])
 }
 
-/** One question of `AskUserQuestion`'s form, `{question, options: [{label}], multiSelect}`. */
 function questionOf(value: unknown): AgentStreamQuestion | undefined {
   const asked = fieldsOf(value)
   const question = stringOf(asked?.["question"])
@@ -193,9 +165,6 @@ function questionOf(value: unknown): AgentStreamQuestion | undefined {
   })
 }
 
-/** What a call's arguments say: its kind from the table, its one-line title (Claude Code's own
- *  description where the arguments give one, else the path, pattern or URL), and its view. A call
- *  whose arguments are still streaming in, and so are no object yet, has its kind alone. */
 export function claudeCallFields(
   name: string,
   args: unknown,
@@ -303,8 +272,6 @@ export function claudeCallFields(
   }
 }
 
-/** One hunk of Claude Code's `structuredPatch`: `{oldStart, newStart, lines}`, each line led by
- *  ` `, `+` or `-`. The `\ No newline at end of file` marker is no line of either file. */
 function patchHunk(value: unknown): AgentStreamDiffHunk | undefined {
   const hunk = fieldsOf(value)
   const { lines, newStart, oldStart } = hunk ?? {}
@@ -325,14 +292,6 @@ function patchHunk(value: unknown): AgentStreamDiffHunk | undefined {
   }
 }
 
-/**
- * What only a result's record says (Claude Code's `toolUseResult` on the result's row), by the kind
- * of the call it answers: an edit's applied hunks (`structuredPatch` of `filePath`), and the child a
- * subagent call started (`agentId`). A `SendMessage` starts none, so it lists none, though it can
- * resume one. Claude Code 2.1.310 records no exit code for a `Bash` result, so an execute result
- * has no view. A to-do update's whole list is the session's (`ClaudeSessionRecords`), never the
- * row's.
- */
 export function claudeResultView(
   toolName: string | undefined,
   toolUseResult: unknown,
@@ -357,19 +316,11 @@ export function claudeResultView(
   }
 }
 
-/** The row a picture is in: a row of the session's transcript by its uuid, or of the subagent
- *  `agentId`'s own file. */
 export interface ClaudeImageRow {
   readonly agentId?: string
   readonly uuid: string
 }
 
-/** Each base64 image block of `content`, a row's content or a result block's, in its order: its
- *  type, decoded size and where its bytes are, never the bytes. The locator is
- *  `<row>:<tool call id, or empty>:<index among the content's images>`: the row that holds it (the
- *  uuid of the session's transcript row, or `s:<agentId>:<uuid>` for a row of a subagent's own
- *  file), the result block of that row by its call where a tool result holds it, and which image
- *  of that content it is (`readClaudeImageLocator`, `ClaudeSessionRecords`' `imageData`). */
 export function claudeImages(
   row: ClaudeImageRow,
   toolCallId: string | undefined,
@@ -392,9 +343,6 @@ export function claudeImages(
   return images.length === 0 ? undefined : images
 }
 
-/** The picture a locator `claudeImages` builds names: its row, the call whose result block holds
- *  it, where a result does, and its index among that content's images. Undefined for any other
- *  words. */
 export function readClaudeImageLocator(locator: string):
   | {
       readonly row: ClaudeImageRow
@@ -425,7 +373,6 @@ export function readClaudeImageLocator(locator: string):
   }
 }
 
-/** A Messages API image block's base64 bytes and type, or undefined for any other block. */
 export function imageSource(value: unknown): { data: string; mimeType: string } | undefined {
   const block = fieldsOf(value)
   if (block?.["type"] !== "image") return undefined
@@ -437,7 +384,6 @@ export function imageSource(value: unknown): { data: string; mimeType: string } 
     : undefined
 }
 
-/** Whether a row's content holds an image block, itself or inside a tool result. */
 export function holdsImage(content: readonly unknown[]): boolean {
   return content.some((value) => {
     if (imageSource(value) !== undefined) return true
@@ -446,13 +392,6 @@ export function holdsImage(content: readonly unknown[]): boolean {
   })
 }
 
-/** What the table reads from the session's own records: the view a result row recorded, which a
- *  live result's message does not carry, the session's whole list after a to-do update and what
- *  the update changed, the status and end a result goes out with (`AgentWork`'s `result`): its
- *  own, or those of the work the call started, a subagent or a background job, which its result's
- *  row does not say, each child a result lists as its row shows it, and when a call of the
- *  session's own started and its result came, each its row's own time, where the step's or the
- *  mod's message does not carry it (`ClaudeStreamPart.startedAt`). */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly planView: (
@@ -465,7 +404,6 @@ export interface ClaudeToolRecords {
   readonly resultEndedAt: (toolCallId: string) => number | undefined
 }
 
-/** The fields of a Claude stream message (`ClaudeStreamMessage`) the table reads. */
 interface DescribedMessage {
   readonly timestamp?: unknown
   readonly toolCallId?: unknown
@@ -475,27 +413,11 @@ interface DescribedMessage {
   readonly images?: readonly AgentStreamHostImage[]
 }
 
-/**
- * The publisher's table of kinds for a Claude Code session (`AgentStreamToolDescriber`). A call is
- * `pending` while its step streams its arguments and `in_progress` once the step is done, from the
- * time of the row that holds its `tool_use` block: its part carries that time where it was read
- * from the transcript (`ClaudeStreamPart.startedAt`), and the session's records where its
- * step's snapshot was drawn live. A result is `completed` or `failed` by its `is_error`, at its
- * row's own time, which the session's records read where the mod reported the row live, but for
- * a call that started work that can outlive it, which reads as the session's work says (`result`);
- * its children view lists the children it started, each as its row shows it now (`startedChild`).
- * A to-do update's result reads the list from the session's records, given the update's call as
- * the table drew it, so a `TodoWrite` result the mod reports before its row is read says what it
- * changed in its first frame, and a task tool's says it once its row is read (`planView`). Each
- * image is listed where the session's transcript holds it, and the session's records read its
- * bytes from there.
- */
 export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {
   const at = (message: DescribedMessage): number | undefined =>
     typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
       ? message.timestamp
       : undefined
-  /** Each to-do update's call the table drew, its newest `PLAN_CALLS_MAX`. */
   const planCalls = new Map<string, { readonly name: string; readonly input: unknown }>()
   return {
     call: (call, _message, streaming) => {

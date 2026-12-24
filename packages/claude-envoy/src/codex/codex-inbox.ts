@@ -96,8 +96,6 @@ export async function discardWaiting(
   return removed
 }
 
-// Codex hands a hook's `additionalContext` on whole up to 2,500 tokens of four bytes each
-// (hooks/src/output_spill.rs:13, utils/string/src/truncate.rs:94-96 at rust-v0.171.0).
 export const HOOK_CONTEXT_MAX_BYTES = 10_000
 
 export async function takeInbox(
@@ -289,14 +287,12 @@ async function recordContext(
   value: { readonly items: readonly CodexInboxItem[] } | { readonly start: true },
   rollout: string | undefined,
 ): Promise<void> {
-  // A record bound to no byte of the rollout would name every context of its words.
   if (rollout === undefined) return
   let end = 0
   try {
     end = (await stat(rollout)).size
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-    // A followed rollout missing from its path has moved, so where it ends is unknown.
     if (await followedBefore(directory)) return
   }
   await writeAtomicStateFile(
@@ -478,7 +474,6 @@ export function inboxDeliveries(
       return named
     },
     queued(text, clientId, start) {
-      // Before the client id is read: the earlier release's rule must see every user row.
       const take = earlierRelease(text, start)
       if (clientId === undefined || uuidV7Time(clientId) === undefined) return undefined
       const fields = record(readRecord(join(directory, "sent", `${clientId}.json`)))

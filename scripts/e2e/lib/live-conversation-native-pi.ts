@@ -76,18 +76,9 @@ function modelReply(turn: number, reply: string): Response {
 
 const eventId = (row: TranscriptRow) => `e:omp:${text(row.id)}`;
 
-// Each padding prompt and its reply are two messages the view draws: one more of them than the
-// replay keeps pushes every older row out of it.
 const paddingTurns = Math.ceil((AGENT_STREAM_LIMITS.historyMessages + 1) / 2);
 const paddingPrompt = (number: number) => `Native Pi appendix padding prompt ${number}.`;
 
-/**
- * The scripted provider's answer to its `turn`th request `data`: the words of its reply, and on
- * the second turn the tools the request added, or why the request is not the fixture's. The first
- * turn must declare `bash` and `write` and carry the original section, the second the changed
- * section and the added `read` declaration, and each later one, up to `paddingTurns` of them, the
- * padding prompt of its own number.
- */
 export function appendixAnswer(
   turn: number,
   data: Fields
@@ -431,8 +422,6 @@ export async function nativePiAppendixScenario(
         baseline,
         cases: appendixCases,
       });
-      // The roster stays the resumed session's: the scripted provider answers each padding prompt
-      // (`appendixAnswer`), so the session needs no other extension to write the rows.
       const ceiling = (await journal.read()).length;
       const pad = async () => {
         const asked = requests;

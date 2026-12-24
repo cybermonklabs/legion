@@ -28,11 +28,8 @@ import {
 } from "./api";
 import { settledValue } from "./settled";
 
-/** Under Chromium's capture limit. */
 const TALLEST_VIEWPORT = 16_000;
 
-/** No `last_seen`: the fake Envoy stamps each read with its own time, so neither ages while a row
- *  runs. */
 export const PARTS_SESSIONS: readonly FakeSession[] = [
   {
     capabilities: ["aside", "btw", "steer"],
@@ -112,8 +109,6 @@ export async function seedParts(
     session_id: PARTS_SESSION_ID,
     v: AGENT_STREAM_PROTOCOL,
   };
-  // `publishAgentStreamHistory` writes a page of turns alone, and the image's answer carries
-  // `image`; the hook stores the bytes it is posted unread.
   const hook = new URL(`/api/v1/agents/${PARTS_SESSION_ID}/stream/_test/publish`, baseUrl);
   hook.search = new URLSearchParams({ as: "history", before: PARTS_IMAGE.cursor }).toString();
   const response = await fetch(hook, {
@@ -163,8 +158,6 @@ export function viewWidth(page: Page): Promise<number> {
   return partsView(page).evaluate((view) => view.getBoundingClientRect().width);
 }
 
-/** At the projects' 1280 px the panes' area holds less than two panes, so the viewport widens
- *  first. */
 export async function openPartsPane(page: Page): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to widen");
@@ -186,8 +179,6 @@ export async function openPartsPane(page: Page): Promise<void> {
     .toBe(MIN_PANE_WIDTH);
 }
 
-/** The thread scrolls inside the viewport (`routeFillsViewport`), so a full-page picture would
- *  hold only what is in view. */
 export async function fitWholeThread(page: Page): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to grow");
@@ -223,14 +214,12 @@ export async function openParts(page: Page, conversation: PartsConversation): Pr
   await expectPartsDrawn(page, conversation);
 }
 
-/** At the projects' 1280 px the navigation leaves the view under the pane's 768 px. */
 export async function widen(page: Page, width = 1_600): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to widen");
   await page.setViewportSize({ height: viewport.height, width });
 }
 
-/** The fold of a call's header: the header's one control. */
 export function toolFold(call: Locator): Locator {
   return call.getByTestId("agent-tool-header").getByRole("button");
 }

@@ -18,16 +18,12 @@ import type { CodexToolItem } from "../src/codex/codex-tool-items"
 import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
 import { FakeNats } from "./channel-session-harness"
 
-/** A reader of one rollout's lines, as `transcriptReader` makes one. */
 type RolloutReader = (raw: string) => CodexTranscriptEvent[]
 
 const temp = temporaryDirectories("codex-subagents-")
 
-/** A session none of whose turns has started: every child the list leaves out stays counted. */
 const NO_TURN = { turnStartedAt: () => undefined }
 
-/** The record that a multi-agent V2 `spawn_agent` call started the subagent `thread`
- *  (`SubAgentActivity` `started`), written at `at`. */
 function started(thread: string, at: number) {
   return {
     at,
@@ -37,8 +33,6 @@ function started(thread: string, at: number) {
   } as const
 }
 
-/** The status the work the call `id` started gives its result (`CodexSubagents.result`);
- *  undefined for a call that started none, which keeps its own. */
 function workStatus(subagents: CodexSubagents, id: string): AgentStreamToolStatus | undefined {
   const own = { status: "completed" } as const
   const result = subagents.result(id, own)
@@ -64,10 +58,6 @@ test("a subagent forgotten past the cap is made again by no later record of its 
   expect(later.omitted).toBe(1)
 })
 
-// Codex reads a turn stopped for any reason but an interrupt or its budget as its agent erring
-// (core/src/agent/status.rs:13-19 at rust-v0.171.0; the reasons, protocol/src/protocol.rs:
-// 4713-4720), and writes the reason in the turn's `turn_aborted` (:4688-4698). The entry carries
-// no words of the end: the view shows none.
 const abortReasons = [
   ["interrupted", "incomplete"],
   ["budget_limited", "incomplete"],
@@ -97,13 +87,10 @@ test.each(abortReasons)(
 
 const SUBAGENTS = AGENT_STREAM_TOOL_LIMITS.subagents
 
-/** A rollout line Codex wrote at `at`. */
 function line(at: number, type: string, payload: object): string {
   return JSON.stringify({ timestamp: new Date(at).toISOString(), type, payload })
 }
 
-/** Hands `subagents` the subagent `thread`'s own rollout lines `payloads`, each an `event_msg` at
- *  its time, read by a reader of its own; whether a child changed. */
 function childLines(
   subagents: CodexSubagents,
   thread: string,
@@ -119,8 +106,6 @@ function childLines(
   return changed
 }
 
-/** The first subagent of `SUBAGENTS + 1` V2 subagents started from `since` on, each pending, which
- *  the list left out while it ran; each call whose status a lifecycle event moved goes to `moved`. */
 function pastTheCap(since: number, moved: string[] = []): CodexSubagents {
   const subagents = new CodexSubagents(since, {
     ...NO_TURN,
@@ -132,11 +117,6 @@ function pastTheCap(since: number, moved: string[] = []): CodexSubagents {
   return subagents
 }
 
-/** Each record of a 0.171.0 session that ends the subagent `thread-0`, written at `at`, with the
- *  state it ends it in: a V2 activity (core/src/agent/control/completion.rs:51-83,
- *  core/src/tools/handlers/multi_agents_v2/interrupt_agent.rs:62-74), a `wait` or `close_agent`
- *  call's record of each subagent's `AgentStatus` (protocol/src/items.rs), a `wait_agent` call's
- *  output, and the subagent's own turn's end. */
 const endRecords: readonly (readonly [
   string,
   AgentStreamToolStatus,
@@ -255,8 +235,6 @@ test.each(endRecords)(
   },
 )
 
-// The session's rollout and the child's own are read apart, so a record of the session's can be
-// read after a newer one of the child's, as for a subagent the list holds.
 test("a record older than the one that gave a subagent its state when the list left it out does not end it", () => {
   const since = 1_000
   const subagents = new CodexSubagents(since, NO_TURN)
@@ -281,9 +259,6 @@ test("a record older than the one that gave a subagent its state when the list l
   expect(workStatus(subagents, "call_thread-0")).toBe("completed")
 })
 
-/** The record of a `send_message_to_thread` call that the terminal's task tools, as the MCP server
- *  `codex_tui`, answered for the task `thread` (tui/src/dynamic_tools.rs:743-794 at
- *  rust-v0.171.0). */
 function sentTo(thread: string): CodexToolItem {
   return {
     arguments: { prompt: "Count the words too.", threadId: thread },
@@ -295,8 +270,6 @@ function sentTo(thread: string): CodexToolItem {
   }
 }
 
-/** The record of a `wait_threads` call whose answer says the task `thread` woke it
- *  (tui/src/dynamic_tools.rs:146-159, :872-876 at rust-v0.171.0). */
 function waitedFor(thread: string): CodexToolItem {
   return {
     arguments: { targets: [{ threadId: thread }], timeoutMs: 30_000 },
@@ -311,8 +284,6 @@ function waitedFor(thread: string): CodexToolItem {
   }
 }
 
-// A call's children are the children it started: a message to a task, or a wait for one, starts
-// none, whoever started that task.
 test("lists, as a result's children, only the subagent its record started, kept or forgotten past the cap, and none for a send_message_to_thread or a wait_threads on a task this session started", () => {
   const subagents = pastTheCap(1_000)
   expect(subagents.list().list.map(({ id }) => id)).not.toContain("thread-0")
@@ -324,8 +295,6 @@ test("lists, as a result's children, only the subagent its record started, kept 
   }
 })
 
-// The row of the call that started a subagent keeps it once the list forgot it past its cap, as
-// that row showed it then, so a replay or a page still draws it.
 test("keeps the row of a subagent the list forgot past the cap as its call's result showed it, in the state the work still gives it", () => {
   const subagents = pastTheCap(1_000)
   expect(subagents.list().list.map(({ id }) => id)).not.toContain("thread-0")
@@ -337,9 +306,6 @@ test("keeps the row of a subagent the list forgot past the cap as its call's res
   expect(subagents.startedChild("thread-unknown")).toBeUndefined()
 })
 
-/** The record of a task tool's call `id` of `tool`, with `args`, that the terminal answered for
- *  the task `thread`, started at `at` (tui/src/dynamic_tools.rs:515-656, :743-794 at
- *  rust-v0.171.0). */
 function taskToolRecord(id: string, tool: string, args: object, thread: string, at: number) {
   return {
     completed_at_ms: at + 10,
@@ -360,8 +326,6 @@ function taskToolRecord(id: string, tool: string, args: object, thread: string, 
   }
 }
 
-// A subagent's own task that had ended and takes a later prompt from that subagent's own call
-// runs again as that call's work, as one of the session's does.
 test("runs a subagent's own task that had ended again as the work of the subagent's send_message_to_thread, while its create keeps the end of the run it started", () => {
   const subagents = new CodexSubagents(1_000, NO_TURN)
   subagents.item(started("thread-0", 1_000))
@@ -393,8 +357,6 @@ test("runs a subagent's own task that had ended again as the work of the subagen
   expect(workStatus(subagents, "call_own_send")).toBe("in_progress")
 })
 
-/** A V1 multi-agent record of the call `id` of `tool` that names the subagent `thread` in the
- *  state `status`, written at `at` (`CollabAgentToolCall`'s `agents_states`). */
 function collabRecord(id: string, tool: string, thread: string, status: string, at: number) {
   return {
     at,
@@ -404,10 +366,6 @@ function collabRecord(id: string, tool: string, thread: string, status: string, 
   } as const
 }
 
-// Codex writes a V1 `send_input`'s record before it answers the model, also where the send failed,
-// with the receiver's state after it: `not_found` for a thread it no longer holds
-// (core/src/tools/handlers/multi_agents/send_input.rs:102-139 at rust-v0.171.0). Only a send that
-// reached the subagent runs it again as that call's work.
 test("runs a subagent that had ended again as a V1 send_input's work where the send reached it, and not where Codex held no such thread", () => {
   const subagents = new CodexSubagents(1_000, NO_TURN)
   subagents.item(collabRecord("call_spawn", "spawn_agent", "thread-0", "pending_init", 1_000))
@@ -430,23 +388,17 @@ test("runs a subagent that had ended again as a V1 send_input's work where the s
 const SESSION = "codex-subagents"
 const T = Date.parse("2026-12-19T01:00:00.000Z")
 
-/** The subagent the `index`th call starts. */
 function threadOf(index: number): string {
   return `01a28c00-0000-7000-8000-${String(index).padStart(12, "0")}`
 }
 
-/** A call that starts a subagent: the id its result is drawn under, and the session's rollout
- *  lines of it, in their order. */
 interface StartedCall {
   readonly call: string
   readonly lines: readonly string[]
 }
 
-/** The `index`th call of one form, which starts the subagent `thread` at `at`. */
 type StartingCall = (index: number, thread: string, at: number) => StartedCall
 
-/** A `spawn_agent` call that hands its subagent `message`, its `CollabAgentToolCall` record and
- *  its output. */
 function spawnAgentCall(
   index: number,
   thread: string,
@@ -486,14 +438,6 @@ function spawnAgentCall(
   }
 }
 
-/**
- * Each form a Codex 0.171.0 rollout records a call that starts a subagent in, built on the
- * recorded sessions' lines of each (`fixtures/codex/rollout-0.171.0-v2.jsonl` 12-14 for a V2
- * spawn, `rollout-0.171.0-tasks.jsonl` 3-5 for `create_thread`): a `spawn_agent` call and its
- * `CollabAgentToolCall` record, a V2 `spawn_agent` call and its `SubAgentActivity` `started`, a
- * `create_thread` call and its `McpToolCall` record, each followed by the call's output, and a
- * code-mode script's nested `create_thread`, which Codex records only as its `DynamicToolCall`.
- */
 const startingCalls: readonly (readonly [string, StartingCall])[] = [
   ["spawn_agent", spawnAgentCall],
   [
@@ -605,7 +549,6 @@ const startingCalls: readonly (readonly [string, StartingCall])[] = [
   ],
 ]
 
-/** A Codex live view a viewer watches, whose process began to follow the session at `now`. */
 async function watched(now: number) {
   const nats = new FakeNats()
   const stream = startCodexAgentStream({ connection: nats, now: () => now, sessionId: SESSION })
@@ -620,11 +563,6 @@ async function watched(now: number) {
   return { frames, nats, stream }
 }
 
-/**
- * Feeds `stream` `SUBAGENTS + 1` calls of the form `start`, ten milliseconds apart from `T` on,
- * each followed by the start of its subagent's turn in that subagent's own rollout, read by the
- * reader `childReaders` keeps for it; the first call's id.
- */
 function startPastTheCap(
   stream: CodexAgentStream,
   start: StartingCall,
@@ -643,8 +581,6 @@ function startPastTheCap(
   return first
 }
 
-/** Hands `stream` the line of the subagent `thread`'s own rollout that its turn started, or
- *  completed, at `at`. */
 function childTurn(
   stream: CodexAgentStream,
   childReaders: Map<string, RolloutReader>,
@@ -659,7 +595,6 @@ function childTurn(
   }
 }
 
-/** Each status the result of the call `call` was drawn with, in order, and each place. */
 function resultsOf(frames: readonly AgentStreamFrame[], call: string) {
   return frames.flatMap((frame) =>
     frame.kind === "tool-result" && frame.result.toolCallId === call
@@ -668,8 +603,6 @@ function resultsOf(frames: readonly AgentStreamFrame[], call: string) {
   )
 }
 
-/** Each status the result of the call `call` was drawn with, in order, one drawn again in a row
- *  counted once: a result also goes out again at each change of a subagent it lists. */
 function statusRuns(frames: readonly AgentStreamFrame[], call: string): unknown[] {
   return resultsOf(frames, call)
     .map(({ status }) => status)
@@ -706,8 +639,6 @@ test.each(startingCalls)(
   },
 )
 
-/** The subagents the last `subagents` frame of `frames` lists, by id, with its counts of those
- *  left out. */
 function pinnedCounts(frames: readonly AgentStreamFrame[]) {
   const frame = lastSubagents(frames)
   return frame?.kind === "subagents"
@@ -719,7 +650,6 @@ function pinnedCounts(frames: readonly AgentStreamFrame[]) {
     : undefined
 }
 
-/** Hands `stream` the start of the session's next turn, at `at`, from its own rollout. */
 function sessionTurn(stream: CodexAgentStream, at: number): void {
   const read = transcriptReader(NO_DELIVERIES)
   for (const event of read(
@@ -729,8 +659,6 @@ function sessionTurn(stream: CodexAgentStream, at: number): void {
   }
 }
 
-// A subagent the list left out that has ended leaves the frame's count at the session's next
-// turn, as each one the frame lists leaves it, so no count of ended subagents stays.
 test("drops every subagent past the cap that ended, and the one the list left out from its count, when the session's next turn starts", async () => {
   const host = await watched(T)
   const childReaders = new Map<string, RolloutReader>()
@@ -750,8 +678,6 @@ test("drops every subagent past the cap that ended, and the one the list left ou
   }
 })
 
-// An earlier process's end dates the end of the work it ran that no record ended, so that work
-// leaves the frame, and its count, at the session's next turn.
 test("dates each subagent an earlier process ran with no record of its end at that process's end, and drops them and the one left out at the session's next turn", async () => {
   const since = T + 60_000
   const host = await watched(since)
@@ -773,8 +699,6 @@ test("dates each subagent an earlier process ran with no record of its end at th
   }
 })
 
-// A subagent the list forgot past its cap keeps its page: the cursor its spawn call's result gives
-// it still reads its own rollout, which the session kept as the list forgot it.
 test("pages a subagent's own rows through the cursor its call's result gives it, once the list forgot it past the cap", async () => {
   const host = await watched(T)
   const childReaders = new Map<string, RolloutReader>()
@@ -833,9 +757,6 @@ test("pages a subagent's own rows through the cursor its call's result gives it,
   }
 })
 
-/** A V2 `followup_task` call that hands the subagent at `/root/counter_<index>`, its thread
- *  `thread`, a later task at `at`, with its `SubAgentActivity` `interacted` record and its
- *  output (core/src/tools/handlers/multi_agents_v2/message_tool.rs:86-98 at rust-v0.171.0). */
 function followupCall(index: number, thread: string, at: number): StartedCall {
   const call = `call_followup_${index}`
   return {
@@ -871,8 +792,6 @@ function followupCall(index: number, thread: string, at: number): StartedCall {
   }
 }
 
-// A later task a call hands a subagent that had ended runs it again as that call's work, as Claude
-// Code's SendMessage resumes one: the call that started it keeps the end of the run it started.
 test("runs a subagent a followup_task hands a later task after it ended as that call's work, while the spawn call keeps the end of the run it started", async () => {
   const host = await watched(T)
   const childReaders = new Map<string, RolloutReader>()
@@ -908,9 +827,6 @@ test("runs a subagent a followup_task hands a later task after it ended as that 
   }
 })
 
-/** The V2 `SubAgentActivity` `completed` record of the subagent at `/root/counter_<index>`, its
- *  thread `thread`, that Codex writes in the parent's rollout as the subagent's turn completes, at
- *  `at` (`fixtures/codex/rollout-0.171.0-v2.jsonl` line 20). */
 function completedActivity(index: number, thread: string, at: number): string {
   return line(at, "event_msg", {
     completed_at_ms: at,
@@ -926,8 +842,6 @@ function completedActivity(index: number, thread: string, at: number): string {
   })
 }
 
-/** A V1 multi-agent call `id` of `tool` that names the subagent `thread` in the state `state` at
- *  `at`: its call, its `CollabAgentToolCall` record and its output. */
 function collabCall(id: string, tool: string, thread: string, state: unknown, at: number) {
   return [
     line(at, "response_item", {
@@ -958,8 +872,6 @@ function collabCall(id: string, tool: string, thread: string, state: unknown, at
   ]
 }
 
-/** The lines of a task tool's `send_message_to_thread` call `id` to the task `thread` at `at`, as
- *  the terminal's rollout records them: the call, its `McpToolCall` record and its output. */
 function messageCall(id: string, thread: string, at: number): readonly string[] {
   const args = { prompt: "Count the words too.", threadId: thread }
   const answer = JSON.stringify({ threadId: thread })
@@ -995,10 +907,6 @@ function messageCall(id: string, thread: string, at: number): readonly string[] 
   ]
 }
 
-/** A subagent's start and a later task to it at `T` + 2 000, as each form writes them in the
- *  parent's rollout, with the parent's records of each of its two turns' ends, at `T` + 1 000 and
- *  + 3 000, where the form writes any: the spawn call and the call that hands the later task, with
- *  their lines in the parent's order. */
 const laterTasks = [
   [
     "a V2 followup_task",
@@ -1063,12 +971,6 @@ const laterTasks = [
   ],
 ] as const
 
-// A process that reads the rollout again, `codex resume` (records all written before it began)
-// or the same Codex process after a plugin restart (records written since), reads the parent's
-// rollout whole before a subagent's own, so the later task's call comes before any record of the
-// run it follows: the call takes the subagent's next run once its own rollout gives the end of the
-// run before, so the spawn keeps the end of its run and the later task's run is the run of the
-// call that handed it, as live, whether or not a record of the parent's says that run ended.
 const rereads = laterTasks.flatMap(([form, written]) => [
   [form, "after a codex resume", T + 60_000, written] as const,
   [form, "after a re-read in the same Codex process", T, written] as const,
@@ -1105,8 +1007,6 @@ test.each(rereads)(
   },
 )
 
-// Each later task a task tool hands one subagent, read before any of the subagent's own records,
-// waits for the end of the run before it, however many came before it.
 test("reads each of nine later tasks a task tool's send_message_to_thread handed one subagent as its call's run, after a codex resume", async () => {
   const host = await watched(T + 60_000)
   try {
@@ -1139,8 +1039,6 @@ test("reads each of nine later tasks a task tool's send_message_to_thread handed
   }
 })
 
-// A subagent's process is the session's: one whose records were all written before this process
-// began to follow the session, with no end of it, ended with that earlier process.
 test.each(startingCalls)(
   "reads a %s call whose subagent an earlier process ran, and the list left out with no record of its end, as incomplete, and counts no subagent left out as running",
   async (_form, start) => {
@@ -1156,8 +1054,6 @@ test.each(startingCalls)(
   },
 )
 
-// A turn's calls run side by side, and Codex records each one's record as it completes, so the
-// list can leave a subagent out before the output of the call that started it comes.
 test("draws the result of a spawn_agent call whose subagent the list left out before its output came as in progress, until its own rollout ends its turn", async () => {
   const host = await watched(T)
   const childReaders = new Map<string, RolloutReader>()
@@ -1190,8 +1086,6 @@ test("draws the result of a spawn_agent call whose subagent the list left out be
   }
 })
 
-// A `subagents` frame holds at most `stateFrameBytes`, so where its children's entries pass that
-// bound it leaves out children that still run, though the session keeps far fewer than its cap.
 test("reads each spawn_agent call whose running subagent the frame's byte bound left out as in progress, as the pinned bar counts it, until its own rollout ends its turn", async () => {
   const host = await watched(T)
   const childReaders = new Map<string, RolloutReader>()
@@ -1227,8 +1121,6 @@ test("reads each spawn_agent call whose running subagent the frame's byte bound 
   }
 })
 
-/** Each draw of the result of the call `call` among `frames`: its status, and the children its
- *  view shows as their rows do (`started`). */
 function startedDraws(frames: readonly AgentStreamFrame[], call: string) {
   return frames.flatMap((frame) =>
     frame.kind === "tool-result" && frame.result.toolCallId === call
@@ -1242,7 +1134,6 @@ function startedDraws(frames: readonly AgentStreamFrame[], call: string) {
   )
 }
 
-/** What the last `subagents` frame of `frames` lists of each child that a call's row shows. */
 function pinnedRows(frames: readonly AgentStreamFrame[]) {
   const listed = lastSubagents(frames)
   return (listed?.kind === "subagents" ? listed.subagents : []).map(
@@ -1256,9 +1147,6 @@ function pinnedRows(frames: readonly AgentStreamFrame[]) {
   )
 }
 
-// The row of a call that started a subagent shows that subagent as its pinned entry does, and the
-// result goes out again at each change of it: the call reads in progress while its subagent waits
-// and while it runs, so the subagent's start moves no status of the call.
 test.each(startingCalls)(
   "draws a %s call's result with its subagent as the subagents frame lists it, and again once it runs and once it ends",
   async (_form, start) => {
@@ -1290,9 +1178,6 @@ test.each(startingCalls)(
   },
 )
 
-/** The task tools' `wait_threads` call `index`, which waited for the tasks `threads` and whose
- *  answer reads each of them, as its record and its output: built on the recorded session's
- *  `wait_threads` (`fixtures/codex/rollout-0.171.0-tasks.jsonl` 6-8). */
 function waitThreadsCall(index: number, threads: readonly string[], at: number): StartedCall {
   const call = `call_wait_${index}`
   const args = { targets: threads.map((threadId) => ({ threadId })), timeoutMs: 30_000 }
@@ -1335,7 +1220,6 @@ function waitThreadsCall(index: number, threads: readonly string[], at: number):
   }
 }
 
-// A wait for tasks starts none, so its result lists none, and a task's end draws it no more.
 test("draws a wait_threads result on two tasks this session started with no task of its own, once, as its own record says", async () => {
   const host = await watched(T)
   const childReaders = new Map<string, RolloutReader>()
@@ -1373,18 +1257,12 @@ test("draws a wait_threads result on two tasks this session started with no task
   }
 })
 
-/** Line 13 of a recorded Codex 0.171.0 session with multi-agent V2 on: the `SubAgentActivity`
- *  `started` record of its spawn, which names the subagent's thread and its place in the tree of
- *  agents (`fixtures/codex/rollout-0.171.0-v2.jsonl`). */
 const V2_STARTED =
   readFileSync(join(import.meta.dir, "fixtures", "codex", "rollout-0.171.0-v2.jsonl"), "utf8")
     .split("\n")
     .at(12) ?? ""
 const V2_THREAD = "01a28bb0-c55a-7052-ba14-ee169ee51f1f"
 
-// Codex's notice of a subagent's end to its parent names the subagent by its place in the tree of
-// agents where it has one, else by its thread (core/src/agent/control/spawn.rs:1038-1048,
-// core/src/context/subagent_notification.rs:37-47 at rust-v0.171.0).
 test("names the subagent a notice names by its thread, or by the place in the tree of agents its V2 activity gave it, and none other", () => {
   const subagents = new CodexSubagents(1_000, NO_TURN)
   for (const event of transcriptReader(NO_DELIVERIES)(V2_STARTED)) {

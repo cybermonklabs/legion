@@ -28,7 +28,6 @@ const MOD_SOCKET_HOME_CONFIG = "/.claude"
 
 export const MOD_PLUGIN_NAME = "claude-envoy"
 
-// Claude Code's own frame (2.1.310) around a prompt a plugin submits without `asUser`.
 export const MOD_PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
 
 const MOD_SOCKET_DIRECTORY = MOD_PLUGIN_NAME
@@ -270,7 +269,6 @@ export type ModEvent =
       readonly message: ModAppendMessage
       readonly wrote?: "message" | "pointer"
       readonly dispatchMessageId?: string
-      // A person's words can open as a card does, so the row's shape cannot tell the two apart.
       readonly person?: true
       readonly submitted?: true
     }

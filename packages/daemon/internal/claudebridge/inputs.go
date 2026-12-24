@@ -30,31 +30,21 @@ type InboxInputReport struct {
 	Line   string `json:"line,omitempty"`
 }
 
-// The sources an InboxInputReport names.
 const (
 	inputFromInbox  = "inbox"
 	inputFromBridge = "bridge"
 )
 
 const (
-	// inputBacklog bounds the reports of the inputs written last that the bridge keeps for an
-	// inputs watch opened after them: a plugin whose server connects after the daemon's first
-	// prompt was written, or one that opens its watch again after the bridge closed it. The
-	// bridge writes one input a step, so the few such a gap holds fit many times over.
-	inputBacklog = 64
-	// inputWatchQueue bounds the lines queued for an inputs watch: its acceptance and the backlog,
-	// queued at once when it opens, ahead of as many unread reports as a turns watch holds updates.
+	inputBacklog    = 64
 	inputWatchQueue = 1 + inputBacklog + inboxPending
 )
 
-// inputWatches is the bridge's open inputs watches, and the reports of the inputs it wrote last,
-// at most inputBacklog, oldest first, which a watch is sent when it opens.
 type inputWatches struct {
 	open    watchSet
 	backlog []InboxInputReport
 }
 
-// openInputWatch sends w its acceptance and then the backlog.
 func (b *bridge) openInputWatch(w *inboxWatch) {
 	w.updates <- InboxAnswer{ID: w.id, OK: true}
 	for _, report := range b.inputs.backlog {
@@ -65,8 +55,6 @@ func (b *bridge) openInputWatch(w *inboxWatch) {
 	b.log.Print("input watch subscribed")
 }
 
-// reportInput tells each inputs watch of the input the bridge is about to write to Claude Code,
-// and keeps the report for a watch that opens later.
 func (b *bridge) reportInput(report InboxInputReport) {
 	if len(b.inputs.backlog) == inputBacklog {
 		b.inputs.backlog = b.inputs.backlog[1:]

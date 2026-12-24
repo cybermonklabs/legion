@@ -622,8 +622,6 @@ test.skipIf(skip)(
   }
 );
 
-/** One row a view draws from the stream: a `message` frame's message, or a `tool-result` frame's
- *  result, by its id, its place (`at`), its role and the text it shows. */
 interface Row {
   readonly id: string;
   readonly at: number;
@@ -631,8 +629,6 @@ interface Row {
   readonly text: string;
 }
 
-/** The rows `frames` draw, each id once, as its newest frame draws it, in the order of their
- *  places. */
 function rowsOf(frames: readonly Record<string, unknown>[]): Row[] {
   const rows = new Map<string, Row>();
   for (const frame of frames) {
@@ -654,18 +650,6 @@ function rowsOf(frames: readonly Record<string, unknown>[]): Row[] {
   return [...rows.values()].sort((a, b) => a.at - b.at);
 }
 
-// An Envoy card that reaches a person's prompt while its run is held goes to the host as an aside
-// with `triggerTurn` (src/card-wake.ts, `CardWake.deliveryFor`: hand-over `run-active`), and the
-// person then interrupts the prompt with RPC `abort`. The pinned Oh My Pi gives the queued card a
-// turn of its own (agent-session.ts `#strandedRecordWakes`) and writes its entry with
-// `startedTurn: true`, so pi-envoy's fold wake (src/card-wake.ts, `CardWake`) finds no unread card
-// to wake for. A host that folded the card with no turn would write the entry without
-// `startedTurn`, and the wake would add a hidden notice that the replay draws as an "Envoy notice"
-// row. A person sees the card as one row: one frame on the wire, after the rows of the prompt the
-// interrupt ended and before the reply of its own turn by place (`at`), and that row, at the same
-// id and place, in the relay's replay and in the replay after a restart, which reads the card back
-// from the transcript (src/transcript-messages.ts, `transcriptMessage`). The two holds are those of
-// card-delivery-omp.test.ts's interrupt cases.
 for (const hold of ["model request", "tool call"] as const) {
   test.skipIf(skip)(
     `a card an interrupt of a held ${hold} leaves a turn of its own is one row, after the interrupted prompt and before its reply, live, in the replay and after a restart`,
@@ -676,8 +660,6 @@ for (const hold of ["model request", "tool call"] as const) {
       await session.command({ type: "prompt", message: prompt });
       const first = await session.nextTurn("the prompt's model request");
       if (hold === "tool call") {
-        // A shell that runs until the case releases it or the workspace is gone; its marker says
-        // it is in its loop.
         caseCleanup.push(async () => {
           await Bun.write(path.join(session.workspace, "tool-release"), "");
         });
@@ -714,7 +696,6 @@ for (const hold of ["model request", "tool call"] as const) {
       expect(woken.index).toBe(first.index + 1);
       expect(newestMessage(woken.request.body)).toContain(note);
       woken.reply([text("The card's answer.")]);
-      // A wake would start one more turn: the session settles with none after the card's.
       await session.until("the session to settle with no turn after the card's", async () => {
         const extra = session.turns[woken.index + 1];
         if (extra !== undefined) {
@@ -725,8 +706,6 @@ for (const hold of ["model request", "tool call"] as const) {
       });
       await session.flushed();
 
-      // The file the host wrote: the card started its turn, and pi-envoy handed it over while the
-      // prompt's run was active, as a card the wake covers. The wake is a hidden `envoy-message`.
       const entries = (await session.entries())
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -765,14 +744,10 @@ for (const hold of ["model request", "tool call"] as const) {
         text: cardText,
       };
 
-      /** The card's one row, and no "Envoy notice" row, among `rows`. */
       const drawnOnce = (rows: readonly Row[]): void => {
         expect(rows.filter((row) => row.text.includes(note))).toEqual([cardRow]);
         expect(rows.filter((row) => row.text.startsWith("Envoy notice:"))).toEqual([]);
       };
-      /** The conversation's rows from the prompt on, with the notice of how a reply ended
-       *  (`e:omp:failed:`) and without the session's other event rows (a date reminder, a
-       *  notice), which `drawnOnce` reads. */
       const turnOf = (rows: readonly Row[]): Row[] => {
         const from = rows.findIndex((row) => row.role === "user" && row.text === prompt);
         expect(from).toBeGreaterThanOrEqual(0);
@@ -784,12 +759,6 @@ for (const hold of ["model request", "tool call"] as const) {
       const liveRows = rowsOf(session.frames.map((each) => each.frame));
       drawnOnce(liveRows);
       const turn = turnOf(liveRows);
-      // The interrupted prompt's rows: the prompt and its aborted reply, and for the tool, the
-      // call and its aborted result before that reply. RPC `abort` is a person's interrupt
-      // (`modes/rpc/rpc-mode.ts:2278-2282`, `session.abort({ reason: USER_INTERRUPT_LABEL })`),
-      // whose flag the release stamps on the aborted reply's `errorId`
-      // (`session/agent-session.ts:17800`, `:7104-7106`; `packages/ai/src/error/flags.ts:40`),
-      // and the terminal draws no line under such a reply, so no notice follows it.
       expect(turn.filter((row) => row.id.startsWith("e:omp:failed:"))).toEqual([]);
       expect(turn.map((row) => row.role)).toEqual(
         hold === "model request"
@@ -807,7 +776,6 @@ for (const hold of ["model request", "tool call"] as const) {
       await session.arm();
       const resumed = rowsOf((await session.replay()).frames);
       drawnOnce(resumed);
-      // A notice the new process shows as it starts comes after every row before it.
       expect(turnOf(resumed).slice(0, turn.length)).toEqual(turn);
     }
   );

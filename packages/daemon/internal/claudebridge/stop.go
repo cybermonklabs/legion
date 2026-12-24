@@ -181,7 +181,6 @@ func (b *bridge) withdrawForStop(aborted bool) []string {
 	return ids
 }
 
-// openTurnWatch sends w the turn running now.
 func (b *bridge) openTurnWatch(w *inboxWatch) {
 	w.updates <- turnState{ID: w.id, Running: b.turn != "", Turn: b.turn}
 	b.turnWatches.add(w)

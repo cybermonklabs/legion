@@ -24,8 +24,6 @@ export function inlineWords(
   return new InlineScan(text, links, notes, addresses, naming).words(start);
 }
 
-// Only an address (`://`) draws as words other than its own, so a run with none skips the read
-// a page of runs would pay for each.
 export function namedText(text: string, naming: ReferenceNaming): string {
   if (!text.includes("://")) return text;
   return nameReferences(text, naming, { addresses: [], named: [] }).words;
@@ -64,11 +62,8 @@ function isStop(code: number, addresses: boolean): boolean {
 const RUN_MARKS = "*_~";
 const NOTE_CALL = /\[\^((?:[^\][\\\s]|\\.)+)\]/y;
 const LABEL = /\[((?:[^\\[\]]|\\.){0,999})\]/y;
-// The renderer reads link words with markup of their own as the author's words, not as the
-// address or the mention they spell.
 const FORMATTED = /[\\`*~&<[\]\n]|(?:^|[^\p{L}\p{N}])_|_(?:[^\p{L}\p{N}]|$)/u;
 
-// CommonMark binds code spans, autolinks and raw HTML tightest, then links, then emphasis.
 class InlineScan {
   private readonly pieces: string[] = [];
   private readonly delimiters: Delimiter[] = [];
@@ -170,7 +165,6 @@ class InlineScan {
     }
   }
 
-  // No bare address after a bracket still open, whose link words it may stand in.
   private bareAddress(at: number): number {
     if (this.brackets.length > 0) return at + 1;
     const end = bareAddressEnd(this.text, at);
@@ -230,8 +224,6 @@ class InlineScan {
     const afterPunctuation = isPunctuation(after);
     const left = !afterSpace && (!afterPunctuation || beforeSpace || beforePunctuation);
     const right = !beforeSpace && (!beforePunctuation || afterSpace || afterPunctuation);
-    // The renderer's parser also lets an emphasis run open before another run's mark and close
-    // after one, which CommonMark does not: `\**b**` stays as written there.
     const tilde = character === "~";
     const opens = left || (!tilde && RUN_MARKS.includes(after));
     const closes = right || (!tilde && RUN_MARKS.includes(before));
@@ -349,8 +341,6 @@ class InlineScan {
     if (delimiter === this.top) this.top = delimiter.previous;
   }
 
-  // The renderer's parser weighs the rule of three on what is left of each run, not on the run as
-  // written as CommonMark's reference does.
   private emphasis(bottom: Delimiter | undefined): void {
     if (this.top === bottom) return;
     let closer = this.top;

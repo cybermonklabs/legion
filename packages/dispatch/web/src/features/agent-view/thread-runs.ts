@@ -97,7 +97,6 @@ export function threadRuns(
   const members = new Map<RunMember, RunPlace>();
   const continued = new Map<string, RunMember>();
   const starters = new Map<string, RunMember>();
-  // Written as a widened null: `close` resets it from inside a closure, which narrowing never sees.
   let current = null as OpenRun | null;
   let boxes = 0;
   const close = () => {

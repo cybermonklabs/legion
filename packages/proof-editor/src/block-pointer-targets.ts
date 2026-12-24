@@ -1,10 +1,8 @@
-// Apart from ./block-pointers, which reads no document, so that module loads no editor stack.
 import { parseCanonicalBlockReference } from "@legion/contracts/dispatch-block-ref";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { BlockTypeSchema } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 
-// The first holder of a repeated id is the block, as the document service reads it.
 export function findBlock(
   doc: ProseMirrorNode,
   id: string
@@ -23,16 +21,11 @@ export function findBlock(
   return found;
 }
 
-// A retype from another type may narrow `targets`, so only a value the command introduces is
-// refused; a pointer to a block `doc` lacks is accepted, as the service accepts one.
 export function blockPointerRefusal(
   doc: ProseMirrorNode,
   type: BlockTypeSchema,
-  // The block as it stands before the command, or null for one the command inserts.
   prior: ProseMirrorNode | null,
   attrs: Readonly<Record<string, unknown>>,
-  // The document's unversioned reference; without one nothing is refused here, since only a
-  // pointer into this document can be checked against its blocks.
   documentRef: string | undefined
 ): string | undefined {
   if (documentRef === undefined) {

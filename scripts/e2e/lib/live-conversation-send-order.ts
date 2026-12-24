@@ -225,9 +225,6 @@ function piQueued(
   );
 }
 
-/** Each id the bridge logs is the one claude-envoy wrote the delivery's inbox line under, which
- *  names neither the Send's Dispatch message nor the card's event (`createInboxNotifier` in
- *  `packages/claude-envoy/src/legion-inbox.ts`). */
 export function bridgeWaiting(log: string): string[] {
   return log
     .split("\n")
@@ -504,17 +501,9 @@ export function namedOrder(
   return { at, rowFailures, orderFailures, failures: [...rowFailures, ...orderFailures] };
 }
 
-/** The FIFO case 2's held Bash call reads (`holdTurn`). */
 const caseTwoGate = "local-order-case2";
 const heldPrompt = `read -r _ < ./${caseTwoGate}`;
 
-/**
- * What case 2 judges an observation of its rows by: the Send (`stored`), the peer's Envoy message
- * (`peer`, its marker) and the journal line it landed at between the press and the card
- * (`peerLine`, undefined where it landed anywhere else), the row the driver wrote after the card's
- * turn (`after`), the journal line `nativeLines` gives each drawn row's id (`lines`), and the line
- * of the card that took the Send (`card`).
- */
 type CardCase = {
   stored: StoredSend;
   peer: string;
@@ -524,7 +513,6 @@ type CardCase = {
   card: number;
 };
 
-/** The names case 2's order gives the rows that bound the Send where it names them on their own. */
 const heldName = "the held turn's prompt";
 const peerName = "the peer's Envoy message";
 const afterName = "the row written after the card";
@@ -965,9 +953,6 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     held = await holdTurn(runner, view, caseTwoGate, `${prefix}-HELD`, `${prefix}-HELD-ACK`);
     const heldLine = held.call.line;
     const peer = `${prefix}-PEER`;
-    // The bridge logs the peer's card under the inbox line's own id, so the card's line is the
-    // first delivery it logs as waiting after the card is sent. Any other line logged by the press
-    // would leave the gate below unable to tell which line it holds on, so that fails the case.
     const waitsBefore = runner.label === "cc" ? await bridgeWaits(runner) : 0;
     const peerEvent = text((await envoySend(rig, runner.runtime, peer, signal)).event_id);
     evidence.peerEvent = peerEvent;

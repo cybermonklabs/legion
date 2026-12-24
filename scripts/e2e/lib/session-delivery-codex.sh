@@ -1,26 +1,5 @@
 # shellcheck shell=bash disable=SC2154 # the variables named below are the caller's to set
-# lib/session-delivery-codex.sh — the real Codex CLI session of envoy-session-delivery.sh
-# --real-sessions: the Codex release .codex-pin names, fetched and held to its registry integrity
-# (real_codex_fetch); codex-envoy built from each plugins tree as the release builds and packs it
-# (real_codex_build_stages); installed from a marketplace of the run's own into one Codex home, its
-# hooks trusted as a person trusts them, and which build is installed then recorded in
-# <evidence>/codex-plugins.json (real_codex_install); Codex's own terminal in a tmux server
-# of its own (real_codex_start); and, under --codex-plugins-from, the same thread stopped, moved to
-# the next plugin and resumed (real_codex_next_plugin, real_codex_resume). The terminal runs as a
-# person runs Codex with codex-envoy, so a line typed there is the person's own, the terminal takes
-# what the plugin queues (`thread/queue/add`), and the plugin's hooks and MCP server run under it as
-# they do for a person. Every name here starts with real_codex_, so none meets
-# lib/codex-host.sh's, which the same script always sources.
-#
-# Sourced, never run: it defines functions and starts nothing of its own.
-#
-# The caller sets work, repo_root, plugins_tree, plugins_label, codex_plugins_from, heartbeat_ms,
-# real_codex_key, dispatch_url, agent_token, nats_url, real_codex_model, real_codex_base_url,
-# real_codex_tmux_bin and real_codex_socket_dir, and defines refuse, note, fail, isolated_exec,
-# listener_url, registered, instance_id and add_transcript, and the arrays sid, transcript and home.
 
-# The words of Codex's first prompt: Codex runs the plugin's SessionStart hook, which records the
-# thread for the plugin's MCP server, at a thread's first prompt.
 readonly real_codex_first_prompt="Reply with the one word: ready."
 real_codex_stage_dir=()
 real_codex_stage_label=()
@@ -31,13 +10,6 @@ real_codex_launches=0
 real_codex_previous_instance=""
 real_codex_problem=""
 
-# real_codex_fetch: the platform package of the Codex release .codex-pin names, as
-# bazel/ci_tools.bzl's npm_pinned_tarball fetches it: from the npm registry's address for that
-# tarball, held to its sha512 integrity, which the codex_linux_amd64 pin holds for linux-x64 and
-# .codex-pin's second word for linux-arm64. The pin stands in MODULE.bazel or a file it includes,
-# so all of them are read. @openai/codex itself is only a launcher that finds this package's
-# binary, so the binary is what runs. Sets real_codex_bin, real_codex_version,
-# real_codex_platform, real_codex_integrity and real_codex_reported.
 real_codex_fetch() {
   local pin_integrity triple url archive digest release=$work/codex-release modules
   read -r real_codex_version pin_integrity _ <"$repo_root/.codex-pin" || refuse "could not read $repo_root/.codex-pin"
@@ -76,9 +48,6 @@ print("sha512-" + base64.b64encode(h.digest()).decode())' "$archive") || fail "c
     fail "$real_codex_bin reports '$real_codex_reported', not codex-cli $real_codex_version"
 }
 
-# real_codex_build_plugin TREE DIR: codex-envoy built from TREE as release.yaml's
-# claude_envoy_build builds it (scripts/build.ts --codex-out) and packed with `bun pm pack`,
-# unpacked into DIR/plugin.
 real_codex_build_plugin() {
   local source_tree=$1 dir=$2 tarballs
   rm -rf -- "$dir"
@@ -95,10 +64,6 @@ real_codex_build_plugin() {
     fail "the codex-envoy packed from $source_tree holds no .codex-plugin/plugin.json and dist/envoy-channel.js"
 }
 
-# real_codex_build_stages: every codex-envoy the thread runs, in the order it runs them, each built
-# before anything starts, since a build between two plugins would hold Codex down for minutes:
-# one for each revision --codex-plugins-from names (`git archive <rev> | tar -x`, as --plugins-from
-# extracts its tree), and last the plugins tree's; each with the commit it is built from.
 real_codex_build_stages() {
   local rev full source_tree dir i=0
   local -a revs=()
@@ -125,9 +90,6 @@ real_codex_build_stages() {
   real_codex_stage_commit+=("$(real_codex_tree_commit)")
 }
 
-# real_codex_tree_commit: the commit of the plugins tree: the revision --plugins-from or
-# --build-from extracted it from, which its label names first, or this checkout's HEAD, which the
-# working copy may change; `unknown` where git reads neither.
 real_codex_tree_commit() {
   local rev=${plugins_label%% *}
   if [[ "$plugins_tree" == "$repo_root" ]]; then
@@ -139,25 +101,11 @@ real_codex_tree_commit() {
   fi
 }
 
-# real_codex_run ARGS...: Codex with the session's home, Codex home and TMPDIR, and none of its
-# other settings: a command that reads or changes the installation and starts no thread, so it gets
-# no model key.
 real_codex_run() {
   (cd "$real_codex_cwd" && isolated_exec "" HOME="$real_codex_base/home" CODEX_HOME="$real_codex_home" \
     TMPDIR="$real_codex_base/tmp" -- timeout 60 "$real_codex_bin" "$@")
 }
 
-# real_codex_prepare: the session's directories under the evidence directory, Codex's config.toml,
-# the envoy.json its ENVOY_CONFIG_FILE names and the run's marketplace, added to Codex. TMPDIR is a
-# directory beside the Codex home, never above it: Codex refuses to make its helper binaries in a
-# Codex home under its TMPDIR. The config names the model provider and the policies alone, so Codex
-# keeps its default tools and features: the provider is the model gateway's Responses API, whose key
-# Codex reads from the variable env_key names, which Codex alone is given; approval_policy never and
-# the danger-full-access sandbox let a turn run its tools with no one to ask; and the working
-# directory is trusted, so Codex asks nothing at its start. The marketplace is this checkout's
-# (.agents/plugins/marketplace.json) with codex-envoy's npm source swapped for a local directory
-# that each stage's build replaces, so every stage installs under one marketplace name and keeps one
-# state directory.
 real_codex_prepare() {
   local marketplace=$repo_root/.agents/plugins/marketplace.json
   real_codex_base=$work/sessions/codex
@@ -170,16 +118,7 @@ real_codex_prepare() {
   home[codex]=$real_codex_base
   mkdir -p "$real_codex_home" "$real_codex_cwd" "$real_codex_base/home" "$real_codex_base/tmp" \
     "$real_codex_market/.agents/plugins" "$real_codex_home/app-server-daemon"
-  # The app-server daemon the terminal starts replaces itself with the newest production release
-  # five minutes after it starts, and again at each interval, unless its own settings say no
-  # (codex-rs/app-server-daemon/src/settings.rs, `updater.autoUpdateEnabled`, and update_loop.rs's
-  # INITIAL_UPDATE_DELAY, at rust-v0.171.0): that leaves the thread on a release the run did not pin
-  # and drops the plugin's server for it.
   printf '{"updater":{"autoUpdateEnabled":false}}\n' >"$real_codex_home/app-server-daemon/settings.json"
-  # The [notice] and [tui] tables are what Codex 0.171.0 writes itself when a person answers "Use
-  # existing model" to its "Meet GPT-6 Sol" prompt for gpt-5.5, which otherwise holds the first
-  # prompt behind it for good; another SESSION_DELIVERY_CODEX_MODEL can get a prompt of its own,
-  # which the run's wait then shows on Codex's terminal.
   jq -rn --arg model "$real_codex_model" --arg url "$real_codex_base_url" --arg cwd "$real_codex_cwd" '
     "model = \($model | tojson)",
     "model_provider = \"gateway\"",
@@ -213,10 +152,6 @@ real_codex_prepare() {
     fail "codex plugin marketplace add failed; see $real_codex_log"
 }
 
-# The hook trust a person gives in Codex's terminal, written through Codex's own app server: every
-# command hook of the installed codex-envoy (`hooks/list`) gets its current hash as its trusted one
-# (`config/batchWrite`), and Codex must then list each of them trusted. A plugin's hashes cover its
-# hook commands and its content, so each stage's install is trusted again.
 readonly real_codex_trust_js='
 const { CODEX_BIN, CODEX_TRUST_CWD, CODEX_TRUST_PLUGIN, CODEX_TRUST_EXPECTED } = process.env;
 const child = Bun.spawn([CODEX_BIN, "app-server", "--stdio"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
@@ -278,9 +213,6 @@ try {
 }
 '
 
-# real_codex_install STAGE: the codex-envoy that stage built, installed and trusted
-# (real_codex_add), and which build is installed then recorded (real_codex_record_installed),
-# whether the install passed or failed. Returns 1 with real_codex_problem set when either fails.
 real_codex_install() {
   local problem=""
   real_codex_add "$1" || problem=$real_codex_problem
@@ -288,8 +220,6 @@ real_codex_install() {
   [[ -z "$problem" ]]
 }
 
-# real_codex_holds_build BUILD COPY: whether COPY holds every file of the plugin directory BUILD at
-# the same path, byte for byte, as a copy `codex plugin add` installed of that build does.
 real_codex_holds_build() {
   local build=$1 copy=$2 file
   [[ -d "$build" && -d "$copy" ]] || return 1
@@ -298,13 +228,6 @@ real_codex_holds_build() {
   done < <(cd "$build" && find . ! -type d -print0)
 }
 
-# real_codex_record_installed STAGE PROBLEM: <evidence>/codex-plugins.json, which the step-6 driver
-# (lib/live-conversation-codex-stage-install.ts) reads after each move: each stage's commit and label;
-# `installed`, the commit of the stage whose build the installed copy holds whole
-# (real_codex_holds_build), STAGE's first since two stages can build alike, or "" where it is no
-# stage's build; and `problem`, PROBLEM, why STAGE's install failed, or "". A copy left from an
-# install before a failed one is that earlier stage's, so the record names the plugin the thread
-# then runs.
 real_codex_record_installed() {
   local stage=$1 problem=$2 installed="" i record=$work/codex-plugins.json
   local -a order=("$1") stages=()
@@ -327,11 +250,6 @@ real_codex_record_installed() {
   mv -f -- "$record.new" "$record"
 }
 
-# real_codex_add STAGE: the codex-envoy that stage built, put into the marketplace's plugin
-# directory and installed with `codex plugin add`, which copies it into the Codex home's plugin
-# cache and leaves the plugin's state directory as it is; the installed copy must hold every file
-# of that build (real_codex_holds_build), and its hooks are trusted. Returns 1 with
-# real_codex_problem set when one of those fails.
 real_codex_add() {
   local stage=$1 plugin=${real_codex_stage_dir[$1]}/plugin expected trusted
   rm -rf -- "$real_codex_market/plugins/codex-envoy"
@@ -362,13 +280,8 @@ real_codex_add() {
 }
 
 real_codex_tmux() { "$real_codex_tmux_bin" -S "$real_codex_socket" "$@"; }
-# real_codex_alive: Codex still runs in its pane (the pane stays when it exits: remain-on-exit).
 real_codex_alive() { [[ "$(real_codex_tmux list-panes -t codex -F '#{pane_dead}' 2>/dev/null)" == 0 ]]; }
-# real_codex_screen: the last lines Codex's terminal shows, on one line, for a note.
 real_codex_screen() { { real_codex_tmux capture-pane -p -t codex 2>/dev/null || true; } | tail -n 15 | tr -s '\n' ' '; }
-# real_codex_record: the record the plugin's SessionStart hook wrote for the thread, kept either as
-# codex-sessions/<codex pid>.json or as codex-sessions/<codex pid>/<thread>.json
-# (packages/claude-envoy/src/codex/codex-session-record.ts); it prints the first one's path.
 real_codex_record() {
   local found
   found=$(compgen -G "$real_codex_state/codex-sessions/*.json" || compgen -G "$real_codex_state/codex-sessions/*/*.json") ||
@@ -376,8 +289,6 @@ real_codex_record() {
   printf '%s\n' "$found" | head -n 1
 }
 
-# real_codex_wait SECONDS WHAT COMMAND...: waits for COMMAND to succeed, and returns 1 with
-# real_codex_problem set when Codex exits first or SECONDS pass.
 real_codex_wait() {
   local limit=$1 what=$2 deadline=$((SECONDS + $1))
   shift 2
@@ -394,11 +305,6 @@ real_codex_wait() {
   return 1
 }
 
-# real_codex_start fresh|resume: Codex's terminal in a tmux server of its own, as a person runs
-# `codex` (fresh, with the first prompt as its argument) or `codex resume <thread>` (resume). Codex
-# gets the model key in the variable its provider's env_key names, and ENVOY_CONFIG_FILE, which the
-# plugin's manifest hands its MCP server; tmux's server and the processes under it hold the key in
-# their environment, never in an argument or a file.
 real_codex_start() {
   local -a codex_argv=("$real_codex_bin" "$real_codex_first_prompt")
   [[ "$1" != resume ]] || codex_argv=("$real_codex_bin" resume "${sid[codex]}")
@@ -415,9 +321,6 @@ real_codex_start() {
   real_codex_running=1
 }
 
-# real_codex_session: the Codex session up for the serve banner: prepared, the first stage
-# installed, Codex started with its first prompt, the thread's id and rollout read from the record
-# the plugin's SessionStart hook writes, and the thread registered at listener `shared`.
 real_codex_session() {
   local record
   real_codex_prepare
@@ -434,17 +337,10 @@ real_codex_session() {
   note "Codex ($real_codex_reported) thread ${sid[codex]} in tmux $real_codex_socket, codex-envoy from ${real_codex_stage_label[0]}; rollout ${transcript[codex]}"
 }
 
-# real_codex_processes: the pid of every process this user may read that carries the session's
-# Codex home in its environment: Codex's terminal, the app server it runs the thread in, the
-# plugin's hooks and MCP server, and anything those start.
 real_codex_processes() {
   { grep -lsxzF -- "CODEX_HOME=$real_codex_home" /proc/[0-9]*/environ || true; } | sed 's|^/proc/\([0-9]*\)/environ$|\1|'
 }
 
-# real_codex_stop: Codex stopped as a person quits it, two ^Cs, which close the plugin's MCP
-# server's stdin, so the server deregisters the thread; its terminal kept as terminal-<launch>.txt;
-# its tmux server and Codex's app server daemon stopped; and, after 15 s, every process still
-# carrying the Codex home SIGKILLed, so the next start loads its plugin afresh.
 real_codex_stop() {
   local i p
   if real_codex_tmux has-session -t codex 2>/dev/null; then
@@ -463,10 +359,6 @@ real_codex_stop() {
   real_codex_running=""
 }
 
-# real_codex_next_plugin: `touch <evidence>/codex-next`. Codex stopped, and the next stage's
-# codex-envoy installed into the same Codex home and trusted, with the plugin's state directory left
-# as it is; Codex stays stopped until real_codex_resume, so the state directory can be changed
-# between two plugins.
 real_codex_next_plugin() {
   local next=$((real_codex_stage + 1))
   if [[ -z "$real_codex_running" ]]; then
@@ -487,9 +379,6 @@ real_codex_next_plugin() {
   fi
 }
 
-# real_codex_resume: `touch <evidence>/codex-resume`. `codex resume <thread>` on the installed
-# plugin, in the same Codex home, then up to 90 s for the plugin to register the thread again; it
-# may wait for the thread's next prompt, at which Codex runs the plugin's SessionStart hook.
 real_codex_resume() {
   if [[ -n "$real_codex_running" ]]; then
     note "Codex already runs thread ${sid[codex]}: there is nothing to resume"
@@ -509,8 +398,6 @@ real_codex_resume() {
   fi
 }
 
-# real_codex_banner: the serve banner's lines for the Codex session. Each command is one a person
-# runs as printed, with <words> replaced.
 real_codex_banner() {
   local i state q="'" card tmux_at="$real_codex_tmux_bin -S $real_codex_socket"
   card=$(jq -cn --arg s "${sid[codex]}" '{target_session: $s, source: "agent", source_session: "live-delivery-tester", message: "<words>"}')

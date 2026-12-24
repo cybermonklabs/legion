@@ -1,20 +1,13 @@
-// Stand-ins for the release's session storage (`HostSessionStorage`): one over files on disk, as
-// file storage keeps a session, and one over rows held in memory, as SQL storage keeps it, with no
-// file anywhere.
 import { readdirSync } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 
-/** The keys of `keys` directly inside `dir` whose names match `pattern`: a `*` and a suffix, the
- *  one form the readers list by. */
 export function keysIn(keys: Iterable<string>, dir: string, pattern: string): string[] {
   const suffix = pattern.slice(1);
   return [...keys].filter((key) => path.dirname(key) === dir && key.endsWith(suffix));
 }
 
-/** Sessions kept as files at their keys, with the methods the release's file storage has
- *  (`readText`, `readTextFrom`, `listFilesSync`; `session/session-storage.ts:2166-2239`). */
 export const fileSessionStorage: HostSessionStorage = {
   listFilesSync: (dir, pattern) => {
     try {
@@ -42,16 +35,10 @@ export const fileSessionStorage: HostSessionStorage = {
   },
 };
 
-/** Sessions kept as rows in memory under their keys, as SQL storage keeps them: nothing is
- *  written to disk, so only a read through the storage finds a session. */
 export class RowSessionStorage implements HostSessionStorage {
   readonly rows = new Map<string, string>();
-  /** The keys read, each once. */
   readonly read = new Set<string>();
-  /** Reads of each key held back until its promise settles, for a row that orders a late read. */
   readonly held = new Map<string, Promise<void>>();
-  /** Reads of each key that find no row there, failed only once its promise settles: a read begun
-   *  before the session's first write that ends after it, as a read of a file not yet made can. */
   readonly missing = new Map<string, Promise<void>>();
 
   append(key: string, text: string): void {

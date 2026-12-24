@@ -13,9 +13,6 @@ import { type KeptPlace, type TimelineChain, timelineStep } from "./claude-trans
 
 export const AGENT_STREAM_SEEN_ROWS_MAX = 512
 
-// Claude Code 2.1.310 writes a row reported outside a request as the mod reports it, and the
-// follower reads that line on the file's change notice or within its 500 ms poll: 750 ms holds
-// such a row for its place and leaves the relay the rest of the live view's one-second target.
 export const AGENT_STREAM_HELD_ROW_MS = 750
 
 export const AGENT_STREAM_HELD_ROWS_MAX = 512
@@ -51,8 +48,6 @@ export class ClaudePlacement {
   readonly #awaitingPosition = new Map<string, (string | StepAnchor)[]>()
   readonly #anchoredRows = new Set<string>()
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
-  // A queue of rows in flight, not a bounded record: past its cap the oldest row is sent where it
-  // arrived, never forgotten.
   readonly #held = new Map<
     string,
     {

@@ -24,10 +24,6 @@ run_database_url_env() {
   run_database_url "$1" "$2" "${!2-}" "$3" "$4"
 }
 
-# run_database_postgres_url_env VAR NAME DATABASE WHAT is run_database_url_env, but assigns VAR the
-# connection as a postgres:// URL (lib/loopback-dsn.py --url), for a client that takes no
-# keyword/value string: Bun's SQL client, which Oh My Pi opens its SQL session storage with. It
-# refuses what run_database_url_env refuses, and a DSN the URL cannot carry, which the helper names.
 run_database_postgres_url_env() {
   local -
   set +x

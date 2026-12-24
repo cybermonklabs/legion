@@ -1,14 +1,11 @@
 import { record } from "./codex-json"
 
-/** A picture a record holds inline as a data URL: its type, its size in bytes and the place of
- *  its part in the record, where a read of the line finds its bytes again (`lineImage`). */
 export interface CodexImage {
   readonly mimeType: string
   readonly bytes: number
   readonly part: number
 }
 
-/** A tool call's output as its list of content parts, where Codex wrote one. */
 function outputParts(output: unknown): readonly unknown[] | undefined {
   if (Array.isArray(output)) return output
   const asRecord = record(output)
@@ -19,8 +16,6 @@ function outputParts(output: unknown): readonly unknown[] | undefined {
 const DATA_URL = "data:"
 const BASE64_MARK = ";base64,"
 
-/** A picture Codex inlines as a data URL of base64 bytes (`data:<type>;base64,<bytes>`): its
- *  type, its bytes as base64, and their size once decoded. */
 export function dataImage(
   url: unknown,
 ): { readonly mimeType: string; readonly data: string; readonly bytes: number } | undefined {
@@ -36,7 +31,6 @@ export function dataImage(
   }
 }
 
-/** The pictures an output's parts hold inline (`input_image`), each by its part's place. */
 export function outputImages(output: unknown): CodexImage[] | undefined {
   const images: CodexImage[] = []
   for (const [part, value] of (outputParts(output) ?? []).entries()) {
@@ -47,8 +41,6 @@ export function outputImages(output: unknown): CodexImage[] | undefined {
   return images.length === 0 ? undefined : images
 }
 
-/** The type and base64 bytes of the picture at `part` of the rollout line `raw`: of a tool
- *  output's parts, or of a completed UserMessage's input (`CodexImage.part`). */
 export function lineImage(
   raw: string,
   part: number,

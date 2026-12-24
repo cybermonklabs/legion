@@ -115,9 +115,6 @@ type owed struct {
 	open   event
 }
 
-// inboxWatch is a connection that asked to be told of what the bridge does as it does it: each
-// turn's start and end (a turns line), or each input it writes to Claude Code (an inputs line).
-// Its handler writes each line the loop queues on updates, in order.
 type inboxWatch struct {
 	id       string
 	updates  chan any
@@ -129,7 +126,6 @@ func newInboxWatch(id string, queue int) *inboxWatch {
 	return &inboxWatch{id: id, updates: make(chan any, queue), dropped: make(chan struct{}), peerGone: make(chan struct{})}
 }
 
-// watchSet is the open watches of one kind. The loop alone touches it.
 type watchSet map[*inboxWatch]struct{}
 
 func (s *watchSet) add(w *inboxWatch) {
@@ -139,8 +135,6 @@ func (s *watchSet) add(w *inboxWatch) {
 	(*s)[w] = struct{}{}
 }
 
-// offer queues line for w, or closes w when its queue is full, so a watch that stopped reading
-// never holds the loop. It reports whether w took line.
 func (s watchSet) offer(w *inboxWatch, line any) bool {
 	select {
 	case w.updates <- line:
@@ -152,7 +146,6 @@ func (s watchSet) offer(w *inboxWatch, line any) bool {
 	}
 }
 
-// closeWatch forgets w, of either kind, once its connection ends; offer may have closed it first.
 func (b *bridge) closeWatch(w *inboxWatch) {
 	if _, open := b.turnWatches[w]; open {
 		delete(b.turnWatches, w)
@@ -164,7 +157,6 @@ func (b *bridge) closeWatch(w *inboxWatch) {
 	}
 }
 
-// turnState is a turns watch's line: the bridge's turn id while a turn runs.
 type turnState struct {
 	ID      string `json:"id"`
 	Running bool   `json:"running"`

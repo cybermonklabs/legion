@@ -1,10 +1,3 @@
-// The event table of Oh My Pi's subagent lifecycle as the live view records it. Each row drives
-// the extension with the hooks, the bus frames, the session files and the job snapshots the
-// pinned release (`.omp-pin`, 18.18.6-sami.20261219-064046) sends, in its order: the top-level
-// session's binding and each subagent's own binding of the same module, as the release binds the
-// extension's factory once for each session it runs (`sdk.ts:2347-2377`), and the lifecycle
-// frames the release sends on the session's bus (`task:subagent:lifecycle`,
-// `task/executor.ts:3233-3244` and `:3615-3626`).
 import { describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -41,8 +34,6 @@ import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
 
-/** The bus channel the release sends a subagent's lifecycle frames on (`TASK_SUBAGENT_LIFECYCLE_CHANNEL`,
- *  `packages/tui/src/overlays/session-observer-registry.ts:7`). */
 const LIFECYCLE = "task:subagent:lifecycle";
 
 const scratch = temporaryDirectories("omp-lifecycle");
@@ -51,8 +42,6 @@ const decoder = new TextDecoder();
 type Fields = Record<string, unknown>;
 type Entry = { readonly id: string; readonly [field: string]: unknown };
 
-/** What a row reads of the module-level record of facts, where the extension exports it: the
- *  sessions and the subagents it holds facts of. */
 type LiveRecordProbe = {
   readonly ompLiveRecordForTests?: () => {
     readonly sessions: readonly string[];
@@ -60,16 +49,11 @@ type LiveRecordProbe = {
   };
 };
 
-/** Appends `text` to the session file at `key`, as file storage keeps a session. */
 function writeFile(key: string, text: string): void {
   mkdirSync(path.dirname(key), { recursive: true });
   appendFileSync(key, text);
 }
 
-/** A session's records as Oh My Pi appends them: each one's parent the one before it, the
- *  header written with its first record, through `write` to its storage's key `file`. The header
- *  is dated when the session was made (`createdAt`), as the release dates it however late it is
- *  written, else at its first record. */
 class Journal {
   readonly entries: Entry[] = [];
   #count = 0;
@@ -112,7 +96,6 @@ function snapshot(jobs: { running: AsyncJob[]; recent: AsyncJob[] }): AsyncJobSn
   };
 }
 
-/** A `task` job as the host's snapshot lists it (`async-job-views.ts:14-28`). */
 function taskJob(id: string, owner: string, status: AsyncJob["status"] = "running"): AsyncJob {
   return {
     agentId: id,
@@ -129,14 +112,10 @@ function bashJob(id: string, owner: string, status: AsyncJob["status"] = "runnin
   return { id, label: "sleep 900", ownerId: owner, startTime: Date.now(), status, type: "bash" };
 }
 
-/** A job of an `async-result` message, as `async-job-delivery.ts:173-184` writes it: a run time
- *  counted from the job's registration, and no time it settled. */
 function deliveredTask(id: string, status: string, durationMs: number): Fields {
   return { agentId: id, durationMs, jobId: id, label: id, status, type: "task" };
 }
 
-/** One binding of the extension: the top-level session's or a subagent's, with the session
- *  file its records go to. */
 class Binding {
   constructor(
     readonly handlers: ReadonlyMap<string, (event: unknown, context: SessionContext) => unknown>,
@@ -144,11 +123,8 @@ class Binding {
     readonly journal: () => Journal
   ) {}
 
-  /** The time of this binding's newest message: the publisher keys a message by its role and time
-   *  (`agentStreamKey`), and a host stamps each of one session's messages apart. */
   #stamped = 0;
 
-  /** The file each of this binding's `task` calls was journaled in, by call id. */
   readonly taskFiles = new Map<string, string>();
 
   hook(name: string, event: unknown = {}): Promise<unknown> {
@@ -163,7 +139,6 @@ class Binding {
     await this.hook("message_end", { message: stamped });
   }
 
-  /** The release's `async-result` message (`async-job-delivery.ts:191-200`). */
   async jobsEnded(jobs: readonly Fields[], at = Date.now()): Promise<Entry> {
     const details = {
       jobs,
@@ -189,8 +164,6 @@ class Binding {
       stopReason: "toolUse",
     });
     const at = Date.now();
-    // The release journals a call's start before its extensions hear of it
-    // (`session/agent-session.ts:7192-7194`, `:6179-6191`).
     this.journal().add(
       {
         customType: "tool_execution_start",
@@ -229,11 +202,6 @@ class Binding {
     });
   }
 
-  /** A call's result as the release writes it: its `tool_execution_end`, then the result's
-   *  `message_start` and `message_end` (`packages/agent/src/agent-loop.ts:4374-4381`), whose
-   *  write the host queues behind the session's earlier writes before the extensions hear it
-   *  (`session/agent-session.ts:7165-7170`, then `:7222`): the result lands on the branch when
-   *  `append` is called. */
   async resultHeld(
     toolCallId: string,
     toolName: string,
@@ -265,7 +233,6 @@ class Binding {
     };
   }
 
-  /** A `bash` call whose command the release moved to the background as the job `job`. */
   async background(toolCallId: string, job: string): Promise<void> {
     await this.call(toolCallId, "bash", { command: "sleep 900" });
     await this.result(toolCallId, "bash", {
@@ -273,7 +240,6 @@ class Binding {
     });
   }
 
-  /** A `task` call that started each of `ids` in the background, as its result records it. */
   async delegate(toolCallId: string, ids: readonly string[]): Promise<void> {
     const progress = ids.map((id, index) => ({
       assignment: `Task ${id}`,
@@ -292,12 +258,8 @@ class Binding {
   }
 }
 
-/** A subagent's own binding of the extension in this module: its session, its own file beside
- *  its parent's, and its own jobs. */
 class Child extends Binding {
   readonly jobs = { recent: [] as AsyncJob[], running: [] as AsyncJob[] };
-  /** Whether the release disposed its session, whose manager then holds no entries
-   *  (`session/session-manager.ts:9311-9328`). */
   disposed = false;
 
   constructor(
@@ -313,8 +275,6 @@ class Child extends Binding {
     );
   }
 
-  /** A run the release starts: `before_agent_start` with its reason (`types.ts:1274-1290`), then
-   *  `agent_start`. */
   async run(reason: "prompt" | "wake" | "revive"): Promise<void> {
     await this.hook("before_agent_start", {
       prompt: reason === "prompt" ? `Task ${this.id}` : "",
@@ -326,8 +286,6 @@ class Child extends Binding {
     if (reason === "prompt") await this.message({ content: `Task ${this.id}`, role: "user" });
   }
 
-  /** The run's settle (`agent-session.ts:8851-8857`): a pause while background work runs when
-   *  `willContinue` and `awaitingAsyncWork` say so, else its end. */
   end(
     options: {
       readonly stopReason?: string;
@@ -342,8 +300,6 @@ class Child extends Binding {
     });
   }
 
-  /** The release's dispose of its session: its exit record, its `session_shutdown`, then its
-   *  entries emptied (`session/agent-session.ts:10036`, `:10042`, `:10239`). */
   async dispose(): Promise<void> {
     const recordedAt = new Date().toISOString();
     this.file.add({
@@ -377,12 +333,9 @@ interface Host {
   live: string;
   journalOf(session: string): Journal;
   fileOf(session: string): string;
-  /** Where the host's storage keeps a session's records: files, else rows (`storage`). */
   readonly write: (key: string, text: string) => void;
 }
 
-/** A frame of the release on the bus of the subagent `on`, of the subagent `id` it spawned with
- *  its call `parentToolCallId` (`sdk.ts:3006`). */
 function lifecycleOn(on: Child, id: string, status: string, parentToolCallId: string): void {
   on.fixture.pi.events.emit(LIFECYCLE, {
     agent: "task",
@@ -395,11 +348,6 @@ function lifecycleOn(on: Child, id: string, status: string, parentToolCallId: st
   });
 }
 
-/** One Oh My Pi process serving the top-level session `first`, its binding's context reading the
- *  session the host is on; `lazy`, a fresh terminal whose id the host mints after
- *  `session_start`; `storage`, sessions kept as rows of that storage, as SQL storage keeps them,
- *  with no file on disk; `root`, the directory its sessions' files are kept in, which a later
- *  process of the row shares, so it reads every file the earlier one wrote. */
 async function omp(
   row: string,
   first: string,
@@ -412,7 +360,6 @@ async function omp(
 ): Promise<Host> {
   globalThis.fetch =
     options.fetch ?? (async (input, init) => responseWithRegistration(input, init, []));
-  // A fresh module per row: its module-level state, and its NATS fixture, are this row's alone.
   const entry = `./envoy.ts?lifecycle-${row}`;
   const module = (await import(entry)) as EnvoyModule & LiveRecordProbe;
   const root = options.root ?? scratch();
@@ -471,11 +418,6 @@ async function omp(
   });
 }
 
-/** Binds the extension for the subagent `id` of the session the host is on, or of `parent`, as
- *  the release does as it builds that subagent's session; `same` is the binding a cold revive
- *  builds again for a parked subagent, on the same file; `file`, a session made before this
- *  binding, one an earlier process wrote that a revive opens again among them; `unstored`, a
- *  subagent whose session the storage holds none of yet, as a write the storage has not taken. */
 async function bind(
   host: Host,
   id: string,
@@ -528,12 +470,6 @@ async function bind(
   return child;
 }
 
-/** The release's lifecycle frame of the subagent `id` on the session's bus
- *  (`SubagentLifecyclePayload`, `session-observer-registry.ts:23-40`). It names the subagent's own
- *  file, beside the file of the session whose call spawned it, wherever the host is now: the file
- *  its spawn was given (`task/executor.ts:3241`), or for a wake turn the one the registry kept of
- *  it (`:3539`, `:3623`). A call no binding of the row made is one an earlier process wrote in the
- *  session the host is on. */
 function lifecycle(host: Host, id: string, status: string, parentToolCallId: string): void {
   const spawner = host.main.taskFiles.get(parentToolCallId) ?? host.fileOf(host.current);
   host.fixture.pi.events.emit(LIFECYCLE, {
@@ -549,8 +485,6 @@ function lifecycle(host: Host, id: string, status: string, parentToolCallId: str
   });
 }
 
-/** The session's own `task` call `toolCallId` starting each of `ids` in the background, with
- *  the start frame of each (`executor.ts:3615-3626`) unless `frames` is false. */
 async function spawn(
   host: Host,
   toolCallId: string,
@@ -590,8 +524,6 @@ async function answerOn(inbox: string): Promise<unknown> {
   });
 }
 
-/** Arms the session the host is on for a viewer that reads the subagents frame, and answers a
- *  fresh replay of it. */
 async function replay(host: Host): Promise<readonly AgentStreamFrame[]> {
   const control = natsState.controls.get(agentStreamControlSubject(host.current));
   if (control === undefined) throw new Error(`no control subscription for ${host.current}`);
@@ -617,15 +549,11 @@ function viewOf(frames: readonly AgentStreamFrame[]): View {
     : { frames, runningOmitted: 0, subagents: [] };
 }
 
-/** What a fresh replay of the session the host is on shows, once the events so far settled. */
 async function view(host: Host): Promise<View> {
   await settle();
   return viewOf(await replay(host));
 }
 
-/** The first fresh replay of the session the host is on that `holds`. A wait that ends at the
- *  row's guard names what it waited for and what the last replay showed of each child and of
- *  each call's result, since the probe's own last reading is only that it did not hold. */
 async function viewUntil(
   host: Host,
   what: string,
@@ -660,7 +588,6 @@ async function viewUntil(
   }
 }
 
-/** What the frames the session already published show. */
 function liveView(host: Host): View {
   return viewOf(published(host.current));
 }
@@ -673,7 +600,6 @@ function stateOf(at: View, id: string): AgentStreamSubagentState | "absent" {
   return card(at, id)?.state ?? "absent";
 }
 
-/** The children the bar counts running: those listed with no end, and those left out running. */
 function bar(at: View): string[] {
   const listed = at.subagents
     .filter((child) => !agentStreamSubagentEnded(child.state))
@@ -681,8 +607,6 @@ function bar(at: View): string[] {
   return at.runningOmitted > 0 ? [...listed, `+${at.runningOmitted}`] : listed;
 }
 
-/** The status the newest frame that holds the call `toolCallId` gives it: its result's, else
- *  its call's. */
 function statusOf(at: View, toolCallId: string): string | undefined {
   const result = at.frames.findLast(
     (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
@@ -696,7 +620,6 @@ function statusOf(at: View, toolCallId: string): string | undefined {
     .at(-1);
 }
 
-/** The status `page` gives each call it holds, oldest first. */
 function callStatuses(page: View): (string | undefined)[] {
   const calls = new Set<string>();
   for (const frame of page.frames) {
@@ -708,9 +631,6 @@ function callStatuses(page: View): (string | undefined)[] {
   return [...calls].map((toolCallId) => statusOf(page, toolCallId));
 }
 
-/** The status the page of `id`'s own rows gives each of its calls, oldest first, as a viewer reads
- *  them from `id`'s card; undefined where the card gives no page. The page reads the child's own
- *  session as it answers. */
 async function pageCalls(
   host: Host,
   at: View,
@@ -720,7 +640,6 @@ async function pageCalls(
   return page && callStatuses(page);
 }
 
-/** The page of `id`'s own rows, as a viewer asks for it from `id`'s card. */
 async function pageOf(host: Host, at: View, id: string): Promise<View | undefined> {
   const cursor = card(at, id)?.transcript;
   if (cursor === undefined) return undefined;
@@ -731,13 +650,11 @@ async function pageOf(host: Host, at: View, id: string): Promise<View | undefine
   return viewOf(((await answerOn(inbox)) as AgentStreamHistoryPage).frames);
 }
 
-/** The status the page of `id`'s own rows gives its call `toolCallId`. */
 async function pageStatus(host: Host, at: View, id: string, toolCallId: string) {
   const page = await pageOf(host, at, id);
   return page === undefined ? "no page" : (statusOf(page, toolCallId) ?? "absent");
 }
 
-/** The output the result row of the call `toolCallId` shows, where `at` holds one. */
 function outputOf(at: View, toolCallId: string): string | undefined {
   const result = at.frames.findLast(
     (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
@@ -745,7 +662,6 @@ function outputOf(at: View, toolCallId: string): string | undefined {
   return result?.kind === "tool-result" ? result.result.output : undefined;
 }
 
-/** The end the newest tool-result frame of `toolCallId` gives it. */
 function endOf(at: View, toolCallId: string): number | undefined {
   const result = at.frames.findLast(
     (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
@@ -753,15 +669,12 @@ function endOf(at: View, toolCallId: string): number | undefined {
   return result?.kind === "tool-result" ? result.result.endedAt : undefined;
 }
 
-/** A reload of the session the host is on: a switch to its own file
- *  (`session/agent-session.ts:20025-20029`). */
 async function reload(host: Host): Promise<void> {
   const own = host.fileOf(host.current);
   await host.main.hook("session_before_switch", { reason: "resume", targetSessionFile: own });
   await host.main.hook("session_switch", { previousSessionFile: own, reason: "resume" });
 }
 
-/** Whether `time` lies in `[from, to]`. */
 function within(time: number | undefined, from: number, to = Number.POSITIVE_INFINITY): boolean {
   return time !== undefined && time >= from && time <= to;
 }
@@ -770,9 +683,6 @@ async function stop(host: Host): Promise<void> {
   await host.main.hook("session_shutdown");
 }
 
-/** A child the release runs in a worker thread: no hook of it reaches this module
- *  (`thread/services/integrations.ts:17-21`, `:291-339`), only its lifecycle frames on the
- *  session's bus and its own session file, which the worker writes. */
 function workerFile(host: Host, id: string): Journal {
   return new Journal(
     `${id}-`,
@@ -781,7 +691,6 @@ function workerFile(host: Host, id: string): Journal {
   );
 }
 
-/** `journal`'s own call, its start recorded and, with `details`, its result. */
 function recordCall(journal: Journal, toolCallId: string, toolName: string, details?: Fields) {
   journal.add({
     message: {
@@ -832,10 +741,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const first = await view(host);
       seen.push(["first run ended", stateOf(first, "C"), statusOf(first, "T"), bar(first)]);
 
-      // The owner's message wakes the kept-alive child: the release runs a wake turn
-      // (`attachIrcWakeTurnMonitor`, `task/executor.ts:3508-3536`), sends its start frame
-      // (`:3615-3626`) and, since the owner woke it (`:3546`), registers a job for that turn
-      // (`:3553-3581`), which is what the owner's `wait` reads and what its async-result reports.
       await host.main.call("w1", "write", { content: "Count again", path: "agent://C" });
       await host.main.result("w1", "write");
       const woken = Date.now();
@@ -849,8 +754,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         statusOf(waking, "T"),
         bar(waking),
       ]);
-      // The owner waits on the wake job: its snapshot counts the run time from the job's
-      // registration and gives no settle time while it runs (`async/job-control.ts:222-231`).
       await host.main.call("w2", "wait");
       await host.main.result("w2", "wait", {
         jobs: [
@@ -863,8 +766,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const ending = Date.now();
       await child.end();
       lifecycle(host, "C", "completed", "T");
-      // The wake turn's run time is its own (`executor.ts:3715`), and the job's end comes with a
-      // run time and no settle time (`session/async-job-delivery.ts:173-184`).
       await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - woken)]);
       const ended = await view(host);
       seen.push([
@@ -884,11 +785,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     ]);
   });
 
-  // A subagent with an output schema that ends its turn without calling `yield` gets a reminder
-  // inside the run its call began (`task/executor.ts:2736-2790`), sent through `session.prompt`
-  // (`:2666-2697`) with no start frame and recorded as a synthetic developer message, which starts
-  // no turn (`session/agent-session.ts:12916-12923`); each reminder turn ends with an `agent_end` of
-  // its own (`:8850-8857`) before the run's one end frame.
   test("a yield reminder inside the run a child's call began keeps that one run: running from its session's start through the reminder, and ended at the reminder's end", async () => {
     const host = await omp("yield-reminder", "ses_lc_yield");
     const seen: unknown[] = [];
@@ -941,10 +837,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     ]);
   });
 
-  // The reminder turn is still the run the child's call began, which a move's cancel of the
-  // child's job aborts, and that run's end reaps every job the child owns, its own subagents'
-  // among them (`task/executor.ts:5413-5425`); only a later run's job, a wake's, is that run's
-  // alone (`:3553-3582`). The session's frame lists the child's own subagent with its own.
   test("a move's cancel of a child's job during its yield reminder ends the subagent the reminder turn started, as it does those of the run the child's call began", async () => {
     const session = "ses_lc_yield_cut";
     const host = await omp("yield-reminder-cut", session);
@@ -996,8 +888,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     const host = await omp("wake-work-taken-up", "ses_lc_wake_work");
     const seen: unknown[] = [];
     try {
-      // The killed process's records, ten minutes old: the session's, the child's own and its
-      // wake turn's child's, none ended by a session_exit.
       let at = Date.now() - 600_000;
       const next = () => {
         at += 1_000;
@@ -1060,9 +950,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       ended(session, [deliveredTask("C", "completed", 3_000)]);
       call(session, "w1", "write");
       result(session, "w1", "write", {});
-      // The wake turn: the child starts its own child in the background, and ends; the release
-      // reaps nothing at a wake turn's end (`executor.ts:5417` reaps only at the end of the run
-      // its `task` call began).
       message(child, { content: "Count again", role: "user" });
       call(child, "n2", "task");
       result(child, "n2", "task", {
@@ -1093,14 +980,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     expect(seen).toEqual(["completed", "incomplete", ["completed", "incomplete"], "completed"]);
   });
 
-  /** S1 runs a background job and a child with its own job; `/resume` moves the host to S2, which
-   *  cancels S1's own jobs first (`agent-session.ts:20304` -> `:5310-5323`, before
-   *  `session_switch` at `:20309-20313`), and the child's cancelled job aborts its run
-   *  (`executor.ts:1583-1594`), whose end comes with the host on S2, after S2's child starts
-   *  where `lateEnd` says so; S2 runs a child of its own, `second`; the host comes back to S1
-   *  after the list's retention, with S1's jobs no longer listed. `watched`: a viewer watches S1
-   *  throughout, so S1's ring and facts are kept while S2 is served; else S1's ring, and its facts
-   *  with it, go when the host leaves it. */
   async function awayAndBack(
     row: string,
     watched: boolean,
@@ -1124,7 +1003,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       );
     }
 
-    // Every record of S1 so far lies before the move's first hook, its cut.
     const quiet = Date.now();
     await until("a later millisecond", () => Date.now() > quiet);
     const cutFrom = Date.now();
@@ -1145,8 +1023,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       previousSessionFile: host.fileOf("ses_lc_s1"),
       reason: "resume",
     });
-    // The release cancels S1's jobs between the two hooks (`session/agent-session.ts:20299-20303`,
-    // then `session_switch` at `:20309-20313`); S1's ring, kept by a viewer, has their end by then.
     await settle();
     const atSwitch = statusOf(viewOf(published("ses_lc_s1")), "b1");
     let firstEnded = Date.now();
@@ -1157,7 +1033,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     };
     if (!lateEnd) await endFirst();
     await replay(host);
-    // The child's run starts by its start frame, which the task call's spawn sends.
     const secondStarted = Date.now();
     await spawn(host, "t2", [second]);
     const secondChild = await bind(host, second);
@@ -1183,13 +1058,10 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       "S1's child read again",
       (read) => card(read, "C1") !== undefined
     );
-    // What a viewer who watched S1 all along holds: every frame S1's subject carried.
     const live = liveView(host);
     return { atSwitch, away, back, cut, firstEnded, host, live, secondStarted };
   }
 
-  // The switch's cancel cut the child's run, which neither completed nor failed on its own, so it
-  // and its call end incomplete; so does the background job, which writes no result.
   test("back on a session after `/resume` away past the list's retention, the work the switch cancelled has ended incomplete by what this process saw: its background job, a child's run and that child's own job, live and in a fresh replay", async () => {
     const { atSwitch, back, host, live } = await awayAndBack("away-and-back", true);
     try {
@@ -1210,13 +1082,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     }
   });
 
-  // Back on S1, its child ends as work this process saw start, incomplete where the switch cut
-  // it, at the end this process heard while S2 was served: its own agent_end where a viewer kept
-  // S1's facts, and its end frame, kept with the session, where S1's ring and facts went. After
-  // `/resume` the release gives S2's child no name S1's holds, one output manager naming both
-  // (`task/output-manager.ts:43`, `:139-146`); two root sessions of one process have one each
-  // (`sdk.ts:2851`, `:3199`), so their children can share a name, which the cases where S2's
-  // child has S1's child's name, and starts before S1's ends, stand for.
   test.each([
     ["a viewer kept S1's facts", true, "C2"],
     ["S1's facts went with its ring", false, "C2"],
@@ -1247,7 +1112,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
           ],
           back: [back.subagents.map(({ id }) => id), stateOf(back, "C1"), statusOf(back, "t1")],
           filed: within(card(back, "C1")?.endedAt, firstEnded),
-          // What a viewer who watched S1 all along holds; none did where S1's ring went.
           ...(watched && { live: [stateOf(live, "C1"), statusOf(live, "t1")] }),
         }).toEqual({
           away: [[second], "running", true],
@@ -1261,9 +1125,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     }
   );
 
-  // No viewer keeps S1's ring while S2 is served, so back on S1 the take-up reads S1 again, its
-  // background job no longer listed: that job ran in this process's earlier serving of S1, whose
-  // records count for no earlier process, and the move's cut ended it.
   test("back on a session after `/resume` away past the list's retention, with no viewer, its background job ends at the switch's cut, never at its own start or at a record this process wrote before the cut", async () => {
     const { back, cut, host } = await awayAndBack("away-and-back-cut", false);
     try {
@@ -1282,7 +1143,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     try {
       await host.main.hook("session_start");
       await replay(host);
-      // The other process wrote these after this process started, and wrote no session_exit.
       let at = Math.max(performance.timeOrigin, Date.now() - 2_000);
       const next = () => {
         at += 10;
@@ -1340,8 +1200,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         previousSessionFile: host.fileOf("ses_lc_here"),
         reason: "resume",
       });
-      // No frame or binding of this process reports C9, so only its own file's first record
-      // gives it a start.
       const there = await viewUntil(
         host,
         "the child's file read",
@@ -1424,7 +1282,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     try {
       await host.main.hook("session_start");
       await replay(host);
-      // The task call's progress lists both children before either binds; W runs in a worker.
       await spawn(host, "T", ["C", "W"]);
       await settle();
       seen.push([...watched].sort());
@@ -1444,7 +1301,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     let seen: unknown;
     try {
       await host.main.hook("session_start");
-      // The host mints the id after `session_start`; the turn starts before the heartbeat heals.
       host.live = "ses_lc_heal";
       await host.main.hook("agent_start");
       await host.main.call("b1", "bash", { command: "sleep 120" });
@@ -1486,7 +1342,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       );
       const grandchild = await bind(host, "G", { parent: child });
       const header = grandchild.file.createdAt;
-      // Its run starts before its own file holds a record.
       await grandchild.hook("before_agent_start", {
         prompt: "Task G",
         reason: "prompt",
@@ -1518,10 +1373,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - spawned)]);
       await parked.dispose();
 
-      // A message to the parked child revives it: the release builds its session again, binds
-      // the extension anew and replays `before_agent_start` with reason "revive"
-      // (`subagent-session-options.ts:519-531`, `executor.ts:4284-4286`), then runs the wake turn
-      // the message starts (`attachIrcWakeTurnMonitor`), whose start frame goes out.
       await host.main.call("w1", "write", { content: "Sleep 40", path: "agent://C" });
       await host.main.result("w1", "write");
       const revived = await bind(host, "C", { same: parked });
@@ -1583,7 +1434,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const grandchild = await bind(host, "G", { parent: child });
       await grandchild.run("prompt");
       await grandchild.call("g1", "bash", { command: "sleep 150" });
-      // The child's first stop waits on its background child (`agent-session.ts:8834-8840`).
       await child.end({ awaitingAsyncWork: true, willContinue: true });
       const paused = await viewUntil(
         host,
@@ -1595,7 +1445,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await grandchild.result("g1", "bash");
       await grandchild.end();
       await child.jobsEnded([deliveredTask("G", "completed", Date.now() - grandchildStarted)]);
-      // The background result wakes the child within the same run.
       await child.run("wake");
       const afterGrandchild = await viewUntil(
         host,
@@ -1606,7 +1455,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const ending = Date.now();
       await child.end();
       lifecycle(host, "C", "completed", "T");
-      // One result for the whole run, its run time counted from the child's start.
       await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - childStarted)]);
       const ended = await view(host);
       seen.push([
@@ -1634,7 +1482,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await replay(host);
       await spawn(host, "T", ["W"], false);
       const worker = workerFile(host, "W");
-      // The worker made the child's session, its file's first record, a moment before the frame.
       const made = Date.now() - 1_000;
       worker.add(
         { message: { content: "Task W", role: "user", timestamp: made }, type: "message" },
@@ -1707,7 +1554,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         await child.call(`k-${id}`, "bash", { command: "sleep 60" });
         children.push(child);
       }
-      // The release's pool places the ninth run in flight in a worker (`subagent-worker.ts:54-75`).
       const worker = workerFile(host, "W9");
       const made = Date.now() - 1_000;
       worker.add(
@@ -1782,11 +1628,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     ]);
   });
 
-  // A worker drops a frame it cannot copy across the thread boundary (`runtime-remote.ts:191-196`),
-  // and a listener added while the presence push is in flight misses the frames sent meanwhile
-  // (`:153-155`). The view then reads the files: the child starts at its own file's first record,
-  // and a dropped end frame leaves its end to the parent's record of the job's end, at that
-  // record's time, the reaping rule ending the child's own work there. No run time dates either.
   test.each([
     ["its start frame dropped", { started: false, completed: true }],
     ["both its frames dropped", { started: false, completed: false }],
@@ -1827,8 +1668,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         );
         const ending = Date.now();
         if (delivered.completed) lifecycle(host, "W", "completed", "T");
-        // The job ran from its registration, before the child's first record: its run time
-        // counted from the child's start would end it later than the record.
         const record = await host.main.jobsEnded([
           deliveredTask(
             "W",
@@ -1864,7 +1703,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     const host = await omp("pruned", "ses_lc_pruned");
     let seen: unknown;
     try {
-      // The first pass waits on its connection, before it opens the control subject.
       natsState.heldConnect = gate.promise;
       const starting = host.main.hook("session_start");
       await settle();
@@ -1877,8 +1715,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await host.main.update("t1", "task", {
         progress: [{ assignment: "Task K", id: "K", status: "running" }],
       });
-      // A message the host records under another session prunes this session's ring, which no
-      // viewer watches; this session's next message makes it again and takes the session up.
       const other: SessionContext = {
         ...host.context,
         sessionManager: { ...host.context.sessionManager, getSessionId: () => "ses_lc_other" },
@@ -1894,8 +1730,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         other
       );
       await host.main.message({ content: [{ text: "Waiting", type: "text" }], role: "assistant" });
-      // The release backgrounds the bash call after the take-up; the child sends no progress
-      // between the take-up and the viewer's replay.
       await host.main.result("b1", "bash", {
         async: { jobId: "bg_1", state: "running", type: "bash" },
       });
@@ -1918,7 +1752,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await replay(host);
       await spawn(host, "T", ["C"], false);
       const child = await bind(host, "C");
-      // The child's file opens a moment before its run starts.
       await child.message({ content: "Task C", role: "user" }, Date.now() - 1_000);
       await child.hook("before_agent_start", {
         prompt: "Task C",
@@ -1931,14 +1764,11 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const ending = Date.now();
       await child.end();
       const ended = Date.now();
-      // The job settles after the run's `agent_end` (`finalizeRunResult`, `task/executor.ts:3065`),
-      // so a `wait` in between still lists it running.
       await host.main.call("w1", "wait");
       await host.main.result("w1", "wait", {
         jobs: [{ durationMs: 5, id: "C", label: "C", status: "running", type: "task" }],
         op: "wait",
       });
-      // The parent's record of the job's end, its run time counted from the job's registration.
       await host.main.jobsEnded([deliveredTask("C", "completed", 1)]);
       const after = await view(host);
       seen = [
@@ -1952,8 +1782,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     expect(seen).toEqual([true, true, "completed"]);
   });
 
-  // While S2 is served, no viewer holding S1, S1's ring goes and its facts with it: back on S1
-  // the facts of its earlier serving are gone, and a child's end that came meanwhile adds none.
   test("the module-level record of facts holds only the served session's: through S1, S2, S3 and back to S1, with subagents in each, a child forgotten past the limit, and nothing after the session's stop", async () => {
     const host = await omp("bounded", "ses_lc_churn_1");
     const seen: unknown[] = [];
@@ -1975,7 +1803,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await first.run("prompt");
       seen.push(["S1", record()]);
       await serve("ses_lc_churn_2", "new", "A2");
-      // S1's cancelled child ends with the host on S2.
       await first.end({ stopReason: "aborted" });
       seen.push(["S2", record()]);
       await serve("ses_lc_churn_3", "new", "A3");
@@ -2039,7 +1866,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     try {
       await host.main.hook("session_start");
       await replay(host);
-      // The child's run starts by its start frame, which the task call's spawn sends.
       const starts = new Map<string, number>([["C", Date.now()]]);
       await spawn(host, "T", ["C"]);
       const run = async (child: Child) => {
@@ -2049,8 +1875,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const child = await bind(host, "C");
       await run(child);
       await child.delegate("n1", ["G"]);
-      // Each nested run opens at its start frame, which goes on its spawner's bus before the
-      // subagent binds (`task/executor.ts:5122-5135`, `sdk.ts:3006`).
       starts.set("G", Date.now());
       lifecycleOn(child, "G", "started", "n1");
       const grandchild = await bind(host, "G", { parent: child });
@@ -2145,7 +1969,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const child = await bind(host, "K");
       await child.run("prompt");
       await child.call("k1", "bash", { command: "sleep 30" });
-      // A person aborts the parent's turn; the release lets the child go on.
       await host.main.hook("agent_end", {
         messages: [{ content: [], role: "assistant", stopReason: "aborted" }],
       });
@@ -2189,8 +2012,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await spawn(host, "T", ["C"], false);
       const child = await bind(host, "C");
       const header = child.file.createdAt ?? 0;
-      // Its run starts a millisecond after the release made its session, so its `agent_start`
-      // and its session's header give two times.
       await until("a later millisecond", () => Date.now() > header);
       await child.run("prompt");
       await child.call("k1", "bash", { command: "date" });
@@ -2224,8 +2045,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         read.subagents.map(({ id, state }) => [id, state]),
       ];
       seen.push(at("named", await view(host)));
-      // The release's frame carries no time of its own (`SubagentLifecyclePayload`); these lack
-      // the rest.
       for (const [label, payload] of [
         ["no frame", null],
         ["a string", "started"],
@@ -2259,8 +2078,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
 });
 
 describe("Oh My Pi's subagents, from each binding's events and the session's own storage", () => {
-  /** The records an earlier process of the session the host is on wrote at `at`: its `task` call
-   *  `T` starting each of `ids` in the background, and each child's own session beside it. */
   function earlierTask(host: Host, ids: readonly string[], at: number): Map<string, Journal> {
     const journal = host.journalOf(host.current);
     const progress = ids.map((id, index) => ({
@@ -2314,7 +2131,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     );
   }
 
-  /** The `async-result` message an earlier process wrote at `at` (`async-job-delivery.ts:191-200`). */
   function earlierEnd(host: Host, jobs: readonly Fields[], at: number): void {
     host.journalOf(host.current).add(
       {
@@ -2328,7 +2144,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     );
   }
 
-  /** A message of `role` written at `at` in `journal`. */
   function written(journal: Journal, role: string, content: unknown, at: number): void {
     journal.add(
       { message: { content, role, stopReason: "stop", timestamp: at }, type: "message" },
@@ -2347,8 +2162,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const child = await bind(host, "C");
       await child.run("prompt");
       await child.call("t2", "task", { tasks: ["G"] });
-      // The launch sends the run's start as it makes G's session, before G's own binding
-      // (`task/executor.ts:5122-5135`, `task/subagent-session-options.ts:479-526`).
       lifecycleOn(child, "G", "started", "t2");
       await child.update("t2", "task", {
         progress: [{ assignment: "Task G", id: "G", index: 0, status: "running" }],
@@ -2397,8 +2210,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const grandchild = await bind(host, "G", { parent: inline });
       await grandchild.run("prompt");
       await host.main.background("b1", "bg_1");
-      // Another process takes the session's file: the release moves the conversation to a new id
-      // and no event says so (`session/session-manager.ts:3879-3925`).
       const moved = host.journalOf("ses_lc_moved_b");
       for (const entry of host.journalOf("ses_lc_moved_a").entries) moved.entries.push(entry);
       host.current = "ses_lc_moved_b";
@@ -2474,7 +2285,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         stateOf(at, "G"),
       ];
       seen.push(await shown(await view(host)));
-      // The run's cleanup disposes each subagent's session (`task/executor.ts:3856-3871`).
       await grandchild.dispose();
       await child.dispose();
       const disposed = await view(host);
@@ -2500,8 +2310,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await settle();
       seen.push(await pageCalls(host, liveView(host), "C"));
       const held = await child.resultHeld("c1", "bash", "Sat Dec 19");
-      // The write waits behind the session's earlier writes, each a transaction under SQL storage
-      // (`session/agent-session.ts:6530-6549`, `:6680-6690`), past many turns of the event loop.
       await settle();
       const live = liveView(host);
       seen.push(await pageCalls(host, live, "C"), await pageStatus(host, live, "C", "c1"));
@@ -2523,7 +2331,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await child.run("prompt");
       await child.call("c1", "bash", { command: "date" });
       const held = await child.resultHeld("c1", "bash", "Sat Dec 19");
-      // The child's next call has its branch read before the host appended c1's result.
       await child.call("c2", "bash", { command: "sleep 60" });
       await settle();
       const before = liveView(host);
@@ -2561,8 +2368,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const child = await bind(host, "C");
       await child.run("prompt");
       await child.call("c1", "task", { tasks: ["W"] });
-      // The release runs W in a worker, whose hooks reach no binding here
-      // (`thread/services/integrations.ts:17-21`): only C's bus carries W's run.
       lifecycleOn(child, "W", "started", "c1");
       await child.update("c1", "task", {
         progress: [{ assignment: "Task W", id: "W", index: 0, status: "running" }],
@@ -2589,7 +2394,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await child.run("prompt");
       await child.end();
       lifecycle(host, "C", "completed", "T");
-      // The owner wakes C while the first run's async-result still waits in the queue.
       lifecycle(host, "C", "started", "T");
       const woken = Date.now();
       await child.run("wake");
@@ -2620,8 +2424,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await child.run("prompt");
       await child.end();
       lifecycle(host, "C", "completed", "T");
-      // The owner wakes C: the wake turn's start frame comes before C's own agent_start
-      // (`task/executor.ts:3615-3626`), and the first run's async-result lands in between.
       const woken = Date.now();
       lifecycle(host, "C", "started", "T");
       await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - started)]);
@@ -2675,7 +2477,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         previousSessionFile: host.fileOf("ses_lc_lf1"),
         reason: "new",
       });
-      // A viewer of S2 makes its ring, which prunes S1's and lets go of S1's facts.
       await replay(host);
       lifecycle(host, "A1", "aborted", "T1");
       held = host.module.ompLiveRecordForTests?.();
@@ -2685,10 +2486,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(held?.agents.filter((agent) => agent.startsWith("ses_lc_lf2:"))).toEqual([]);
   });
 
-  // A wake turn's start frame names the call that first spawned the subagent
-  // (`task/executor.ts:3612-3626`), which a later serving of the session never saw start, and the
-  // subagent's own file, beside the session's. A viewer that watched the session all along keeps
-  // its view, which counted the subagent's earlier runs.
   test.each([
     ["a viewer kept the session's view", true],
     ["the session's view went", false],
@@ -2740,8 +2537,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const child = await bind(host, "C");
       await child.run("prompt");
       await child.end();
-      // The release judges the run once it is finalized, after its agent_end: a missing yield
-      // fails it (`task/executor.ts:976-982`, `:3225-3244`).
       lifecycle(host, "C", "failed", "T");
       const ended = await view(host);
       seen = [stateOf(ended, "C"), statusOf(ended, "T")];
@@ -2763,9 +2558,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const before = Date.now();
       await child.end();
       const after = Date.now();
-      // The release judges the run once it is finalized, after its agent_end: a yield that
-      // aborted it, or its runtime limit, reads aborted (`task/executor.ts:3213-3226`). The frame
-      // comes a millisecond on at least, so its time is no end the run keeps.
       await until("a later millisecond", () => Date.now() > after);
       lifecycle(host, "C", "aborted", "T");
       const ended = await view(host);
@@ -2790,9 +2582,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const child = await bind(host, "C");
       await child.run("prompt");
       await child.end();
-      // The release's exit code judges the run after its last reply: one that ends with an
-      // error, a failed merge of its work included, failed (`task/executor.ts:976-982`,
-      // `:2920-2944`).
       await host.main.jobsEnded([{ ...deliveredTask("C", "failed", 10), errorText: "no merge" }]);
       const ended = await view(host);
       seen = [stateOf(ended, "C"), statusOf(ended, "T")];
@@ -2816,8 +2605,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const after = Date.now();
       await until("a later millisecond", () => Date.now() > after);
       lifecycle(host, "C", "completed", "T");
-      // Another process takes the session's file: under the new id the whole branch is read
-      // again, and the child's runs given to its work anew.
       const moved = host.journalOf("ses_lc_end_b");
       for (const entry of host.journalOf("ses_lc_end_a").entries) moved.entries.push(entry);
       host.current = "ses_lc_end_b";
@@ -2844,8 +2631,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const child = await bind(host, "C");
       await child.run("prompt");
       await child.call("t2", "task", { tasks: ["G"] });
-      // The release makes the grandchild's session, then sends its start frame, then binds its
-      // extensions (`task/executor.ts:5122-5135`); the storage has taken no write of it yet.
       const made = Date.now();
       const session = new Journal(
         "G-",
@@ -2892,7 +2677,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const before = await viewUntil(host, "G running", (at) => stateOf(at, "G") === "running");
       const started = card(before, "G")?.startedAt;
       const mark = published(host.current).length;
-      // `reload` switches to the session's own file (`session/agent-session.ts:20025-20029`).
       await host.main.hook("session_before_switch", {
         reason: "resume",
         targetSessionFile: host.fileOf("ses_lc_reload"),
@@ -2902,8 +2686,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         reason: "resume",
       });
       const reloaded = await view(host);
-      // Every subagents frame sent since the reload: none shows G other than running from its
-      // start.
       const otherwise = published(host.current)
         .slice(mark)
         .flatMap((frame) => (frame.kind === "subagents" ? frame.subagents : []))
@@ -2930,7 +2712,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     ]);
   });
 
-  // A turn may start while a branch's hook awaits (`session/agent-session.ts:20729`).
   test.each([
     ["", false],
     [", and a turn that starts while its hook awaits", true],
@@ -2948,8 +2729,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         await host.main.background("b1", "bg_1");
         await host.main.hook("session_before_branch", { entryId: "x", reason: "branch" });
         if (turn) await host.main.hook("agent_start");
-        // The release cancels every job the session owns once the branch made the new session,
-        // and before `session_branch` (`session/agent-session.ts:20790`, `:20808-20815`).
         host.jobs.running.length = 0;
         host.current = made;
         host.live = made;
@@ -2970,7 +2749,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
-  // The model's shortest sequences that a reload broke, each a row here.
   test.each([
     ["a child running through it keeps its run and ends at its own failed end", "running"],
     ["a child launched after it starts at its own session's start", "launched"],
@@ -3068,9 +2846,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await until("the read of A's own session that finds no row", () => storage.read.has(own));
       const child = await bind(host, "A");
       const made = child.file.createdAt ?? Number.POSITIVE_INFINITY;
-      // Its run starts in a later millisecond than its session was made, so only a read of its
-      // session gives its card the session's start, and a page, which reads the session itself,
-      // waits for none.
       await until("a later millisecond", () => Date.now() > made);
       await child.run("prompt");
       await child.call("r1", "read", { path: "README.md" });
@@ -3093,9 +2868,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["completed", ["completed"], true]);
   });
 
-  // Another extension cancels the move after its first hook, and no event of the move follows:
-  // `session/agent-session.ts:20084-20094` for a switch, `:20717-20727` and the idle checks at
-  // `:20730` and `:20740` for a branch.
   test.each([
     ["switch", "session_before_switch", { reason: "resume", targetSessionFile: "elsewhere.jsonl" }],
     ["branch", "session_before_branch", { entryId: "x", reason: "branch" }],
@@ -3109,8 +2881,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         await replay(host);
         await host.main.background("b1", "bg_1");
         await host.main.hook(hook, event);
-        // Another process takes the session's file: the host moves the session to a new id,
-        // which no event reports (`session/session-manager.ts:3088`), and its list names no job.
         const moved = host.journalOf("ses_lc_cs2");
         for (const entry of host.journalOf("ses_lc_cs1").entries) moved.entries.push(entry);
         host.current = "ses_lc_cs2";
@@ -3127,9 +2897,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
-  // A run starts only once a switch returned, and a switch that ran sends its event before it
-  // returns (`session/agent-session.ts:20309-20313`, `:20473`), so a turn's `agent_start` ends a
-  // switch another extension cancelled.
   test("after a switch another extension cancelled, the next turn ends the switch: a move of the host's id that turn heals keeps its task call's progress, which moves the child on", async () => {
     const host = await omp("cancelled-turn", "ses_lc_ct1");
     let seen: unknown;
@@ -3140,8 +2907,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         reason: "resume",
         targetSessionFile: "elsewhere.jsonl",
       });
-      // Another process takes the session's file: the host moves the session to a new id, which
-      // no event reports (`session/session-manager.ts:3088`).
       const moved = host.journalOf("ses_lc_ct2");
       for (const entry of host.journalOf("ses_lc_ct1").entries) moved.entries.push(entry);
       host.current = "ses_lc_ct2";
@@ -3171,8 +2936,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       host.jobs.running.push(bashJob("bg_1", "Main"));
       await host.main.background("b1", "bg_1");
       await host.main.hook("session_before_switch", { reason: "new" });
-      // The release's awaits of the switch let a pass see the new id first
-      // (`session/agent-session.ts:20190-20309`).
       host.jobs.running.length = 0;
       host.current = "ses_lc_sh2";
       host.live = "ses_lc_sh2";
@@ -3192,9 +2955,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toBe("incomplete");
   });
 
-  // A run starts only once a switch returned (`session/agent-session.ts:20309-20313`, `:20473`),
-  // so a top-level `agent_start` ends a switch only while the host's id is still the session the
-  // switch leaves.
   test("an agent_start that comes with the host's id already moved ends no switch: a pass then moves the session's facts as a heal does, and the switch's event still cancels the jobs of the session it left", async () => {
     const host = await omp("switch-turn", "ses_lc_st1");
     let seen: unknown;
@@ -3224,9 +2984,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toBe("incomplete");
   });
 
-  // A wake turn's run is not the one its task call began, so its end reaps none of the child's
-  // jobs (`task/executor.ts:5417`, `:5456`, `:5461`), whether its start frame came or only its
-  // own binding's `agent_start` reported it.
   test.each([
     ["its start frame came", true],
     ["only its own binding's agent_start reported it", false],
@@ -3274,9 +3031,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         if (revived === undefined || cut === undefined) throw new Error("no child sessions");
         written(revived, "user", "Task R", t0 + 10);
         earlierEnd(host, [deliveredTask("R", "completed", 20)], t0 + 30);
-        // A message revives R after its end, which the release records as starting a turn
-        // (`startedTurn`, `session/agent-session.ts:6531-6537`), and the revived run's
-        // async-result ends it.
         revived.add(
           {
             content: "Run again",
@@ -3290,8 +3044,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         written(revived, "assistant", [{ text: "again", type: "text" }], t0 + 45);
         earlierEnd(host, [deliveredTask("R", "completed", 10)], t0 + 50);
         written(cut, "user", "Task X", t0 + 12);
-        // X's own task call starts its own child, kept at the release's key for it: X's key
-        // without `.jsonl`, then `/X.Y.jsonl` (`task/structured-subagent.ts:814-821`).
         const content = [
           { arguments: { tasks: ["X.Y"] }, id: "tx", name: "task", type: "toolCall" },
         ];
@@ -3321,8 +3073,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
           host.write
         );
         written(grandchild, "user", "Task X.Y", t0 + 20);
-        // X.Y runs a call when the crash cuts it: a reply that runs calls ends no turn
-        // (`packages/agent/src/agent-loop.ts:2527-2529`).
         grandchild.add(
           {
             message: {
@@ -3353,10 +3103,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       } finally {
         await stop(host);
       }
-      // The revived child ends at its own last reply, as its run's end live would; the cut child's
-      // start is its own session's header, its first record; it and its own child end at the
-      // earlier process's newest record of any file, the cut child's last. Under SQL storage no
-      // session is a file.
       expect(seen).toEqual([
         ["completed", t0 + 40, t0 + 45],
         ["incomplete", t0 + 12, t0 + 55],
@@ -3373,8 +3119,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const t0 = Date.now() - 60_000;
       written(host.journalOf(host.current), "user", "Earlier", t0);
       written(host.journalOf(host.current), "assistant", [{ text: "Done.", type: "text" }], t0 + 1);
-      // The resumed process's id comes after its `session_start`; the pass heals it and the
-      // take-up reads the session's records.
       await host.main.hook("session_start");
       host.live = "ses_lc_restart";
       host.intervals[0]?.();
@@ -3382,7 +3126,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         natsState.controls.has(agentStreamControlSubject("ses_lc_restart"))
       );
       await replay(host);
-      // Later, a new turn backgrounds a bash call as a job of this process.
       await host.main.hook("agent_start");
       host.jobs.running.push(bashJob("bg_3", "Main"));
       await host.main.background("b3", "bg_3");
@@ -3462,7 +3205,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       earlierEnd(host, [{ id: "bg_1", jobId: "bg_1", status: "completed", type: "bash" }], t0 + 5);
       await host.main.hook("session_start");
       await replay(host);
-      // The release numbers this process's jobs from bg_1 again (`async/job-manager.ts:1146`).
       host.jobs.running.push(bashJob("bg_1", "Main"));
       await host.main.background("b1", "bg_1");
       seen.push(statusOf(await view(host), "b1"));
@@ -3482,8 +3224,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["in_progress", "incomplete"]);
   });
 
-  /** A `bash` call `toolCallId` of a process the row does not run, which the release moved to the
-   *  background as the job `job`, written in `journal` at `at`, its result a millisecond later. */
   function foreignJob(journal: Journal, toolCallId: string, job: string, at: number): void {
     const content = [
       { arguments: {}, id: toolCallId, intent: "sleep", name: "bash", type: "toolCall" },
@@ -3506,8 +3246,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     );
   }
 
-  /** The earlier process's `bash` call `b0`, which the release moved to the background as the job
-   *  `bg_1` at `t0`. */
   function earlierJob(host: Host, t0: number): void {
     foreignJob(host.journalOf(host.current), "b0", "bg_1", t0);
   }
@@ -3516,8 +3254,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     const host = await omp("killed-job", "ses_lc_killed_a");
     const seen: unknown[] = [];
     try {
-      // A kill writes no session_exit: the release writes one on its exit path alone
-      // (`session/agent-session.ts:6244`).
       const t0 = Date.now() - 60_000;
       earlierJob(host, t0);
       written(
@@ -3528,12 +3264,10 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       );
       await host.main.hook("session_start");
       await replay(host);
-      // The release never gives the id of a live job to another (`async/job-manager.ts:1140-1160`).
       host.jobs.running.push(bashJob("bg_1", "Main"));
       await host.main.background("b1", "bg_1");
       const live = await view(host);
       seen.push([statusOf(live, "b0"), endOf(live, "b0") === t0 + 50, statusOf(live, "b1")]);
-      // Another process takes the session's file: under the new id the whole branch is read again.
       const moved = host.journalOf("ses_lc_killed_b");
       for (const entry of host.journalOf("ses_lc_killed_a").entries) moved.entries.push(entry);
       host.current = "ses_lc_killed_b";
@@ -3574,12 +3308,9 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         role: "assistant",
         stopReason: "stop",
       });
-      // A move along the session's tree reads its branch again in the same view.
       await host.main.hook("session_tree");
       const reread = await view(host);
       seen.push([statusOf(reread, "b0"), endOf(reread, "b0") === t0 + 50]);
-      // Another process takes the session's file: under the new id the whole branch is read
-      // again, this process's record the newest.
       const moved = host.journalOf("ses_lc_crashed_job_b");
       for (const entry of host.journalOf("ses_lc_crashed_job").entries) moved.entries.push(entry);
       host.current = "ses_lc_crashed_job_b";
@@ -3608,10 +3339,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     type: "custom_message",
   };
 
-  // A delivery a child's own session records without a turn of its own runs nothing; one that
-  // starts a turn, as a job's result handed to an idle session does (`session/agent-session.ts:
-  // 3950-3991`), is marked so (`startedTurn`, `session/session-entries.ts:499-500`) and runs the
-  // child again, a run the earlier process's end left with no end.
   test.each([
     ["a job's async-result recorded without a turn", asyncResult, "completed"],
     [
@@ -3662,7 +3389,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         child.add(delivery, t0 + 40);
         await host.main.hook("session_start");
         await replay(host);
-        // An earlier process ran Q, so only its own file's first record gives it a start.
         const read = await viewUntil(
           host,
           "the child's own session read",
@@ -3677,9 +3403,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
-  /** The records an earlier process wrote at `t0` of a child G whose own task call started G.L,
-   *  and G.L's own session under G's (`task/structured-subagent.ts:814-821`), whose records
-   *  `grandchildJob` writes. */
   function earlierGrandchild(host: Host, t0: number): Journal {
     const child = earlierTask(host, ["G"], t0).get("G");
     if (child === undefined) throw new Error("no child session");
@@ -3712,7 +3435,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     );
   }
 
-  /** G.L backgrounding a command as the earlier process's job bg_3 at `t0 + 22`. */
   function grandchildJob(grandchild: Journal, t0: number): void {
     written(grandchild, "user", "Task G.L", t0 + 20);
     const bash = [
@@ -3744,13 +3466,11 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       grandchildJob(earlierGrandchild(host, t0), t0);
       await host.main.hook("session_start");
       await replay(host);
-      // An earlier process ran G.L, so only its own file's first record gives it a start.
       await viewUntil(
         host,
         "the grandchild's own session read",
         (at) => card(at, "G.L")?.startedAt !== undefined
       );
-      // The new process numbers its jobs from bg_1 again (`async/job-manager.ts:1146`).
       host.jobs.running.push(bashJob("bg_3", "Main"));
       await host.main.background("b3", "bg_3");
       seen.push(statusOf(await view(host), "b3"));
@@ -3784,8 +3504,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const t0 = Date.now() - 60_000;
       const grandchild = earlierGrandchild(host, t0);
       grandchildJob(grandchild, t0);
-      // The earlier process's own record of that job's end, in the grandchild's session: it failed,
-      // which no other record of it says.
       grandchild.add(
         {
           content: "Background jobs ended.",
@@ -3796,7 +3514,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         },
         t0 + 30
       );
-      // The grandchild's session is read only after this process's job took the same id.
       const late = Promise.withResolvers<void>();
       storage.held.set(grandchild.file, late.promise);
       await host.main.hook("session_start");
@@ -3804,7 +3521,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       host.jobs.running.push(bashJob("bg_3", "Main"));
       await host.main.background("b3", "bg_3");
       late.resolve();
-      // An earlier process ran G.L, so only its own file's first record gives it a start.
       const read = await viewUntil(
         host,
         "the grandchild's own session read",
@@ -3834,8 +3550,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const grandchild = await bind(host, "C.G", { parent: child });
       await grandchild.run("prompt");
       await viewUntil(host, "C.G running", (at) => stateOf(at, "C.G") === "running");
-      // C's newest record is replaced by another: its records move to another branch, and the
-      // work they named is read anew (`AgentWork.clear`).
       child.file.entries.pop();
       written(child.file, "user", "Elsewhere", Date.now());
       await child.call("t3", "bash", { command: "date" });
@@ -3886,9 +3600,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await grandchild.run("prompt");
       await child.end({ awaitingAsyncWork: true, willContinue: true });
       await host.main.hook("session_before_switch", { reason: "new" });
-      // `/new` cancels the session's jobs and moves the host's id before its `session_switch`
-      // (`session/agent-session.ts:17966`, `:17987`, `:18063-18069`): the cut runs' own reports,
-      // and the task call's last progress, come in between.
       host.jobs.running = [];
       host.current = "ses_lc_swp2";
       host.live = "ses_lc_swp2";
@@ -3916,9 +3627,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["incomplete", true, "incomplete"]);
   });
 
-  /** A worker child W of the session's task call `T`, no binding of this process reporting it:
-   *  its start frame and its own session, made at once, whose own task call `n1` starts W.G, a
-   *  pending background child with a session of its own. */
   async function workerWithChild(host: Host): Promise<Journal> {
     await spawn(host, "T", ["W"], false);
     const stem = host.fileOf(host.current).slice(0, -".jsonl".length);
@@ -3958,7 +3666,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     return worker;
   }
 
-  /** W's own session's record of its process's end, at `at`. */
   function exited(worker: Journal, at: number): void {
     worker.add(
       { customType: "session_exit", data: { kind: "normal", reason: "dispose" }, type: "custom" },
@@ -3992,11 +3699,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual([true, "incomplete", true, "incomplete"]);
   });
 
-  // A run whose session the release does not keep alive, one aborted for good or one that threw
-  // before it was ready, has its session disposed, which writes the exit (`task/executor.ts:5436`
-  // -> `:3907-3948` -> `:3871` -> `session/agent-session.ts:10036`), before its settled end frame
-  // (`task/executor.ts:5583` -> `:3244`); a kept-alive child sends its end frame first, and its
-  // exit comes when the release parks it (`:3950-3957`). The end the release judged last shows.
   test.each([
     ["its exit, then its failed end frame", true, "failed"],
     ["its end frame, then its exit", false, "completed"],
@@ -4057,9 +3759,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["incomplete", true, "incomplete"]);
   });
 
-  // A run the release does not keep alive has its session disposed before its end frame
-  // (`task/executor.ts:5436` -> `:3907-3948` -> `session/agent-session.ts:10036`, `:10042`, then
-  // `task/executor.ts:5583` -> `:3244`).
   test("a bound child whose session the release disposes with its run open, then judges the run failed, reads failed", async () => {
     const host = await omp("dispose-failed", "ses_lc_dispose_failed");
     let seen: unknown;
@@ -4104,8 +3803,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         progress: pending,
         results: [],
       });
-      // Each job reads running as it holds its permit, before the launch makes its session
-      // (`task/index.ts:1976-1981`, `task/executor.ts:5122-5135`).
       await host.main.update("T", "task", {
         progress: pending.map((each) => ({ ...each, status: "running" })),
       });
@@ -4140,15 +3837,12 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await host.main.update("T", "task", {
         progress: [{ assignment: "Task X", id: "X", index: 0, status: "running" }],
       });
-      // A task's progress goes out at most twice a second.
       const running = await viewUntil(
         host,
         "X running",
         (read) => stateOf(read, "X") === "running"
       );
       seen.push([stateOf(running, "X"), card(running, "X")?.startedAt]);
-      // The release delivers no result of a cancelled job (`async/job-manager.ts:596-598`,
-      // `:609-613`); a `wait` on it lists it cancelled (`tools/wait.ts:394`).
       await host.main.call("w1", "wait");
       await host.main.result("w1", "wait", {
         jobs: [deliveredTask("X", "cancelled", 5)],
@@ -4159,9 +3853,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     } finally {
       await stop(host);
     }
-    // The release's own views read a cancelled job's run as cut, never failed: its job list
-    // (`modes/controllers/command-controller.ts:2509-2514`) and its task result
-    // (`task/result-summary.ts:56-57`).
     expect(seen).toEqual([
       ["running", undefined],
       ["incomplete", undefined],
@@ -4197,8 +3888,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         await child.end();
         lifecycle(host, "C", "completed", "T");
         await child.dispose();
-        // A move along the session's tree reads its branch again, and the child's own session
-        // from the storage, its binding gone.
         await host.main.hook("session_tree");
         await viewUntil(
           host,
@@ -4231,8 +3920,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         role: "assistant",
         stopReason: "stop",
       });
-      // A message the host records under another session prunes this session's ring, which no
-      // viewer watches; this session's next message makes it again and takes the session up.
       const other: SessionContext = {
         ...host.context,
         sessionManager: { ...host.context.sessionManager, getSessionId: () => "ses_lc_other" },
@@ -4272,8 +3959,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const arrived = Date.now();
       await host.main.hook("session_before_switch", { reason: "new" });
       const hooked = Date.now();
-      // The release cancels the session's jobs, then moves its id (`session/agent-session.ts:
-      // 17966`, `:17987`), and sends the move's own event later.
       host.jobs.running = [];
       await until("a later millisecond", () => Date.now() > hooked);
       host.current = `${left}_b`;
@@ -4306,7 +3991,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         await replay(before);
         before.jobs.running.push(bashJob("bg_1", "Main"));
         await before.main.background("b1", "bg_1");
-        // A later record of the process, so its newest is no record of the job's own.
         await before.main.message({
           content: [{ text: "Waiting.", type: "text" }],
           role: "assistant",
@@ -4459,10 +4143,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
-  // The record that starts a wake turn has the shape of one a run takes in mid-turn: a custom
-  // message the run takes as its input (`session/agent-session.ts:6531-6537`), an IRC wake's and a
-  // mid-run interrupt's alike (`session/irc-bridge.ts:299-351`). Only an end of the run before
-  // tells them apart.
   test.each([
     ["after the take-up ended the run before, starts a later run there", true],
     [
@@ -4515,7 +4195,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       );
       const woken = Date.now();
       if (afterTakeUp) {
-        // A revive opens X's session again and runs its wake turn, whose input is the record.
         const revived = await bind(host, "X", { file: own });
         await revived.run("revive");
         lifecycle(host, "X", "started", "T");
@@ -4574,7 +4253,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await spawn(first, "T", ["X"]);
       const child = await bind(first, "X");
       made = child.file.createdAt ?? Number.NaN;
-      // The move's cancel ends X before its turn started, so X wrote no record.
       lifecycle(first, "X", "aborted", "T");
       await viewUntil(first, "X's end frame", (at) => stateOf(at, "X") === "incomplete");
       woken = await past(Date.now());
@@ -4679,7 +4357,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       } finally {
         await stop(first);
       }
-      /** The newest record of `all`, by its own stamp, whatever its place. */
       const newestOf = (all: readonly Entry[]) =>
         Math.max(...all.map((entry) => Date.parse(String(entry.timestamp))));
       let last = Number.NaN;
@@ -4691,8 +4368,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         });
         last = Date.now() + 1;
         if (exits) {
-          // The exit's entry lands after the time it records, so it is the newest record and
-          // the exit's own time differs from it.
           const data = { kind: "normal", reason: "exit", recordedAt: new Date(last).toISOString() };
           host.journalOf(id).add({ customType: "session_exit", data, type: "custom" }, last + 5);
         } else {
@@ -4781,7 +4456,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["incomplete", true]);
   });
 
-  /** The host's `/resume` from the session it is on to `session`, each hook at its time. */
   async function resume(host: Host, session: string): Promise<void> {
     const left = host.current;
     await host.main.hook("session_before_switch", {
@@ -4796,7 +4470,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     });
   }
 
-  /** The time once the clock is past `at`, so a record dated then comes after one dated `at`. */
   async function past(at: number): Promise<number> {
     await until("a later millisecond", () => Date.now() > at);
     return Date.now();
@@ -4827,9 +4500,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["incomplete", true]);
   });
 
-  /** The worker child W of the session's `task` call T, whose first run ended, and whose wake's
-   *  run started W.H in the background, as W's own file records it: W's own file and W.H's. The
-   *  host's list holds none of their jobs, as past its retention once a move away came. */
   async function wokenWorker(
     host: Host
   ): Promise<{ readonly worker: Journal; readonly own: Journal }> {
@@ -4878,8 +4548,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     return { own, worker };
   }
 
-  // The release registers a wake as a job of the session (`task/executor.ts:3553-3581` at the
-  // pinned tag), so the move's cancel ends that run of W alone; the work it started runs on.
   test("back on a session after `/resume` away past the list's retention, the work a worker child's wake started runs on, as this process saw that wake start, live and after a reload", async () => {
     const host = await omp("worker-wake-away", "ses_lc_wwake1");
     let seen: unknown;
@@ -4967,12 +4635,8 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toBe("incomplete");
   });
 
-  /** An irc message that starts a turn of W's own: a wake. */
   const wake = { content: "Again", customType: "irc:incoming", display: true, startedTurn: true };
 
-  // The move's cancel ends the wake's run of W, whose end frame the release sends then; another
-  // process that takes the session up meanwhile runs W again, which starts W.H2 there, and is
-  // killed with no exit. This process saw that run start nowhere, though it may wake W again.
   test.each([
     ["", "else", false],
     [", though this process wakes that child again before it comes back", "again", true],
@@ -5007,10 +4671,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
-  // The case above with W bound in this process: its binding goes on past the move's cancel of
-  // its wake's run, so the records it writes until that binding stops are this process's own, but
-  // that run, once ended, owns no work begun after its end, as another process's run of W starts
-  // W.H2.
   test("back on a session after `/resume` away past the list's retention, the work another process's run of a bound child started while the host was away ends at the take-up, while the work of the wake's run this process saw runs on", async () => {
     const host = await omp("bound-wake-other", "ses_lc_bwake_other1");
     let seen: unknown;
@@ -5055,8 +4715,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["running", "incomplete"]);
   });
 
-  // The runs past those the process keeps whole stay apart, so the time between two of them,
-  // while another process served the session, is no run of this process's.
   test("back on a session after `/resume` away, the work another process's run of a worker child started while the host was away ends at the take-up, though this process woke that child again more times than the runs it keeps whole", async () => {
     const host = await omp("worker-wake-gap", "ses_lc_wwake_gap1");
     let seen: unknown;
@@ -5086,8 +4744,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["running", "incomplete"]);
   });
 
-  // The process keeps a subagent's eight newest runs; the work a wake run started stays this
-  // process's once the process let go of that run.
   test("back on a session after `/resume` away past the list's retention, the work a worker child's wake started runs on after that child woke more times than the runs the process keeps of it", async () => {
     const host = await omp("worker-wake-many", "ses_lc_wwake_many1");
     let seen: unknown;
@@ -5110,11 +4766,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toBe("running");
   });
 
-  // W's first wake spawns W.H, bound in this process, and ends; W.H's first run then starts the
-  // background job J and parks at a terminal `yield` on it, to go on from it with a notice turn
-  // (`task/executor.ts:2143-2150`, `:2845-2868`), and W wakes again. J began between W's two
-  // wakes, in no run of W's, so only W.H's run owns it; the move's cancel ends W's second wake
-  // alone, so W.H and J run on across the move away and back.
   test("back on a session after `/resume` away past the list's retention, the background job a child's own child started between two wakes of that child, and parked its first run at a terminal yield on, reads in progress on its page", async () => {
     const host = await omp("parked-own-child", "ses_lc_parked_own1");
     let seen: unknown;
@@ -5186,9 +4837,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual([undefined, true]);
   });
 
-  // The bound of the earlier processes' records: a record dated in a time this process served the
-  // session is its own, and any other dated before the current serving's start an earlier
-  // process's (B and C below are two processes).
   test("a /resume to a session another process took up after this one loaded, and ran a background job in until a kill, ends that job at that process's newest record, not at the job's own start", async () => {
     const host = await omp("bound-resumed", "ses_lc_bound_a1");
     let seen: unknown;
@@ -5292,7 +4940,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["incomplete", newest]);
   });
 
-  /** The words of each message `at` shows, oldest first. */
   function said(at: View): string[] {
     return at.frames.flatMap((frame) =>
       frame.kind === "message"
@@ -5315,12 +4962,8 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         role: "assistant",
         stopReason: "stop",
       });
-      // What the viewer was shown live, each message once: a replay now would move the host's read
-      // of the leaf on.
       const kept = [...new Set(said(liveView(host)))];
       await resume(host, "ses_lc_kept_moved2");
-      // The branch goes on from the entry before the view's newest, which the host read as the
-      // session's leaf as that newest message started.
       journal.entries.pop();
       written(journal, "assistant", [{ text: "Moved.", type: "text" }], await past(Date.now()));
       await resume(host, "ses_lc_kept_moved1");
@@ -5355,10 +4998,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual([["Resumed.", "Waiting."], "incomplete", newest]);
   });
 
-  /** The earlier process's `session_exit`, recorded at `at`, which it appended to the session's
-   *  stored transcript after this process took the session up: the release keeps it as a side
-   *  branch off `parentId` (`session/session-manager.ts:3500-3546`), so no branch the host gives
-   *  holds it. */
   function exitAppended(host: Host, parentId: string | undefined, at: number): void {
     const recordedAt = new Date(at).toISOString();
     const entry = {
@@ -5372,7 +5011,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     host.write(host.fileOf(host.current), `${JSON.stringify(entry)}\n`);
   }
 
-  /** The earlier process's job `b0` and its newest record at `t0 + 900`, the id of that record. */
   function crashedJob(host: Host, t0: number): string | undefined {
     earlierJob(host, t0);
     const journal = host.journalOf(host.current);
@@ -5380,7 +5018,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     return journal.entries.at(-1)?.id;
   }
 
-  /** A message this process writes, after which it reads the session's storage again. */
   function stillHere(host: Host): Promise<void> {
     return host.main.message({
       content: [{ text: "Still here.", type: "text" }],
@@ -5421,8 +5058,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
-  // The release loads the extensions before it starts the session (`sdk.ts:2386`), so the earlier
-  // process can append its exit between this binding's load and its `session_start`.
   test("an exit the earlier process appends after this process loaded and before its session_start still dates that process's open job", async () => {
     const host = await omp("seam-exit", "ses_lc_seam_exit");
     const t0 = Date.now() - 60_000;
@@ -5471,9 +5106,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["in_progress", "incomplete"]);
   });
 
-  // The release loads the extensions (`sdk.ts:2386`) before it writes records of its own on a
-  // resume, an interrupted turn's end or the session's model among them (`:2525-2537`,
-  // `:5591-5596`), and before `session_start`.
   test("a record this process writes on a resume between its load and its session_start is its own: the take-up ends the earlier process's job at that process's newest record", async () => {
     const host = await omp("load-start", "ses_lc_load_start");
     const t0 = Date.now() - 60_000;
@@ -5510,7 +5142,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         t0 + 50
       );
       written(cut, "assistant", [{ text: "working", type: "text" }], t0 + 80);
-      // X's own session is read only once a viewer watches the session's frames.
       const held = Promise.withResolvers<void>();
       storage.held.set(cut.file, held.promise);
       await host.main.hook("session_start");
@@ -5527,10 +5158,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual([t0 + 50, "incomplete"]);
   });
 
-  /** The child's run ends with its last reply, stopped as `stopReason` says: the reply its own
-   *  session records, which the release stamps at its `message_end` (`completedAt`,
-   *  `session/agent-session.ts:7161-7163`), and the `agent_end` that carries it. When it was
-   *  stamped. */
   async function settles(child: Child, stopReason = "stop"): Promise<number> {
     const completedAt = Date.now();
     const content = [{ text: "Done.", type: "text" }];
@@ -5540,9 +5167,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     return completedAt;
   }
 
-  /** A later process of the session, in the directory `root` the earlier ones wrote in: it takes
-   *  the session up from `entries` and, once `read` holds of a view, gives `shown` of it, then
-   *  records its clean exit. Its records, the exit among them. */
   async function restarted(
     row: string,
     session: string,
@@ -5590,7 +5214,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await child.run("prompt");
       replied = await settles(child);
       lifecycle(first, "R", "completed", "T");
-      // The job's result is delivered after its run settled (`session/async-job-delivery.ts`).
       await past(replied);
       await first.main.jobsEnded([deliveredTask("R", "completed", 900)]);
       const read = await view(first);
@@ -5650,8 +5273,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await past(childEnd);
       await first.main.jobsEnded([deliveredTask("G", "completed", 900)]);
       ended = { G: childEnd, "G.E": grandchildEnd };
-      // The idle timer parks each kept-alive child, whose dispose records its exit
-      // (`registry/agent-lifecycle.ts:1197-1211`, `session/agent-session.ts:10036`).
       await grandchild.dispose();
       await child.dispose();
       live = ends(await view(first));
@@ -5666,22 +5287,14 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect([live, second.seen, third.seen]).toEqual([end, end, end]);
   });
 
-  /** The row a `subagents` frame gives each child: its place, its state and its end, which only
-   *  the child's own last reply gives (`settles`), so a row holds it once the child's own session
-   *  was read. */
   function rowsOf(at: View): unknown[] {
     return at.subagents.map(({ endedAt, id, state }) => [id, state, endedAt]);
   }
 
-  /** When the `subagents` frame of `at` says each child started. */
   function startsOf(at: View): unknown[] {
     return at.subagents.map(({ id, startedAt }) => [id, startedAt]);
   }
 
-  /** The session's child G, whose own `task` call started G.E in the background, each ended by its
-   *  own last reply and then parked, as in the row above, once a replay shows each read from its
-   *  own session: the rows that replay gives them, when each one's own session was made, a
-   *  millisecond past its start frame, and G's own session's key. */
   async function parkedWithGrandchild(host: Host): Promise<{
     readonly rows: unknown[];
     readonly starts: unknown[];
@@ -5733,8 +5346,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     };
   }
 
-  /** The host's leaf moves past the one the view read last, and a move along the session's tree
-   *  (`/tree`) reads the branch again. */
   async function movedAlongTree(host: Host): Promise<void> {
     host.journalOf(host.current).add({ model: "stand-in/model", type: "model_change" });
     await host.main.hook("session_tree");
@@ -5816,9 +5427,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     } finally {
       await stop(host);
     }
-    // The answer goes out at the bound past the request's arrival, which comes after the row asked,
-    // a quarter of the viewer's wait before that wait ends, so it comes while the viewer still
-    // waits for it.
     expect(seen).toEqual(["G"]);
     expect(took).toBeGreaterThanOrEqual(AGENT_STREAM_REPLAY_WAIT_MS);
     expect(took).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS);
@@ -5856,9 +5464,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(rows);
   });
 
-  // G's own session ends with a foreground `task` call naming E, which registers no job and whose
-  // progress no file keeps, so only that call's arguments and E's own session in G's folder name
-  // G.E (`RequestedChildren`), found by a look the read of G's session begins.
   test("a new process's first replay holds the grandchild only an open task call of its parent's own session requests, in its place, though that parent's session is read only after the replay was asked", async () => {
     const storage = new RowSessionStorage();
     const host = await omp("requested-grandchild", "ses_lc_requested_gc", { storage });
@@ -5983,12 +5588,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect([live, second.seen, third.seen]).toEqual([end, end, end]);
   });
 
-  // One rule reads how a reply ended its run (`replyEnd`, `terminalYield`): a child's live
-  // `agent_end`, the child's own records after a restart, and the session's own turns. The
-  // release ends a run at a reply with no call left to run whatever its stop, at a failed or
-  // aborted one whatever calls it holds (`packages/agent/src/agent-loop.ts:2454-2500`,
-  // `:2527-2529`, `:2646-2670`), and past a terminal `yield` result
-  // (`session/agent-session.ts:6458-6464`, `:18668-18680`).
   test("a child's run ends alike live and after a restart for each stop its last reply gives and at the reply its terminal yield answered, and a reply of the session's own that stopped at its output limit ends the session's turn", async () => {
     const root = scratch();
     const session = "ses_lc_reply_ends";
@@ -6006,8 +5605,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     try {
       await first.main.hook("session_start");
       await replay(first);
-      // D ends before the session's reply that ended its run, so the prompt after that reply
-      // starts a turn D's end is no part of.
       await spawn(first, "TD", ["D"]);
       const done = await bind(first, "D");
       opened.D = done.file.createdAt;
@@ -6047,7 +5644,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     } finally {
       await stop(first);
     }
-    // D leaves the list only once its own records gave its end, before the session's turn.
     const ownRead = (at: View) =>
       ids.every((id) => card(at, id)?.startedAt === opened[id]) &&
       (stateOf(at, "D") === "absent" || card(at, "D")?.startedAt === opened.D);
@@ -6063,12 +5659,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect([live, second.seen]).toEqual([end, end]);
   });
 
-  // One rule reads where a turn starts (`startsTurnMessage`): a child's later run live, as its own
-  // binding hears the message end, the child's own records after a restart (`turnInput`), and the
-  // session's own turns. A prompt, and a delivery the release records as starting a turn
-  // (`startedTurn`, `session/agent-session.ts:6531-6537`), an `async-result` or an IRC message,
-  // start one; an IRC message recorded without a turn (`session/irc-bridge.ts:346-349`) and a
-  // synthetic developer message (`session/agent-session.ts:12916-12923`) start none.
   test("a child's later run starts alike live and after a restart at the first message of it that starts a turn, of each kind, and the session's own turns start at the same kinds of message", async () => {
     const root = scratch();
     const session = "ses_lc_turn_starts";
@@ -6100,8 +5690,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         },
       };
     const ids = ["P", "R", "I", "N", "V"] as const;
-    /** Says `message` on `binding` once the clock is past its newest record, as the release
-     *  records it: a custom message as a `custom_message` entry. When it was recorded. */
     const say = async (binding: Binding, message: Fields): Promise<number> => {
       const at = await past(Date.parse(String(binding.journal().entries.at(-1)?.timestamp)));
       if (message.role !== "custom") {
@@ -6127,8 +5715,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     try {
       await first.main.hook("session_start");
       await replay(first);
-      // The session's own turns: each D ends after the reply that ended the session's run and
-      // before a message of one kind, which leaves it out of the turn it starts.
       for (const id of ids) {
         await spawn(first, `TD${id}`, [`D${id}`]);
         const done = await bind(first, `D${id}`);
@@ -6143,8 +5729,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         await say(first.main, kinds[id].message);
         turns.push([`D${id}`, stateOf(await view(first), `D${id}`)]);
       }
-      // A child's later run, woken after its first run ended, whose first message is of one kind;
-      // one of a kind that starts no turn is followed by a prompt.
       for (const id of ids) {
         await spawn(first, `T${id}`, [id]);
         const child = await bind(first, id);
@@ -6165,7 +5749,6 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     } finally {
       await stop(first);
     }
-    // A D leaves the list only once its own records gave its end, before the session's turn.
     const read = (at: View) =>
       ids.every((id) => stateOf(at, id) === "completed") &&
       ids.every(

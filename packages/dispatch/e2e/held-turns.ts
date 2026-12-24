@@ -1,9 +1,3 @@
-// What a browser row reads about the agent live view's held turns. A turn far from the reader
-// stands in a light held form (`web/src/features/agent-view/held-turn.tsx`), its words as plain
-// text with none of the parts, folds and test ids a row reads, and a reasoning part far from them
-// in its held block (`reasoning-body.tsx`), which lays its words out only near the screen; near,
-// each swaps to its full form and formats. A scroll of the page's own is no reader's, so the held
-// turns it brings near swap at once, each moving `scrollTop` by what its held height missed.
 import { expect, type Locator, type Page } from "./test";
 
 declare global {
@@ -13,8 +7,6 @@ declare global {
   }
 }
 
-/** Whether no turn within two screens of the thread `thread`'s screen, where turns come near the
- *  reader, is still held, and no body on its screen still waits for its formatting. */
 export function settledNear(thread: Locator): Promise<boolean> {
   return thread.evaluate((scroller) => {
     const box = scroller.getBoundingClientRect();
@@ -29,9 +21,6 @@ export function settledNear(thread: Locator): Promise<boolean> {
   });
 }
 
-/** Waits until the turns near the thread `thread`'s screen are drawn in full (`settledNear`): a
- *  row that acts before the swaps a scroll of its own started have ended reads their moves as its
- *  own act's. */
 export async function expectSettledNear(thread: Locator): Promise<void> {
   await expect
     .poll(() => settledNear(thread), {
@@ -40,9 +29,6 @@ export async function expectSettledNear(thread: Locator): Promise<void> {
     .toBe(true);
 }
 
-/** Brings the turn `row` near the reader and waits until it is drawn as a reader who reaches it
- *  sees it: in its full form, with no body still waiting for its formatting. `label` names the
- *  row, for the failure. */
 export async function bringNear(row: Locator, label: string): Promise<void> {
   await row.evaluate((element) => element.scrollIntoView({ block: "start" }));
   await expect(row, `${label} is drawn in full near the reader`).not.toHaveAttribute(
@@ -51,8 +37,6 @@ export async function bringNear(row: Locator, label: string): Promise<void> {
   await expect(row.locator("[data-markdown-pending]"), `${label}: its words format`).toHaveCount(0);
 }
 
-/** Counts in `window.laidAhead`, from the page's first script on, each held box the thread lays
- *  out ahead of the reader, and keeps them in `window.laidBoxes`. */
 export async function countLaidAhead(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const laid = new WeakSet<Node>();
@@ -68,8 +52,6 @@ export async function countLaidAhead(page: Page): Promise<void> {
   });
 }
 
-/** Until every held box is laid out the thread grows, and a view at the live end follows it,
- *  which a fling read from the live end would count as its own. */
 export async function expectLaidOutAhead(thread: Locator): Promise<void> {
   await expect
     .poll(
@@ -84,9 +66,6 @@ export async function expectLaidOutAhead(thread: Locator): Promise<void> {
     .toBe(true);
 }
 
-/** The index of the frame the reader's scroll ended in, of frames read one a frame: WebKit
- *  animates a scroll and can draw one frame that moves it nothing before it moves on, so the
- *  scroll ends before two still frames, as the page ends it (`readers-scroll.ts`). */
 export function scrollEnd(frames: readonly { scrollTop: number }[]): number {
   const still = (index: number) => frames[index]?.scrollTop === frames[index - 1]?.scrollTop;
   return frames.findIndex((_, index) => still(index + 1) && still(index + 2));
@@ -109,8 +88,6 @@ declare global {
   }
 }
 
-/** Flings the reading line onto the first of `words` that stands `depth` px or more into the held
- *  turn `id`'s part `part`, and reads that word's top each frame from the scroll's end on. */
 export async function flingOntoWords(
   page: Page,
   thread: Locator,
@@ -156,15 +133,11 @@ export async function flingOntoWords(
       let began: number | undefined;
       const sample = () => {
         const scrolled = scroller.scrollTop;
-        // A view at the live end can still follow a growth there by a few pixels: the fling moves
-        // the thread by more than its height.
         if (began === undefined && Math.abs(scrolled - first) > box.height) {
           began = performance.now();
         }
         if (began !== undefined) {
           const turn = turnOf();
-          // Not a hit test, which lands on a held turn's own box while the browser skips its
-          // contents as it comes on screen.
           const words = turn?.querySelector(`[data-turn-part="${part}"]`);
           const drawn = words?.getBoundingClientRect();
           read.frames.push({

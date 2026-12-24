@@ -26,16 +26,9 @@ import { SessionFileCalls, watchChildSession } from "./omp-session-file";
 import { entryTime } from "./omp-turn-rules";
 import { transcriptMessages } from "./transcript-messages";
 
-// Cut from a recorded Oh My Pi 18.18.6 session: a `todo` list worked through, one `task` call that
-// started two background children, the first's end delivered as an `async-result` message and the
-// second's by a `wait` result, and each child's own session file beside the parent's.
 const FIXTURE = path.join(import.meta.dir, "../test/fixtures/omp-subagents");
 const SESSION_FILE = path.join(FIXTURE, "session.jsonl");
 
-// Cut from a recorded Oh My Pi 18.18.6 session whose `task` call started BadCaterpillar in the
-// background, which made one `task` call of its own that started BadCaterpillar.UpsetTahr and
-// waited for it: each child's own file beside its parent's, the grandchild's in the child's
-// directory.
 const NESTED = path.join(import.meta.dir, "../test/fixtures/omp-nested");
 const CHILD_TASK = "toolu_01S1qn7kTzywbHTawEPnrXpV";
 const GRANDCHILD = "BadCaterpillar.UpsetTahr";
@@ -94,10 +87,6 @@ function startOf(branch: readonly Entry[], toolCallId: string): number {
   return Date.parse(entry.timestamp);
 }
 
-/** A publisher and the records it describes calls by and answers cursors from, as the extension
- *  pairs them, over `branch`; `changed` stands for the extension's publish of the state frames,
- *  and `owned` for the work the process taking the session up saw start, by default none of the
- *  recorded fixtures' work. No event of the process reports a subagent's run here. */
 function session(
   branch: readonly unknown[],
   sessionFile = SESSION_FILE,
@@ -183,7 +172,6 @@ function results(frames: readonly AgentStreamFrame[]): Map<string, AgentStreamTo
   return found;
 }
 
-/** The status the page of the child `id`'s own rows gives each of its calls, oldest first. */
 async function pageCalls(publisher: AgentStreamPublisher, id: string) {
   publisher.noteViewer();
   const cursor = publisher.mintCursor(JSON.stringify(["c", id]));
@@ -192,7 +180,6 @@ async function pageCalls(publisher: AgentStreamPublisher, id: string) {
   return [...calls(page.frames).values()].map(({ status }) => status);
 }
 
-/** An assistant message holding one call, as Oh My Pi's journal keeps it. */
 function assistantCall(id: string, name: string, intent: string, timestamp: number) {
   return {
     content: [{ arguments: {}, id, intent, name, type: "toolCall" }],
@@ -213,7 +200,6 @@ function toolResult(toolCallId: string, toolName: string, timestamp: number, det
   };
 }
 
-/** `message` as the journal entry that holds it. */
 function journal<M extends { readonly timestamp: number }>(message: M) {
   return {
     id: `e${message.timestamp}`,
@@ -223,7 +209,6 @@ function journal<M extends { readonly timestamp: number }>(message: M) {
   };
 }
 
-/** The journal's `tool_execution_start` entry of the call `toolCallId`, at `at`. */
 function startEntry(toolCallId: string, toolName: string, at: number) {
   const timestamp = new Date(at).toISOString();
   return {
@@ -235,8 +220,6 @@ function startEntry(toolCallId: string, toolName: string, at: number) {
   };
 }
 
-/** `records` as lines of a session file, each one's parent the one before it, the first's
- *  `parentId`. */
 function fileLines(records: readonly { readonly id: string }[], parentId: string | null = null) {
   return records
     .map(
@@ -283,12 +266,9 @@ describe("Oh My Pi's tool calls in the live view", () => {
       title: "Waiting for DefiniteSparrow to complete",
     });
 
-    // A call that started work ends at its work's end, and one that started none at its result.
     const children = tools.subagents();
     const childrenEnd = Math.max(...children.map(({ endedAt }) => endedAt ?? 0));
     const byResult = results(frames);
-    // A task call's result shows each child it started as its row does: its title, kind and
-    // state, and the cursor of its own rows that the subagents frame gives it.
     expect(byResult.get(TASK)).toMatchObject({
       endedAt: childrenEnd,
       status: "completed",
@@ -328,8 +308,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       return view?.kind === "subagent" ? view.started?.map(({ id, state }) => [id, state]) : [];
     };
 
-    // The first child's end leaves the call in progress, and its result goes out again with
-    // that child's new state.
     for (const entry of branch.slice(firstEnd, lastEnd)) tools.entry(entry);
     expect(tools.takeRedraws()).toEqual([TASK]);
     publisher.redrawResult("frames", TASK);
@@ -367,7 +345,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const viewOf = (frames: readonly AgentStreamFrame[], toolCallId: string) =>
       results(frames).get(toolCallId)?.view;
 
-    // The first update adds every entry.
     expect(viewOf(publisher.replay("s1").frames, TODO_INIT)).toEqual({
       changes: asListed(TODO_INIT).map(({ content, status }) => ({ content, to: status })),
       kind: "plan",
@@ -387,8 +364,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       plan: { entries: asListed(TODO_NEXT) },
     } as const;
     expect(viewOf(publisher.replay("s1").frames, TODO_NEXT)).toEqual(next);
-    // A replay whose ring starts after the first update reads that update's list from the
-    // branch.
     const afterFirst = branch.findIndex((each) => each.message?.toolCallId === TODO_INIT) + 1;
     const later = session(branch);
     later.tools.restore(branch, afterFirst);
@@ -411,9 +386,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       publisher.replay("s1", ["plan"]).frames.filter(({ kind }) => kind === "plan")
     ).toMatchObject([{ plan: { entries: asListed(TODO_LAST) }, toolCallId: TODO_LAST }]);
 
-    // Oh My Pi's statuses past ACP's reach the list as the contract names them: blocked, with its
-    // blocker's words, and abandoned (`TodoStatus`, `modes/rpc/wire/rpc-wire.generated.ts:398`
-    // at the pinned release; the blocker set at `tools/todo.ts:527-528`).
     const tasks = [
       { blocker: "waits on the key", content: "deploy", status: "blocked" },
       { content: "roll back", status: "abandoned" },
@@ -457,11 +429,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
           progress: [{ assignment: "Sleep", id: "Late", status: "running" }],
         })
       ),
-      // A steer between the run's calls joins its turn.
       said("user", "Keep going", 1_400),
       said("assistant", "Done.", 2_000, "stop"),
-      // The child's end, delivered to the idle session, starts a turn of its own, and the end it
-      // reports came before the record.
       {
         customType: "async-result",
         details: {
@@ -483,8 +452,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       said("assistant", "Late slept.", 31_000, "stop"),
       said("user", "Report", 60_000),
     ];
-    /** What the frames pin: the call of the list's newest update, else how many entries it has,
-     *  and each child with its state. */
     interface Pins {
       readonly plan: string | number;
       readonly subagents: readonly (readonly string[])[];
@@ -634,7 +601,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       { length: AGENT_STREAM_TOOL_LIMITS.subagents },
       (_, index) => `K${index}`
     );
-    // While every child runs, a full list leaves out the first child heard.
     for (const entry of [
       journal({ content: [{ text: "Go", type: "text" }], role: "user", timestamp: 1_000 }),
       ...started("k64", ["K64"], 1_050),
@@ -666,8 +632,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
 
     const [date, hostname, ...rest] = tools.subagents();
     expect(rest).toEqual([]);
-    // Each end is the time its own record gives: the async-result's own stamp, and the wait
-    // result's settle time; no run time dates a start or an end.
     const delivered = Date.parse(
       branch.find((each) => each.customType === "async-result")?.timestamp ?? ""
     );
@@ -687,10 +651,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       title: "Print the hostname using bash",
       toolCallId: TASK,
     });
-    // Its row shows how it ended, and none of its final words.
     expect(hostname).not.toHaveProperty("outcome");
-    // The parent's records give no start; each child's own file, read through the storage as a
-    // worker's is, gives its header's.
     expect([date?.startedAt, hostname?.startedAt]).toEqual([undefined, undefined]);
     const header = (id: string) => {
       const file = readFileSync(path.join(FIXTURE, "session", `${id}.jsonl`), "utf8");
@@ -751,7 +712,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.restore(beforeEnds, 0, [
       { agentId: "ChronicPerch", endTime: ended, id: "ChronicPerch", status: "completed" },
     ]);
-    // The take-up ends the child it lists nowhere at its newest record, the task call's progress.
     expect(tools.subagents().map(({ endedAt, id, state }) => [id, state, endedAt])).toEqual([
       ["ChronicPerch", "completed", ended],
       ["DefiniteSparrow", "incomplete", 1797583626812],
@@ -763,8 +723,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ]);
   });
 
-  // Behind a compaction's cut Oh My Pi reads a result's details back from its store, all but the
-  // newest to-do snapshot's, which it keeps whole (`entriesKeptWholeOnPath`).
   test("behind a compaction's cut the newest to-do list restores, and no task or wait result's details are read", () => {
     const behindCut = recorded().map((entry) => {
       const message = entry.message;
@@ -783,7 +741,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const live: Entry = {
       type: "message",
       timestamp: new Date(10_000).toISOString(),
-      // A reply of the run still going on, so no turn starts after the list was done.
       message: { role: "assistant", timestamp: 10_000 },
     };
     const branch = [...behindCut, live];
@@ -823,11 +780,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.updated(TASK, "task", progress("running"), 5_100)).toBe(true);
     const running = { activity: "Printing current date", state: "running", toolCount: 4 };
     expect(tools.subagents()).toMatchObject([running]);
-    // Its row shows what it does now and how many calls it made.
-    // The parent's progress says the child runs, but not since when.
     expect(tools.subagents()[0]?.startedAt).toBeUndefined();
 
-    // The journal's copy of the call's result was taken while the child was still pending.
     tools.entry(branch.find((each) => each.message?.toolCallId === TASK));
     expect(tools.subagents()[0]).toMatchObject(running);
 
@@ -840,8 +794,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const { tools } = session([]);
     tools.restore([], 0);
     tools.started(TASK, "Running parallel subagents", 5_000);
-    // The child's run began after its call's setup, so its run time counts from a later start
-    // than its call's.
     const row = (status: string, durationMs: number) => ({
       details: { progress: [{ assignment: "Set up first", durationMs, id: "Late", status }] },
     });
@@ -951,7 +903,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.started("b1", "Sleeping for 2400 seconds", 1_100);
     publisher.record("frames", call, false, undefined, "journal");
     tools.ended("b1", "bash", result, false, 1_500);
-    // The extension takes the redraws when the call ends, before the result's frame goes out.
     expect(tools.takeRedraws()).toEqual(["b1"]);
     tools.entry(journal(result));
     publisher.record("frames", result, false, undefined, "journal");
@@ -962,7 +913,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(statuses()).toEqual(["in_progress", "in_progress"]);
     expect(tools.takeRedraws()).toEqual([]);
 
-    // Output the job streams after the call returned moves nothing.
     expect(tools.updated("b1", "bash", { details: background("running") }, 1_600)).toBe(false);
     expect(tools.updated("b1", "bash", { details: background("completed") }, 1_700)).toBe(true);
     expect(tools.takeRedraws()).toEqual(["b1"]);
@@ -970,8 +920,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.takeRedraws()).toEqual([]);
   });
 
-  // The release delivers no async-result for a job it cancelled (`async/job-manager.ts:596-598`,
-  // `:609-613` at the pinned tag); a `wait` lists it (`tools/wait.ts:394`).
   test("a background job ends as its async-result says, one a wait lists cancelled reads incomplete, and so do one the process outlived and one the restored host no longer lists", () => {
     const running = toolResult("b1", "bash", 1_500, {
       async: { jobId: "bg_1", state: "running", type: "bash" },
@@ -1032,7 +980,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       said("user", "Resumed.", 1_600),
       said("assistant", "Here.", 1_700),
     ];
-    // A file no storage holds, so no exit of the session's own file is read.
     const { publisher, tools } = session(
       branch,
       path.join(scratch(), "session.jsonl"),
@@ -1053,9 +1000,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const { tools } = session([]);
     tools.restore([], 0);
     const states = () => tools.subagents().map(({ id, state }) => [id, state]);
-    // Oh My Pi settles each inline child's progress row from its result: `completed` only for a
-    // zero exit with no error. An aborted run is cancelled, neither completed nor failed
-    // (`task/result-summary.ts:56-57` at the pinned tag).
     const progress = [
       { id: "Merged", status: "failed" },
       { id: "Broke", status: "failed" },
@@ -1366,7 +1310,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     appendFileSync(childFile, lines(records.slice(3)));
     progress(2, 2_000);
     await until("the child's file read again", () => changes >= 2);
-    // The task call ends at the end of the last of its children, not at its own result's.
     expect(await statuses()).toEqual({ page: "completed", pageEnd: 40 });
   });
 
@@ -1434,8 +1377,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
 
     writeFileSync(childFile, `${childLines.join("\n")}\n`);
     await until("the grandchild ended", () => grandchild()?.state === "completed");
-    // Its own last reply's end, as its `agent_end` dates it live, not the settle time its job's
-    // record gives 70 ms later.
     expect(grandchild()).toMatchObject({ endedAt: 1797718883806, toolCallId: CHILD_TASK });
 
     const page = async (id: string) => {
@@ -1445,8 +1386,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     };
     const childPage = await page("BadCaterpillar");
     expect(calls(childPage).has(CHILD_TASK)).toBe(true);
-    // Each child the child's task call names is one the session lists under that call, so the
-    // call leaves none out.
     const view = results(childPage).get(CHILD_TASK)?.view;
     const under = tools
       .subagents()
@@ -1460,8 +1399,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
   });
 
-  // The work remembers a forgotten child's state among its jobs, within one bound, so a later
-  // run of jobs lets go of that state before the row the child's call keeps of it goes.
   test("a grandchild forgotten past the cap keeps its page in the child's directory once the work let go of its state", async () => {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
@@ -1508,9 +1445,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     {
       readonly jobs?: readonly OmpJob[];
       readonly exit?: boolean;
-      /** Whether the session's records hold the child's end. */
       readonly ended?: boolean;
-      /** Whether the process taking the session up saw the child start. */
       readonly owned?: boolean;
     },
     "incomplete" | "in_progress",
@@ -1581,8 +1516,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     }
   );
 
-  /** A session whose `task` call `TASK` runs each child of `ids`, each child's own file beside
-   *  the session's (`fileOf`), and the subagents and watched files its tools give. */
   function delegating(ids: readonly string[]) {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
@@ -1601,8 +1534,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     return { ...pair, fileOf, run, states };
   }
 
-  /** A child's own `task` call `toolCallId` at `at` that started the child `id` in the
-   *  background, in the state `status`. */
   function delegated(toolCallId: string, id: string, at: number, status = "running") {
     return [
       journal(assistantCall(toolCallId, "task", "Delegating", at)),
@@ -1615,8 +1546,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ];
   }
 
-  /** A child's own `bash` call `toolCallId` at `at` whose command went to the background as the
-   *  job `job`. */
   function backgrounded(toolCallId: string, job: string, at: number) {
     return [
       journal(assistantCall(toolCallId, "bash", "Sleeping", at)),
@@ -1768,9 +1697,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([["Kid", "running"]]);
   });
 
-  // The release reserves a child's name ignoring its letter case and keeps the request's case in
-  // the name it gives (`task/output-manager.ts:123-145` at the pinned tag): with `Kid` running, a
-  // request for `kid` is written as `kid-2`.
   test("an open task call's child is found at the name the release gave it past a child of another letter case", async () => {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
@@ -1805,7 +1731,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ];
     const { tools } = session(branch, sessionFile);
     tools.restore(branch, 0);
-    // `Other` is looked for after `kid`, so once it is kept the look for `kid` has ended.
     await until("the requested children looked for", () =>
       tools.subagents().some(({ id }) => id === "Other")
     );
@@ -1816,9 +1741,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ]);
   });
 
-  // The release reserves every name its folder holds, a result's markdown or a session, in any
-  // letter case (`task/output-manager.ts:102-131` at the pinned tag), the files of children the
-  // records read never named among them.
   test("an open task call's child is found past a name a file the records never named took in another letter case, a child's session or a result's markdown", async () => {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
@@ -1845,15 +1767,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const branch = [journal(requested)];
     const { tools } = session(branch, sessionFile);
     tools.restore(branch, 0);
-    // `Last` is looked for after the others, so once it is kept their looks have ended.
     await until("the requested children looked for", () =>
       tools.subagents().some(({ id }) => id === "Last")
     );
     expect(tools.subagents().map(({ id }) => id)).toEqual(["kid-2", "other-2", "Last"]);
   });
 
-  // The release keeps of a requested name only `A-Za-z0-9_-`, trimmed and cut at 48
-  // (`sanitizeAgentId`, `task/name-generator.ts:1573-1579` at the pinned tag).
   test("an open task call's child is found at the id the release makes of the name it requests, other characters dropped and cut at 48", async () => {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
@@ -1886,9 +1805,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.subagents().map(({ id }) => id)).toEqual(ids);
   });
 
-  /** A look for the children an open `task` call requests beside the file of `scope`, the
-   *  session's own `<root>/session.jsonl` where none, through `storage`: each call looks for
-   *  `names` and gives the children the work then holds, once the look listed the folder. */
   const requestedLook = (
     root: string,
     storage: HostSessionStorage,
@@ -1928,9 +1844,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
   const childHeader = (id: string) =>
     `${JSON.stringify({ id, timestamp: new Date(1_500).toISOString(), type: "session" })}\n`;
 
-  // File storage's listing rethrows a fault other than a missing folder
-  // (`session/session-storage.ts:2166-2178` at the pinned tag), and the release ends its process at
-  // an unhandled rejection (`utils/src/postmortem.ts:861-873`).
   test("a look for an open task call's children whose folder listing fails finds none, and the next look finds the child", async () => {
     const root = scratch();
     mkdirSync(path.join(root, "session"));
@@ -1947,9 +1860,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect([await look(["Kid"]), await look(["Kid"])]).toEqual([[], ["Kid"]]);
   });
 
-  // The release reserves its advisor's transcript name for every subagent id, a child's own
-  // child's included (`task/output-manager.ts:65-68` at the pinned tag), so a request of that name
-  // is written at `-2`.
   test("an open task call's child requested under the advisor's transcript name is found at the name after it, at any depth", async () => {
     const root = scratch();
     mkdirSync(path.join(root, "session", "Kid"), { recursive: true });
@@ -1975,7 +1885,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       "the grandchild's own file read",
       () => tools.subagents().find(({ id }) => id === "G")?.startedAt !== undefined
     );
-    // It runs from that record, names its page, and its file is watched while it runs.
     expect([
       tools.subagents().find(({ id }) => id === "G"),
       watched.has(fileOf("C", "G")),
@@ -2058,10 +1967,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ]);
   });
 
-  /** A session whose earlier process started the background child `J` at 1_000 and exited at
-   *  2_500, after a later process took the session up at 2_000, so the release keeps that exit off
-   *  the branch; the later process exited at 3_000 on it. Its branch, and every entry of its file
-   *  in the file's order, which `sessionFile` holds. */
   function exitedApart(sessionFile: string) {
     const exit = (id: string, at: number) => ({
       customType: "session_exit",
@@ -2093,7 +1998,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     return { branch, entries };
   }
 
-  /** Each subagent `tools` lists, with its state and end. */
   function ends(tools: OmpAgentStreamTools) {
     return tools.subagents().map(({ endedAt, id, state }) => ({ endedAt, id, state }));
   }
@@ -2181,7 +2085,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       details: { progress: [{ assignment: id, id, status: "running" }] },
     });
     tools.updated("tA", "task", progress("A"), 1_000);
-    // A's own task call starts its children before A's own start as the session records it.
     const nested = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents }, (_, index) => ({
       assignment: `G${index}`,
       id: `G${index}`,
@@ -2223,7 +2126,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ].map((entry, index, all) => ({ ...entry, parentId: all[index - 1]?.id ?? null }));
     writeFileSync(fileOf("Kid"), started.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
     await until("the grandchild's file watched", () => watched.has(grandchild));
-    // An entry that starts another branch drops the work the old branch recorded.
     const other = { ...journal(assistantCall("k9", "bash", "Other", 30)), parentId: null };
     appendFileSync(fileOf("Kid"), `${JSON.stringify(other)}\n`);
     await until("the grandchild's file let go", () => !watched.has(grandchild));
@@ -2251,8 +2153,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(watched.has(fileOf("K0"))).toBe(false);
   });
 
-  /** A child `Kid` whose own file holds one `bash` call that went to the background, read by a
-   *  restored session's tools as `Kid` runs. */
   function pausable() {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
@@ -2273,7 +2173,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
         { details: { progress: [{ assignment: "Sleep", id: "Kid", status: "running" }] } },
         1_000
       );
-    // The first record of the child's own file, which a read of it gives the work, is its start.
     const fileRead = () => pair.tools.subagents()[0]?.startedAt !== undefined;
     return { ...pair, childFile, fileRead, run };
   }
@@ -2465,7 +2364,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.omittedSubagents()).toBe(6);
   });
 
-  /** The `task` call `TASK`'s progress for one more child than the frame's cap, every one ended. */
   const PAST_CAP = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents + 1 }, (_, index) => ({
     assignment: `Task ${index}`,
     id: `Kid${index}`,
@@ -2493,7 +2391,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect([tools.subagents().length, tools.omittedSubagents()]).toEqual([0, 0]);
   });
 
-  /** A child's own file under `root`'s session folder, its one call a read that completed. */
   const childFile = (root: string, id: string) =>
     writeFileSync(
       path.join(root, "session", `${id}.jsonl`),
@@ -2513,7 +2410,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.restore([], 0);
     tools.updated(TASK, "task", { details: { progress: PAST_CAP } }, 1_000);
     expect(tools.subagents().map(({ id }) => id)).not.toContain("Kid0");
-    // A result whose progress names each child by its id alone, so its row is the one kept.
     const result = toolResult(TASK, "task", 3_000, {
       progress: PAST_CAP.map(({ id, status }) => ({ id, status })),
     });
@@ -2548,8 +2444,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(await pageCalls(publisher, "Kid")).toEqual(["completed"]);
   });
 
-  // A background `task` call's result is written as it spawns its children, each `pending`
-  // (`task/index.ts:1605-1611` at the pinned tag), and the end of each is delivered later.
   test("after a restart whose restore starts past a compaction's cut, a background child a result before the cut lists as pending reads the take-up's end, then the end its own file or a later delivery gives, its page where its file is stored", async () => {
     const root = scratch();
     mkdirSync(path.join(root, "session"));
@@ -2612,8 +2506,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(await pageCalls(publisher, "Filed")).toEqual(["completed"]);
   });
 
-  /** A background `task` call's result written as it spawned the child `id`, `pending`, and the
-   *  branch whose restore starts past a compaction's cut after it. */
   const spawnedBehindCut = (id: string) => {
     const spawned = toolResult(TASK, "task", 1_050, {
       async: { jobId: id, state: "running", type: "task" },
@@ -2716,8 +2608,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
 
   describe("a task call with more children running at once than a subagents frame lists", () => {
     const count = AGENT_STREAM_TOOL_LIMITS.subagents + 1;
-    // Oh My Pi's `task` details while its children run in the background: the first is
-    // forgotten as soon as the last is made, while every child still runs.
     const details = (ended: (index: number) => boolean) => ({
       async: { jobId: "Kid0", state: "running", type: "task" },
       progress: Array.from({ length: count }, (_, index) => ({
@@ -2852,8 +2742,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       kind: "edit",
     });
 
-    // Each named field is a question, a radio or checkbox group once; past the cap the rest are
-    // counted.
     const html =
       "<form><p>Which database?</p>" +
       '<label><input type="radio" name="db" value="sqlite"> SQLite</label>' +
@@ -2890,7 +2778,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const file = path.join(scratch(), "Polled.jsonl");
     writeFileSync(file, "{}\n");
     let wholeReads = 0;
-    // The methods the release's file storage has (`session/session-storage.ts:2166-2239`).
     const storage = {
       listFilesSync: fileSessionStorage.listFilesSync,
       readText: (key: string) => {
@@ -2928,7 +2815,6 @@ describe("a reply that failed, on a subagent's own page", () => {
     stopReason: "stop",
     timestamp: 300,
   };
-  /** A reply Oh My Pi ended as `ending` says, as its journal holds it. */
   const reply = (timestamp: number, ending: Record<string, unknown>, content: unknown[] = []) => ({
     content,
     model: "claude-opus-5",
@@ -2959,8 +2845,6 @@ describe("a reply that failed, on a subagent's own page", () => {
     model: "anthropic/claude-opus-5",
     parts: [{ text: "Fixed.", type: "text" }],
   };
-  /** The notice the session's own conversation draws right after the reply of `at`
-   *  (`failedReplyEvent`). */
   const NOTICE = (words: string, at = 200) => ({
     at: at + 1,
     id: `e:omp:failed:a${at}`,
@@ -2971,9 +2855,6 @@ describe("a reply that failed, on a subagent's own page", () => {
     ],
   });
 
-  /** The rows of the page the session answers of its child Kid: read from Kid's own file, which
-   *  holds `file`, or off Kid's binding in this process where `binding` reports it; the newest
-   *  before the `end`th where `end` is given, as the cursor of an earlier page names them. */
   async function childPage(
     file: readonly object[] | undefined,
     binding: Partial<OmpLiveSource> = {},
@@ -3072,10 +2953,6 @@ describe("a reply that failed, on a subagent's own page", () => {
     expect(rows.at(-1)).toEqual(NOTICE(reason, 600));
   });
 
-  // The release stamps an attempt it retried in the entry it holds and in an entry_patch record
-  // after it, and the file keeps the reply's line as it was first written
-  // (`#writeRecoveryStamps`, `session/turn-recovery.ts:1955-1960`; `patchEntries`,
-  // `session/session-manager.ts:10921-10990`, at the pinned tag).
   for (const status of ["recovered", "superseded"] as const) {
     test(`a child's attempt a retry ${status}, read from the child's file, draws on its page as the terminal draws it`, async () => {
       const retryRecovery = {
@@ -3114,9 +2991,6 @@ describe("a reply that failed, on a subagent's own page", () => {
     });
   }
 
-  // The release takes a held reply off the branch as it retries the call on another route, and
-  // writes an empty branch_summary that names the reply's entry (`discardEntryDurably`,
-  // `session/session-manager.ts:11434-11457` at the pinned tag); the child's terminal keeps it.
   test("a child's held reply the release took off its branch stays on its page with its Error line, read from its file and off its binding", async () => {
     const words =
       "The route is cooling; no request goes to anthropic/claude-opus-5 until 2026-12-20T15:04:00.000Z (rate limited).";
@@ -3195,8 +3069,6 @@ describe("the runs this process's events give a child", () => {
 
 describe("a subagent's call results its own binding heard end", () => {
   const SUB = { id: "C", kind: "sub", parentId: "Main" } as const;
-  /** A record of the session S, whose subagent C binds over `branch`, and a reader of C's session
-   *  through that record, as the session's view reads it. */
   const served = (branch: unknown[]) => {
     const live = new OmpLiveRuns();
     live.bind(() => undefined, 0).sessionStarted(undefined, "S", false);
@@ -3250,8 +3122,6 @@ describe("a subagent's call results its own binding heard end", () => {
     const { read, sub } = served(branch);
     sub.toolStarted(SUB, "S-C", { toolCallId: "k1" });
     sub.messageEnded(SUB, { ...toolResult("k1", "bash", 20, {}), isError: true });
-    // The release's tool replay strips that failed result and runs the call again
-    // (`session/turn-recovery.ts:345-362`), journaling its start first.
     branch.push(startEntry("k1", "bash", 30));
     sub.toolStarted(SUB, "S-C", { toolCallId: "k1" });
     expect(await read()).toEqual([["k1", "in_progress"]]);
@@ -3285,8 +3155,6 @@ describe("what this process's events say of a session's subagents", () => {
   test("a subagent the session's work forgets goes with every subagent below it, at every depth", () => {
     const live = new OmpLiveRuns();
     live.bind(() => undefined, 0).sessionStarted(undefined, "S", false);
-    /** The subagent `id`, spawned by `parentId`, bound, its `task` call `call` starting `next`
-     *  by the start frame on its own bus. */
     const spawned = (id: string, parentId: string, call: string, next: string) => {
       const agent = { id, kind: "sub", parentId } as const;
       const binding = live.bind(() => undefined, 0);

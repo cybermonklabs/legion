@@ -63,8 +63,6 @@ function writeWhole(file: string, text: string): void {
   renameSync(temporary, file);
 }
 
-/** Hands the line `message` for `thread`, under the client id `clientId`, to the running session
- *  and answers once it took the line or refused it, or once no session process takes the queue. */
 async function handOver(
   thread: string,
   message: string,
@@ -115,9 +113,6 @@ async function queue(args: readonly string[]): Promise<never> {
   return await exitProcess(1, QUEUE_EXIT_FLUSH_MS);
 }
 
-/** `codex app-server` on stdio, as the plugin's queue reaches it where no app-server daemon runs:
- *  it answers each request at once, and a `thread/queue/add` once the session took its line, under
- *  the client id the request names, or with the error that refused it. It ends with its input. */
 function appServer(): Promise<never> {
   const { promise } = Promise.withResolvers<never>();
   let buffer = "";

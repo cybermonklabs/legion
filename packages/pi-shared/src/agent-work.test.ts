@@ -14,7 +14,6 @@ interface Facts {
   readonly title: string;
 }
 
-/** A session whose turns these rows do not follow: every child left out stays pinned. */
 const NO_TURN = { turnStartedAt: () => undefined } as const;
 
 type Step =
@@ -31,34 +30,27 @@ type Step =
       readonly state: AgentWorkEnd;
       readonly message?: string;
       readonly at?: number;
-      /** The record says a run of it started. */
       readonly ran?: boolean;
     }
   | { readonly linked: string }
   | { readonly resumed: string; readonly call: string; readonly at?: number }
-  /** The runtime judged the completed child's run to have ended so. */
   | { readonly judged: string; readonly end: "failed" | "incomplete"; readonly at?: number }
   | "processGone"
-  /** The process ended at this time. */
   | { readonly processGone: number }
   | "clear";
 
 interface Row {
   readonly limit?: number;
   readonly steps: readonly Step[];
-  /** Each step's answer: whether `child` kept a child, else the event's own answer. */
   readonly returned?: readonly unknown[];
   readonly calls: Readonly<Record<string, AgentStreamToolStatus | undefined>>;
   readonly states?: Readonly<Record<string, AgentWorkState | undefined>>;
-  /** The call each kept child names in the frame: the one that started it. */
   readonly under?: Readonly<Record<string, string>>;
-  /** When each call's work ended (`callEndedAt`). */
   readonly ends?: Readonly<Record<string, number | undefined>>;
   readonly kept?: readonly string[];
   readonly omitted?: number;
   readonly runningOmitted?: number;
   readonly open?: readonly string[];
-  /** The calls each report of the change hook named, in order. */
   readonly moved?: readonly (readonly string[])[];
 }
 
@@ -84,7 +76,6 @@ function apply(work: AgentWork<Facts>, step: Step): unknown {
   return work.endJudged(step.judged, step.end, step.at);
 }
 
-/** More children than the module remembers by id, each running, started by the call `S`. */
 const PAST_MEMORY: readonly Step[] = Array.from({ length: 4_097 }, (_, index) => ({
   call: "S",
   child: `s${index}`,
@@ -1281,7 +1272,6 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect([work.callStatus("A"), work.callStatus("B")]).toEqual(["incomplete", "in_progress"]);
   });
 
-  /** The process serving the session began its serving at 100, and served it in none before. */
   const SERVING_AT_100 = { ...NO_TURN, served: () => ({ earlier: [], start: 100 }) };
 
   test("a take-up after a read again ends an earlier process's job at the newest record before the serving's start, a record of the serving's own counting for neither", () => {
@@ -1768,7 +1758,6 @@ describe("the state of a session's work, from its lifecycle events", () => {
 
 describe("the status and end of a call's result", () => {
   const own: AgentWorkResult = { endedAt: 5, status: "completed" };
-  // Each row reads the result of the call `A`.
   const rows: readonly (readonly [string, readonly Step[], AgentWorkResult])[] = [
     [
       "a call that started work takes its work's status and end, not its own record's end",

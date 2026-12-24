@@ -97,8 +97,6 @@ function transcriptContinues(
     if (id === null) return false;
     const entry = fields(manager.getEntry?.(id));
     if (entry?.type === "reset_boundary") return false;
-    // The marker of a reply the release took off the branch stands for that reply, as
-    // `transcriptGain` reads it.
     if (previous !== null && discardedEntryId(entry) === previous) return true;
     const parent = entry?.parentId;
     if (typeof parent !== "string" && parent !== null) return false;

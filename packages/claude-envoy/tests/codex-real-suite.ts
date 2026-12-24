@@ -586,10 +586,6 @@ function codexTests(group: "exec" | "terminal"): void {
       })
     }
 
-    /** The rows of the rollout at `transcript`, each named as the plugin names it: from what the
-     *  inbox of `session` kept of each line it delivered (`inboxDeliveries`), each line read with
-     *  the byte it starts at. A reader with no such record names no sender for a line the plugin
-     *  queued, whose client id is a version-7 one. */
     async function rolloutRows(transcript: string, session: string) {
       const read = transcriptReader(inboxDeliveries(pluginData, session))
       let start = 0

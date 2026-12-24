@@ -6,8 +6,6 @@ const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
 export const TURN_PART_ATTRIBUTE = "data-turn-part";
 export const HELD_LAYOUT_ATTRIBUTE = "data-held-layout";
-/** On the thread, the point the last hold kept the page by (`keptBy`), for a row or a probe to
- *  read which one a swap fell back to. */
 export const HELD_BY_ATTRIBUTE = "data-held-by";
 export const ROW_CHANGES: MutationObserverInit = {
   attributeFilter: [HELD_LAYOUT_ATTRIBUTE],
@@ -42,8 +40,6 @@ function turnAt(element: HTMLElement, rect: DOMRect): HTMLElement | null {
   });
 }
 
-/** The place of the turn at the top of the viewport, or of turn `jumped`, which a jump put on the
- *  screen, where it is drawn. */
 export function rememberTurn(element: HTMLElement, jumped: string | null = null): LivePlace | null {
   const rect = element.getBoundingClientRect();
   const turn =
@@ -57,8 +53,6 @@ export function rememberTurn(element: HTMLElement, jumped: string | null = null)
   return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
 }
 
-/** `place` measured again while its turn still crosses the top of the viewport: the place
- *  `rememberTurn` would take there, without its hit tests. */
 export function rememberedAgain(element: HTMLElement, place: LivePlace): LivePlace | null {
   const turn = turnById(element, place.id);
   if (turn === null) return null;
@@ -67,9 +61,6 @@ export function rememberedAgain(element: HTMLElement, place: LivePlace): LivePla
   return top <= edge && bottom > edge ? { ...place, top: top - edge } : null;
 }
 
-/** A place in a part's words: how many letters and digits stand before it, the ones that end at
- *  it and the ones from it on, by which it is found again where a part's words are drawn anew with
- *  other letters at it or above it (a reference's name for its address, a snippet). */
 interface TextPlace {
   readonly index: number;
   readonly lead: string;
@@ -90,8 +81,6 @@ function lettersOf(text: string): string {
   return text.replace(NOT_LETTERS, "");
 }
 
-// A hold reads every text node of a part several times over, and a part's words hardly change
-// between those reads.
 const lettersOfText = new WeakMap<Text, { readonly data: string; readonly letters: string }>();
 
 function textLetters(text: Text): string {
@@ -128,9 +117,6 @@ function boxOf(text: Text, from: number, to: number): DOMRect | undefined {
   return range.getClientRects().length === 0 ? undefined : range.getBoundingClientRect();
 }
 
-/** The first index below `count` whose box ends below `y`, `count` where none does. An index with
- *  no box (text in a closed details, a character that is no letter) is stepped over: the search
- *  reads the nearest one with a box. */
 function firstBelow(
   count: number,
   y: number,
@@ -166,8 +152,6 @@ function letterBoxAt(text: Text, offset: number): DOMRect | undefined {
   return ONE_LETTER.test(letter) ? boxOf(text, offset, offset + letter.length) : undefined;
 }
 
-/** Reads the boxes of the words, not a caret from a point: the browser hit-tests a held box whose
- *  contents `content-visibility` skips as the box itself. */
 function letterAt(part: Element, y: number): TextPlace | undefined {
   const texts = shownTexts(part);
   const first = firstBelow(texts.length, y, (at) => boxOf(texts[at], 0, texts[at].length));
@@ -200,8 +184,6 @@ function partAt(turn: Element, y: number): Element | undefined {
   });
 }
 
-/** How many of `held`'s letters stand around `index` in `all`: the end of its lead before it and
- *  the start of its run from it. */
 function agreement(all: string, held: TextPlace, index: number): number {
   let before = 0;
   const { lead, run } = held;
@@ -218,8 +200,6 @@ function* found(all: string, letters: string): Generator<number> {
   for (let at = all.indexOf(letters); at >= 0; at = all.indexOf(letters, at + 1)) yield at;
 }
 
-/** The offset in `data` of its letter `nth`, counted from 0 in the letters `lettersOf` keeps: a
- *  match for each run of other characters, not one for each letter. */
 function letterOffset(data: string, nth: number): number {
   let letters = 0;
   let from = 0;
@@ -231,10 +211,6 @@ function letterOffset(data: string, nth: number): number {
   return from + nth - letters;
 }
 
-/** The place `held` stands at in `part`'s words as they are now: where its run starts or the
- *  letters that ended at it end, whichever has the most of its letters around it (the nearest
- *  where it stood among equals, as a run repeats), with the top of its first letter that has a
- *  box; undefined where the words hold neither. */
 function located(part: Element, held: TextPlace): { place: TextPlace; top: number } | undefined {
   const texts = shownTexts(part);
   const letters = texts.map(textLetters);
@@ -389,9 +365,6 @@ export function readingLineAt(element: HTMLElement): HeldLine | null {
 
 const AT_THE_TOP_PX = 1;
 
-/** What a jump none of the reader's inputs made went to, as far as the page reads it: a selection,
- *  a link's target or a focus, each only where it changed since the last scroll was observed, since
- *  one left from before names nothing the jump brought. The browser's find changes none of them. */
 export class JumpTargets {
   #selection = false;
   #target = false;
@@ -423,10 +396,6 @@ export class JumpTargets {
     this.#focus = false;
   }
 
-  /** The turn the jump brought to the screen: the one holding what changed, where that is on the
-   *  screen, a link's target before the focus left on the link; else the turn whose top sits at the
-   *  top of the screen, where a link or `scrollIntoView` puts its target; else the turn in the
-   *  middle, where the browser's find puts its match. */
   turnIn(element: HTMLElement): string | null {
     const rect = element.getBoundingClientRect();
     const shown = (changed: boolean, node: Node | null | undefined): HTMLElement | null => {
@@ -462,8 +431,6 @@ export class LineHolds {
     return this.#all > 0;
   }
 
-  /** The place of the turn the last move of the page put on the screen where a jump made it
-   *  (`JumpTargets`), as the jump put it; null where the reader's own scroll moved the page. */
   get jumped(): LivePlace | null {
     return this.#jumped;
   }
@@ -484,16 +451,6 @@ export class LineHolds {
     return this.#all === 0;
   }
 
-  /**
-   * The line the holds out keep, `reading` the reading line where the reader's last scroll or the
-   * last hold left it:
-   * - a part formatting, with no swap: what stands under the middle of the viewport, or the top;
-   * - a swap after a jump: the jumped turn's top, where the jump put it;
-   * - a swap: the words at `reading`, since the turns the reader's scroll brought on screen may
-   *   have been laid out since, and a read of the page would lay out the held words the swap
-   *   replaces;
-   * - a swap before any reading line was taken: the words at the reading line.
-   */
   lineIn(element: HTMLElement, reading: HeldLine | null): HeldLine | typeof THE_TOP | null {
     if (this.#all === 0) return null;
     if (this.#swaps === 0 || element.scrollTop <= 0) return lineAt(element);

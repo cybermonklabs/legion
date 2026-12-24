@@ -16,16 +16,11 @@ import { inlineWords, namedText } from "./held-text-inline";
 import type { ReferenceNameLookup, ReferenceNaming } from "./markdown-engine";
 import { isMermaidLanguage, mermaidFigureLines } from "./mermaid-diagrams";
 
-// The renderer's rules read without its parse: a parse costs about 3.6 ms per KB, and a page of
-// earlier turns lands two hundred messages at once.
 export function heldWords(markdown: string, names?: ReferenceNameLookup): string {
-  // CommonMark reads U+0000 as U+FFFD, and the renderer's parser drops a leading byte order mark.
   const unmarked = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
   const text = unmarked.includes("\0") ? unmarked.replaceAll("\0", "\uFFFD") : unmarked;
   const lines = text.split(LINE_END);
   const matterEnd = frontMatterEnd(lines);
-  // The renderer's parser reads a `---` that opens a body as front matter to the body's end, and
-  // opens no container while it does.
   const containers = matterEnd >= 0 || !FRONT_MATTER_FENCE.test(lines[0]);
   const naming = names === undefined ? undefined : { names };
   const blocks = new HeldBlocks(naming, containers);
@@ -46,7 +41,6 @@ function frontMatterEnd(lines: readonly string[]): number {
   return -1;
 }
 
-// CommonMark measures indents in columns, a tab to the next stop of four.
 function withoutTabs(line: string): string {
   if (!line.includes("\t")) return line;
   let spaced = "";
@@ -64,7 +58,6 @@ type Container =
   | {
       kind: "item";
       indent: number;
-      // Opened with nothing after its marker, so a blank line before its first words ends it.
       bare: boolean;
       ended: boolean;
     }
@@ -74,8 +67,6 @@ type Container =
       fence: number;
       indent: number;
       name: string;
-      // Whether the schema accepts the opener, so the read-only parse draws a typed block until
-      // its content proves to break its rule or it stands where its type may not.
       drawn: boolean;
       opening: string;
       line: number;
@@ -101,7 +92,6 @@ type TypedChild = {
   end: number;
 };
 
-// An ask's own list, whose items its card draws as option rows after all the ask holds.
 type Options = { from: number; to: number | undefined; items: number[] };
 
 function childType(child: Child): string {
@@ -123,8 +113,6 @@ type Leaf =
     }
   | {
       readonly kind: "indented";
-      // Opened on a line some container did not reach, with no line of its own since: the
-      // renderer's parser then holds the line that ends it to no rule for interrupting.
       lazy: boolean;
     }
   | { readonly kind: "html"; readonly end: RegExp | undefined; raw: string }
@@ -133,8 +121,6 @@ type Leaf =
 const NO_LEAF: Leaf = { kind: "none" };
 const TABLE: Leaf = { kind: "table" };
 
-// "after code": the line ends indented code, which the renderer's parser holds open past blank
-// lines, so a list item opens on it only as one that interrupts a paragraph may.
 type LeafStep = "took" | "on" | "after code";
 
 const HTML_BLOCKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
@@ -150,8 +136,6 @@ const HTML_BLOCKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
 ];
 
 const BLOCK_TYPES = new Map(compiledBlockSchema.types.map((type) => [type.name, type]));
-// micromark-extension-directive's grammar, as proof-editor's directive-container.ts reads it, and
-// its bound there (maxDirectiveNesting) on the directives an opener may stand inside.
 const DIRECTIVE_OPEN = /(:{3,})([^\p{P}\p{S}\s](?:(?:[^\p{P}\p{S}\s]|[-_])*[^\p{P}\p{S}\s])?)/uy;
 const MAX_DIRECTIVE_NESTING = 32;
 const DIRECTIVE_CLOSE = / {0,3}(:{3,})[ \t]*$/y;
@@ -176,7 +160,6 @@ const DELIMITER_ROW = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[
 const DEFINITION =
   /[ \t]*\[((?:[^\\[\]]|\\.){1,999})\]:[ \t]*\n?[ \t]*(?:<(?:[^<>\n\\]|\\.)*>|([^\s<]\S*))(?:(?:[ \t]+|[ \t]*\n[ \t]*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t]*(?:\n|$)/y;
 
-// CommonMark takes a bare definition address only where its parentheses balance.
 function balanced(address: string): boolean {
   let depth = 0;
   for (let at = 0; at < address.length; at += 1) {
@@ -243,15 +226,12 @@ class HeldBlocks {
       this.push("", "written");
       return;
     }
-    // The renderer's parser holds every container a line opens to the rule for one that interrupts
-    // what was open before the line, however many it opens.
     const opened = this.openContainers(
       line,
       pos,
       this.leaf.kind === "paragraph" || step === "after code"
     );
     if (opened === undefined) return;
-    // An item opened bare holds its first content, where a task's box stands, on the next line.
     this.readText(
       line,
       opened.pos,
@@ -393,7 +373,6 @@ class HeldBlocks {
       const width = this.listItem(line, at, interrupting);
       if (width === 0) break;
       this.closeParagraph();
-      // Another bullet or delimiter starts another list.
       LIST_MARKER.lastIndex = at;
       const marker = LIST_MARKER.exec(line)?.[0] ?? "";
       this.child(marker.length > 1 ? "ordered_list" : "bullet_list", marker.at(-1));
@@ -497,7 +476,6 @@ class HeldBlocks {
       typedBlockRefusal(compiledBlockSchema, { attributes, name }) === undefined;
     const line = this.lines.length;
     if (!drawn) this.push(opening, "named");
-    // An ask's card draws no header.
     else if (type.name === "ask") this.push("", "written");
     else {
       const values = directiveAttrs(type, attributes, compiledBlockSchema.version);
@@ -560,7 +538,6 @@ class HeldBlocks {
     parent.children.push(...standing);
   }
 
-  // As the renderer's read-only parse places typed blocks (placedIn).
   private place(children: Child[], holder: string | undefined): Child[] {
     return children.flatMap((child) =>
       typeof child === "string" || standsIn(compiledBlockSchema, child.name, holder)
@@ -569,7 +546,6 @@ class HeldBlocks {
     );
   }
 
-  // The renderer's drawn block shows its label on its opening line alone.
   private drawAsText(block: TypedChild): Child[] {
     this.lines[block.line] = block.opening;
     this.kinds[block.line] = "named";
@@ -586,7 +562,6 @@ class HeldBlocks {
     if (parent?.kind !== "directive" || (marker !== undefined && parent.list === marker)) return;
     parent.children.push(type);
     parent.list = marker;
-    // A list with no question before it leaves the ask malformed, and its card draws no rows.
     if (
       type === "bullet_list" &&
       parent.drawn &&
@@ -597,7 +572,6 @@ class HeldBlocks {
     }
   }
 
-  // CommonMark lets no empty item, nor one numbered from other than 1, interrupt a paragraph.
   private listItem(line: string, at: number, interrupting: boolean): number {
     if ((line[at] === "-" || line[at] === "*") && RULE.test(line.slice(at))) return 0;
     LIST_MARKER.lastIndex = at;
@@ -670,8 +644,6 @@ class HeldBlocks {
     if (block.end?.test(line)) this.endHtml(block);
   }
 
-  // The renderer pairs mark spans into marks that draw no tags, drops a block of nothing but
-  // comments, and wraps any other block in a paragraph.
   private endHtml(block: Extract<Leaf, { kind: "html" }>): void {
     this.leaf = NO_LEAF;
     const level = this.containers.at(-1);
@@ -713,8 +685,6 @@ class HeldBlocks {
     }
   }
 
-  // A definition or a footnote anywhere in the text names links before it, so the inline scan
-  // waits for the whole text; and the renderer draws a fence still open at the end as code.
   words(): string {
     const leaf = this.leaf;
     if (leaf.kind === "html") this.endHtml(leaf);
@@ -738,9 +708,6 @@ class HeldBlocks {
     return lines.filter((_, at) => kinds[at] !== "gone").join("\n");
   }
 
-  // The card splits each item's text at its first ": " into the option's label and description,
-  // and draws no row at all where an item has no label, the ask then being malformed. Its lines
-  // keep their count, so the lines of every other ask stay where they were read.
   private optionRows({ end, options }: TypedChild): void {
     if (options === undefined) return;
     const { from, items, to } = options;
@@ -798,8 +765,6 @@ function directiveOpener(line: string, at: number): DirectiveOpener | undefined 
   return { attributes, fence: open[1].length, label, name: open[2] };
 }
 
-// As the directive's label factory reads one: its brackets balance at most 32 deep, a backslash
-// takes a bracket or a backslash after it, and the thousandth such escape ends the label.
 function labelEnd(line: string, from: number): number {
   let depth = 0;
   let escapes = 0;
@@ -818,7 +783,6 @@ function labelEnd(line: string, from: number): number {
   return -1;
 }
 
-// As mdast-util-directive reads them: the last `#` is `id`, and each class joins `class`.
 function directiveAttributes(
   line: string,
   from: number
@@ -859,7 +823,6 @@ function directiveAttributes(
   }
 }
 
-// CommonMark's seventh kind of HTML block start.
 function isTagLine(rest: string): boolean {
   const tag =
     ASCII_LETTER.test(rest[1] ?? "") || (rest[1] === "/" && ASCII_LETTER.test(rest[2] ?? ""));
@@ -890,8 +853,6 @@ function decoded(text: string): string {
   return words + text.slice(from);
 }
 
-// Code keeps a tab as written, which a drawn Mermaid figure is cached by, and only the columns an
-// indent takes off a tab read as spaces.
 function fromColumn(raw: string, column: number): string {
   if (!raw.includes("\t")) return raw.slice(column);
   let at = 0;

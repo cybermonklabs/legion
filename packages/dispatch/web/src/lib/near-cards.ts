@@ -202,9 +202,6 @@ export function useCardNear(
   return nearAtDraw || isKeptNear(cards, id, kept);
 }
 
-/** Whether the card `id` counts as near though no report says so: one of the cards where the
- *  reader starts (`kept`) that no band has let go, or any card where the browser reports no
- *  intersections. */
 export function isKeptNear(cards: NearCards, id: string, kept: boolean): boolean {
   return (kept && !cards.released(id)) || !cards.watches;
 }

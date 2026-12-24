@@ -1,7 +1,6 @@
 import { type AgentStreamQuestion, agentStreamQuestion } from "@legion/contracts";
 import { type Element, parseHTML } from "@oh-my-pi/pi-utils/dom";
 
-/** Inputs that hold no answer, as Oh My Pi's form parser drops them. */
 const NON_ANSWER_INPUTS: Readonly<Record<string, true>> = {
   button: true,
   file: true,
@@ -11,7 +10,6 @@ const NON_ANSWER_INPUTS: Readonly<Record<string, true>> = {
   submit: true,
 };
 
-/** Elements whose text is a caption a field after them can take as its question. */
 const CAPTION_TAGS: Readonly<Record<string, true>> = {
   dd: true,
   dt: true,
@@ -30,7 +28,6 @@ function words(value: string | null | undefined): string {
   return (value ?? "").replace(/\s+/g, " ").trim();
 }
 
-/** The label a control is given by a `<label>` around it or one that names its id. */
 function labelOf(control: Element, root: Element): string {
   const around = words(control.closest("label")?.textContent);
   if (around !== "") return around;
@@ -61,14 +58,6 @@ function isAnswerControl(element: Element): boolean {
   }
 }
 
-/**
- * Each question of the HTML form an `ask` call's `html` argument holds, in order, as Oh My Pi's
- * own form parser asks it (`fieldQuestions` in the host's `html-form/data.ts`): one for each named
- * field, a radio or checkbox group once by its type and name. A text field is asked by its own
- * label, else its name; a choice by its own label, else the caption right before it with no field
- * between, else its fieldset's legend, else a lone option's label, else its name. A choice's
- * option labels are its choices, and checkboxes and a multiple select are `multiple`.
- */
 export function askFormQuestions(html: string): AgentStreamQuestion[] {
   const document = parseHTML(html).document;
   const root = document.querySelector("form") ?? document.documentElement;

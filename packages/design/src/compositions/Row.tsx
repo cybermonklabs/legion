@@ -63,7 +63,6 @@ export type RowKind = KindValue & {
 };
 
 export interface RowFold {
-  /** The id of the content the fold opens, while it is open. */
   readonly controls?: string | undefined;
   readonly expanded: boolean;
   readonly label: string;
@@ -91,11 +90,7 @@ export interface GeneralRowProps extends RowFrameProps {
   readonly layout?: "general";
   readonly title?: string;
   readonly href?: string;
-  /** A press on the title link, which the host may take in place of following `href`. */
   readonly onNavigate?: MouseEventHandler<HTMLAnchorElement>;
-  /** Words that stand on the title's line, after it: the title is cut to keep the line, and the
-   *  words wrap under it only on a line under 24rem, where the title would get less than its 6rem
-   *  beside them. */
   readonly words?: ReactNode;
   readonly depth?: number;
   readonly mark?: RowMark;
@@ -361,21 +356,13 @@ function CompactContent({
   );
 }
 
-// CardHeader's accent words take the same pair. The Link draws the theme's accent, which reads
-// 2.6:1 on a light row, under the 4.5:1 a title needs; the `!` wins over the Link's own class.
-// The link stands above the fold's target, which runs under its first letters.
 const TITLE_LINK = "relative z-1 text-primary! dark:text-accent!";
 
-// The fold's target runs 44 px from the mark and is as tall as the row's line, so it stays inside
-// the row: a press near the edge of a row stacked on another reaches that row. Its end lies under
-// the words, which fold the row too.
 const FOLD_TARGET = "before:absolute before:inset-y-0 before:left-0 before:w-11";
 
 const WORDS_CONTROL =
   "a[href], button, input, select, textarea, summary, [role='button'], [tabindex]";
 
-/** A press on the words folds the row as one on the fold does, unless it lands on a control in
- *  the words or ends a selection of them. */
 function foldFromWords(event: MouseEvent<HTMLDivElement>, fold: RowFold) {
   const control = event.target instanceof Element ? event.target.closest(WORDS_CONTROL) : null;
   if (control !== null && event.currentTarget.contains(control)) return;
@@ -405,7 +392,6 @@ function WordsLine({
   );
 }
 
-/** Draws the typed places inside the host's list or outline. No navigation or writes live here. */
 export function Row(props: RowProps) {
   if (props.layout === "compact") return <CompactContent {...props} />;
   const {
@@ -494,8 +480,7 @@ export function Row(props: RowProps) {
           data-row-heading=""
           style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}
         >
-          {/* A host's floor can widen the fold past the mark column: it grows to the right, into
-              the row, with its glyph kept at the column's centre. */}
+          {}
           <div
             className={`${GENERAL_LINE} relative col-start-1 row-start-1 ${fold === undefined ? "justify-center" : "justify-start"}`}
             data-row-part="mark"
@@ -558,8 +543,6 @@ export function Row(props: RowProps) {
             )}
           </div>
           {margin && (
-            /* The issue outline's margin is right of the words, or under them on a phone. The
-               action line belongs to the words column, independently of the margin's status. */
             <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
               <div
                 className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"

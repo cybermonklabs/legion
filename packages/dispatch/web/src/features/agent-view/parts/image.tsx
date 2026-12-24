@@ -194,8 +194,6 @@ function ShownImage({
 export function AgentImage({ image }: { image: AgentStreamImage }): ReactNode {
   const sessionId = useContext(AgentReadsContext)?.sessionId;
   const type = image.mimeType;
-  // The record names its own type, and a same-origin object URL of an SVG would open as a
-  // document of Dispatch's origin.
   if (
     sessionId === undefined ||
     !isPictureType(type) ||

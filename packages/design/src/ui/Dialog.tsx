@@ -137,8 +137,6 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
 
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
   className?: string;
-  /** The positioned element the dialog stands in: the popup and its backdrop cover it, not the
-   *  window. */
   container?: PortalContainer;
   keepMounted?: boolean;
   placement?: DialogPlacement;

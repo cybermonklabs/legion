@@ -653,8 +653,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
       if (!isPane && options.liveView !== false) observeTurnEvent(event)
-      // The bridge's report of an input can land just after its row; the events behind it wait
-      // with it so they keep their order.
       const reporting =
         control.stopped || awaitsSessionEvent ? undefined : paneCards?.reported(event)
       if (reporting !== undefined) await reporting

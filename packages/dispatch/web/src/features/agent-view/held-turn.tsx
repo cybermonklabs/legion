@@ -210,8 +210,6 @@ function HeldEventTurn({
   );
 }
 
-/** A sibling after the held form, so a turn coming near draws only this again, not its held
- *  words, and its effects run once the held box's ref is set. */
 function SwapWhenNear({ root, turn }: { root: RefObject<HTMLElement | null>; turn: string }): null {
   useSwapWhenNear(turn, root);
   return null;

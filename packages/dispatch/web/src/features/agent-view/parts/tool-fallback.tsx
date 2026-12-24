@@ -85,8 +85,6 @@ function ToolFallbackRoot({
   );
 }
 
-/** The fold's name: the call's title, after the kind's word unless the title already starts
- *  with it. */
 function foldName(label: string, title: string | undefined): string {
   if (title === undefined) return label;
   const [first = ""] = title.split(/\s/, 1);
@@ -119,8 +117,7 @@ function ToolFallbackTrigger({
       words={
         <>
           <KindIcon kind={artifact.kind} />
-          {/* A width of 0 leaves the title out of the line's least width: the line keeps the
-              kind, the status and the time whole and cuts the title. */}
+          {}
           <span
             className={`w-0 min-w-0 flex-1 truncate text-xs ${textSecondaryOnCanvas}`}
             data-slot="tool-fallback-title"

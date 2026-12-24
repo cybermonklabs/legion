@@ -1,10 +1,3 @@
-// c-old-clients step 1's interactive Oh My Pi `ask` (`--pi-ask`): in an interactive Oh My Pi on
-// `main`'s pi-envoy, with its built-in tools, the agent calls `ask` with a form, and both views are
-// read while the form stays open; the session also holds a call that fails. The stack's Oh My Pi
-// session runs in RPC mode, not in a terminal, so the scenario starts its own (`startPiTerminal`).
-// Beside `main`'s view, `checkPhase` judges the head's view of each phase against `main`'s; the
-// head's page is also read for what the card read does not hold: the open ask's question notice,
-// and each call's state.
 import { randomUUID } from "node:crypto";
 import type { ConversationPage, FormQuestion } from "./live-conversation-browser";
 import {
@@ -42,8 +35,6 @@ import {
 
 const phase = "Oh My Pi terminal ask, main's plugin";
 
-/** The phases whose cases `checkPhase` judges: while the ask's form is open, and once the person
- *  answered it. */
 export const piAskPhases = {
   open: `${phase}, form open`,
   answered: `${phase}, form answered`,
@@ -51,10 +42,8 @@ export const piAskPhases = {
 
 const bounds: InputBounds = { reach: 60_000, turn: 300_000, interrupt: 30_000 };
 
-/** How long a reading of the head's page waits for the page to draw what it judges. */
 const pageBound = 30_000;
 
-/** Oh My Pi's `ask` call on `row` whose arguments name `marker`: its part, or undefined. */
 function askPart(row: TranscriptRow, marker: string): Fields | undefined {
   if (row.type !== "message" || fields(row.message).role !== "assistant") return undefined;
   return blocks(fields(row.message).content).find(
@@ -65,9 +54,6 @@ function askPart(row: TranscriptRow, marker: string): Fields | undefined {
   );
 }
 
-/** The cases of the `ask` call whose arguments name `marker`, of each of `kinds`, as `operation`
- *  makes them: the call's card, titled as the session's record titles it, and the result's card,
- *  with its words. */
 function askCases(
   operation: string,
   marker: string,
@@ -109,12 +95,8 @@ function askCases(
   }));
 }
 
-/** A call's card on the head's page: its `data-status`, the state its body names, and its first
- *  words. */
 type DrawnCard = { status: string | null; state: string | null; text: string };
 
-/** What the head's page draws of the scenario's calls: each call's card, by its call's id, or
- *  null where it draws none; the words of each question notice; and the thread's last words. */
 export type AskPage = {
   ask: DrawnCard | null;
   fail: DrawnCard | null;
@@ -122,14 +104,6 @@ export type AskPage = {
   thread: string;
 };
 
-/**
- * Why the head's page does not draw the scenario's calls as the session holds them (`session`:
- * whether the failing call's result is an error, and whether the ask is answered): the failing
- * call drawn other than failed; while the ask is open (`askOpen`), no question notice that holds
- * every question and choice of `asked`, or the ask drawn completed or failed; once answered, the
- * ask drawn other than completed. A reading taken while the session does not hold what it reads
- * for fails too, as `unseen`: the session, not the page, failed it.
- */
 export function askPageProblems(
   page: AskPage,
   session: { failed: boolean; answered: boolean },
@@ -166,8 +140,6 @@ export function askPageProblems(
   return problems;
 }
 
-/** The report of a reading of the head's page at `stage`, which failed on `problems`
- *  (`askPageProblems`) and read `read`, each failure's class kept for the verdict. */
 export function askPageReport(
   stage: string,
   problems: readonly Failure[],
@@ -184,7 +156,6 @@ export function askPageReport(
   };
 }
 
-/** The head's page as `AskPage` reads it, for the calls `failId` and `askId`. */
 function readPage(
   view: ConversationPage,
   failId: string | undefined,
@@ -217,16 +188,6 @@ function readPage(
   );
 }
 
-/**
- * The scenario, on the head's view `view` beside `main`'s, in an interactive Oh My Pi started
- * from `inputs` on the served model (`servedModelProvider`) with its built-in tools: a bash call
- * that fails; then `ask` with a form of two questions, whose cases are read while the form stays
- * open, live and after a reload (`piAskPhases.open`); then the person answers the form at the
- * terminal, Return on each page's first choice, and the calls are read again
- * (`piAskPhases.answered`). The head's page is read after each phase and after the reload, each
- * reading waiting for the page to draw what it judges (`askPageProblems`), up to `pageBound`. The
- * terminal's screens and transcript are kept under `evidence`.
- */
 export async function piAskScenario(
   view: ConversationPage,
   baseline: boolean,
@@ -428,13 +389,6 @@ export async function piAskScenario(
   }
 }
 
-/**
- * Why `main`'s view of a `--pi-ask` run (`recorded`, the reports its phases recorded) cannot stand
- * as the drawing of the ask: it holds no case of the scenario's phases (`piAskPhases`), or a case
- * of them fails there. A head drawn as such a view draws proves nothing of the ask, so each reason
- * leaves the run invalid. The page's own report of those phases (`PAGE_ROWS`) is no case of the
- * ask, and `runVerdict` judges main's view of every other phase as it judges any run's.
- */
 export function askMainViewFailures(
   recorded: readonly Pick<Report, "phase" | "kind" | "failures">[]
 ): string[] {

@@ -1,9 +1,3 @@
-/**
- * What `codex-history.test.ts` and `codex-subagent-pages.test.ts` share: a Codex host's live view
- * that follows a rollout as the server does and answers its control subject, the committed
- * rollout and the lines written after it, the deliveries its inbox keeps, and the readers of the
- * frames the host publishes.
- */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
@@ -27,19 +21,14 @@ import { historyRequest, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 
 export const SESSION = "codex-history"
-/** The hosts' clock: a viewer's watch never runs out within a test. */
 export const NOW = 1_794_614_360_000
 export const FIXTURES = join(import.meta.dir, "fixtures", "codex")
 export const kinds = readFileSync(join(FIXTURES, "rollout-kinds.jsonl"), "utf8")
   .trimEnd()
   .split("\n")
 
-/** When the rows after the committed rollout start: after its last line. */
 export const AFTER_KINDS = Date.parse("2026-11-13T23:59:30.000Z")
 
-/** An assistant reply, `name`, the `index`th dated line after the committed rollout. Its words
- *  hold characters of two and three bytes, so a line's place in bytes is not its place in
- *  characters. */
 export function reply(name: string, index: number): string {
   return JSON.stringify({
     timestamp: new Date(AFTER_KINDS + index).toISOString(),
@@ -53,7 +42,6 @@ export function reply(name: string, index: number): string {
   })
 }
 
-/** `count` replies after the committed rollout, from its `from`th dated line. */
 export function padding(count: number, from = 0): string[] {
   return Array.from({ length: count }, (_, index) => reply(`padding-${index}`, from + index))
 }
@@ -78,9 +66,6 @@ const IDLE_ENVOY =
   "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
 const IDLE_DISPATCH = "Idle Dispatch words"
 
-/** Keeps in the inbox `directory` what the plugin keeps when it delivers the committed rollout's
- *  messages, as codex-conversation-kinds.test.ts does: the hook context of `inbox-wrapper`, and
- *  the two lines it queued while the session was idle, under the client ids those lines carry. */
 export async function keepDeliveries(directory: string): Promise<void> {
   for (const item of HOOK_ITEMS) await putInbox(directory, item)
   const context = inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
@@ -106,27 +91,20 @@ export function rows(frames: readonly AgentStreamFrame[]): RowFrame[] {
   )
 }
 
-/** The row a frame shows, as the page keys it. */
 export function keyOf(frame: RowFrame): string {
   return frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`
 }
 
-/** What a frame shows of its row: everything but the frame's own number on the wire. */
 export function shown(frame: RowFrame): unknown {
   return frame.kind === "message" ? frame.message : frame.result
 }
 
-/** The rows of `pages`, the first page newest, oldest first. */
 export function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
   return pages.toReversed().flatMap((page) => rows(page.frames))
 }
 
-/** A page count no rollout here reaches: past it a cursor repeats. */
 const MAX_PAGES = 10
 
-/** A Codex host's live view on a fake NATS connection, which follows a rollout as the server does
- *  (`followRollout`) and answers its control subject; its process began to follow the session at
- *  `now`, and the Codex process it serves started at `codexStarted`, where that is given. */
 export function viewer(now = NOW, codexStarted?: number) {
   const nats = new FakeNats()
   const warnings: string[] = []
@@ -161,9 +139,6 @@ export function viewer(now = NOW, codexStarted?: number) {
     frames,
     send,
     ask,
-    /** Follows the rollout at `path` of the session `sessionId`, whose inbox is under the plugin
-     *  state directory `stateDirectory`, from its first line, after the one it followed, as the
-     *  server does at a `/new`, and waits until it has read all of it. */
     async follow(path: string, stateDirectory: string, sessionId = SESSION): Promise<void> {
       follower?.stop()
       const following = followRollout({
@@ -177,7 +152,6 @@ export function viewer(now = NOW, codexStarted?: number) {
       follower = following
       await following.read()
     },
-    /** Waits until the follower has read what is in its rollout now. */
     async read(): Promise<void> {
       await follower?.read()
     },
@@ -187,7 +161,6 @@ export function viewer(now = NOW, codexStarted?: number) {
         frames(session).some((frame) => frame.kind === "settings"),
       )
     },
-    /** Each page of older rows from the cursor `before` on, until a page names no cursor. */
     async pages(
       before: string | null | undefined,
       session = SESSION,
@@ -209,12 +182,9 @@ export function viewer(now = NOW, codexStarted?: number) {
   }
 }
 
-/** The output Codex gives `exec_command` while its process runs on: its header, with the
- *  process's session id above `Output:` (core/src/tools/context.rs:555-577 at rust-v0.171.0). */
 export const RUNNING_OUTPUT =
   "Chunk ID: 7c1e2a\nWall time: 10.0012 seconds\nProcess running with session ID 7\nOriginal token count: 4\nOutput:\nrunning 12 tests\n"
 
-/** The part of the call `callId` in the last frame of `frames` that holds it. */
 export function callPartIn(frames: readonly RowFrame[], callId: string) {
   for (const frame of frames.toReversed()) {
     if (frame.kind !== "message") continue
@@ -226,13 +196,10 @@ export function callPartIn(frames: readonly RowFrame[], callId: string) {
   return undefined
 }
 
-/** The status the part of the call `callId` goes out with in the last frame of `frames` that
- *  holds it. */
 export function callStatusIn(frames: readonly RowFrame[], callId: string): string | undefined {
   return callPartIn(frames, callId)?.status
 }
 
-/** The status of the result of the call `callId` in the last frame of `frames` that holds it. */
 export function resultStatusIn(frames: readonly RowFrame[], callId: string): string | undefined {
   const frame = frames.findLast(
     (each) => each.kind === "tool-result" && each.result.toolCallId === callId,
@@ -240,14 +207,6 @@ export function resultStatusIn(frames: readonly RowFrame[], callId: string): str
   return frame?.kind === "tool-result" ? frame.result.status : undefined
 }
 
-/**
- * Two turns of a recorded Codex 0.171.0 session. In the first, `exec_command` runs a command on
- * (`ENDED_COMMAND`) and a `write_stdin` (`ENDED_POLL`) waits for it until it ends. In the second
- * (from line 23), another command runs on (`CUT_COMMAND`), the person's stop cuts the
- * `write_stdin` that polls it (`CUT_POLL`), whose output Codex writes as `aborted by user after
- * 45.0s` (line 35), and ends the turn (`turn_aborted`, line 38); that command ends at the last
- * line.
- */
 export const INTERRUPT = readFileSync(join(FIXTURES, "rollout-0.171.0-interrupt.jsonl"), "utf8")
   .trimEnd()
   .split("\n")
@@ -256,10 +215,6 @@ export const ENDED_POLL = "call_75cCV4VK0CstipqJkZHBPZI8"
 export const CUT_COMMAND = "call_OXGynW24ASmD6xNOVaR70dCj"
 export const CUT_POLL = "call_VSy2cRmVByMg2wHf7fk1GtQo"
 
-/** Outputs close to those Codex writes for a call a stop cut, but not them, each with the tool
- *  whose form it is close to: other words, no decimal, a capital, those words with more after
- *  them, an `exec_command`'s wall time with no decimal, and a full stop after `aborted before
- *  dispatch`. */
 export const NEAR_STOPPED_OUTPUTS = [
   ["write_stdin", "aborted by the user after 45.0s"],
   ["write_stdin", "aborted by user after 45s"],
@@ -269,8 +224,6 @@ export const NEAR_STOPPED_OUTPUTS = [
   ["write_stdin", "aborted before dispatch."],
 ] as const
 
-/** `INTERRUPT` with the cut call's output (line 35) written as `output` and its tool named
- *  `toolName`, whose default is the recorded call's own. */
 export function interruptWith(output: string, toolName = "write_stdin"): string[] {
   return INTERRUPT.map((raw) => {
     const line = JSON.parse(raw)
@@ -284,8 +237,6 @@ export function interruptWith(output: string, toolName = "write_stdin"): string[
   })
 }
 
-/** The other outputs Codex writes for a stopped call (core/src/tools/parallel.rs:516-524 at
- *  rust-v0.171.0), with the tool that writes each form. */
 export const OTHER_STOPPED_OUTPUTS = [
   ["exec_command", "Wall time: 45.0 seconds\naborted by user"],
   ["write_stdin", "aborted before dispatch"],

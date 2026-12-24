@@ -12,13 +12,6 @@ import {
   waitFor,
 } from "./live-conversation-runtime";
 
-/**
- * The served `envoy-session-delivery.sh --serve --real-sessions --codex-plugins-from <first parent
- * of #6995's merge>,<#6995's merge>` stack that c-sender-origin step 6 drives, as its banner names
- * it: its evidence directory (`work`), where `codex-next` and `codex-resume` go, Dispatch's
- * address and the person the browser signs in as, the Codex thread, the shared listener's address,
- * the banner's tmux command (its binary and `-S <socket>`) and the Codex executable.
- */
 export type ServedCodexStack = {
   work: string;
   dispatch: string;
@@ -29,35 +22,22 @@ export type ServedCodexStack = {
   codex: string;
 };
 
-/** Step 6's phase, as its reports name it. */
 export const stepSix = "c-sender-origin step 6";
 
-/** The session every card of the step comes from, which the card's row names as its sender. */
 export const tester = "live-delivery-tester";
 
-/** A rollout row and the byte its line starts at, which the step's reading names. */
 export type RolloutLine = { offset: number; row: TranscriptRow };
 
-/** Each complete line of the rollout `journal` reads, with the byte it starts at. */
 export async function rolloutLines(journal: Journal): Promise<RolloutLine[]> {
   return (await journal.read()).map((row) => ({ offset: journal.startOf(row.line), row }));
 }
 
-/** The type of a rollout line's payload, such as a turn event's or a call's. */
 export function payloadType({ row }: RolloutLine): string {
   return text(fields(row.payload).type);
 }
 
-/** Codex's terminal in the stack's tmux, as a person meets it: `send-keys` of `keys` to it, and
- *  what its screen shows. */
 export type CodexPane = { keys(...keys: string[]): Promise<unknown>; capture(): Promise<string> };
 
-/**
- * A person's prompt typed at Codex's terminal `pane`: its words, then Return once the screen shows
- * them, since a terminal can take a Return that comes with the words into its composer as one more
- * line of them. The screen is read by its letters and digits alone, as the composer wraps the
- * prompt and draws marks of its own around it.
- */
 export async function typePrompt(
   pane: CodexPane,
   words: string,
@@ -74,15 +54,6 @@ export async function typePrompt(
   await pane.keys("Enter");
 }
 
-/**
- * The served stack's Codex thread as step 6 works it (`codexThread`), one thread with one state
- * directory on each plugin the stack installs: its one rollout (`journal`, at `rollout`), read a
- * line at a time with the byte each starts at (`lines`), and the byte its last line starts at
- * (`end`); the plugin's state directory and its inbox for the thread; Codex's terminal; the step's
- * log; waits on the rollout's turns; and the ways the step puts a line in: a hand-run `codex
- * queue`, an agent's card through the listener, answering its listener event id, a prompt typed at
- * Codex's terminal, and a person's Dispatch message.
- */
 export type CodexThread = {
   signal: AbortSignal;
   stack: ServedCodexStack;
@@ -94,10 +65,7 @@ export type CodexThread = {
   log(what: string, data?: Fields): Promise<void>;
   lines(): Promise<RolloutLine[]>;
   end(): Promise<number>;
-  /** The first user message past byte `floor`, once a turn after it ended and none runs. */
   idleAfter(what: string, floor: number, ms?: number): Promise<RolloutLine>;
-  /** What `make` answers, and the byte of the line it put in while no turn ran, once that line's
-   *  turn ended: the first user message past the rollout's end before it. */
   putIn<T>(what: string, make: () => Promise<T>): Promise<[T, number]>;
   whenIdle(): Promise<unknown>;
   queue(words: string): Promise<void>;
@@ -106,10 +74,6 @@ export type CodexThread = {
   send(words: string): Promise<StoredSend>;
 };
 
-/**
- * The served `stack`'s Codex thread as step 6 works it, with `view` the person's page, which sends
- * the person's messages, and the step's log `step6.jsonl` under `evidence`.
- */
 export async function codexThread(
   stack: ServedCodexStack,
   view: ConversationPage,
@@ -142,7 +106,6 @@ export async function codexThread(
   const lines = () => rolloutLines(journal);
   const end = async () => (await lines()).at(-1)?.offset ?? -1;
   const turnEvents = ["task_started", "task_complete", "turn_aborted"];
-  // No turn runs: the rollout's last turn event is no start.
   const idle = async () => {
     const last = (await lines()).filter((line) => turnEvents.includes(payloadType(line))).at(-1);
     return last === undefined || payloadType(last) !== "task_started";

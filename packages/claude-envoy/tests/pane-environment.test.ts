@@ -21,7 +21,6 @@ const token = fixtureSecret("dsp")
 const sent: { readonly path: string; readonly authorization: string | null }[] = []
 let dispatch: Server<undefined> | undefined
 
-// The pod this run is in names a broker of this file's own, which records every request.
 const pod = standInPodBroker()
 
 beforeAll(async () => {
@@ -45,8 +44,6 @@ afterAll(() => {
   dispatch?.stop(true)
 })
 
-/** The session and the envoy.json of a channel whose own Dispatch is this file's stand-in: with a
- *  bearer of its own, or with none. */
 function channel(file = "envoy.json") {
   return {
     identity: new SessionIdentity("ses_claude", root),
@@ -54,8 +51,6 @@ function channel(file = "envoy.json") {
   }
 }
 
-/** A router's Dispatch client for a channel whose envoy.json holds no bearer: the call the
- *  no-bearer row and its control both make. */
 function noBearerClient() {
   const { identity, configFile } = channel("no-bearer.json")
   return userTurnDispatchClient(identity, configFile, 5_000)
@@ -64,11 +59,8 @@ function noBearerClient() {
 describe("a row under isolatePaneEnvironment", () => {
   isolatePaneEnvironment()
 
-  /** Work the running test leaves for after its end, as a refusal a closed relay still sends. */
   let leftRunning: (() => Promise<void>) | undefined
 
-  // Registered below isolatePaneEnvironment, so it runs after that afterEach: Bun runs a scope's
-  // hooks in the order they were registered.
   afterEach(async () => {
     const work = leftRunning
     leftRunning = undefined
@@ -77,9 +69,6 @@ describe("a row under isolatePaneEnvironment", () => {
     expect(pod.take()).toEqual([])
   })
 
-  // A channel reads Dispatch's settings from this process's environment at each call
-  // (`userTurnDispatchClient` for its router, `postDispatchReply` for a reply), as each row of
-  // `paneSendHarness` (envoy-channel-server.test.ts) does with an envoy.json of its own.
   test("a row's Dispatch calls send its own envoy.json's token, and none reaches the broker its pane names", async () => {
     const { identity, configFile } = channel()
     const replyPath = "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply"
@@ -112,10 +101,6 @@ describe("a row under isolatePaneEnvironment", () => {
     ])
   })
 
-  // A row whose envoy.json holds no bearer would trade at the broker the pane's `AGENT_SECRETS_*`
-  // settings name, which needs no `DISPATCH_TOKEN_BROKER`: with those settings gone too, it has no
-  // Dispatch rather than a traded one, and says the token is missing. The control below makes the
-  // same call with them in place.
   test("a row whose envoy.json holds no bearer reaches no broker through its pane's secrets-broker settings", async () => {
     const before = sent.length
 
@@ -125,11 +110,8 @@ describe("a row under isolatePaneEnvironment", () => {
     expect(sent.slice(before)).toEqual([])
   })
 
-  // The afterEach above runs the work and checks the broker once this row has ended.
   test("work a row leaves running past its end reaches no broker its pane names either", () => {
     leftRunning = async () => {
-      // DISPATCH_URL holds the stand-in pod's again by now, which would replace the envoy.json's
-      // server: the work takes it out, so its Dispatch is this file's stand-in.
       const restoreDispatchUrl = captureEnvironment(["DISPATCH_URL"])
       delete process.env["DISPATCH_URL"]
       try {
@@ -144,9 +126,6 @@ describe("a row under isolatePaneEnvironment", () => {
   })
 })
 
-// The pod's secrets-broker settings are in place here, as in a row of a file that does not isolate.
-// Dispatch's own variables go, as the isolation takes them from the no-bearer row, so the whoami
-// goes to this file's Dispatch and the trade comes from the `AGENT_SECRETS_*` settings alone.
 test("control: the no-bearer call with no isolation trades at the broker its pane names", async () => {
   const dispatchVariables = [
     "DISPATCH_URL",

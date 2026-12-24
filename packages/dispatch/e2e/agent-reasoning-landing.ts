@@ -13,13 +13,6 @@ import { expectSettledNear, settledNear } from "./held-turns";
 import { frontLiveView } from "./live-views";
 import { expect, type Page } from "./test";
 
-/**
- * What `agent-reasoning-open.e2e.ts` and `agent-held-turns.e2e.ts` publish to the agent live view
- * and read of it: a session and its turns' frames, answers with reasoning in the runtimes' form,
- * answers dense with references to records made through Dispatch's own routes, and each landing
- * of a page of earlier turns as the page records it, frame by frame.
- */
-
 export type MessageFrame = Extract<AgentStreamFrame, { kind: "message" }>;
 
 export function sessionOf(runtime: string, id: string): FakeSession {
@@ -44,13 +37,10 @@ export function messageFrame(
   return { kind: "message", message: { at, id, parts, role, streaming }, seq, v: 1 };
 }
 
-/** A word no other part holds: letters only, so a formatted body keeps it whole. */
 export function partWord(index: number): string {
   return `quillon${String.fromCharCode(97 + (index % 26))}${String.fromCharCode(97 + Math.floor(index / 26))}zeta`;
 }
 
-/** About 1,900 characters of reasoning in the runtimes' form, holding the part's own word, and a
- *  fenced block where `fenced`. */
 export function findReasoning(index: number, fenced = false): string {
   const lines = [
     `Turn ${index}: the **${partWord(index)}** step is the one that grew, so I read its \`retryBackoffMs\` first.`,
@@ -69,8 +59,6 @@ export function findReasoning(index: number, fenced = false): string {
   return lines.join("\n");
 }
 
-/** `count` answers from the `from`th on, each with reasoning in the runtimes' form just under the
- *  parse worker's threshold, every tenth with a fenced block, and the answer's own line. */
 export function landingAnswers(
   from: number,
   count: number
@@ -85,9 +73,6 @@ export function landingAnswers(
   });
 }
 
-/** The records a page of turns dense with references names, made through Dispatch's own routes so
- *  the live view's reads of them answer: issues, a comment on each, issues' documents and a
- *  project document, each by its address, and the origin a Dispatch-origin link is written at. */
 export interface DenseTargets {
   readonly origin: string;
   readonly issues: readonly string[];
@@ -96,8 +81,6 @@ export interface DenseTargets {
   readonly projectDocument: { readonly address: string; readonly name: string };
 }
 
-/** Eight issues of project CORE, a comment of two paragraphs (two blocks) on each, a document on
- *  every other one, and a project document: what `denseAnswers` writes references to. */
 export async function seedDenseTargets(): Promise<DenseTargets> {
   await createProject({ key: "CORE", name: "Core" });
   const issues: string[] = [];
@@ -129,11 +112,6 @@ export async function seedDenseTargets(): Promise<DenseTargets> {
   };
 }
 
-/** `count` answers from the `from`th on, dense with references as a Legion session writes them:
- *  reasoning just under the parse worker's threshold holding the part's own word, an issue, its
- *  spec, a comment, a block of it, an issue's document and the project document; and an answer
- *  with a Dispatch-origin link, a dashboard address and more addresses. `refs` lists each
- *  reference as written, so a check can set apart the words a name stands in place of. */
 export function denseAnswers(
   from: number,
   count: number,
@@ -179,46 +157,27 @@ export function denseAnswers(
   });
 }
 
-/** What the page records of a page of earlier turns as it lands. */
 interface Landing {
-  /** The turn at the top of the thread's screen before the press, and its offset from the
-   *  screen's top then. */
   readonly top: string;
   readonly before: number;
-  /** One line of that turn's text. */
   readonly line: number;
-  /** How far that turn stood from its offset at each frame since, while `sampling`. */
   readonly moves: number[];
   sampling: boolean;
-  /** Whether the first change that put a turn of the page in the page put all of them there. */
   allAtOnce?: boolean;
-  /** When the frame after that change began. */
   frameAt?: number;
-  /** Each turn of the page's words as it landed, in the page's order. */
   texts?: string[];
 }
 
 declare global {
   interface Window {
-    /** The landing of a page of earlier turns, as the page records it. */
     landing?: Landing;
   }
 }
 
-/** How many times the row lands the page, as c-reasoning-kept's other timed steps load theirs. */
 export const LOADS = 10;
 
-/** One landing of a page of earlier turns: what the page recorded, the ms from the history
- *  read's `responseEnd` to the frame after the page landed, and the farthest the turn at the top
- *  of the screen stood from its place. */
 export type Landed = Landing & { readonly farthest: number; readonly landedIn: number };
 
-/**
- * Loads the live view of session `id` afresh on its replay, takes the reader up to "Load earlier
- * turns" once the turns near them are drawn in full and `ready` answers, presses it, and reads the
- * page of `earlier` turns, before `cursor`, landing: each frame until the turns near the reader
- * are drawn in full. `newest` is the replay's newest turn, which the view draws first.
- */
 export async function landEarlierPage(
   page: Page,
   id: string,
@@ -240,7 +199,6 @@ export async function landEarlierPage(
   await ready();
   await thread.evaluate(
     (scroller, ids) => {
-      // The page's own reads before the press would leave no room for the history read's entry.
       performance.clearResourceTimings();
       performance.setResourceTimingBufferSize(1_000);
       const screenTop = () => scroller.getBoundingClientRect().top;
@@ -287,8 +245,6 @@ export async function landEarlierPage(
   );
   await load.click();
   await expect.poll(() => page.evaluate(() => window.landing?.frameAt !== undefined)).toBe(true);
-  // Formatting reaches the turns near the reader within 2.5 s; soft, so the page's reading is
-  // kept where it does not.
   await expect
     .configure({ soft: true })
     .poll(() => settledNear(thread), { timeout: 2_500 })

@@ -99,7 +99,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     for (const directory of directories) {
       const kept = await restore(directory)
       if (kept !== undefined) {
-        // A line queued now would reach the session before the kept one.
         options.warn(
           `a message kept to wait again could not be put back, and the messages after it wait behind it: ${kept}`,
         )
@@ -115,7 +114,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
           waiter?.reject(failure)
-          // A later line queued now would reach the session before this one.
           await putBack(directory, lines.slice(waiter === undefined ? index : index + 1), failure)
           break
         }

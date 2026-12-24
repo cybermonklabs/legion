@@ -48,7 +48,6 @@ function queuedTake(value: unknown): QueuedTake | undefined {
     : undefined
 }
 
-// Only an earlier release wrote these records: this release reads them and writes none.
 export function readQueuedTakes(directory: string): readonly QueuedTake[] | undefined {
   let names: string[]
   try {

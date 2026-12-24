@@ -18,8 +18,6 @@ function box(id: string, top: number): HTMLElement {
   return element;
 }
 
-/** Each change of the attribute sets or takes the mark away in turn: happy-dom reports no old
- *  value for an attribute that held the empty string. */
 function watchMarks(): { marks: () => string[]; stop: () => void } {
   const marks: string[] = [];
   const marked = new Set<string>();
@@ -158,8 +156,6 @@ test("a held box whose estimate changes after it was laid out is laid out again,
   }
 });
 
-/** A page's clock, which only a layout of the thread moves: by `layoutMs`, and by `boxMs` for each
- *  box it lays out. */
 interface LayoutClock {
   boxMs: number;
   layoutMs: number;

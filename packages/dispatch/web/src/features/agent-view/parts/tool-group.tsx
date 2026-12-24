@@ -72,7 +72,6 @@ export function RunsProvider({
 }): ReactNode {
   const prefix = useId();
   const runs = useMemo(() => threadRuns(messages, breaks, prefix), [breaks, messages, prefix]);
-  // In render, so the members drawn in it read the runs it computed.
   store.take(runs, messages);
   useLayoutEffect(() => {
     store.publish();
@@ -111,7 +110,6 @@ export function RunMemberBox({
   const view = useMemberView(member);
   const box = useRef<HTMLDivElement>(null);
   const folded = view?.open === false;
-  // React writes `hidden` only as a flag, so the `until-found` state is set on the element.
   useLayoutEffect(() => {
     if (folded) box.current?.setAttribute("hidden", "until-found");
     else box.current?.removeAttribute("hidden");
@@ -131,8 +129,7 @@ export function RunMemberBox({
           data-slot="tool-group"
           data-testid="agent-tool-group"
         >
-          {/* The space keeps the counts apart from the control's words in the line's text, which
-              the flex gap does not. */}
+          {}
           {held ? (
             <span
               className={`${HELD_RUN_LINE.className} text-sm font-medium ${textSecondaryOnCanvas}`}

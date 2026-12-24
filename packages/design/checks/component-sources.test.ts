@@ -11,8 +11,6 @@ import { COLOR_FAMILIES, rawColorOffenders } from "./raw-color-pattern";
 const SRC = join(import.meta.dir, "../src");
 const TAILWIND = fileURLToPath(import.meta.resolve("tailwindcss/index.css"));
 
-/** The component files the package draws with: every script of `ui`, `forms` and
- *  `compositions` but their tests. */
 function componentFiles(): string[] {
   return ["ui", "forms", "compositions"].flatMap((folder) =>
     readdirSync(join(SRC, folder))
@@ -21,8 +19,6 @@ function componentFiles(): string[] {
   );
 }
 
-/** The CSS Tailwind builds for a stylesheet whose sources are its own folder's and the ones its
- *  imports name, as an app's build does. */
 async function buildCss(stylesheet: string, base: string, candidates: readonly string[] = []) {
   const compiler = await compile(stylesheet, { base, onDependency: () => {} });
   const root =
@@ -33,8 +29,6 @@ async function buildCss(stylesheet: string, base: string, candidates: readonly s
   return compiler.build([...scanner.scan(), ...candidates]);
 }
 
-// An app outside the package draws the package's components but writes none of their classes
-// itself: the package's theme must hand the app's build every class its components draw with.
 test("an app that imports the package's theme builds every class the package's components write", async () => {
   const app = mkdtempSync(join(tmpdir(), "design-consumer-"));
   try {
@@ -61,8 +55,6 @@ test("an app that imports the package's theme builds every class the package's c
   }
 });
 
-// A theme change recolours every component that names a token; a palette step keeps its own
-// colour in every theme.
 test("the package's components name each colour by a theme token, never a palette step", () => {
   const step = new RegExp(`-(?:${COLOR_FAMILIES.join("|")})-\\d+\\b`);
   const found = componentFiles().flatMap((file) =>

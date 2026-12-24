@@ -4,8 +4,6 @@ import { dispatchNow, noteDispatchTime } from "./dispatch-clock";
 
 const HOUR_MS = 3_600_000;
 
-// A step forward of the system clock would run the page ahead of Dispatch, and a Send's accept
-// window would end on the page before it ends on Dispatch.
 test("a step of the system clock leaves Dispatch's time as the page reads it", () => {
   const dispatchAt = Date.parse("2030-01-01T00:00:00Z");
   const start = performance.now();

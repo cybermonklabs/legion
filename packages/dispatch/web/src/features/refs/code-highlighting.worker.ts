@@ -12,9 +12,6 @@ export interface HighlightRequest {
   text: string;
 }
 
-/** A token as the worker answers it: the `style` the editor and `colorCode` set, which writes
- *  `--code-light` and `--code-dark`, and those two colours apart, for a reader that sets them
- *  itself. */
 export interface HighlightToken extends CodeToken {
   light: string;
   dark: string;

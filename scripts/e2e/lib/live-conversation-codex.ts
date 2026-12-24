@@ -149,8 +149,6 @@ function itemWords(item: Fields): string {
     .join("\n");
 }
 
-/** Each user message of the rollout `raw` with the line Codex wrote it on, numbered from 1 as the
- *  journal numbers them, the byte that line starts at, and its words. */
 function userRows(raw: string): { line: number; start: number; words: string }[] {
   const rows: { line: number; start: number; words: string }[] = [];
   let start = 0;
@@ -162,15 +160,6 @@ function userRows(raw: string): { line: number; start: number; words: string }[]
   return rows;
 }
 
-/**
- * The record of the plugin of an earlier release (`turns/<thread>.queued/`, which kept for each
- * line it handed `codex queue` with a take its argument, the rollout's size before the run, its
- * place and the take) that names the user message on line `line`, by that release's own rule (its
- * `codexTakes.observe`): each user row, in the rollout's order, takes the first record, by place,
- * that no row took yet, kept no later than the row's first byte, whose argument has the row's
- * comparable lines. Never the words alone: a row of the same words written before a record was
- * kept takes none of it.
- */
 export function earlierQueuedRecord(
   rows: readonly { line: number; start: number; words: string }[],
   records: readonly Fields[],
@@ -448,9 +437,6 @@ async function inTurn<T>(
   throw new Error("The plugin's follower never read a turn's start before its card arrived");
 }
 
-/** A hook's context as Codex writes it into the rollout: a message of its own holding one
- *  developer item of kind `hooks.additional_context`, word for word, under the running turn
- *  `turnId` where one runs. */
 function hookContextLine(payloadId: string, context: string, turnId?: string): string {
   return rolloutLine("response_item", {
     type: "message",
@@ -517,7 +503,6 @@ async function hookContext(
   return { line: row.line, record };
 }
 
-/** `printed` as a JSON object, or undefined where it is none. */
 function jsonObject(printed: string): Fields | undefined {
   try {
     const value: unknown = JSON.parse(printed);
@@ -529,14 +514,6 @@ function jsonObject(printed: string): Fields | undefined {
   }
 }
 
-/**
- * Each context the plugin's `SessionStart` hooks gave Codex when the stand-in started the session,
- * with its hook's command, in the order they ran. The stand-in runs them as Codex runs them and
- * writes what each printed, and its exit status, only to its hook log (`hookLog`,
- * `CodexRuntime.hookLog`). A hook that exited 0 gives the `additionalContext` of its JSON output,
- * or else its whole output trimmed, which Codex takes as the context, as
- * `codex-hook.js session-start` prints it.
- */
 export async function sessionStartContexts(
   hookLog: string
 ): Promise<{ command: string; context: string }[]> {
@@ -552,12 +529,6 @@ export async function sessionStartContexts(
   });
 }
 
-/**
- * Writes each context the session's own `SessionStart` hooks gave Codex (`sessionStartContexts`)
- * into the rollout as Codex writes a hook's context (`hookContextLine`), in the order the hooks
- * ran, under entry ids that name `tag`. Answers each with its entry id, its hook's command, its
- * text and what the plugin kept of that one context (`contextRecord`).
- */
 async function sessionStart(
   codex: CodexRuntime,
   journal: Journal,
@@ -811,8 +782,6 @@ export async function codexHistoryScenario(
   const startOperation = "the session's own SessionStart contexts";
   const started: { payloadId: string; command: string; record: Fields[] }[] = [];
   await attempt(startOperation, async () => {
-    // The sender the head's host names a context of the plugin's SessionStart hooks by, from the
-    // plugin's `contexts/` record of it, as the fixture's committed frame of one holds it.
     const source = events.find(({ entry }) => entry === "session-start")?.source;
     if (source === undefined) {
       throw new Error(
@@ -1097,8 +1066,6 @@ export async function codexOldPluginScenario(
   const half = Math.floor(fixture.lines.length / 2);
   const opened = "CONVERSATION-CODEX-OLD-PLUGIN-OPENED";
   const ended = "CONVERSATION-CODEX-OLD-PLUGIN-ENDED";
-  // Each marker takes the time of the fixture line before it, so it stands after its half on the
-  // fixture's timeline rather than at the wall clock's time, past every fixture row.
   const markerLine = (after: number, words: string) => {
     const timestamp = readObject(fixture.lines[after - 1] ?? "").timestamp;
     return JSON.stringify({

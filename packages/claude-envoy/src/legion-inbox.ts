@@ -23,12 +23,8 @@ const WATCH_FIRST_ANSWER_MS = 3_500
 const WATCH_RECONNECT_MS = 250
 const MAX_ANSWER_CHARS = 64 * 1024
 
-// The bridge queues an input's report just before the input, on a writer of its own, so a report
-// can trail its row; the bound also covers one watch reconnect (`WATCH_RECONNECT_MS`).
 export const INPUT_REPORT_WAIT_MS = 1_000
 
-// Many times the 64 lines the bridge holds for a client: a card queued behind a long turn becomes
-// a row long after its line.
 const PANE_RECORDS_MAX = 1_000
 
 export type BridgeStopOutcome =
@@ -56,8 +52,6 @@ type InputReport =
 
 type AppendEvent = Extract<ModEvent, { kind: "append" }>
 
-// Any client of the bridge's inbox can put in a row of this shape, so only the bridge's report of
-// the row's input says who did.
 export function isPaneInput(event: ModEvent): event is AppendEvent {
   return (
     event.kind === "append" &&
@@ -184,8 +178,6 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
     notification: ChannelNotification,
     record: PaneLine,
   ): Promise<ChannelNotificationOutcome> => {
-    // Any client of the bus can read an Envoy event or Dispatch message id and write a line under
-    // it, so only an id this process alone holds makes a report of it a report of this line.
     const id = randomUUID()
     rememberBoundedEntry(lines, id, { line: record }, PANE_RECORDS_MAX)
     const settle = Promise.withResolvers<ChannelNotificationOutcome>()
@@ -219,8 +211,6 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
     rememberBoundedEntry(reports, uuid, report, PANE_RECORDS_MAX)
     if (report.source === "inbox") {
       const written = lines.get(report.line)
-      // Every watching client sees a line's id and can write a line under it: only the first row
-      // reported with it is this plugin's.
       if (written !== undefined) written.row ??= uuid
     }
     awaiting.get(uuid)?.done()
@@ -274,7 +264,6 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
             if (answer["ok"] !== false) {
               throw new Error("the Legion inbox answered the inputs watch with no ok")
             }
-            // An older bridge refuses the watch: no report will come.
             socket = undefined
             opened.destroy()
             watch = "refused"

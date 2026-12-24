@@ -630,7 +630,6 @@ function contextEvents(
     const kind = kinds?.[index]
     const words = text(record(item)?.["text"])
     const itemId = items.length === 1 ? id : `${id}:${index}`
-    // Codex writes no UserMessage for a goal change, so its row comes from this item.
     if (role === "user" && isPersonGoal(kind)) {
       return words === undefined
         ? []
@@ -645,8 +644,6 @@ function contextEvents(
         : []
     }
     if (words === undefined) return []
-    // Codex writes `<model_instructions>` only under this kind (since rust-v0.164.0), so a
-    // kindless item that opens with it is another sender's.
     if (role === "developer" && kind === "model.instructions") {
       return [modelInstructionsRow(words, itemId, at)]
     }
@@ -711,8 +708,6 @@ export function transcriptReader(
     if (line === undefined) return []
     if (first) {
       first = false
-      // A forked subagent's rollout copies its parent's history before the ordinal its
-      // `session_meta` names (protocol/src/protocol.rs:3589-3594 at rust-v0.171.0).
       if (line["type"] === "session_meta") {
         ownFrom = finite(record(line["payload"])?.["subagent_history_start_ordinal"])
       }
@@ -732,13 +727,8 @@ function parsedLine(raw: string): Json | undefined {
   }
 }
 
-// Codex's terminal's words for a turn stopped at its budget
-// (tui/src/chatwidget/input_restore.rs:469-472 at rust-v0.171.0).
 const BUDGET_STOP = "Goal budget reached - the turn was stopped."
 
-// Codex's agent status reads every stop but an interrupt as an error
-// (core/src/agent/status.rs:13-19 at rust-v0.171.0), though its app server shows `replaced` and
-// `review_ended` as interrupts.
 function turnError(kind: "task_complete" | "turn_aborted", payload: Json): string | undefined {
   const error = text(record(payload["error"])?.["message"])
   if (kind === "task_complete") return error
@@ -825,8 +815,6 @@ function lineEvents(
           ...(words !== undefined &&
             text(payload["reason"]) !== "budget_limited" && { failed: true }),
         }
-        // Codex's live `error` event never enters the rollout (rollout/src/policy.rs:161-162 at
-        // rust-v0.171.0). Drawn before the end, the row stays inside its turn.
         return words === undefined ? [end] : [...event(TURN_ERROR, words), end]
       }
       if (kind === "item_completed") {
@@ -849,8 +837,6 @@ function lineEvents(
         if (queued !== undefined && queued !== QUEUED_UNDER_REUSED_ID) {
           return [queuedEvent(queued, words, item["content"], itemId, at, deliveries)]
         }
-        // While the plugin follows the session it records every line it queues, so a queued line
-        // with no record then is one a person queued with `codex queue`.
         const made = clientId === undefined ? undefined : uuidV7Time(clientId)
         if (
           queued === QUEUED_UNDER_REUSED_ID ||

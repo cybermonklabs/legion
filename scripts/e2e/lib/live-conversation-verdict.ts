@@ -1,7 +1,3 @@
-// A run's verdict and the lines of its log: what the run proves (`runVerdict`), why `main`'s view
-// cannot stand beside the head's (`mainViewFailures`), the history probe's answers a run may hold
-// (`historyProbeExcused`), the controls of c-old-clients steps 1 and 2 (`readControl`,
-// `readStepTwoControl`), and each case's lines (`reportLines`).
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ConversationPage } from "./live-conversation-browser";
@@ -16,7 +12,6 @@ import {
 import type { UnjudgedWords } from "./live-conversation-reference";
 import { fields } from "./live-conversation-runtime";
 
-/** The line of the run's log that shows a pair of rows whose words are not compared. */
 function unjudgedLine(
   { phase, kind }: Pick<Report, "phase" | "kind">,
   { when, row, of, main, head }: UnjudgedWords
@@ -26,12 +21,6 @@ function unjudgedLine(
   return `Words not compared: ${phase} / ${kind}, ${when}, row ${row} of ${of}: main ${side(main)} | head ${side(head)}`;
 }
 
-/**
- * The lines of the run's log for a case's report: its verdict, with `expectation` beside it, each
- * failure, each check of its own that `main`'s view fails the same way (`mainFailsToo`), each
- * failure of an observation `main`'s view drew otherwise meanwhile (`notJudged`), and each pair
- * whose words the run did not compare (`unjudgedLine`).
- */
 export function reportLines(item: Report, expectation: string): string[] {
   return [
     `${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`,
@@ -42,14 +31,6 @@ export function reportLines(item: Report, expectation: string): string[] {
   ];
 }
 
-/**
- * Whether every browser error of `page` is a 409 answer to its history support probe, which an
- * older web sends and its Dispatch answers 409 for a session with no history responder: every
- * error at the probe's address, as many as the probe's answers Chromium logs, every answer a 409
- * or a 2xx, and no probe request failed, whether or not Chromium logged it. The address alone
- * excuses nothing: a probe answered 400, 403 or 500, a failed probe, a page error or any other
- * error excuses none.
- */
 export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): boolean {
   return (
     page.errors.length === page.historyProbeErrors.length &&
@@ -61,13 +42,6 @@ export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): 
   );
 }
 
-/**
- * Why `main`'s view of the same sessions (`view`) cannot stand as the drawing the head's view is
- * judged against: each console error of its page, each line of its Dispatch's log (`log`) that
- * refuses or fails what was asked of it (`dispatchLogRefusals`), and each failure of its own
- * reports that says it saw nothing to draw or never settled (`FailureClass` `unseen` and
- * `unsettled`), rather than that `main` breaks the baseline's expectation of what it drew.
- */
 export function mainViewFailures(
   view: Pick<ConversationPage, "errors" | "recorded">,
   log: string
@@ -83,15 +57,12 @@ export function mainViewFailures(
   ];
 }
 
-/** What a run that holds no failure proves. */
 export type RunProof =
   | "drawn as main draws"
   | "negative control proved"
   | "reference recorded"
   | "head passed";
 
-/** A run's verdict: what it proves, that the head's view drew otherwise than `main`'s, that a
- *  control failed as its table names (`Control`), or that the run proves nothing. */
 export type Verdict =
   | RunProof
   | "drawn otherwise than main"
@@ -108,10 +79,6 @@ const exitCodes: Record<Verdict, number> = {
   "control failed as expected": 3,
 };
 
-/** A control of c-old-clients step 1 (`--main-web`, `--control`): its patch, and the verdict and
- *  the failure of one case (`<phase> / <kind>`) a run of the patched web must end with: a
- *  control's patch draws otherwise than `main`, so no other verdict is a control's. `piAsk` where
- *  the case is one of the Oh My Pi ask's (`--pi-ask`), whose run alone holds it. */
 export type StepOneControl = {
   step: 1;
   name: string;
@@ -122,14 +89,6 @@ export type StepOneControl = {
   failure: string;
 };
 
-/**
- * A control of c-old-clients step 2 (`--older-dispatch` without `--baseline`, `--control`): its
- * patch, the verdict and exit a run of the patched plugins must end with, and each report
- * (`<phase> / <kind>`) that must fail, with each failure it must hold. A step-2 run has no
- * `main`'s view to draw otherwise than, so a case that fails leaves it `invalid proof`, exit 2,
- * which a run that fails for any other reason ends with too: the control holds the run to failing
- * by those reports alone (`controlMisses`).
- */
 export type StepTwoControl = {
   step: 2;
   name: string;
@@ -141,7 +100,6 @@ export type StepTwoControl = {
 
 export type Control = StepOneControl | StepTwoControl;
 
-/** The controls of c-old-clients step 1, by name. */
 export const OLD_CLIENTS_CONTROLS = join(
   import.meta.dir,
   "..",
@@ -149,7 +107,6 @@ export const OLD_CLIENTS_CONTROLS = join(
   "old-clients-step1-controls.json"
 );
 
-/** The controls of c-old-clients step 2, by name. */
 export const OLD_CLIENTS_STEP2_CONTROLS = join(
   import.meta.dir,
   "..",
@@ -157,7 +114,6 @@ export const OLD_CLIENTS_STEP2_CONTROLS = join(
   "old-clients-step2-controls.json"
 );
 
-/** The control `name` of the table at `path` (`OLD_CLIENTS_CONTROLS`), or why there is none. */
 export async function readControl(path: string, name: string): Promise<StepOneControl> {
   const table = fields(JSON.parse(await readFile(path, "utf8")));
   const { patch, piAsk = false, verdict, case: named, failure } = fields(table[name]);
@@ -179,8 +135,6 @@ export async function readControl(path: string, name: string): Promise<StepOneCo
   return { step: 1, name, patch, piAsk, verdict, case: named, failure };
 }
 
-/** The control `name` of the step-2 table at `path` (`OLD_CLIENTS_STEP2_CONTROLS`), or why there
- *  is none. */
 export async function readStepTwoControl(path: string, name: string): Promise<StepTwoControl> {
   const table = fields(JSON.parse(await readFile(path, "utf8")));
   const { patch, verdict, exit, cases } = fields(table[name]);
@@ -218,13 +172,6 @@ export async function readStepTwoControl(path: string, name: string): Promise<St
   };
 }
 
-/**
- * Why a control's run did not end as its table names (`Control`), or nothing where it did: its
- * verdict, its reports (`cases`), and `clean` where it failed on nothing of its own and its page
- * logged no error. A step-1 control needs its verdict and its case's failure; a step-2 control,
- * whose verdict a run that fails for any reason ends with, needs its verdict and exit, each named
- * report failing with each failure its table names, no other report failing, and `clean`.
- */
 function controlMisses(
   control: Control,
   verdict: Verdict,
@@ -272,18 +219,6 @@ function controlMisses(
   ];
 }
 
-/**
- * A run's verdict and exit status: what it proves (`proves`) where every case passed, it holds no
- * failure of its own (`failures`), and its page logged no browser error, or only the history
- * probe's answers that `historyProbeExcused` excuses where the run may hold them (`excused`).
- * Beside `main`'s view (`main`), each reason that view cannot stand (`mainViewFailures`, its
- * Dispatch's log read as empty where the run stopped before it read it) is one more failure, and
- * a head whose cases fail where the run saw all it judged is drawn otherwise than `main`; a read
- * `main`'s view drew otherwise meanwhile (`MAIN_HELD`) or a case that saw nothing
- * (`FailureClass` `unseen`) leaves the run invalid. A control's run (`control`) passes only where
- * it ends as its table names (`controlMisses`), and is invalid otherwise. `failures` comes back
- * with those reasons added.
- */
 export function runVerdict({
   cases,
   failures,

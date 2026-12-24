@@ -35,10 +35,6 @@ import {
 } from "./live-conversation-runtime";
 import { paneEarlierTurns, terminalEarlierTurns } from "./live-conversation-scenarios";
 
-/**
- * The reports of a phase's earlier turns, without the native receipt of each attachment case,
- * which its first phase's report keeps once (`exactNativeIdsObserved` counts each wire id once).
- */
 export function withoutReceipts(reports: Report[]): Report[] {
   return reports.map(({ nativeAttachment: _receipt, ...report }) => report);
 }
