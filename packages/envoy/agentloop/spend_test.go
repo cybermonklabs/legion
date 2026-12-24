@@ -102,3 +102,30 @@ func TestBrokenOrCancelledCallKeepsReportedSpend(t *testing.T) {
 		})
 	}
 }
+
+func TestAbortedOpenAIStreamKeepsReportedUsageDetails(t *testing.T) {
+	for _, tt := range []struct {
+		kind Kind
+		data string
+	}{
+		{OpenAIResponses, `{"type":"response.incomplete","response":{"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":7,"cache_write_tokens":3},"output_tokens":9,"output_tokens_details":{"reasoning_tokens":2}}}}`},
+		{OpenAIChat, `{"choices":[],"usage":{"prompt_tokens":50,"prompt_tokens_details":{"cached_tokens":7,"cache_write_tokens":3},"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":2}}}`},
+	} {
+		t.Run(string(tt.kind), func(t *testing.T) {
+			base := spendTransport(func(r *http.Request) (*http.Response, error) {
+				res, err := new(memoryReply).RoundTrip(r)
+				res.Body = io.NopCloser(io.MultiReader(bytes.NewBufferString("data: "+tt.data+"\r\n\r\n"),
+					spendReader(func([]byte) (int, error) { return 0, io.ErrUnexpectedEOF })))
+				return res, err
+			})
+			m := memoryRequest(tt.kind, base)
+			m.Model.Price = Price{Input: 1e6, Output: 2e6, CacheRead: 3e6, CacheWrite: 4e6}
+			out, err := Call(t.Context(), CallRequest{Model: m.Model, Input: m.Input, OutputTokens: 10, Time: time.Minute, base: base})
+			u := out.AttemptUsage()
+			if err != nil || out.Fault == "" || u.Input != 40 || u.Output != 9 || u.CacheRead != 7 || u.CacheWrite != 3 ||
+				u.Reasoning != 2 || u.CostUSD != 91 || !u.Metered || u.Estimated {
+				t.Fatalf("result %+v, usage %+v, error %v; want a fault and the exact reported usage", out, u, err)
+			}
+		})
+	}
+}

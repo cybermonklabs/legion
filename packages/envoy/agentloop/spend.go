@@ -30,10 +30,12 @@ func (m *attemptMeter) observe(data []byte) {
 		Prompt      *int `json:"prompt_tokens"`
 		Completion  *int `json:"completion_tokens"`
 		InputDetail struct {
-			Cached *int `json:"cached_tokens"`
+			Cached  *int `json:"cached_tokens"`
+			Written *int `json:"cache_write_tokens"`
 		} `json:"input_tokens_details"`
 		PromptDetail struct {
-			Cached *int `json:"cached_tokens"`
+			Cached  *int `json:"cached_tokens"`
+			Written *int `json:"cache_write_tokens"`
 		} `json:"prompt_tokens_details"`
 		OutputDetail struct {
 			Reasoning *int `json:"reasoning_tokens"`
@@ -83,6 +85,7 @@ func (m *attemptMeter) observe(data []byte) {
 	case "response.completed", "response.incomplete", "response.failed":
 		keep(&u.InputTokens.Total, c.Input)
 		keep(&u.InputTokens.CacheRead, c.InputDetail.Cached)
+		keep(&u.InputTokens.CacheWrite, c.InputDetail.Written)
 		keep(&u.OutputTokens.Total, c.Output)
 		keep(&u.OutputTokens.Reasoning, c.OutputDetail.Reasoning)
 	default:
@@ -91,6 +94,7 @@ func (m *attemptMeter) observe(data []byte) {
 		}
 		keep(&u.InputTokens.Total, c.Prompt)
 		keep(&u.InputTokens.CacheRead, c.PromptDetail.Cached)
+		keep(&u.InputTokens.CacheWrite, c.PromptDetail.Written)
 		keep(&u.OutputTokens.Total, c.Completion)
 		keep(&u.OutputTokens.Reasoning, c.CompletionDetail.Reasoning)
 	}
@@ -156,7 +160,7 @@ func (t *modelTransport) attemptUsage(price Price, generated int, complete Usage
 				complete.Estimated = true
 			}
 			if raw.OutputTokens.Total == nil {
-				complete.Output = estimatedTokens(generated)
+				complete.Output = max(complete.Reasoning, estimatedTokens(generated))
 				complete.Estimated = true
 			}
 		}

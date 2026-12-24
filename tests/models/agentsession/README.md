@@ -116,7 +116,7 @@ Keep each list on one line.
 
 ## Turn liveness
 
-[`liveness.qnt`](liveness.qnt) checks `TurnEventuallyEnds` with the TLA+ Model Checker (TLC): after `turn_started`, the driver eventually records `turn_ended` or sets the session aside with a nonempty reason. The check uses `protocol.qnt` after a fixed one-input startup, with one tool call, two drivers and two lease epochs. It includes `settleUnreachable`; the safety sampler and its action census are unchanged.
+[`liveness.qnt`](../agentsession-liveness/liveness.qnt) checks `TurnEventuallyEnds` with the TLA+ Model Checker (TLC): after `turn_started`, the driver eventually records `turn_ended` or sets the session aside with a nonempty reason. The check uses `protocol.qnt` after a fixed one-input startup, with one tool call, two drivers and two lease epochs. It includes `settleUnreachable`; the safety sampler and its action census are unchanged.
 
 Weak fairness means a continuously enabled protocol progress step or retry of a known bad session cannot be postponed forever. The finite lease model assumes a healthy active turn does not lose its last available epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or an unbounded number of crashes.
 

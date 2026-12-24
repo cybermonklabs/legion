@@ -4,7 +4,7 @@ module liveness {
   import protocol(
     DRIVERS = Set("d1", "d2"), CALLS = Set("c1"), DELIVERIES = Set("u1"),
     MAX_SENDS = Map("u1" -> 1), MAX_EPOCH = 2, MAX_CRASHES = 1,
-  ) as P from "./protocol"
+  ) as P from "../agentsession/protocol"
 
   // The driver persists consecutive session-local resume failures outside the core log.
   // The first such failure represents a permanently unresumable session in this model;

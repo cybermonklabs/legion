@@ -203,6 +203,7 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "agentsession/**",
+        "agentsession-liveness/**",
         "delivery-promise/**",
         "role-epoch/**",
         "stall-notice-envoy/**",

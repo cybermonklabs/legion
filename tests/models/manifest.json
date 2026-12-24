@@ -410,7 +410,7 @@
       "kind": "quint",
       "protocol": "A started harness turn ends or the driver sets the session aside with a recorded reason, under fair progress and recovery.",
       "owner": "INFRA-9156",
-      "dir": "tests/models/agentsession",
+      "dir": "tests/models/agentsession-liveness",
       "code": [
         "packages/daemon/internal/agentsession/driver",
         "packages/daemon/internal/agentsession/executor",
@@ -420,6 +420,7 @@
       "properties": [
         { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
       ],
+      "faults": [],
       "depths": {
         "ci": {
           "limit": "55s",
@@ -430,7 +431,9 @@
           "exhaustive": { "workers": 4, "heap": "2G", "timeout": "45s", "timeouts": { "transpile": "12s" } }
         }
       },
-      "inputs": []
+      "inputs": [
+        { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" }
+      ]
     },
     {
       "id": "revocation",
