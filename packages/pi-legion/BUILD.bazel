@@ -88,8 +88,7 @@ _GO_TESTS = glob(
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
-    "extensions/controller-start-omp-records.test.ts",
-    "extensions/controller-start-omp-reread-refusal.test.ts",
+    "extensions/controller-start-omp-dispatch.test.ts",
 ]
 
 _PLUGIN_TESTS = glob(

@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
+import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";

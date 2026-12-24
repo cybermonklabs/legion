@@ -41,6 +41,9 @@
     "kind": {
       "type": "string"
     },
+    "parent_issue_key": {
+      "type": "string"
+    },
     "reason": {
       "type": [
         "null",
