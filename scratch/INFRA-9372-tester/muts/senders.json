@@ -107,8 +107,8 @@
    }
   ],
   "expect": [
-   "the comment attempts the later release mirrored of this build's Retries changed",
-   "the comment attempt the later release mirrored of this build's Retry of the reply changed"
+   "the posts and comment attempts the later release mirrored of this build's Retries changed",
+   "an adoption pass once both claims of the reply's attempt 2 and its opening lapsed took 1 attempts"
   ],
   "notes": "From S04 (edits unchanged; batch tA). Comment arm of adoption's read and claim lose the skip; the base Retries' mirrored comment attempts are adopted. At 888dfacb the test now reaches the rows that compare those mirrors, so expect names them."
  },
@@ -297,7 +297,7 @@
   ],
   "expect": [
    "the outbox to relay the reply in the carried thread under its comment intent: not so after",
-   "want it published: the copy s-replied's follow of the thread gives it waits"
+   "want it published with none: the copy s-replied's follow of the thread gives it waits"
   ],
   "notes": "From S12 (edit unchanged; batch tC). Expect rewritten: at 888dfacb both halves show, the reply's intent left unrelayed and its comment.created held for the copy to s-replied."
  },
