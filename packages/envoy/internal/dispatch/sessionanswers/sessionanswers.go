@@ -102,6 +102,20 @@ func pendingIntents(postKind string, atCut bool, filter string) string {
 		  and ` + pending + filter
 }
 
+// noFailedAcceptance holds the message arm's pending intents i to those whose own attempt the
+// session did not accept and then fail: such a command is the session's to list through its
+// failed receipt or its recorded outcome, which only a reader of command outcomes takes
+// (failed_receipt_ids, and itemRows' accepted arm), and its intent stays pending until the relay
+// settles it. At a cut, message_deliveries is the attempt's shadow, as it stood at the cut. The
+// offset keeps the test a lookup of each intent's message through message_deliveries_one_acceptance:
+// as an anti-join the planner reads that whole index.
+const noFailedAcceptance = `
+		  and not exists (
+			select from message_deliveries d
+			where d.message_id = i.post_id and d.attempt = i.attempt
+			  and d.accepted_at is not null and d.state = 'failed'
+			offset 0)`
+
 // query reads, in one statement, every item a person wrote that Dispatch addressed to the session
 // $1 since $2, of those the viewer $3 may read (access.VisibilityArgument). Its three sources:
 //
@@ -285,7 +299,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'` + filter.deliveries + `
 		union
-		` + pendingIntents(`i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, atCut, filter.messageIntents) + `
+		` + pendingIntents(`i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, atCut, noFailedAcceptance+filter.messageIntents) + `
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`

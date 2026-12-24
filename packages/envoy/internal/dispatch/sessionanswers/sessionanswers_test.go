@@ -676,3 +676,49 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 		t.Errorf("%s: %d window scans, %d message ID probes; want 1 and 2:\n%s", subject, windows, probes, plan)
 	}
 }
+
+// A command the session accepted and then failed before it ran is listed only through its failed
+// receipt or its recorded outcome, which only a reader of command outcomes takes, whatever its
+// delivery intent: between the failure and the relay's settlement of that intent, the read and a
+// read at a cut leave the command out without command outcomes, and list it with them as not_sent.
+func TestAFailedAcceptedCommandIsListedOnlyWithCommandOutcomesWhileItsIntentIsPending(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Minute)
+	target := "session:" + answersReader
+	const hardStop = "The message was not sent: this session closed before the command ran."
+	command := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
+	f.commandDelivery(command, 1, commandAttempt{
+		mode: "steer", state: "failed", failure: hardStop, acceptedAt: new(at.Add(time.Second)), receiptAt: at.Add(2 * time.Second),
+	})
+	f.intent("message", command.ID, target, answersReader, model.IntentReasonDirect, "steer", "pending", at, nil)
+	f.send()
+	cut := asof.CutAt(at.Add(3 * time.Second))
+	for _, read := range []struct {
+		name  string
+		ctx   context.Context
+		since time.Time
+	}{
+		{"the read", t.Context(), f.now.Add(-72 * time.Hour)},
+		{"the read at a cut", asof.WithCut(t.Context(), cut), cut.Time().Add(-72 * time.Hour)},
+	} {
+		for _, commandOutcomes := range []bool{false, true} {
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, read.since, commandOutcomes)
+			if err != nil {
+				t.Fatalf("%s with command_outcomes=%t: %v", read.name, commandOutcomes, err)
+			}
+			var listed *model.SessionAnswer
+			for i := range items {
+				if items[i].ID == command.ID {
+					listed = &items[i]
+				}
+			}
+			switch {
+			case !commandOutcomes && listed != nil:
+				t.Errorf("%s without command outcomes lists the failed command: %+v", read.name, *listed)
+			case commandOutcomes && (listed == nil || listed.CommandOutcome != "not_sent"):
+				t.Errorf("%s with command outcomes lists the failed command as %+v, want it not_sent", read.name, listed)
+			}
+		}
+	}
+}
