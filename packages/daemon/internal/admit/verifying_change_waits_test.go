@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAVerifyingOrphansRequestWaitsForItsOpenRunAndThenCarriesThePlan(t *testing.T) {
@@ -66,6 +68,23 @@ func TestAVerifyingOrphansRequestWaitsForItsOpenRunAndThenCarriesThePlan(t *test
 		t.Errorf("the request over the open run changed %s:\n before %s\n after  %s\nwant it as it stood", mnwRoot, rootBefore, after)
 	}
 
+	var told []string
+	rows, err := pool.Query(context.Background(), `select payload->>'status', payload->>'reason' from outbox where issue = $1 and kind = $2 order by id`,
+		mnwChild, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var status, reason string
+		if err := rows.Scan(&status, &reason); err != nil {
+			t.Fatal(err)
+		}
+		told = append(told, status+": "+reason)
+	}
+	rows.Close()
+	if want := "done: " + workflow.ChangeWaitsForRunsWords(mnwChild); !slices.Contains(told, want) {
+		t.Errorf("the status writes of %s = %q; want one that writes done back saying %q", mnwChild, told, want)
+	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, _, err := records.EndRun(context.Background(), tx, run.Ref, ""); err != nil {
 			t.Fatalf("end the run of a of %s: %v", mnwChild, err)

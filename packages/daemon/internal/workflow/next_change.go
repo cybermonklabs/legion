@@ -27,6 +27,10 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 	return ChangePlace{Tree: issue.Tree, Parent: issue.Parent}
 }
 
+func ChangeWaitsForRunsWords(key string) string {
+	return fmt.Sprintf("the next change of %s waits until the open runs of %s end; set %s to todo again then", key, key, key)
+}
+
 func (e *Engine) ChangeWaitsForRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	_, waits, err := e.carryWaits(ctx, tx, issue)
 	return waits, err

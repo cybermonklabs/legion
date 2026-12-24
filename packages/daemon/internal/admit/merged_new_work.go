@@ -51,7 +51,11 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 
 func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
 	if waits, err := a.engine.ChangeWaitsForRuns(ctx, tx, stored); err != nil || waits {
-		return err
+		if err != nil {
+			return err
+		}
+		return a.enqueue(ctx, tx, stored.Key, record.OrdinaryStatusWrite(stored.DispatchStatus, o.Status, workflow.ChangeWaitsForRunsWords(stored.Key)),
+			a.now())
 	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
