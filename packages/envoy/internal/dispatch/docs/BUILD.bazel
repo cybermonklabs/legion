@@ -228,6 +228,25 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
 
+# keep
+_ROOM_HEAP = ["TestAnEditedRoomHoldsOneCopyOfItsDocument"]
+
+# keep
+_INDEX_COST = [
+    "TestAnEditsIndexAllocatesInProportion",
+    "TestAnEditsPointerCheckAllocatesInProportion",
+    "TestAnIndexResolvesAllScannedIssueKeysInOneRead",
+    "TestAnUnmeasuredLayoutsMentionScanAllocatesNothing",
+]
+
+# keep
+_EDIT_COST = [
+    "TestADecodableStatePastTheClockThresholdIsNotCopied",
+    "TestARepeatedPhraseAllocatesNothingPerUnselectedMatch",
+    "TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks",
+    "TestTheMarkedBenchmarkBlockStandsBesideTheEditAndIsMarked",
+]
+
 go_test(
     name = "docs_test",
     size = "medium",  # keep
@@ -783,6 +802,51 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_room_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ROOM_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_index_cost_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_INDEX_COST),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_edit_cost_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_COST),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_edit_rebuild_test",
     of = "docs_test",
     args = [
@@ -812,4 +876,10 @@ go_test_part(
 exports_files(
     ["schema_admission.go"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["edits.go"],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
