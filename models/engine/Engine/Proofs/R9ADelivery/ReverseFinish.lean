@@ -1582,10 +1582,11 @@ private theorem retryCycleFresh (merge : OpaqueMerge.State) (n id : Nat) (unused
     · change put (put (put (fun _ => none) 3 (some (⟨root, .architect, .pending⟩ : Attempt)))
         3 (some readerAttempt)) 3 (some {readerAttempt with phase := .ended}) id = none
       simp [put, different]
-    · constructor <;> simp [retryCycle, clearedAnswered, clearWait, updateWorld, installedNative, installMode,
-        departedInDrain, executableCut, reversing, fenceState, installedLegacy, checkedLate,
-        carriedOldWork, ordinaryDone, ordinaryAddresses, completeAddress, firstFenceState, lateReverseTapeState,
-        TimedFleet.State.afterBase, put, different]
+    · constructor
+      · change put (fun _ => none) 3 (some (⟨root, .architect, 1⟩ : StartClock)) id = none
+        simp [put, different]
+      · change put (fun _ => none) 3 (some (.running 0 : StartResult)) id = none
+        simp [put, different]
   | succ n prior =>
     obtain ⟨noAttempt, noStart, noResult⟩ := prior (by omega)
     have different : id ≠ n+4 := by omega
@@ -1609,7 +1610,7 @@ private theorem retryRetainsReleaseDebt (s : RuleRunner.State) (id : Nat) {limit
   change (match s.native.limits with
     | none => s.native.releaseDebt
     | some _ => {s.native.releaseDebt with issued := fun j => s.native.releaseDebt.issued j ∨
-        j = id ∧ ∃ ep, s.fleet.fleet.release = .ready ep ∧ s.native.releaseDebt.architect ep root}) = _
+        j = id ∧ ∃ ep, s.fleet.fleet.release = Fleet.Release.ready ep ∧ s.native.releaseDebt.architect ep root}) = _
   rw [configured]
   have same : (fun j => s.native.releaseDebt.issued j ∨
       j = id ∧ ∃ ep, s.fleet.fleet.release = .ready ep ∧ s.native.releaseDebt.architect ep root) =
@@ -1637,9 +1638,8 @@ private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
       change ((retryCycle merge n).native.pendingRelease.bind _ : Option _) = none
       rw [release]
       rfl
-    · change (if (retryCycle merge n).native.limits.isSome then _ else _) = _
-      rw [limits]
-      simpa using pending
+    · change (retryState (retryDueState (retryCycle merge n)) (n+4)).native.releasePending = _
+      simpa [retryState, RuleRunner.NativeState.captureFleet, retryDueState, clockSample, limits] using pending
     · change (retryState (retryDueState (retryCycle merge n)) (n+4)).native.releaseDebt = _
       rw [retryRetainsReleaseDebt _ _ limits (by
         intro ep key
@@ -1647,7 +1647,12 @@ private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
         rw [debt]
         exact id)]
       exact debt
-    · change (if (retryCycle merge n).native.limits.isSome then _ else _).control = _
+    · let s := retryCycle merge n
+      let ready := retryDueState s
+      let fleet := retryFleet ready.fleet (n+4)
+      change ((if s.native.limits.isSome then s.native.drain.afterFleet ready.fleet (.start root (n+4)) fleet
+        else s.native.drain) : NativeDrain.State).control = _
+      change s.native.limits = some {} at limits
       rw [limits]
       exact control
 
@@ -1655,13 +1660,20 @@ private theorem retryCycleFreshEffect (merge : OpaqueMerge.State) (n id : Nat) (
     ((retryCycle merge n).native.drain.rows 0).effects (.start, id) = none := by
   induction n with
   | zero =>
-    have different : id ≠ 3 := by omega
+    have different : 3 ≠ id := by omega
+    have clear := updateWorldPreservesDrain (installedNative merge) (.wakePersonWait 0)
+      {(world (installedNative merge)) with daemon := {(world (installedNative merge)).daemon with
+        personWaits := put (world (installedNative merge)).daemon.personWaits 0 none}}
+      (fun _ ⟨kind, _⟩ => by cases kind <;> exact ⟨rfl, rfl⟩)
     change ((clearedAnswered merge).native.drain.rows 0).effects (.start, id) = none
-    have known := checkedLateOrdinaryCoverage merge
-    simp [clearedAnswered, clearWait, updateWorld, installedNative, installMode, departedInDrain,
-      executableCut, reversing, fenceState, installedLegacy, checkedLate, carriedOldWork, ordinaryDone,
-      ordinaryAddresses, completeAddress, firstFenceState, lateReverseTapeState,
-      NativeDrain.State.afterFleet, NativeDrain.captureQueue, put, different, Ne.symm different]
+    rw [show (clearedAnswered merge).native.drain = (installedNative merge).native.drain from clear]
+    rw [show (installedNative merge).native.drain =
+        (departedInDrain merge).native.drain.setControl 0 {phase := .active .a2, epoch := 2} from
+      installNoGrantFrame _ _ _ _ (noPendingGrantAtSlot (departedInDrain merge).fleet rfl rfl)]
+    rw [departedDrainFrame]
+    change ((lateReverseTapeState merge 17).native.drain.rows 0).effects (.start, id) = none
+    change (if decide (3 = id ∧ _ ∧ _) && _ then _ else none).orElse (fun _ => none) = none
+    simp [different]
   | succ n prior =>
     have different : n+4 ≠ id := by omega
     have old := prior (by omega)
@@ -1670,9 +1682,17 @@ private theorem retryCycleFreshEffect (merge : OpaqueMerge.State) (n id : Nat) (
         (retryFleet (retryDueState (retryCycle merge n)).fleet (n+4)) (.start root (n+4)) 0 (.start, id) = none := by
       change (if decide (n+4 = id ∧ root.issue = 0 ∧ _) && _ then _ else _) = none
       simp [different]
-    change ((if (retryCycle merge n).native.limits.isSome then _ else _).rows 0).effects (.start, id) = none
-    rw [(retryCycleSetup merge n).1]
-    exact show (NativeDrain.captureQueue ..).orElse (fun _ => _) = none by rw [empty]; exact old
+    let s := retryCycle merge n
+    let ready := retryDueState s
+    let fleet := retryFleet ready.fleet (n+4)
+    change (((if s.native.limits.isSome then s.native.drain.afterFleet ready.fleet (.start root (n+4)) fleet
+      else s.native.drain) : NativeDrain.State).rows 0).effects (.start, id) = none
+    have config : s.native.limits = some {} := (retryCycleSetup merge n).1
+    rw [config]
+    change (NativeDrain.captureQueue s.native.drain ready.fleet fleet (.start root (n+4)) 0
+      (.start, id)).orElse (fun _ => (s.native.drain.rows 0).effects (.start, id)) = none
+    rw [empty]
+    exact old
 
 private theorem retryDueAtChosenCut (merge : OpaqueMerge.State) (n : Nat) :
     ((fleet (retryDueState (retryCycle merge n))).engine.retries root |>.getD {}).nextAt ≤
@@ -1696,9 +1716,11 @@ private theorem retryCycleServesStart (merge : OpaqueMerge.State) (n : Nat) :
     rw [retryCycleKeepsDispatch]
     exact rfl
   have vacant : ¬ LiveOrReplacing (world s) root := by
-    rintro ⟨id, attempt, stored, _, _, running | pending⟩
+    rintro ⟨id, attempt, stored, _, _, status⟩
     have phase := congrArg Attempt.phase (retryCycleOnlyEnded merge n id attempt stored)
-    first | cases phase.symm.trans running | cases phase.symm.trans pending
+    rcases status with running | pending
+    · cases phase.symm.trans running
+    · cases phase.symm.trans pending
   have noWait : ¬ (world s).openPersonWait root := by
     rintro ⟨_, _, registered, _⟩
     change (world (retryCycle merge n)).daemon.personWaits 0 = _ at registered
@@ -1734,7 +1756,7 @@ private theorem retryCycleServesStart (merge : OpaqueMerge.State) (n : Nat) :
     ⟨finalRow, found, rfl, rfl, congrArg NativeDrain.Control.phase nativeControl,
       congrArg NativeDrain.Control.epoch nativeControl⟩
     (retryCycleFreshEffect merge n (n+4) (Nat.le_refl _))
-    ⟨by intro h; have := (congrArg NativeDrain.Control.process nativeControl).symm.trans h; cases this,
+    ⟨(by intro h; have impossible := (congrArg NativeDrain.Control.process nativeControl).symm.trans h; cases impossible),
       congrArg NativeDrain.Control.phase nativeControl, congrArg NativeDrain.Control.epoch nativeControl, rfl, rfl⟩
 
 private theorem retryCycleServesExpiry (merge : OpaqueMerge.State) (n : Nat) :
@@ -1754,8 +1776,11 @@ private theorem retryCycleServesExpiry (merge : OpaqueMerge.State) (n : Nat) :
   · exact limits
   · exact input
   · exact ⟨0, gate⟩
-  · refine ⟨?_, result, ?_⟩ <;> simp [before, expiryDueState, retryState, retryFleet,
-      NativeTiming.mapDaemon, retryTicket, clockSample, put]
+  · refine ⟨?_, result, ?_⟩
+    · change put ready.fleet.starts id (some (retryTicket ready)) id = _
+      simp [put]
+    · change put (world s).daemon.attempts id (some ⟨root, .architect, .pending⟩) id = _
+      simp [put, retryTicket]
   · change s.fleet.sent id = none
     rw [sends]
     change put (fun _ => none) 3 (some ()) id = none
@@ -1875,8 +1900,11 @@ private def retryTail (merge : OpaqueMerge.State) : Runner Original where
   valid n := by
     have urgent : RuleRunner.NativeUrgency.permits Original (retrySample merge n) (retryLabel n) := by
       have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
-      rcases stages with s | s | s | s <;>
-        exact Or.inr (Or.inl ((retryCycleSetup merge (n/4)).2.1))
+      have allowed : Original.allowsNormal (retryCycle merge (n/4)).native := by
+        unfold RuleRunner.Rules.allowsNormal
+        rw [(retryCycleSetup merge (n/4)).2.1]
+        trivial
+      rcases stages with s | s | s | s <;> exact Or.inr (Or.inl allowed)
     simpa only [Nat.not_lt_zero, ite_false] using
       (show ComposedStep Original (retrySample merge n) received .daemon (retryLabel n) none
         (retrySample merge (n+1)) received from ⟨retryTailStep merge n, rfl, urgent⟩)
@@ -1971,7 +1999,12 @@ private theorem retrySampleStatic (merge : OpaqueMerge.State) (n : Nat) :
         rw [debt]
         exact id)]
       exact debt
-    · change (if (retryCycle merge (n/4)).native.limits.isSome then _ else _).control = _
+    · let s := retryCycle merge (n/4)
+      let ready := retryDueState s
+      let fleet := retryFleet ready.fleet (n/4+4)
+      change ((if s.native.limits.isSome then s.native.drain.afterFleet ready.fleet (.start root (n/4+4)) fleet
+        else s.native.drain) : NativeDrain.State).control = _
+      change s.native.limits = some {} at limits
       rw [limits]
       exact control
   rcases stages with stage | stage | stage | stage <;> simp only [retrySample, stage]
@@ -1981,8 +2014,11 @@ private theorem retrySampleStatic (merge : OpaqueMerge.State) (n : Nat) :
   · exact ⟨dispatch, waits, pending⟩
 
 private def retryFleetFrame (f : Fleet.State) : Fleet.State :=
-  { f with engine := {f.engine with retries := fun _ => none, failures := fun _ => none,
-      world := {f.engine.world with daemon := {f.engine.world.daemon with attempts := fun _ => none}}} }
+  { f with
+    engine := { f.engine with
+      retries := fun _ => none
+      failures := fun _ => none
+      world := {f.engine.world with daemon := {f.engine.world.daemon with attempts := fun _ => none}} } }
 
 private theorem retrySameFleetFrame (merge : OpaqueMerge.State) (n : Nat) :
     retryFleetFrame (fleet (retrySample merge n)) = retryFleetFrame (fleet (clearedAnswered merge)) := by
@@ -2004,8 +2040,12 @@ private theorem retryKeepsDuties (merge : OpaqueMerge.State) (n : Nat) :
     | zero => rfl
     | succ j prior =>
       have config := (retryCycleSetup merge j).1
-      change ((if (retryCycle merge j).native.limits.isSome then _ else _).captureFailedWorker _ _
-        .queueExpiry (j+4)) = _
+      let s := retryCycle merge j
+      let due := expiryDueState s (j+4)
+      let after := nextRetry s (j+4)
+      change ((if s.native.limits.isSome then s.native.duties else s.native.duties).captureFailedWorker
+        due.fleet after.fleet .queueExpiry (j+4)) = _
+      change s.native.limits = some {} at config
       rw [config]
       have noFailure : NativeDuties.failedWorker (expiryDueState (retryCycle merge j) (j+4)).fleet
           (nextRetry (retryCycle merge j) (j+4)).fleet .queueExpiry (j+4) = none := by
@@ -2015,7 +2055,8 @@ private theorem retryKeepsDuties (merge : OpaqueMerge.State) (n : Nat) :
         unfold NativeDuties.failedWorker
         rw [source]
         simp [retryTicket]
-      change ((NativeDuties.failedWorker ..).map _).getD _ = _
+      change ((NativeDuties.failedWorker due.fleet after.fleet .queueExpiry (j+4)).map
+        (s.native.duties.recordWorkerFailure (j+4))).getD s.native.duties = _
       rw [noFailure]
       exact prior
   have nLimits := (retryCycleSetup merge (n/4)).1
@@ -2023,10 +2064,14 @@ private theorem retryKeepsDuties (merge : OpaqueMerge.State) (n : Nat) :
   rcases stages with stage | stage | stage | stage <;> simp only [retrySample, stage]
   · exact atBoundary (n/4)
   · exact atBoundary (n/4)
-  · change (if (retryCycle merge (n/4)).native.limits.isSome then _ else _) = _
+  · let s := retryCycle merge (n/4)
+    change (if s.native.limits.isSome then s.native.duties else s.native.duties) = _
+    change s.native.limits = some {} at nLimits
     rw [nLimits]
     exact atBoundary (n/4)
-  · change (if (retryCycle merge (n/4)).native.limits.isSome then _ else _) = _
+  · let s := retryCycle merge (n/4)
+    change (if s.native.limits.isSome then s.native.duties else s.native.duties) = _
+    change s.native.limits = some {} at nLimits
     rw [nLimits]
     exact atBoundary (n/4)
 
