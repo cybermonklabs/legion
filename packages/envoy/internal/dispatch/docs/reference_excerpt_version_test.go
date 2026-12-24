@@ -266,8 +266,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	default:
 	}
 
-	// The fake moves only once the loop's timer stands at the retry, so the move cannot land
-	// between the loop's reading of the fake and its arm, which would arm the timer past the move.
 	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,

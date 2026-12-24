@@ -72,8 +72,6 @@ func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	got := testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
 		select {
 		case <-p.Exited:
-			// An exited process answers no later read, so its exit ends the wait and the test fails
-			// after it.
 			return readWith(readyzObservation{}, p.Output), true
 		default:
 		}

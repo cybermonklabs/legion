@@ -481,8 +481,6 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	}
 	named.lagsNext(lag)
 	answer := named.holds(t)
-	// The message is held from its second hand-back, which the runUntil above stopped at, so no
-	// delivery of it is under way at the write: each hand-back after this one came after the write.
 	atWrite := rig.heldValues(holder, "delivery")
 	if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		t.Fatalf("point INFRA at another daemon: %v", err)
@@ -493,8 +491,6 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 		return fmt.Sprintf("the new daemon served %d reads, %d messages wait on INFRA's runner", served, waiting), served == 1 && waiting == 1
 	})
 	answer()
-	// The wait ends at the message's finish or at a hand-back of it after the write, whichever comes
-	// first, so a product that hands it back once more is told from state, not by a wait that ends.
 	testwait.Until(t, "the old daemon's held message to be finished, or to go back to the stream once more", func() (string, bool) {
 		info, err := rig.durableInfoOn(rig.reading)
 		if err != nil {

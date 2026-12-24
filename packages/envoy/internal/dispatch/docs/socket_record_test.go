@@ -213,8 +213,6 @@ type serverSocket struct {
 	mu       sync.Mutex
 	writes   []socketWrite
 	closedAt time.Time
-	// hold is the channel releaseReturn closes while a write's return is held, and nil
-	// otherwise; held is the index of that write.
 	hold chan struct{}
 	held int
 }
@@ -243,14 +241,6 @@ func (s *serverSocket) Write(payload []byte) (int, error) {
 	return n, err
 }
 
-// holdReturn holds the return of write at, when that write has not returned: it reads as not
-// returned from then on, and once the connection under it has taken what it takes, its Write
-// waits for releaseReturn before it hands the server's writer its answer. gorilla holds its write
-// lock for the whole of that Write, so nothing else is written to the socket meanwhile, the
-// close frame of a WriteControl included. The check and the hold are one hold of s.mu, under
-// which Write records each return, so a write found going out is still going out when the hold
-// is released. It reports whether it held the write. The test's cleanup releases the hold, so no
-// socket's writer is left waiting on it.
 func (s *serverSocket) holdReturn(t *testing.T, at int) bool {
 	t.Helper()
 	s.mu.Lock()
@@ -263,7 +253,6 @@ func (s *serverSocket) holdReturn(t *testing.T, at int) bool {
 	return true
 }
 
-// releaseReturn lets the write whose return is held return.
 func (s *serverSocket) releaseReturn() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fleetDepartureSlack is what admissionRecheck allows a loaded runner on top of the registry's own
-// window.
 const fleetDepartureSlack = 5 * time.Second
 
 const readOnlyEditSettle = 4 * time.Second

@@ -67,9 +67,6 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.idle = 0
-		// The statement bound is at the transaction bound, where it ends no statement before the
-		// transaction bound ends the transaction: a loaded runner can stretch the publish's owner
-		// lock statement past the 1 s bound, which would end that attempt before it meets the lock.
 		bounds.statement = bounds.transaction
 		rig.test.bounds = &bounds
 		count := newParkOnce(t)
@@ -110,7 +107,6 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.idle = 0
-		// The statement bound is at the transaction bound, as in the row above.
 		bounds.statement = bounds.transaction
 		rig.test.bounds = &bounds
 		if !reconcilePass(t, rig.service) {
@@ -133,9 +129,6 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		database := storetest.Open(t)
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 		rig := newLifetimeRig(t, database)
-		// The statement bound is at the transaction bound, as in the first lock-timeout row, so an
-		// attempt whose owner lock statement a loaded runner stretches past 1 s does not take the
-		// parked publish's place.
 		bounds := taskProgressLimits
 		bounds.statement = bounds.transaction
 		rig.test.bounds = &bounds
@@ -201,7 +194,6 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.idle = 0
-		// The statement bound is at the transaction bound, as in the idle bound's row.
 		bounds.statement = bounds.transaction
 		rig.test.bounds = &bounds
 		publish := newParkOnce(t)
@@ -348,8 +340,6 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 			       (select setting::bigint from pg_settings where name = 'transaction_timeout'),
 			       (select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout')`).
 			Scan(&parked.started, &transaction, &idle)
-		// A worker stalled before this read can find its session already ended by the bound the
-		// row tests; the server's error is then the parked publish's end.
 		var server *pgconn.PgError
 		switch {
 		case errors.As(err, &server):
@@ -502,9 +492,6 @@ func (l *serverLog) named() string {
 	return ", each session the server ended read from its log"
 }
 
-// At log_error_verbosity=verbose, which bazel/postgres/pg_server.sh sets, the server writes the
-// SQLSTATE between the severity and the message: 25P03 for the idle bound and 25P04 for the
-// transaction bound. At the default verbosity it writes none.
 var serverEndLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} UTC) \[(\d+)\] FATAL:  (?:25P0[34]: )?terminating connection due to (?:transaction|idle-in-transaction) timeout$`)
 
 func (l *serverLog) endSessions(t *testing.T, sampled []*workerTransaction) {
@@ -677,7 +664,6 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 	var once sync.Once
 	end := func() {
 		if _, err := holder.Exec(context.Background(), `select pg_advisory_unlock($1, $2)`, samplerLockClass, samplerStop); err != nil {
-			// The loop ends at its give-up even so; the error is the row's to report.
 			<-done
 			closeBoth()
 			failure = errors.Join(failure, fmt.Errorf("let the sampler's loop stop: %w", err))

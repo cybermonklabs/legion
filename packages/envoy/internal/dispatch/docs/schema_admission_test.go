@@ -835,9 +835,6 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	slowPage := schemaPage{version: version - 1, creatable: creatable, valid: true}
 	slowQuery := page(slowPage.version, slowPage.creatable)
-	// Quiesce below closes every room, so the read of the document after it is a cold read, under
-	// coldReadTimeout's minute on the service's clock: this row measures no bound of the service's,
-	// so each ends at the give-up.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)

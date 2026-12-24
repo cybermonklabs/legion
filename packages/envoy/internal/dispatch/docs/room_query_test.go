@@ -305,8 +305,6 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	if strings.Count(warned, silent) != 3 {
 		t.Fatalf("task A logged %q; want a WARN naming the silent member for each of its three queries", warned)
 	}
-	// Only this test moves the fake, by roomQueryWait while each query waits, so each WARN's
-	// waited, read on the service's clock from the query's send, is that wait exactly.
 	waited := "waited=" + roomQueryWait.String()
 	for line := range strings.Lines(warned) {
 		if !strings.Contains(line, waited) {

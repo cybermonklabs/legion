@@ -311,8 +311,6 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
-// newTaskProgressServiceOn is for a row outside a synctest bubble: its cleanup's drainToGiveUp
-// reads t.Deadline, which panics inside one.
 func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
@@ -842,13 +840,6 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	requireCounted(t, database, kept, 2, 3, 1)
 }
 
-// publishBoundsOff is for a row that needs a publish to commit and tests none of the bounds it
-// lifts; the bounds' own rows test them (task_progress_bounds_test.go). On a loaded runner, a stall
-// between a publish's statements past the idle bound (500 ms), or a statement stretched past the
-// statement bound (1 s), ends that publish, and its batch is counted again before any publish has
-// written. A row whose loopTracer explains each statement inside the pass's transaction passes its
-// give-up (testwait.UntilGiveUp) as the transaction bound: the explains add to that transaction's
-// time, and the batch's retry waits on Deps.Clock, which a row on a fake clock does not move.
 func publishBoundsOff(transaction time.Duration) *taskProgressBounds {
 	bounds := taskProgressLimits
 	bounds.idle = 0
@@ -856,9 +847,6 @@ func publishBoundsOff(transaction time.Duration) *taskProgressBounds {
 	return &bounds
 }
 
-// requireFirstPublishCommitted fails, naming what ended it, unless the first publish the rig
-// recorded committed: where a bound ended it, the batch that runs next is the same batch, counted
-// again from its start, and the row would judge the issues of a publish that never wrote.
 func (r *lifetimeRig) requireFirstPublishCommitted(t *testing.T) {
 	t.Helper()
 	r.mu.Lock()
@@ -888,7 +876,6 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	var mu sync.Mutex
 	var publishes []taskProgressTransaction
 	service.taskProgressTest = &taskProgressTest{
-		// The row wants exactly one publish, which must commit (publishBoundsOff).
 		bounds:  publishBoundsOff(taskProgressLimits.transaction),
 		inCount: func(context.Context, []string) { count.park(0) },
 		afterTransaction: func(record taskProgressTransaction) {

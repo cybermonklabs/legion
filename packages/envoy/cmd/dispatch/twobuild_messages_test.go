@@ -379,8 +379,6 @@ func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when st
 	})
 }
 
-// failedBindingCheck is what a wait's reading adds of a check of the durable's binding that
-// answered err: nothing when it read.
 func failedBindingCheck(err error) string {
 	if err == nil {
 		return ""

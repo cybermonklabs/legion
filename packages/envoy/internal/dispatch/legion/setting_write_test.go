@@ -267,7 +267,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 	repoint := func(t *testing.T, named *fakeDaemon) (*intakeRig, *fakeDaemon) {
 		t.Helper()
 		rig := newIntakeRig(t)
-		// A read the test holds at a daemon's gate must not end before the test lets it go.
 		rig.windowed(testwait.UntilGiveUp(t))
 		daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 		seedLegionProject(t, rig.database, "INFRA", daemon.URL)

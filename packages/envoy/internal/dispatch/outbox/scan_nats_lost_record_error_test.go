@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// silentConnection is a test publisher with no NATS behind it, standing for a connection that has
-// gone silent: it still reads connected and its connection never changes (publishOnly), NATS
-// acknowledges none of its publishes (PublishAsync), each answered as a window answers a publish
-// whose acknowledgement ran out on a connection that stayed current (bus.ErrNotAcknowledged), and
-// every probe of it fails as a flush probe that ran out of time does (bus.ErrUnavailable). It
-// serves no Request and no stored publish (publishOnly), which the event its test appends, with no
-// route and no followers, never makes. probes counts the probes made.
 type silentConnection struct {
 	publishOnly
 	probes atomic.Int32
@@ -46,16 +39,8 @@ func (p *silentConnection) Probe(time.Duration) error {
 	return fmt.Errorf("bus: %w: the flush probe failed: %w", bus.ErrUnavailable, natsgo.ErrTimeout)
 }
 
-// batchRecord is the phrase that names recordBatch's statement among those a pool runs: no other
-// statement updates events as e. The tracer sees each statement whole, so the phrase alone names
-// it, where recordStatement needs the statement's head as well, since pg_stat_activity cuts a
-// statement short.
 const batchRecord = "update events e set"
 
-// recordPastItsTimeout records every statement its pool runs (statementTracer), and hands
-// recordBatch's statement (batchRecord) a context whose deadline has already passed. pgx sends
-// nothing on a context that has ended, so the record fails with a timeout, as one that ran out its
-// recordTimeout does, and writes nothing. Every other statement runs as the code sent it.
 type recordPastItsTimeout struct {
 	statementTracer
 }
@@ -101,17 +86,12 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 	var end scanEnd
 	testwait.Returns(t, "the scan returning", func() { end = outbox.scan(ctx, unfenced{}) })
 
-	// What the row forces, read before how the scan ended, so a failure names the precondition the
-	// row missed: the batch found NATS lost by the one probe its unanswered sends call for, and
-	// its record ran once and wrote nothing.
 	if probes := publisher.probes.Load(); probes != 1 {
 		t.Fatalf("the batch probed its connection %d times, want once, after NATS acknowledged none of its sends", probes)
 	}
 	if records := len(tracer.matching(batchRecord)); records != 1 {
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
-	// A record by the hold's holder writes owed_seq on every event its batch read (recordBatch),
-	// and owed_seq is null on an event no record has written yet (migration 20261117190118).
 	var recorded bool
 	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from events where id = $1`, event.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read event %d's owed_seq: %v", event.ID, err)

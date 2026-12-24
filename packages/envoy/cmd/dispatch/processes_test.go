@@ -106,7 +106,6 @@ type otherBuild struct {
 
 func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, beside string) otherBuild {
 	t.Helper()
-	// Made before the cleanup below is registered, so its own cleanup, the cancel, runs after it.
 	removal := testwait.ReadingContext(t)
 	remove, err := tryRegisterOtherBuild(ctx, removal, databaseURL, commit, beside)
 	if err != nil {
@@ -245,10 +244,6 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	return text
 }
 
-// tryDocumentText is documentText under ctx, answering a transport error as its error, and a
-// status other than 200 or an answer it cannot decode as an answerError: a wait's reading passes
-// the wait's reading context (testwait.ReadingContext), fails on an answer (failOnAnswer) and
-// returns a failed read into the reading.
 func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string) (string, error) {
 	path := "/api/v1/artifacts/" + artifactID + "/text"
 	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))

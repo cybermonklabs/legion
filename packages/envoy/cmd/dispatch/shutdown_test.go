@@ -1530,26 +1530,14 @@ func readWith[T any](read T, output fmt.Stringer) withOutput[T] {
 
 func (r withOutput[T]) String() string { return fmt.Sprintf("%+v\n%s", r.read, r.output) }
 
-// lazyText is a fmt.Stringer that reads its text only when it is printed: the output of a wait's
-// reading (withOutput), which the shared wait formats only as it gives up, so no attempt of the
-// wait pays for it.
 type lazyText func() string
 
 func (text lazyText) String() string { return text() }
 
-// answerError is the error a try helper returns for an answer the test judges, rather than for a
-// read that failed: a status other than the one asked for, a body or a stored value that does not
-// decode, a registry with no live row. A wait's reading hands it to failOnAnswer.
 type answerError struct{ error }
 
 func (e answerError) Unwrap() error { return e.error }
 
-// failOnAnswer fails t at once where err is an answer the test judges: an answerError, or an
-// answer that a row, a durable or its stream is not there (pgx.ErrNoRows,
-// natsgo.ErrConsumerNotFound, natsgo.ErrStreamNotFound). An answer is a fact about the state the
-// wait judges: read again until the give-up, it would fail the test late, or pass it on a state
-// that went and came back. A wait's reading calls it before it returns err into the reading, so
-// only a read that failed is read again.
 func failOnAnswer(t *testing.T, err error) {
 	t.Helper()
 	if errors.As(err, new(answerError)) || errors.Is(err, pgx.ErrNoRows) ||
@@ -1844,9 +1832,6 @@ func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte
 	return p.tryCallWithin(context.Background(), method, path, body, status)
 }
 
-// tryCallWithin is tryCall under ctx: a wait's reading passes the wait's reading context
-// (testwait.ReadingContext) and returns the error into the reading, where a status other than
-// status is an answerError (failOnAnswer).
 func (p *dispatchProcess) tryCallWithin(ctx context.Context, method, path, body string, status int) ([]byte, error) {
 	answer, err := p.trySendWithin(ctx, method, path, body, asUser(dispatchTestLogin))
 	if err != nil {
@@ -1873,9 +1858,6 @@ func (p *dispatchProcess) trySend(method, path, body string, header http.Header)
 	return p.trySendWithin(context.Background(), method, path, body, header)
 }
 
-// trySendWithin is trySend under ctx: a wait's reading passes the wait's reading context
-// (testwait.ReadingContext), so a process that holds the request ends it there rather than holding
-// the wait past its give-up.
 func (p *dispatchProcess) trySendWithin(ctx context.Context, method, path, body string, header http.Header) (httpAnswer, error) {
 	request, err := http.NewRequestWithContext(ctx, method, p.url(path), strings.NewReader(body))
 	if err != nil {
@@ -1945,10 +1927,6 @@ func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	return conn
 }
 
-// socketDialer is the dialer a test opens a socket of a process with: gorilla's DefaultDialer, but
-// with its handshake bounded by the shared wait's give-up (testwait.GiveUpAt), not DefaultDialer's
-// fixed 45 s, so a handshake a loaded machine answers late is not read as one that failed. A
-// deadline already used up is reported with t.Error, and the dial then fails at once.
 func socketDialer(t *testing.T) *gws.Dialer {
 	t.Helper()
 	dialer := *gws.DefaultDialer
@@ -1957,7 +1935,6 @@ func socketDialer(t *testing.T) *gws.Dialer {
 		dialer.HandshakeTimeout = time.Until(deadline)
 		if dialer.HandshakeTimeout <= 0 {
 			t.Errorf("the shared wait's give-up for the socket's handshake has passed")
-			// Zero disables gorilla's handshake deadline; a negative timeout expires at once.
 			dialer.HandshakeTimeout = -time.Nanosecond
 		}
 	}
@@ -1969,7 +1946,6 @@ func (p *dispatchProcess) watchAgent(t *testing.T, conn *gws.Conn, session strin
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": session}}); err != nil {
 		t.Fatalf("subscribe the live socket to the agent view: %v", err)
 	}
-	// The zero time of a run with no deadline (-timeout 0) sets no read deadline.
 	giveUp, _ := testwait.GiveUpAt(t)
 	_ = conn.SetReadDeadline(giveUp)
 	for {
@@ -2071,9 +2047,6 @@ func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool
 	return owed
 }
 
-// trySettlementOwed is settlementOwed under ctx, answering what kept it from reading the row as its
-// error: a wait's reading passes the wait's reading context (testwait.ReadingContext) and returns
-// the error into the reading.
 func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
 	var owed bool
 	if err := database.Pool.QueryRow(ctx,

@@ -429,7 +429,7 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	ctx := testwait.Context(t)
 	waits := observeExcerptLoop(t, service)
 
-	const attempts = 4 // The boot pass and three retries.
+	const attempts = 4
 	for attempt := 1; attempt <= attempts; attempt++ {
 		what := fmt.Sprintf("after attempt %d", attempt)
 		report := testwait.Receive(t, "the excerpt loop's wait "+what, waits)
@@ -440,9 +440,6 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 		if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
 			t.Fatalf("%s: the service's clock has timers due at %v, want only %v", what, armed, due)
 		}
-		// refs.DeferExcerptsAt stamps the deferral from the fake's reading at the time of
-		// the deferral (to database microsecond precision), plus wait * (1 + 0.2 * random()).
-		// The fake stands still throughout each pass at an exact microsecond.
 		wait := referenceExcerptSchedule.retryBase << (attempt - 1)
 		now := fake.Now()
 		earliest, latest := now.Add(wait), now.Add(wait+wait/5)

@@ -1023,8 +1023,6 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	// Registered after the shutdown, so it runs first: a test that fails with bob's append held
-	// does not leave the shutdown waiting on an append that never lands.
 	testcleanup.Add(t, func() {
 		if persistence.released.CompareAndSwap(false, true) {
 			close(release)

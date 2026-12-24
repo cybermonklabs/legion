@@ -1352,9 +1352,6 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	}))
 	testcleanup.Add(t, listener.Close)
 	broker := ciphertokentest.NewStubBroker(t)
-	// An issue's settlement (plainIssueWithAsk) and the cleanup's drain run until the give-up: no
-	// lock step measures their budgets, and production's 3 s and 9 s can end them on an append a
-	// loaded machine lands late.
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
 		issueSettleBudget: testwait.UntilGiveUp(t), shutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),

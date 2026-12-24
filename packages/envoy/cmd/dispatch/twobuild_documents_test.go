@@ -268,8 +268,6 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	return numbers
 }
 
-// tryFleet is fleet for a wait's reading: it reads on ctx, and answers a failed read as its error
-// and an empty registry as an answerError (failOnAnswer).
 func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
 	var numbers fleetNumbers
 	if err := b.database.Pool.QueryRow(ctx, `
@@ -1067,7 +1065,6 @@ func documentRefs(t *testing.T, builds *twoBuilds, artifactID string) []string {
 	return refs
 }
 
-// tryDocumentRefs is documentRefs for a wait's reading: it reads on ctx and answers its error.
 func tryDocumentRefs(ctx context.Context, builds *twoBuilds, artifactID string) ([]string, error) {
 	return tryQueryRows(ctx, builds, "read the document's refs", `
 		select to_kind || ' ' || to_id from refs
@@ -1085,8 +1082,6 @@ func documentBlockEdges(t *testing.T, builds *twoBuilds, artifactID string) []st
 	return edges
 }
 
-// tryDocumentBlockEdges is documentBlockEdges for a wait's reading: it reads on ctx and answers
-// its error.
 func tryDocumentBlockEdges(ctx context.Context, builds *twoBuilds, artifactID string) ([]string, error) {
 	return tryQueryRows(ctx, builds, "read the document's block edges", `
 		select to_kind || ' ' || to_id from block_refs
@@ -1104,8 +1099,6 @@ func queryRows(t *testing.T, builds *twoBuilds, what, query string, args ...any)
 	return read
 }
 
-// tryQueryRows is queryRows for a wait's reading: it reads on ctx and answers its error, named by
-// what.
 func tryQueryRows(ctx context.Context, builds *twoBuilds, what, query string, args ...any) ([]string, error) {
 	rows, err := builds.database.Pool.Query(ctx, query, args...)
 	if err != nil {
@@ -1276,7 +1269,6 @@ func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 	return owed
 }
 
-// tryFormsOwed is formsOwed for a wait's reading: it reads on ctx and answers its error.
 func tryFormsOwed(ctx context.Context, builds *twoBuilds, artifactID string) (bool, error) {
 	var owed bool
 	if err := builds.database.Pool.QueryRow(ctx, `
@@ -1368,8 +1360,6 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 		})
 }
 
-// edgesBack is the reading of a wait for each of documents to hold the edges the writer wrote
-// (documentEdgesWritten.back), read on ctx: the first document not yet back, or a failed read.
 func edgesBack(ctx context.Context, builds *twoBuilds, documents ...documentEdgesWritten) (string, bool) {
 	for _, written := range documents {
 		back, err := written.back(ctx, builds)

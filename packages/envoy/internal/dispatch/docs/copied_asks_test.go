@@ -377,8 +377,6 @@ func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 	return documents
 }
 
-// readOpenAsksUnder is openAsksUnder for a reading inside a wait: it reads under ctx, the wait's
-// reading context, and answers its error rather than fail the test.
 func readOpenAsksUnder(ctx context.Context, service *Service, blockID string) ([]string, error) {
 	rows, err := service.store.Pool.Query(ctx, `
 		select block_artifact_id::text from asks

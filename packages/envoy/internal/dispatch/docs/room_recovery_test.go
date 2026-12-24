@@ -358,8 +358,6 @@ func indexedAsks(t *testing.T, service *Service, artifactID string) int {
 	return count
 }
 
-// readIndexedAsks is indexedAsks for a reading inside a wait: it reads under ctx, the wait's
-// reading context, and answers its error rather than fail the test.
 func readIndexedAsks(ctx context.Context, service *Service, artifactID string) (int, error) {
 	var count int
 	err := service.store.Pool.QueryRow(ctx, `

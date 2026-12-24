@@ -92,18 +92,10 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	return service
 }
 
-// drainToGiveUp ends the drain of service's next Shutdown where tb's waits give up, not
-// ShutdownDrainBudget's 9 s after it began. A drain cut short returns Shutdown before ygo's
-// Server.Shutdown, which leaves the service reachable, and the leak check then fails a run whose
-// tests passed (service_leak_test.go); an append a loaded runner is slow to land is no fault. A
-// row that measures the budget calls Shutdown without it.
 func drainToGiveUp(tb testing.TB, service *Service) {
 	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(tb))
 }
 
-// readOrError is one reading of a wait whose read can fail: what the read answered, or the error
-// it answered instead, which the wait's give-up prints. The fields are exported because
-// testwait.Describe prints no error behind an unexported field.
 type readOrError[T any] struct {
 	Read T
 	Err  error
@@ -5528,8 +5520,6 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("the settlement shutdown cut short indexed %d asks", asks)
 	}
 
-	// The restarted server's drain at its shutdown ends at the test's give-up too, as
-	// newTestServiceOnTo's does: this row reads nothing of that drain's budget.
 	restarted := New(Deps{
 		Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
@@ -6076,19 +6066,11 @@ func persistedProofTree(t *testing.T, database *store.Store, artifactID string) 
 	return tree
 }
 
-// storedHistoryRefused reports whether err refuses a document's stored history itself, which no
-// read can retry past: a history ygo will not merge (ErrDocumentUnloadable) or decode
-// (crdt.ErrInvalidUpdate), or one past the item cap (ErrDocumentTooLarge), where no fault of the
-// service (ErrServiceUnavailable) is named beside it.
 func storedHistoryRefused(err error) bool {
 	refused := errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, crdt.ErrInvalidUpdate) || errors.Is(err, ErrDocumentTooLarge)
 	return refused && !errors.Is(err, ErrServiceUnavailable)
 }
 
-// readPersistedProofTree is persistedProofTree for a reading inside a wait: it reads under ctx and
-// returns a load that failed, which the wait prints at its give-up. A stored history the load
-// refuses (storedHistoryRefused), a stored document that does not decode and one that does not
-// read as a tree are no read that failed but the state the wait judges, and fail t at once.
 func readPersistedProofTree(t *testing.T, ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
 	t.Helper()
 	loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
@@ -6286,9 +6268,6 @@ func waitForDocumentVersion(t *testing.T, database *store.Store, artifactID stri
 	return settled
 }
 
-// loadDocumentVersion is the document's version number, and false while the document has none.
-// It returns a read that failed; authors that do not decode are the state the caller's wait
-// judges, and fail t at once.
 func loadDocumentVersion(t *testing.T, ctx context.Context, database *store.Store, artifactID string, number int) (model.Version, bool, error) {
 	t.Helper()
 	var version model.Version

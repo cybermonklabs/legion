@@ -36,10 +36,6 @@ func (w Warning) heldFor() time.Duration {
 	return min(w.PendingFor, w.At.Sub(w.HolderSince))
 }
 
-// heldIn reports whether the warning names a holder in database. A warning whose diagnosis failed
-// names no database (horizon.go's diagnosis_error arm), and neither does one that found no holder
-// ("none open now"), so neither names a hold in any. The warning names only the oldest holder at
-// diagnosis time, so a foreign holder can mask one of Dispatch's own.
 func (w Warning) heldIn(database string) bool {
 	return w.Named && w.Database == database
 }
@@ -162,7 +158,6 @@ func (w *Watch) String() string {
 	return strings.Join(account, "; ")
 }
 
-// warned is the account of the stall warnings the horizon has logged since the watch began.
 func (w *Watch) warned() string {
 	since := w.warnings()[w.before:]
 	account := fmt.Sprintf("the event horizon logged %d stall warnings while the test waited", len(since))
@@ -177,7 +172,6 @@ func (w *Watch) warned() string {
 	return account + "; the newest: " + newest.Text
 }
 
-// holder is the account of the database's oldest event writer, read through the probe now.
 func (w *Watch) holder() string {
 	held, found, err := readHolder(w.reading, w.probe)
 	switch {

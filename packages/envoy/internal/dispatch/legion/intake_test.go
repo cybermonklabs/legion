@@ -53,7 +53,6 @@ type intakeRig struct {
 	database  *store.Store
 	publisher *bus.Client
 	leases    delivery.DurableLeases
-	// reading is the context the rig's readings inside a wait run under (testwait.ReadingContext).
 	reading context.Context
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
@@ -427,8 +426,6 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	database := storetest.Open(t)
 	urls := []string{testnats.URL(t)}
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	// A stored publish arms its bound on the acknowledgement clock, which Held leaves on the wall
-	// clock; no row measures that bound.
 	publisher := bustest.HeldClient(t, urls[0], bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	callers, err := database.Pool.Leases()
 	if err != nil {
@@ -687,9 +684,7 @@ func (r *intakeRig) wakeLanded(project string) {
 // settings read queued on settingsKey before it (SettingsChanged) has queued each project's
 // starting point before those barriers, and everything queued on a project's runner before its
 // barrier has run by then. It waits for the barriers until end, or until the binary's deadline
-// where end is the zero time (receivedBy), and reports whether every barrier has run by then. It
-// returns the settings read's error rather than failing the test, so runUntil's wait reads it as a
-// rig not yet drained.
+// where end is the zero time (receivedBy), and reports whether every barrier has run by then.
 func (r *intakeRig) drainedAll(end time.Time) (bool, error) {
 	r.t.Helper()
 	type queued struct {
@@ -806,8 +801,9 @@ func (s rigState) received() bool {
 	return s.acknowledgedStream >= s.stored || (s.parked > 0 && s.deliveredStream >= s.stored)
 }
 
-// state reads the rig's state (rigState) as it stands, and fails the test on a read's error
-// (readState).
+// state reads the rig's state (rigState) as it stands. It fails the test where the rig's intakes
+// handled more wakes than wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot
+// wait for.
 func (r *intakeRig) state() rigState {
 	r.t.Helper()
 	s, err := r.readState()
@@ -817,10 +813,6 @@ func (r *intakeRig) state() rigState {
 	return s
 }
 
-// readState is state for a reading inside a wait: it reads the durable on the rig's reading
-// context and returns that read's error. It fails the test where NATS answers that the durable or
-// its stream is not there (durableInfoOn), and where the rig's intakes handled more wakes than
-// wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot wait for.
 func (r *intakeRig) readState() (rigState, error) {
 	r.t.Helper()
 	info, err := r.durableInfoOn(r.reading)
@@ -859,7 +851,7 @@ func (r *intakeRig) readState() (rigState, error) {
 // quiet, quiet queues a barrier on settingsKey that queues one on each configured project's runner
 // (drainedAll), waits for the last of them to run, until the binary's deadline, and answers true
 // only where the counts are still those it read before the barriers. It answers the state it read
-// last too, for a wait's failure to print. It fails the test on a read's error (quietBy).
+// last too, for a wait's failure to print.
 func (r *intakeRig) quiet() (rigState, bool) {
 	r.t.Helper()
 	state, quiet, err := r.quietBy(time.Time{})
@@ -871,9 +863,7 @@ func (r *intakeRig) quiet() (rigState, bool) {
 
 // quietBy is quiet with its barriers waited for until end, the wall-clock deadline of runUntil's
 // wait, or until the binary's deadline where end is the zero time (drainedAll): a barrier that has
-// not run by end answers that the rig is not quiet. It returns a read's error, of the durable or
-// of the settings, rather than failing the test, so runUntil's wait reads it as a rig not yet
-// quiet.
+// not run by end answers that the rig is not quiet.
 func (r *intakeRig) quietBy(end time.Time) (rigState, bool, error) {
 	r.t.Helper()
 	before, err := r.readState()
@@ -912,8 +902,7 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool, error) {
 // for its barriers (quietBy), which answers that the rig is not quiet once that deadline has
 // passed: so runUntil answers false once that deadline passes, a barrier still waiting to run then
 // included. The shared wait asks again at each change the rig signals (rigChanges), and at its
-// pace (testwait.Poll) where none comes. A read of the rig that fails reads as a rig not yet
-// quiet, and where runUntil answers false it logs the last reading's failure.
+// pace (testwait.Poll) where none comes.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
 	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
@@ -1119,8 +1108,6 @@ func (r *intakeRig) consumerInfo() *natsgo.ConsumerInfo {
 	return info
 }
 
-// consumerInfoOn is consumerInfo for a reading inside a wait: it reads on ctx, the wait's reading
-// context, and returns its error into the reading.
 func (r *intakeRig) consumerInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, error) {
 	info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable, natsgo.Context(ctx))
 	if err != nil {
@@ -1129,10 +1116,6 @@ func (r *intakeRig) consumerInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, e
 	return info, nil
 }
 
-// durableInfoOn is consumerInfoOn for a reading of the durable once the rig's intake has made it.
-// NATS's answer that the durable or its stream is not there is no read that failed but the state
-// the wait judges: read again until the give-up, it would fail the test late, or pass it on a
-// durable that went and came back. So it fails the test at once, as consumerInfo does.
 func (r *intakeRig) durableInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, error) {
 	r.t.Helper()
 	info, err := r.consumerInfoOn(ctx)
@@ -1246,8 +1229,7 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 }
 
 // publishEnvelope publishes envelope on its topic as the listener's publish route does, through
-// the call bus.Client.Publish makes (PublishAckWithin, whose acknowledgement wait ends at the
-// give-up through the publisher's acknowledgement clock), and
+// the call bus.Client.Publish makes (PublishAckWithin, bounded by the client's publish bound), and
 // records the stream sequence the stream acknowledged it at (stored), so quiet waits for the
 // durable to take it (rigState.received), and signals the rig's changes once it has. An
 // acknowledgement with no sequence, a publish over core NATS, is an error: quiet could not wait for
@@ -1385,8 +1367,6 @@ func readRecords(t *testing.T, database *store.Store, project string) []readReco
 	return listed
 }
 
-// readRecordsOn is readRecords for a reading inside a wait: it reads on ctx, the wait's reading
-// context, and returns its error into the reading.
 func readRecordsOn(ctx context.Context, database *store.Store, project string) ([]readRecord, error) {
 	rows, err := database.Pool.Query(ctx, `
 		select kind, reason, ok, error, bytes, read_at from legion_reads where project = $1 order by id
@@ -1448,8 +1428,6 @@ func cursorOf(t *testing.T, database *store.Store, project string) cursorRow {
 	return row
 }
 
-// cursorOn is cursorOf for a reading inside a wait: it reads on ctx, the wait's reading context,
-// and returns its error into the reading.
 func cursorOn(ctx context.Context, database *store.Store, project string) (cursorRow, error) {
 	var row cursorRow
 	if err := database.Pool.QueryRow(ctx,
@@ -3852,8 +3830,6 @@ func wholeReadsOf(t *testing.T, database *store.Store, project string) []readRec
 	return reads
 }
 
-// wholeReadsOn is wholeReadsOf for a reading inside a wait: it reads on ctx, the wait's reading
-// context, and returns its error into the reading.
 func wholeReadsOn(ctx context.Context, database *store.Store, project string) ([]readRecord, error) {
 	rows, err := readRecordsOn(ctx, database, project)
 	if err != nil {
@@ -3868,7 +3844,6 @@ func wholeReadsOn(ctx context.Context, database *store.Store, project string) ([
 	return reads, nil
 }
 
-// wholeReadsReading is a wait's reading of wholeReadsOn: the whole reads, or the read's error.
 type wholeReadsReading struct {
 	Reads []readRecord
 	Err   error

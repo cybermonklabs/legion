@@ -450,8 +450,6 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		}
 		return strings.Join(names, "; ")
 	})
-	// A document a tick could not index is logged and left owed, so a tick that indexes nothing
-	// is asked again at the shared wait's pace, as every reading is.
 	testwait.Until(t, "the drain to leave no document, item, item block or text owed a block index", func() (withOutput[string], bool) {
 		tick, err := service.ReconcileBlockIndex(reading, cursors, nil)
 		if err != nil {
@@ -762,8 +760,6 @@ func (p *memoryServer) trySend(method, path, contentType string, body io.Reader,
 	return p.trySendWithin(p.waitCtx, method, path, contentType, body, header)
 }
 
-// trySendWithin is trySend on ctx: a wait's reading sends on readingCtx, which outlasts waitCtx, so
-// the reading the give-up prints is still answered.
 func (p *memoryServer) trySendWithin(ctx context.Context, method, path, contentType string, body io.Reader, header http.Header) (response, error) {
 	request, err := http.NewRequestWithContext(ctx, method, p.base+path, body)
 	if err != nil {
@@ -922,7 +918,6 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	written := p.output.Len()
 	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-	// The handshake ends with p.waitCtx, at the give-up, and not at DefaultDialer's 45 s.
 	dialer := *gws.DefaultDialer
 	dialer.HandshakeTimeout = 0
 	connection, answer, err := dialer.DialContext(p.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})

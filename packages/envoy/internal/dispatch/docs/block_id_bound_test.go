@@ -142,8 +142,6 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	original := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
 	deps.Logger, deps.Settle = logger, time.Hour
-	// The reads of the room below come well after its last touch on a loaded machine: an idle
-	// eviction would make them cold folds, bounded by coldReadTimeout's minute.
 	deps.RoomIdleTimeout = stagedAhead
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)

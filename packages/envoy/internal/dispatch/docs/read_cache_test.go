@@ -354,8 +354,6 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 	return newReadCacheServiceOnClock(t, database, persistence, nil)
 }
 
-// newReadCacheServiceOnClock is newReadCacheService running on serviceClock (Deps.Clock), the real
-// clock when nil.
 func newReadCacheServiceOnClock(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
 	t.Helper()
 	service := New(Deps{
@@ -707,8 +705,6 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persistence := &loadCountingStore{VersionedStore: NewPgVersioned(database)}
-	// Its reads fold cold, and it measures the cache, not coldReadTimeout's minute, which
-	// TestColdLoadTimeoutIsServiceUnavailable measures.
 	service := newReadCacheServiceOnClock(t, database, persistence, clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	artifactIDs := make([]string, 10)
 	for index := range artifactIDs {

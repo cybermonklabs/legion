@@ -166,8 +166,6 @@ func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 		}
 		due := fake.Now().Add(row.bound)
 		sent := make(chan struct{})
-		// Sent on the test's context, which ends before the service's shutdown: a row that fails
-		// with the send held lets the sender go to that shutdown's close.
 		go func() {
 			defer close(sent)
 			query := roomQuery{ID: "query", Sender: "asker", Room: "room", Kind: roomQueryHolds}

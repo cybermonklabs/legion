@@ -460,9 +460,6 @@ func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	return answer
 }
 
-// tryGetJSON is getJSON for a wait's reading: it reads on ctx and answers the request's error as
-// its error, and a status other than 200 or a body that does not decode as an answerError
-// (failOnAnswer).
 func tryGetJSON(ctx context.Context, p *dispatchProcess, path string, into any) ([]byte, error) {
 	answer, err := p.tryCallWithin(ctx, http.MethodGet, path, "", http.StatusOK)
 	if err != nil {

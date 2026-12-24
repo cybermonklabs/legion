@@ -74,10 +74,6 @@ func storedMarkdown(t *testing.T, database *store.Store, artifactID string) stri
 	return markdown
 }
 
-// readStoredMarkdown is storedMarkdown for a reading inside a wait: it reads under ctx, the wait's
-// reading context, and returns a load that failed rather than fail the test. A stored document
-// that does not render is the state the wait judges, and fails t at once, as one that does not
-// decode does (readPersistedProofTree).
 func readStoredMarkdown(t *testing.T, ctx context.Context, database *store.Store, artifactID string) (string, error) {
 	t.Helper()
 	tree, err := readPersistedProofTree(t, ctx, database, artifactID)

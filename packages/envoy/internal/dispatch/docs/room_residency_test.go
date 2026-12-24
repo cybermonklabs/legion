@@ -36,8 +36,6 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
 	deps.Settle = time.Hour
-	// A read that finds no resident room folds cold, and this test measures no bound of
-	// coldReadTimeout's: a cold fold past it is a refusal the test fails on.
 	deps.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
@@ -64,8 +62,6 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 			if err != nil {
 				continue
 			}
-			// The peer stays for what the room sends it in 100 ms and then leaves: the length of its
-			// stay is the churn the test makes, and it ends no wait of the test's.
 			connection.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 			for {
 				if _, _, err := connection.ReadMessage(); err != nil {

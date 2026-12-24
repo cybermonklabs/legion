@@ -453,8 +453,6 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	// Registered after the shutdown, so it runs first: a test that fails with the append held does
-	// not leave the shutdown waiting on it until the give-up.
 	testcleanup.Add(t, release)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)

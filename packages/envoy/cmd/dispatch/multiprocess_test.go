@@ -186,10 +186,6 @@ func (p *dispatchProcess) residentRooms(t *testing.T) []string {
 	return rooms
 }
 
-// tryResidentRooms is residentRooms under ctx, answering what kept it from reading the rooms as its
-// error, and a status other than 200 or a body that does not decode as an answerError: a wait's
-// reading passes the wait's reading context (testwait.ReadingContext), fails on an answer
-// (failOnAnswer) and returns a failed read into the reading.
 func (p *dispatchProcess) tryResidentRooms(ctx context.Context) ([]string, error) {
 	answer, err := p.tryCallWithin(ctx, http.MethodGet, "/api/v1/artifacts/_test/rooms", "", http.StatusOK)
 	if err != nil {
@@ -595,7 +591,6 @@ func (s *testSession) requireTakenOnce(t *testing.T, ids []string) {
 	}
 }
 
-// untaken is the comments of ids whose event the session has not taken, in the order of ids.
 func (s *testSession) untaken(ids []string) []string {
 	taken := s.takenComments()
 	var missing []string
@@ -809,8 +804,6 @@ func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, e
 	return report, nil
 }
 
-// natsReading reads the process's /healthz under ctx (readHealthReport) as a wait's reading of its
-// NATS connection: what the read answered, and whether it reports NATS connected.
 func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 	report, err := p.readHealthReport(ctx)
 	if err != nil {
@@ -822,19 +815,7 @@ func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 	return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
 }
 
-// publisherRound reads both processes' /healthz once, A then B, under ctx, and answers the one
-// process that reports outbox_publisher true and when the read that saw it was issued, or nil and
-// what the two reads answered.
-//
-// The moment is for a caller that measures a stretch with no publisher up to its wait: what ends
-// such a stretch is the read that found a publisher again, and that read dates it no later than
-// the moment it was issued. Its answer is later by the whole of the health probe's own timeout,
-// and the round before it by another read of the other process and the pause between rounds, so
-// measuring to anything but the issue of that one read counts as time with no publisher a stretch
-// in which a publisher was already back.
 func publisherRound(ctx context.Context, pair *dispatchPair) (*dispatchProcess, time.Time, string) {
-	// Each read is bracketed from its own issue, since the two go out one after the other and
-	// the first one's answer can be a probe timeout later than the moment it was issued.
 	issuedA := time.Now()
 	a, errA := pair.a.readHealthReport(ctx)
 	issuedB := time.Now()
@@ -861,9 +842,6 @@ func waitForPublisher(t *testing.T, pair *dispatchPair) (*dispatchProcess, time.
 	return publisher, issued
 }
 
-// waitForPublisherWithin is waitForPublisher for the row whose promise is a publisher within within
-// of the wait's start (TestOneProcessPublishesTheOutboxAtATime): it fails the test once within has
-// passed with no round having found exactly one.
 func waitForPublisherWithin(t *testing.T, pair *dispatchPair, within time.Duration) (*dispatchProcess, time.Time) {
 	t.Helper()
 	reading := testwait.Context(t)
@@ -1001,9 +979,6 @@ func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since 
 	return logged
 }
 
-// noneAmongOutboxLines is waitForOutboxLine's reading while it waits: how many outbox lines the
-// process has logged, none of them the line waited for. It is a count, so no check formats text:
-// the wait prints it only when it gives up.
 type noneAmongOutboxLines int
 
 func (n noneAmongOutboxLines) String() string {
@@ -1241,9 +1216,6 @@ func (s *outboxScene) delivered() bool {
 	return true
 }
 
-// undelivered names, for each session of the scene, the written comments addressed to it that it
-// has not taken (testSession.untaken). It is waitDelivered's reading, and builds its text only when
-// it is printed, which the wait does once, when it gives up.
 type undelivered struct{ scene *outboxScene }
 
 func (u undelivered) String() string {
@@ -3121,8 +3093,6 @@ type durableBinding struct {
 	subject     string
 	pushBound   bool
 	subscribers []string
-	// err is what kept the binding from being read whole: the consumer's info, the server's
-	// subscriber listing (natsSubscribers) or the hold's row. The binding is then bound to nobody.
 	err  error
 	hold durableHold
 }
@@ -3347,8 +3317,6 @@ func hasExited(process *dispatchProcess) bool {
 	}
 }
 
-// requireNoneExited fails the test, with both processes' output, when either process of the pair
-// has exited; while is what it exited during, as the message words it ("before ...", "while ...").
 func (p *dispatchPair) requireNoneExited(t *testing.T, while string) {
 	t.Helper()
 	for _, process := range []*dispatchProcess{p.a, p.b} {
@@ -3406,9 +3374,6 @@ func storedHead(t *testing.T, pair *dispatchPair, artifactID string) int64 {
 	return head
 }
 
-// tryStoredHead is storedHead under ctx, answering what kept it from reading the head as its
-// error: a wait's reading passes the wait's reading context (testwait.ReadingContext) and returns
-// the error into the reading.
 func tryStoredHead(ctx context.Context, pair *dispatchPair, artifactID string) (int64, error) {
 	var head int64
 	if err := pair.database.Pool.QueryRow(ctx,
@@ -4421,28 +4386,19 @@ func dialEditor(t *testing.T, url, login, artifactID string) (editor *docstest.P
 	return docstest.Dial(lenientT{t}, url, asUser(login), artifactID, crdt.New()), nil
 }
 
-// documentAwait asks the room of a reconnected tab for its document, one look at each reading of
-// its caller's wait, until the tab's copy renders one, asking again each time the room has
-// answered.
 type documentAwait struct {
 	editor   *docstest.Peer
 	asked    bool
 	rendered string
 }
 
-// newDocumentAwait is the documentAwait of editor. The copy takes the room's document with the
-// room's answers (docstest.Peer.Answers), so it is rendered once here and again at each answer, not
-// at every look.
 func newDocumentAwait(editor *docstest.Peer) *documentAwait {
 	return &documentAwait{editor: editor, rendered: markdown(editor)}
 }
 
-// look reports whether the tab's copy renders a document. It answers an error when the connection
-// closed first or an ask could not be sent, for a caller that dials again.
 func (a *documentAwait) look() (bool, error) {
 	select {
 	case <-a.editor.Ended:
-		// The reader has stopped, so this render is the last.
 		if markdown(a.editor) == "" {
 			return false, fmt.Errorf("the connection closed (code %d) before the room sent the document", a.editor.CloseCode())
 		}
@@ -4526,10 +4482,6 @@ func storedText(t *testing.T, pair *dispatchPair, artifactID string) string {
 	return text
 }
 
-// tryStoredText is storedText under ctx, answering what kept it from reading the updates as its
-// error, and an update that does not fold as an answerError: a wait's reading passes the wait's
-// reading context (testwait.ReadingContext), fails on an answer (failOnAnswer) and returns a
-// failed read into the reading.
 func tryStoredText(ctx context.Context, pair *dispatchPair, artifactID string) (string, error) {
 	rows, err := pair.database.Pool.Query(ctx,
 		`select update from doc_updates where artifact_id = $1 order by version`, artifactID)
@@ -7744,17 +7696,12 @@ func keywordFillHolder(t *testing.T, p *dispatchProcess) string {
 	return keywordFillHolderLogged(t, p)
 }
 
-// keywordFillHolderWithin is keywordFillHolder for a row whose promise is that the process takes
-// the hold within within of the holder's kill or freeze (keywordFillTakeOverWithin): it fails the
-// test once within has passed with no such line.
 func keywordFillHolderWithin(t *testing.T, p *dispatchProcess, within time.Duration) string {
 	t.Helper()
 	p.waitForLog(t, within, keywordFillTookLine)
 	return keywordFillHolderLogged(t, p)
 }
 
-// keywordFillHolderLogged answers the holder named by the first line the process logged as it took
-// the fill's hold, a line it has logged already.
 func keywordFillHolderLogged(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
 	line := p.logLines(keywordFillTookLine)[0]
