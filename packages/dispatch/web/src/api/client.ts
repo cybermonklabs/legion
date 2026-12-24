@@ -1188,11 +1188,11 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
-    options?: { trees?: boolean }
+    options?: { signal?: AbortSignal; trees?: boolean }
   ): Promise<Json200<Op<P, "get">>> {
     return this.exchange(
       routeUrl(pattern, params, query),
-      {},
+      options?.signal === undefined ? {} : { signal: options.signal },
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       undefined,
@@ -1612,8 +1612,13 @@ export class DispatchApiClient {
     return this.post("/api/v1/definitions", {}, input, bounds);
   }
 
-  getDefinition(id: string) {
-    return this.read("/api/v1/definitions/{id}", { id });
+  getDefinition(id: string, signal?: AbortSignal) {
+    return this.read(
+      "/api/v1/definitions/{id}",
+      { id },
+      undefined,
+      signal ? { signal } : undefined
+    );
   }
 
   getAsk(id: string, press?: NamedPress) {
@@ -1671,12 +1676,14 @@ export class DispatchApiClient {
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
+    signal?: AbortSignal
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { ...query, order: "activity" }
+      { ...query, order: "activity" },
+      { signal }
     );
     if (!Array.isArray(answer)) return answer;
     if (whole === undefined) throw notOfferedYetError();
@@ -2124,8 +2131,12 @@ export class DispatchApiClient {
     }
   }
 
-  getReferences(reference: string, options: { kind?: string } = {}) {
-    return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
+  getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {
+    return this.read(
+      "/api/v1/references",
+      {},
+      { kind: options.kind, to: reference, view: options.view }
+    );
   }
 
   getGitHubSnippet(

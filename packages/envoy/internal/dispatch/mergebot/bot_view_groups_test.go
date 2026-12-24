@@ -72,7 +72,7 @@ func TestMergeBotGroupUsesTheClaimedIssueAndNotAMention(t *testing.T) {
 		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
 	}
 	var asked []string
-	w.bot.Results = func(_ context.Context, issue, _, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+	w.bot.Results = func(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
 		asked = append(asked, issue)
 		out := mergebot.IssueResults{Read: true}
 		if issue != "ACME-1" {
