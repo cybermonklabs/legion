@@ -1337,7 +1337,7 @@ func TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered(t *testing.T) {
 // rows a whole read wrote (wholeCommitListMigrations): the schema the release before serves.
 func migrationBeforeWholeCommitList(t *testing.T) int {
 	t.Helper()
-	embedded, err := pgmigrate.Load(store.Migrations(), "migrations")
+	embedded, err := pgmigrate.LoadBuilt(store.Migrations(), "migrations")
 	if err != nil {
 		t.Fatalf("load the embedded migrations: %v", err)
 	}
