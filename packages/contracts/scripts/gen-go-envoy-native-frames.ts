@@ -113,8 +113,11 @@ import {
   STREAM_ID_PATTERN,
 } from "../src/envoy-native-frames";
 import {
+  ROLE_RECEIPT_HOLD_ENDING_REFUSALS,
   ROLE_RECEIPT_OUTCOMES,
   ROLE_RECEIPT_PROTOCOL,
+  ROLE_RECEIPT_REASON_MAX_BYTES,
+  ROLE_RECEIPT_REASON_PATTERN,
   ROLE_RECEIPT_REFUSALS,
 } from "../src/envoy-native-receipts";
 import { DIGEST_HEX_LENGTH, RANDOM_ID_HEX_LENGTH } from "../src/envoy-native-text";
@@ -277,6 +280,9 @@ ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
 	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
 ${wordList("coveredCopyStates", "CoveredCopy", COVERED_COPY_STATES)}
 ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
+	// receiptHoldEndingRefusals are the refusals that say the role's hold is no longer the
+	// client's (ReceiptRefusalEndsHold).
+${wordList("receiptHoldEndingRefusals", "ReceiptRefusal", ROLE_RECEIPT_HOLD_ENDING_REFUSALS)}
 )
 
 ${constBlock(
@@ -305,11 +311,15 @@ ${constBlock(
     ["MailboxPredecessorTimeMaxMs", MAILBOX_PREDECESSOR_TIME_MAX_MS],
   ]
 )}
-${constBlock("// The words of a role receipt answer (receipt.go).", [
-  ["RoleReceiptProtocol", ROLE_RECEIPT_PROTOCOL],
-  ...words("ReceiptOutcome", ROLE_RECEIPT_OUTCOMES),
-  ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
-])}
+${constBlock(
+  "// The words of a role receipt answer, and the most bytes of a refusal's reason (receipt.go).",
+  [
+    ["RoleReceiptProtocol", ROLE_RECEIPT_PROTOCOL],
+    ...words("ReceiptOutcome", ROLE_RECEIPT_OUTCOMES),
+    ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
+    ["ReceiptReasonMaxBytes", ROLE_RECEIPT_REASON_MAX_BYTES],
+  ]
+)}
 ${constBlock(
   "// The keys of a context's records in envoy_context_records and of a session's slot and read\n// fence there, the domain tags of a context's ckey, of the topic digest and of a binding's\n// history, and the version every form of the context operation carries (context_records.go).",
   [
@@ -376,5 +386,9 @@ var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
 // mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
 // of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
 var mailboxPredecessorPattern = ${goRegexp(MAILBOX_PREDECESSOR_PATTERN)}
+
+// receiptReasonPattern is ROLE_RECEIPT_REASON_PATTERN of src/envoy-native-receipts.ts, the form of
+// a refusal's reason, which DecodeRoleReceiptAnswer reads even where it is no word it knows.
+var receiptReasonPattern = ${goRegexp(ROLE_RECEIPT_REASON_PATTERN)}
 `;
 }

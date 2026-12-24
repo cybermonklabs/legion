@@ -147,7 +147,10 @@ var (
 	catchupGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindExpired, GapKindLost}
 	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
 	coveredCopyStates = []string{CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost}
-	receiptRefusals   = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
+	receiptRefusals   = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair, ReceiptRefusalInputClaimed, ReceiptRefusalNotOwed}
+	// receiptHoldEndingRefusals are the refusals that say the role's hold is no longer the
+	// client's (ReceiptRefusalEndsHold).
+	receiptHoldEndingRefusals = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
 )
 
 // The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is
@@ -187,14 +190,17 @@ const (
 	MailboxPredecessorTimeMaxMs        = 9223372036854
 )
 
-// The words of a role receipt answer (receipt.go).
+// The words of a role receipt answer, and the most bytes of a refusal's reason (receipt.go).
 const (
-	RoleReceiptProtocol       = 1
-	ReceiptOutcomeSuccess     = "success"
-	ReceiptOutcomeRetry       = "retry"
-	ReceiptOutcomeRefused     = "refused"
-	ReceiptRefusalOtherHolder = "other_holder"
-	ReceiptRefusalOtherPair   = "other_pair"
+	RoleReceiptProtocol        = 1
+	ReceiptOutcomeSuccess      = "success"
+	ReceiptOutcomeRetry        = "retry"
+	ReceiptOutcomeRefused      = "refused"
+	ReceiptRefusalOtherHolder  = "other_holder"
+	ReceiptRefusalOtherPair    = "other_pair"
+	ReceiptRefusalInputClaimed = "input_claimed"
+	ReceiptRefusalNotOwed      = "not_owed"
+	ReceiptReasonMaxBytes      = 64
 )
 
 // The keys of a context's records in envoy_context_records and of a session's slot and read
@@ -284,3 +290,7 @@ var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 // mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
 // of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
 var mailboxPredecessorPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$`)
+
+// receiptReasonPattern is ROLE_RECEIPT_REASON_PATTERN of src/envoy-native-receipts.ts, the form of
+// a refusal's reason, which DecodeRoleReceiptAnswer reads even where it is no word it knows.
+var receiptReasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
