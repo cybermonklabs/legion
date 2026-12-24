@@ -737,17 +737,61 @@ func reportRead(table *strings.Builder, label string, n int, when, read string, 
 		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"))
 }
 
-//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and both round-trip tests append to one ROUND_TRIP_REPORT file.
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheAskReadsInboxAndThreadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false)
+	testRoundTripReads(t, false, roundTripAskRow, "reply-block-kinds", "display-trees")
 }
 
-//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and both round-trip tests append to one ROUND_TRIP_REPORT file.
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheReplyThreadInboxAndCommentReadsSendEachStageInOneRoundTrip(t *testing.T) {
+	testRoundTripReads(t, false, func(row roundTripRoute) bool { return !roundTripAskRow(row) }, "missing-roots", "stored-roster")
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheAskReadsInboxAndThreadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true)
+	testRoundTripReads(t, true, func(row roundTripRoute) bool { return row.pattern != inboxRoute })
 }
 
-func testRoundTripReads(t *testing.T, atCut bool) {
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, func(row roundTripRoute) bool { return row.pattern == inboxRoute })
+}
+
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheDisplayTreeReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, func(roundTripRoute) bool { return false }, "reply-block-kinds", "display-trees")
+}
+
+func roundTripAskRow(row roundTripRoute) bool {
+	switch row.pattern {
+	case singleAskRoute, v2AskRoute, issueAsksRoute, v2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute:
+		return true
+	}
+	return false
+}
+
+var roundTripCorpora = map[int]threadCorpus{}
+
+func openRoundTripCorpus(t *testing.T, n int) (*store.Store, threadCorpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: fmt.Sprintf("the round-trip thread corpus of %d items of each kind (seedThreadCorpus)", n),
+		Fill: func(_ context.Context, database *store.Store) error {
+			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, settle: time.Hour})
+			defer stop()
+			served.suggestionTimeout = spentRelatedAllowance
+			roundTripCorpora[n] = seedThreadCorpus(t, handler, database, n)
+			return nil
+		},
+	})
+	corpus, seeded := roundTripCorpora[n]
+	if !seeded {
+		t.Fatalf("the round-trip corpus of %d items has a template and no corpus", n)
+	}
+	return database, corpus
+}
+
+func testRoundTripReads(t *testing.T, atCut bool, rows func(roundTripRoute) bool, extras ...string) {
 	t.Helper()
 	table := roundTripTable(t, atCut)
 	when := "present"
@@ -757,9 +801,7 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 	counts := map[string]readCounts{}
 	for _, n := range []int{1, 1000} {
 		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
-			database := storetest.Open(t)
-			seed, _, _ := newTestServer(t, testServerOptions{store: database, settle: time.Hour})
-			corpus := seedThreadCorpus(t, seed, database, n)
+			database, corpus := openRoundTripCorpus(t, n)
 			var cut asof.Cut
 			if atCut {
 				cut = databaseCut(t, database)
@@ -771,6 +813,9 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 			first.Release()
 			second.Release()
 			for _, row := range roundTripRoutes {
+				if !rows(row) {
+					continue
+				}
 				t.Run(row.label(), func(t *testing.T) {
 					target := row.target(corpus)
 					if atCut {
@@ -779,7 +824,7 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 					runRoundTripRow(t, rig, table, row, target, n, when, names, descriptions, counts)
 				})
 			}
-			testExtraRoundTripRows(t, rig, seed, corpus, cut, n, table, names, descriptions, counts)
+			testExtraRoundTripRows(t, rig, corpus, cut, n, extras, table, names, descriptions, counts)
 		})
 	}
 }
