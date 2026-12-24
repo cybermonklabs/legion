@@ -180,7 +180,19 @@ on that owner holds.
 Its stdout must be the broker's release of a profile whose `value` is `installations`,
 `{"installations":{"<account login>":{"installation_id":<id>,"token":"ghs_…","expires_at":"<RFC 3339>"}}}`,
 and the daemon takes the owner's entry, matched without regard to case.
-An owner the command releases nothing for is an App not installed there: the broker refuses an account the App has no installation on, and the daemon reads a refusal for an account outside the profile the same way once a release of every account has not named it.
+When `agent-secrets` exits 1 and reports `TARGET_REFUSED`, the daemon checks the cached list from the last release of every installation.
+If that list omits the owner, the daemon treats the target refusal as a missing installation.
+A launch that needs a token is held if the App has no installation for that owner, the broker cannot serve its profile, or the broker returns `PROFILE_REFUSED`, `UNKNOWN_SECRET` or `SERVED_ONLY_AS_PROFILES`.
+The claim stays launching without a charge, records the refusal as `lastStartFailure`, and retries once a minute.
+Usage errors (exit 2) and requests denied by a person or policy (exit 77) count against the usual launch budget.
+Their diagnostic text cannot turn them into a broker refusal, even if it quotes a broker code.
+A command that fails with none of those answers in its stderr cannot be told apart from a broker out of reach, so its launch waits instead, as a launch under GitHub's own trouble does: it is tried again after the launch backoff, which doubles at each wait in a row up to about a minute, or, where it is longer, after the wait GitHub's rate limit asked for: the `Retry-After` of the daemon's own reads, or the `; retry after <N>s` that the broker's refusal of a rate-limited token request ends with, and a minute where an older broker names none.
+A held or waiting launch is charged nothing.
+A launch without a valid start obligation has a one-hour limit counted from its first credential hold or wait.
+This includes an operator's spawn, the project controller, and relaunches without a new start obligation, such as after a process dies, a plugin refresh, a pod update or a displacement.
+The claim fails on the first attempt at or after the hour that still gets a credential refusal or wait; GitHub's `Retry-After` can delay that attempt.
+The hour is kept in the daemon's memory, so a daemon restart starts it again at the relaunch's first hold or wait.
+The launch of a start's work goes on waiting, and the deadline of that work tells its owner and the controller.
 With no key, the daemon reads each App's bot login from GraphQL's `viewer` under one of its
 tokens, refuses a token whose `GET /apps/<slug>` names an id other than `app_id`, and reads whether
 the App is installed on a repository from that owner's installation's repository list.

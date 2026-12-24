@@ -36,7 +36,7 @@ func (asker OwnWriteAsker) Fence() string {
 		who = "the " + string(asker.Requester)
 	}
 	return fmt.Sprintf("The daemon's write of %s to %s at sequence %d for %s had not settled when another write of its status was due: "+
-		"this message ends any chance that it lands later, and one that landed before it stands.", asker.Issue, asker.Status, asker.ReadingSeq, who)
+		"this comment ends any chance that it lands later, and one that landed before it stands.", asker.Issue, asker.Status, asker.ReadingSeq, who)
 }
 
 const (

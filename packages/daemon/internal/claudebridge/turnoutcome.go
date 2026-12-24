@@ -76,7 +76,7 @@ func (r *turnReports) reserve() uint64 {
 	return r.sequence.Add(1)
 }
 
-func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, prompted bool) uint64 {
+func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, prompted bool, carried string) uint64 {
 	if r == nil {
 		return 0
 	}
@@ -89,6 +89,9 @@ func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, pro
 		Sequence:   sequence,
 		Outcome:    claim.TurnClean,
 		Unprompted: !prompted,
+	}
+	if !prompted {
+		request.Carried = carried
 	}
 	if refusal != "" {
 		request.Outcome, request.Message = claim.TurnRefused, refusal

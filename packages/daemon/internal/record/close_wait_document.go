@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -227,7 +227,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	if wait.Unread != nil {
 		section(unreadHeading)
 		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
-		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Cause))
+		writeAgentText(&doc, "", lineending.ToLF(wait.Unread.Cause))
 	}
 	if wait.Unapproved != nil {
 		section(unapprovedHeading)
@@ -316,9 +316,9 @@ func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests b
 			first = false
 		}
 		fmt.Fprintf(doc, withdrawnLineForm+"\n", kind, item.ID, waitTime(item.At))
-		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Reason)))
+		writeAgentText(doc, itemIndent, strings.TrimSpace(lineending.ToLF(item.Reason)))
 		fmt.Fprintf(doc, withdrawnTextForm+"\n", kind)
-		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Text)))
+		writeAgentText(doc, itemIndent, strings.TrimSpace(lineending.ToLF(item.Text)))
 	}
 }
 
@@ -337,7 +337,7 @@ func writeWaitReason(doc *strings.Builder, reason WaitReason) {
 		fmt.Fprintf(doc, " at head %s", codeSpan(reason.Head))
 	}
 	fmt.Fprintf(doc, ", since %s", waitTime(reason.Since))
-	if text := strings.TrimSpace(dispatchbody.LineFeeds(reason.Text)); text != "" {
+	if text := strings.TrimSpace(lineending.ToLF(reason.Text)); text != "" {
 		doc.WriteString(":\n")
 		writeAgentText(doc, itemIndent, text)
 		return
@@ -371,7 +371,7 @@ func codeSpan(word string) string {
 			return ' '
 		}
 		return r
-	}, dispatchbody.LineFeeds(word))
+	}, lineending.ToLF(word))
 	longest, run := 0, 0
 	for _, r := range word {
 		if r == '`' {

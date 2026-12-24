@@ -53,15 +53,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly subject?: (variables: TVariables) => string;
   readonly keepsRefusal?: boolean;
   readonly removesRow?: (variables: TVariables) => boolean;
-  /** Whether a press takes its ask's row out of the Inbox, at its press (`removesRow`) or by the
-   *  read after it: false for one that leaves the row where it is, as a change of a recorded
-   *  answer does. The Inbox counts such a press of the reader's as their take while its press is
-   *  still theirs (`OutstandingAnswerWrites.pressOf`). Every press does by default. */
   readonly takesRow?: (variables: TVariables) => boolean;
   readonly onPress?: (variables: TVariables) => void;
   readonly refreshesUnanswered?: (variables: TVariables) => boolean;
-  /** Called after the row is back, so a refusal the surface reads is read on the restored list,
-   *  with the press the write began under (`pressOfWrite`), null where it began under none. */
   readonly onError?: (
     error: Error,
     variables: TVariables,
@@ -72,7 +66,6 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly onKeptError?: (error: Error, write: Write) => boolean | void;
   readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   readonly onSettled?: () => void;
-  /** Called once Dispatch has taken the press, with the press it began under (`pressOfWrite`). */
   readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;
 }
 
@@ -161,8 +154,6 @@ export interface OutstandingAnswerWrites {
   readonly owns: (key: string) => boolean;
   readonly retries: AskRetryRefusals;
   readonly pressedBy: (askId: string, surface: PressSurface) => boolean;
-  /** The press the reader made the newest press of `askId` under (`pressOfWrite`), out, landed or
-   *  failed, where that press takes the ask's row (`takesRow`); else null. */
   readonly pressOf: (askId: string) => WritePress;
   readonly press: (press: AskPress, surface: PressSurface) => void;
   readonly retry: (askId: string, surface: PressSurface) => void;

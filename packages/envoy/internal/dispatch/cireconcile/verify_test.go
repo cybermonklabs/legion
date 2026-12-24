@@ -347,7 +347,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	request := h.waitForRequest(0)
-	js, err := h.bus.Conn.JetStream()
+	js, err := h.bus.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -531,6 +531,12 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
 		h.github.setCheckSuites(gitHubRepository, headSHA, suites...)
 		h.post("check_run", webhookBody("check_run", posted), "d1")
+		if posted["app"].(object)["id"] == actionsApp {
+			// The listener saw the completion; Verify still sees an open suite in GitHub's listing.
+			local := suite(stuck, "completed", actionsApp, "github-actions", 1, posted["completed_at"].(string))
+			local["conclusion"] = "success"
+			h.post("check_suite", webhookBody("check_suite", local), "suite-completed")
+		}
 		return h, h.waitForRequest(0), advance
 	}
 	verified := func(h *harness) uint64 {
