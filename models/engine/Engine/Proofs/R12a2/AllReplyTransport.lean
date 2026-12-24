@@ -75,7 +75,8 @@ private theorem carries : «prefix».ReleaseCarry := by
     have missing : (base.state n).native.releaseEnds episode = none := by
       simpa only [«prefix», sample, early, ite_true] using unused
     rcases turnCarry merge false n early episode atBase missing with ⟨m, later, inside, release, event⟩ | rest
-    · exact .inl ⟨m, later, by omega,
+    · change turnEvent false m = .releaseEndInput episode at event
+      exact .inl ⟨m, later, by omega,
         by simpa only [«prefix», sample, inside, ite_true] using release,
         by simpa only [«prefix», label, inside, ite_true] using event⟩
     · exact .inr rest
