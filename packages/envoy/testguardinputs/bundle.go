@@ -1,6 +1,7 @@
 package testguardinputs
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"go/types"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -38,37 +41,79 @@ type Package struct {
 type manifest struct {
 	Version   int
 	ModuleDir string
+	Flags     []string
 	Patterns  []string
 	Selected  []string
 	Packages  []Package
+}
+
+type Listing struct {
+	Flags    []string
+	Patterns []string
+	Packages []Package
 }
 
 func Patterns() []string {
 	return []string{"./internal/dispatch/...", "./cmd/dispatch", "./internal/dispatch/api/testdata/writeguards"}
 }
 
-func FromEnvironment(checkout string, patterns []string) (map[string]Package, bool, error) {
+func List(goBin, checkout string, flags, patterns []string) (Listing, error) {
+	fields := reflect.VisibleFields(reflect.TypeFor[Package]())
+	names := make([]string, len(fields))
+	for i, field := range fields {
+		names[i] = field.Name
+	}
+	args := append([]string{"list"}, flags...)
+	args = append(args, "-deps", "-export", "-json="+strings.Join(names, ","))
+	cmd := exec.Command(goBin, append(args, patterns...)...)
+	cmd.Dir = filepath.Join(checkout, ModuleDir)
+	cmd.Stderr = os.Stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return Listing{}, fmt.Errorf("%s: %w", cmd, err)
+	}
+	listing := Listing{Flags: flags, Patterns: patterns}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for {
+		var pkg Package
+		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+			return listing, nil
+		} else if err != nil {
+			return Listing{}, fmt.Errorf("decode go list: %w", err)
+		}
+		listing.Packages = append(listing.Packages, pkg)
+	}
+}
+
+func FromEnvironment(checkout string) (map[string]Package, error) {
 	bundle := os.Getenv(BundleEnv)
 	workspace := os.Getenv("TEST_WORKSPACE")
 	bazel := os.Getenv("TEST_TARGET") != "" || os.Getenv("TEST_SRCDIR") != "" || workspace != ""
 	if !bazel && bundle == "" {
-		return nil, false, nil
+		listing, err := List("go", checkout, nil, Patterns())
+		if err != nil {
+			return nil, err
+		}
+		listed := make(map[string]Package, len(listing.Packages))
+		for _, pkg := range listing.Packages {
+			listed[pkg.ImportPath] = pkg
+		}
+		return listed, nil
 	}
 	if bundle == "" {
-		return nil, true, fmt.Errorf("Bazel requires the declared %s bundle", BundleEnv)
+		return nil, fmt.Errorf("Bazel requires the declared %s bundle", BundleEnv)
 	}
 	if !filepath.IsAbs(bundle) {
 		declared, ok := strings.CutPrefix(filepath.ToSlash(bundle), workspace+"/")
 		if workspace == "" || !ok {
-			return nil, true, fmt.Errorf("%s names %s, which is no path of the workspace %q", BundleEnv, bundle, workspace)
+			return nil, fmt.Errorf("%s names %s, which is no path of the workspace %q", BundleEnv, bundle, workspace)
 		}
 		bundle = filepath.Join(checkout, filepath.FromSlash(declared))
 	}
-	listed, err := Read(checkout, bundle, patterns)
-	return listed, true, err
+	return Read(checkout, bundle)
 }
 
-func Read(checkout, bundle string, patterns []string) (map[string]Package, error) {
+func Read(checkout, bundle string) (map[string]Package, error) {
 	file, err := os.Open(filepath.Join(bundle, "packages.json"))
 	if err != nil {
 		return nil, fmt.Errorf("open guard input metadata: %w", err)
@@ -84,7 +129,7 @@ func Read(checkout, bundle string, patterns []string) (map[string]Package, error
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("guard input metadata must contain one JSON object")
 	}
-	if metadata.Version != 1 || metadata.ModuleDir != ModuleDir || !slices.Equal(metadata.Patterns, patterns) || !slices.Equal(patterns, Patterns()) {
+	if metadata.Version != 1 || metadata.ModuleDir != ModuleDir || !slices.Equal(metadata.Patterns, Patterns()) {
 		return nil, fmt.Errorf("guard input metadata has an unsupported version, module or package selection")
 	}
 	listed := make(map[string]Package, len(metadata.Packages))

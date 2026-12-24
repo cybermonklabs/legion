@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func Write(bundle, checkout string, input io.Reader) error {
+func Write(bundle, checkout string, listing Listing) error {
 	root, err := filepath.Abs(checkout)
 	if err != nil {
 		return err
@@ -18,15 +18,8 @@ func Write(bundle, checkout string, input io.Reader) error {
 	if err := os.MkdirAll(filepath.Join(bundle, "exports"), 0o755); err != nil {
 		return err
 	}
-	metadata := manifest{Version: 1, ModuleDir: ModuleDir, Patterns: Patterns()}
-	decoder := json.NewDecoder(input)
-	for {
-		var pkg Package
-		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return fmt.Errorf("decode go list: %w", err)
-		}
+	metadata := manifest{Version: 1, ModuleDir: ModuleDir, Flags: listing.Flags, Patterns: listing.Patterns}
+	for _, pkg := range listing.Packages {
 		if pkg.Module != nil && pkg.Module.Main {
 			relative, err := filepath.Rel(root, pkg.Dir)
 			if err != nil {
@@ -60,7 +53,7 @@ func Write(bundle, checkout string, input io.Reader) error {
 	if err := errors.Join(encodeErr, closeErr); err != nil {
 		return err
 	}
-	if _, err := Read(root, bundle, Patterns()); err != nil {
+	if _, err := Read(root, bundle); err != nil {
 		return fmt.Errorf("validate guard input bundle: %w", err)
 	}
 	return nil
