@@ -725,14 +725,15 @@ func TestRESTPolicyRefusesBeforeRepositoryLookup(t *testing.T) {
 // holds: none, a GraphQL query of beta's pull request by node id or of beta/b by name, a mutation,
 // or a body that is no JSON, each on a comment POST that names acme/a and on an issue POST that
 // names repository id 101. On an App with no allow each is forwarded under acme's installation,
-// after the one lookup of 101 for the second path, and GitHub is asked about no id its body holds.
-// On an App whose profile admits both paths by rows of the GraphQL operation query alone, the two
-// bodies whose document is a query are forwarded alike, and the rest are refused 403
-// REQUEST_NOT_ALLOWED before any lookup, so GitHub sees nothing of them. Each row has a rig of its
-// own, since the pod holds a repository's owner for the hour.
+// after the one lookup of 101 for the second path, with its body unchanged, and GitHub is asked
+// about no id its body holds. On an App whose profile admits both paths by rows of the GraphQL
+// operation query alone, the two bodies whose document is a query are forwarded alike, and the
+// rest are refused 403 REQUEST_NOT_ALLOWED before any lookup, so GitHub sees nothing of them. Each
+// row has a rig of its own, since the pod holds a repository's owner for the hour.
 //
 // The named reverts: proxy-binding-reads-operation-parse, which binds the call by the operation
-// check's parse of its body, and proxy-route-reads-operation-parse, which routes it by that parse.
+// check's parse of its body, proxy-route-reads-operation-parse, which routes it by that parse, and
+// proxy-operation-check-drops-rest-body, which forwards a REST call the check read with no body.
 func TestARESTCallBindsAndRoutesByItsRequestLineWhateverItsBodyHolds(t *testing.T) {
 	t.Parallel()
 	node := proxyrulestest.GitHubNodeID("PR", 1900000202, 1)
@@ -784,6 +785,13 @@ func TestARESTCallBindsAndRoutesByItsRequestLineWhateverItsBodyHolds(t *testing.
 					}
 					if !slices.Equal(sent, path.sent) {
 						t.Fatalf("the call answered %d %q and the stand saw %q; want %q", answer.StatusCode, text, sent, path.sent)
+					}
+					want := ""
+					if body.body != "" {
+						want = sha256Hex(body.body)
+					}
+					if calls := rr.standCalls(0); calls[len(calls)-1].BodySHA256 != want {
+						t.Errorf("the forwarded call reached the stand with a body of SHA-256 %q; want the body sent, %q", calls[len(calls)-1].BodySHA256, want)
 					}
 					line := rr.logs.callsAtLeast(t, 1)[0]
 					checkAccountLine(t, "the call", line, app.name, requests.GitHubSlot("acme"), "acme", "path", 7001)
