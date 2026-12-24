@@ -24,16 +24,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-func retiredGraphStands(t *testing.T, database *store.Store) bool {
-	t.Helper()
-	var stands bool
-	if err := database.Pool.QueryRow(context.Background(), `select exists (select from pg_index
-		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&stands); err != nil {
-		t.Fatalf("read whether embeddings_cosine stands: %v", err)
-	}
-	return stands
-}
-
 func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
@@ -41,7 +31,7 @@ func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 			t.Fatalf("rebuild %q: %v", statement, err)
 		}
 	}
-	if !retiredGraphStands(t, database) {
+	if !storetest.RetiredGraphStands(t, database) {
 		t.Fatal("after the rebuild embeddings_cosine does not stand")
 	}
 }
@@ -83,8 +73,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		runIndexRetirementOn(taskCtx, fake, database.RetireIndexes, retry, serving)
 	}()
 	testwait.Span(t, 500*time.Millisecond, "the test's state cannot show a task that waits for serving: before serving closes it arms no clock wait, logs nothing and reads no catalog, so no later action's effect reaches it either, and only a span shows it tried nothing")
-	if messages := recordedMessages(records, slog.LevelInfo); len(messages) != 0 || !retiredGraphStands(t, database) {
-		t.Fatalf("before the process serves the task logged %q and the graph stands: %t; want no try at all", messages, retiredGraphStands(t, database))
+	if messages := recordedMessages(records, slog.LevelInfo); len(messages) != 0 || !storetest.RetiredGraphStands(t, database) {
+		t.Fatalf("before the process serves the task logged %q and the graph stands: %t; want no try at all", messages, storetest.RetiredGraphStands(t, database))
 	}
 	close(serving)
 	for try := 1; try <= 2; try++ {
@@ -97,7 +87,7 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		if held := recordedMessages(records, slog.LevelInfo); len(held) != try || held[try-1] != indexRetirementHeldLine {
 			t.Fatalf("after try %d the task logged %q; want %d lines reading %q", try, held, try, indexRetirementHeldLine)
 		}
-		if !retiredGraphStands(t, database) {
+		if !storetest.RetiredGraphStands(t, database) {
 			t.Fatalf("after try %d with the key held the graph is gone; want it standing", try)
 		}
 		if try == 2 {
@@ -109,7 +99,7 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		fake.Advance(retry)
 	}
 	testwait.Receive(t, "the retirement to end once the key is free", done)
-	if retiredGraphStands(t, database) {
+	if storetest.RetiredGraphStands(t, database) {
 		t.Fatal("after the retirement ended the graph stands; want it dropped")
 	}
 	var retired []slog.Record
