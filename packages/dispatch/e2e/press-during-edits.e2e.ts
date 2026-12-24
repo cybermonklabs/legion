@@ -7,7 +7,13 @@ import type { CDPSession, Page } from "@playwright/test";
 
 import { EDITOR_SELECTOR } from "../web/src/features/doc/editor-attributes";
 import { editAsk, editComment, editMessage } from "./api";
-import { openDocument } from "./doc-links-page";
+import {
+  normalizerOf,
+  openDocument,
+  readDocLinks,
+  readMarginCards,
+  readPointers,
+} from "./doc-links-page";
 import { seedDocLinks } from "./doc-links-seed";
 import {
   type Arrival,
@@ -414,6 +420,7 @@ test("every press on the issue page answers within 200 ms while a second client 
     await cdp.send("Profiler.enable");
     await cdp.send("Profiler.setSamplingInterval", { interval: 250 });
     await cdp.send("Profiler.start");
+    const profileStartedAt = Date.now();
     const comment = world.comments[1];
     const message = world.messages[1];
     const ask = world.first.blockAsks.q2;
@@ -470,13 +477,12 @@ test("every press on the issue page answers within 200 ms while a second client 
     ]);
     windowEnd = Math.max(...edits.map((edit) => edit.answered)) + TAIL_MS;
     await Promise.all([keys, clicks]);
-    const drawnText = await page.evaluate(
-      ({ editorSelector, margin }) => ({
-        editor: document.querySelector(editorSelector)?.textContent ?? "",
-        margin: document.querySelector(margin)?.textContent ?? "",
-      }),
-      { editorSelector: EDITOR_SELECTOR, margin: MARGIN }
-    );
+    const normalize = normalizerOf(world.tokens);
+    const drawnPage = normalize({
+      links: await readDocLinks(page),
+      margin: await readMarginCards(page),
+      pointers: await readPointers(page),
+    });
     const keysSent = sent.filter((press) => press.kind === "key").length;
     const pointersSent = sent.length - keysSent;
     let lastEvents = -1;
@@ -526,8 +532,9 @@ test("every press on the issue page answers within 200 ms while a second client 
       JSON.stringify(
         {
           busyMs: BUSY_MS,
+          profileStartedAt,
           cdpErrors: errors,
-          drawnText,
+          drawnPage,
           edits,
           firstDraws,
           rows,
