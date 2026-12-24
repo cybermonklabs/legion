@@ -112,5 +112,5 @@ The council studies the plan Legion runs, not a draft.
    To replace an existing version, read its `Document token:` with `dispatch doc-read --issue <ROOT> --artifact goal-check-md`.
    Add `--force --precondition-json '{"document":"<TOKEN>"}'` to the upload.
    Leave recipients unspecified and read the recipients line after each write.
-   The replacement is confirmed quiet when the line says nobody.
+   Upload the replacement without `--summary`: a summary names the version, and Dispatch shows a named version to the issue's subscribers.
    If a replacement names recipients or gives no audience, report what the write returned.
