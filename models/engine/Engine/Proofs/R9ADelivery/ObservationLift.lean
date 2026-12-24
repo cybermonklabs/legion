@@ -30,6 +30,12 @@ theorem departedDutyFromLaterObservation {rules : Rules} (r : Runner rules) (b :
   · exact unread k lower early
   · exact unreadFrom k (Nat.le_of_not_gt early) upper
 
+private theorem actualIntakeGuard {s t : RuleRunner.State} {p : Part} {duty : NativeDuties.Duty}
+    {id : SessionId} (step : RuleRunner.Step Original s p (.dutyInput duty id) t) :
+    s.permitsDutyIntake duty id t.native.duties := by
+  cases step
+  assumption
+
 /-- A configured A1 drain cannot take an exact typed delivery receipt:
 the passive reader exception is only for a frozen A2 duty. -/
 theorem reverseDrainHasNoTypedReceipt (r : Runner Original) (input : InputTrace)
@@ -45,9 +51,7 @@ theorem reverseDrainHasNoTypedReceipt (r : Runner Original) (input : InputTrace)
     congrArg Attempt.key (Option.some.inj (actualReader.2.symm.trans reader.2))
   subst actual
   have allowed : (r.state cut).permitsDutyIntake duty.native id (r.state (cut + 1)).native.duties := by
-    have step := r.nativeStepAt cut _ label (by intro _ bad; cases bad)
-    cases step
-    assumption
+    exact actualIntakeGuard (r.nativeStepAt cut _ label (by intro _ bad; cases bad))
   rcases allowed with missing | allowed
   · rw [configured] at missing
     cases missing
@@ -67,7 +71,7 @@ theorem reverseDrainHasNoWorkOrRefusalRead (r : Runner Original) (input : InputT
     (nonParent : ∀ parent, duty ≠ .parent parent) :
     ¬ ReadDuty r (project r input) cut duty key id := by
   intro read
-  apply reverseDrainHasNoTypedReceipt r input configured phase read.1
+  apply reverseDrainHasNoTypedReceipt r input (duty := duty) configured phase read.1
   cases duty with
   | work owed => exact read.2.2
   | refusal refused => exact read.2.2

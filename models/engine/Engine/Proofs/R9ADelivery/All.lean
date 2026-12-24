@@ -27,3 +27,5 @@ import Engine.Proofs.R9ADelivery.AlreadyDraining
 import Engine.Proofs.R9ADelivery.LegacyOwnerControl
 import Engine.Proofs.R9ADelivery.LegacyOwnership
 import Engine.Proofs.R9ADelivery.ObservationLift
+import Engine.Proofs.R9ADelivery.LiveModeCases
+import Engine.Proofs.R9ADelivery.LegacyBirth
