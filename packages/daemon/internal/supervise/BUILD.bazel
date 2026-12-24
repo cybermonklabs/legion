@@ -263,6 +263,7 @@ go_test(
         "-test.skip",
         anchored(TABLE_PINS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
     embed = [":supervise"],
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
@@ -311,6 +312,7 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
     services = [],
     tags = [],
 )
