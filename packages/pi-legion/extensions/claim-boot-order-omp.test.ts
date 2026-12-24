@@ -58,7 +58,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 interface Turn {
   readonly request: Request;
@@ -563,7 +563,7 @@ test.skipIf(skip)(
     expect(worker.armedBeforeReady()).toBe(false);
     read.reply("Read the task and the message.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -590,7 +590,7 @@ test.skipIf(skip)(
     expect(worker.turns).toHaveLength(1);
     woken.reply("Read the message.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -611,7 +611,7 @@ test.skipIf(skip)(
     expect(contested.claimCount()).toBe(2);
     expect(contested.holder()).toBe("ses_other");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -624,7 +624,7 @@ test.skipIf(skip)(
     expect(worker.holder()).not.toBe("ses_predecessor");
     process.kill(worker.pid, 0);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -655,7 +655,7 @@ test.skipIf(skip)(
     expect(contested.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
     expect(contested.holder()).toBe("ses_other");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const RETRY_FIRST_DELAY_MS = 50;
@@ -684,5 +684,5 @@ test.skipIf(skip)(
       `claim of Envoy role ${CLAIM_TOKEN} was answered 503 at attempt 1; claiming it again in ${RETRY_FIRST_DELAY_MS} ms`
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

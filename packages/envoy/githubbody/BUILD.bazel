@@ -30,4 +30,5 @@ go_test(
         ":githubbody",
         "//packages/envoy/listenerwire",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/githubbody/githubbody_test.tsv",
 )

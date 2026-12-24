@@ -14,6 +14,14 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  branchRefusedContract,
 		states: func(*testing.T) []State { return []State{branchRefusedState()} },
+		answers: func(*testing.T) map[AnswerID]answerFixture {
+			contract := entryNumber(branchRefusedContract)
+			historical := stateFor(branchRefusedState(), contract, contract, nil)
+			return map[AnswerID]answerFixture{
+				AnswerState:       {bodies: []any{historical}},
+				AnswerIssueRecord: {bodies: []any{historical.Issues["LEGION-208"]}},
+			}
+		},
 		carry: func(state State) State {
 			issues := maps.Clone(state.Issues)
 			keys := slices.Sorted(maps.Keys(issues))
