@@ -95,6 +95,7 @@ type startupState struct {
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
+	shares                 *accesslog.Shares
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -122,6 +123,7 @@ type startupState struct {
 	waitFill         func()
 	waitCounts       func()
 	waitPush         func()
+	waitShares       func()
 	waitCancel       func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()

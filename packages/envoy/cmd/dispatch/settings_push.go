@@ -17,7 +17,7 @@ const (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 97,
+	Order: 98,
 	Settings: []setting{
 		{Name: pushVAPIDSetting, File: true, Required: "no", Default: "push notifications are off",
 			Description: "The private key for Web Push: the 32-byte P-256 scalar in base64url without padding. Keep the key across releases, because changing it invalidates existing subscriptions."},
