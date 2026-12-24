@@ -138,6 +138,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
+	case DeploymentAlert:
+		if class, ok := ControllerNoticeClass(value.Kind); !ok || class != ClassAlert || strings.TrimSpace(value.Reason) == "" {
+			return fmt.Errorf("deployment alert for %s requires an alert kind and reason, got %q", issue, value.Kind)
+		}
 	case Notice:
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)

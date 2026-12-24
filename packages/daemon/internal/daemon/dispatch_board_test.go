@@ -585,6 +585,15 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	path := req.URL.Path
 	key := issueOfDispatchPath(path)
 	switch {
+	case req.Method == http.MethodGet && path == "/api/v2/projects/"+b.project+"/legion-intake-owner":
+		query := req.URL.Query()
+		sequence, err := strconv.ParseUint(query.Get("sequence"), 10, 64)
+		if err != nil || sequence == 0 || strings.TrimSpace(query.Get("event_id")) == "" {
+			b.t.Errorf("invalid intake owner receipt request: %s", req.URL)
+			http.Error(w, "invalid receipt query", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"kind":"unread"}`)
 	case req.Method == http.MethodGet && path == "/api/v1/issues":
 		b.listIssues(req, w)
 	case req.Method == http.MethodGet && path == "/healthz":

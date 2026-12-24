@@ -158,8 +158,11 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				if got := refusedWriteNotices(t, pool, record.OutboxKindNotice); got != architects {
 					t.Errorf("%s the outbox holds %d architect notices of the refusal, want %d", when, got, architects)
 				}
-				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 1 {
-					t.Errorf("%s the outbox holds %d controller notices of the refusal, want 1", when, got)
+				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 0 {
+					t.Errorf("%s the outbox holds %d controller notices of the refusal, want none", when, got)
+				}
+				if got := refusedWriteNotices(t, pool, record.OutboxKindDeploymentAlert); got != 1 {
+					t.Errorf("%s the outbox holds %d deployment alerts of the refusal, want one", when, got)
 				}
 			}
 
@@ -184,9 +187,8 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 
 			first := refusalWorkflow(pool, log)
 			first.claimWriteRefused(refusal)
-			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the notices of the refusal to commit", func() bool {
-				return refusedWriteNotices(t, pool, record.OutboxKindControllerNotice) == 1
+				return refusedWriteNotices(t, pool, record.OutboxKindDeploymentAlert) == 1
 			})
 			wantRows("after the first refusal")
 
@@ -210,9 +212,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
-			// The controller's copy is an alert (record.ClassAlert): with an alert topic, the daemon
-			// publishes it there and writes its alert line, and publishes nothing to the controller
-			// (controller_notice_routes_test.go holds the route without a topic).
 			_, delivered := publisher.snapshot()
 			var topics []string
 			if tc.architect != "" {
@@ -345,7 +344,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 
 	testwait.Eventually(t, "the notices of the refusal to commit, or the workflow's line that it could not write them", func() bool {
-		return refusedWriteNotices(t, rig.pool, record.OutboxKindControllerNotice) == 1 || strings.Contains(workflowLog.String(), `"error":`)
+		return refusedWriteNotices(t, rig.pool, record.OutboxKindDeploymentAlert) == 1 || strings.Contains(workflowLog.String(), `"error":`)
 	})
 	if strings.Contains(workflowLog.String(), `"error":`) {
 		t.Fatalf("the workflow could not tell the refusal:\n%s", workflowLog.String())
@@ -355,15 +354,14 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 	var reason string
 	if err := rig.pool.QueryRow(ctx, `select payload->>'reason' from outbox where kind = $1 and payload->>'kind' = $2`,
-		string(record.OutboxKindControllerNotice), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
-		t.Fatalf("read the controller notice's reason: %v", err)
+		string(record.OutboxKindDeploymentAlert), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
+		t.Fatalf("read the deployment alert's reason: %v", err)
 	}
 	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "was suspended"} {
 		if !strings.Contains(reason, words) {
-			t.Errorf("the controller notice's reason does not say %q:\n%s", words, reason)
+			t.Errorf("the deployment alert's reason does not say %q:\n%s", words, reason)
 		}
 	}
-	// Each line the notice tells the controller to find is a line the refusal left in the log.
 	for _, line := range []string{supervise.RefusedWriteLine, supervise.RereadLine} {
 		if !strings.Contains(reason, strconv.Quote(line)) || len(loggedMessages(t, rig.logs.String(), line)) == 0 {
 			t.Errorf("the notice names the line %q: %t, and the log holds it: %t", line, strings.Contains(reason, strconv.Quote(line)),

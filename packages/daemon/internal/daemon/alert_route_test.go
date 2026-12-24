@@ -93,7 +93,7 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
 	topic := &pubsubStandin{refusing: true}
 	runner.alerts = alertRouteTo(t, &logged, topic)
-	notice := record.ControllerNotice{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
+	notice := record.DeploymentAlert{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
 		Reason: "the store refused the write of the implementer's claim"}
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, clock))
 	id := noticeRowID(t, runner.pool)

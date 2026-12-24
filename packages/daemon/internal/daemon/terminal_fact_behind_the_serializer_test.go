@@ -86,7 +86,7 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 		t.Fatalf("a failure fact that waited on the serializer stopped the workflow: %v", err)
 	default:
 	}
-	want := intake.ClaimFailed{Issue: failed.Issue, Role: failed.Role, Reason: failed.Failure, Cause: failed.FailureCause, Budgets: failed.Budgets, Limits: replayLimits}
+	want := intake.ClaimFailed{Issue: failed.Issue, Role: failed.Role, Launch: 1, Reason: failed.Failure, Cause: failed.FailureCause, Budgets: failed.Budgets, Limits: replayLimits}
 	if facts := handler.facts(); len(facts) != 1 || facts[0] != want {
 		t.Fatalf("facts applied = %#v, want the one failure once the serializer was free", facts)
 	}

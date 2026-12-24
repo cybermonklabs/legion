@@ -29,6 +29,7 @@ func refusedBy(err error, code, constraint string) bool {
 func laneKindsThroughOutboxKinds() []record.OutboxKind {
 	later := []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindCapPrompt,
 		record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
+		record.OutboxKindDeploymentAlert,
 		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
 		record.OutboxKindForwardMergeRead, record.OutboxKindCoreOutage, record.OutboxKindCorePoint,
 		record.OutboxKindGatewayClass, record.OutboxKindAttestationRecord, record.OutboxKindPersonAsk}

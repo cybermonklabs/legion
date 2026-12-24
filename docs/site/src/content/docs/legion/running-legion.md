@@ -2572,6 +2572,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
+The daemon queues `claim-write-refused` as a deployment alert, apart from any notice it sends to the owning architect.
+Let queued deployment alerts finish before starting an earlier daemon that cannot read those rows.
 Each `claim-write-refused`, `session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
 `outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
 microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a

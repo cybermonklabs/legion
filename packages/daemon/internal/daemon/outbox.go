@@ -1414,7 +1414,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// meets the same answer, and the finish posts the message on the issue that says so.
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
-	case record.OutboxKindControllerNotice:
+	case record.OutboxKindControllerNotice, record.OutboxKindDeploymentAlert:
 		// An alert whose route has no topic (alertline.ErrNoTopic): a
 		// retry meets the same route, which only a daemon started again with a topic changes, and
 		// the row on its issue's board lane would hold every later status write and notice of the
@@ -1537,6 +1537,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
+	case record.DeploymentAlert:
+		return r.deploymentAlert(ctx, row, value.Kind, value.Role, value.Reason)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -4150,17 +4152,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
-		// The key names the row's created_at as well as its id, for the reason
-		// record.OutboxPublishKey gives: the alert sink posts one line for each key and UTC day,
-		// and a store made afresh, restored or cloned counts its row ids on from a number the old
-		// store already used.
-		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
-		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
-		if err := r.alerts.Deliver(ctx, alert); err != nil {
-			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
-		}
-		return nil
+		return r.deploymentAlert(ctx, row, payload.Kind, payload.Role, alertText(record.Notice(payload)))
 	}
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
@@ -4209,6 +4201,16 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
 	}
 	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
+}
+
+func (r *outbox) deploymentAlert(ctx context.Context, row record.OutboxRow, kind record.NoticeKind, role claim.Role, text string) error {
+	key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
+	alert := alertline.Alert{Project: r.dispatchProject, Kind: string(kind), Issue: row.Issue,
+		Role: string(role), Key: key, Text: text}
+	if err := r.alerts.Deliver(ctx, alert); err != nil {
+		return fmt.Errorf("deliver the %s alert for %s: %w", kind, row.Issue, err)
+	}
+	return nil
 }
 
 // alertText is the text of the alert line a controller notice of an alert kind is written as: its

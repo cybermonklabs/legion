@@ -34,7 +34,13 @@ const (
 	failureDeliveryTerm     = "MSG_TERMINATED"
 )
 
-func TestAnEventNoLegionIssueOwnsIsDroppedAtOnce(t *testing.T) {
+func TestAnUnownedEventIsDroppedAndAnOwnerUnreadEventIsKept(t *testing.T) {
+	t.Parallel()
+	t.Run("proven unowned", proveUnownedGitHubFailureDropped)
+	t.Run("unread", proveUnreadGitHubFailureKept)
+}
+
+func proveUnownedGitHubFailureDropped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedFailureRecipientIssue(t, pool)
@@ -117,7 +123,7 @@ func TestALegacyGitHubEnvelopeDoesNotProveNoIssueOwnsIt(t *testing.T) {
 	}
 }
 
-func TestAGitHubFailureRetriesUnreadOwnershipAndUsesTheIssueAnswer(t *testing.T) {
+func proveUnreadGitHubFailureKept(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedFailureRecipientIssue(t, pool)

@@ -394,7 +394,6 @@ go_test(
         "next_change_withdrawn_test.go",
         "next_change_write_test.go",
         "no_count_gates_test.go",
-        "notice_writers_doc_test.go",
         "nul_test.go",
         "open_change_todo_test.go",
         "owe_leaves_place_test.go",

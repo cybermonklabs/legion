@@ -144,21 +144,6 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 		Kind: "session-store-fault", Role: fact.Role, Phase: issue.Phase, Reason: told}))
 }
 
-// claimWriteRefused tells who must know that the store refused a claim write for good
-// (intake.ClaimWriteRefused): the architect the notice's walk reaches, unless the claim is the
-// tree root's own architect, and the controller, in a row of its own (noticeWithController, or
-// that row alone where no architect is told). The roles told are those a run of provider errors
-// tells (the daemon's providerErrorRunReached):
-//
-//   - a phase worker's claim tells the architect that owns the issue and the controller;
-//   - the tree root's architect's own claim tells the controller alone, since its notice would
-//     reach the claim it is about;
-//   - a child's own architect's claim tells the architect above that child, where the walk of
-//     the notice's kind starts (record.NoticeStartsAtParent), and the controller.
-//
-// The fact's event id keeps the telling to once for each claim, generation, SQLSTATE and
-// constraint (the daemon's workflowRuntime.claimWriteRefused), so nothing here counts. An issue
-// the record does not hold tells nobody.
 func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.ClaimWriteRefused) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -168,9 +153,13 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	notice := record.Notice{Kind: record.ClaimWriteRefusedNotice, Role: fact.Role,
 		Reason: claimWriteRefusedReason(issue.Key, fact, tellsArchitect)}
 	if tellsArchitect {
-		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, notice)
+		if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
+			return intake.Result{}, err
+		}
 	}
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
+	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.DeploymentAlert{
+		Kind: notice.Kind, Role: notice.Role, Reason: notice.Reason,
+	})
 }
 
 // claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
