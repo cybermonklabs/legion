@@ -18,8 +18,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -213,11 +213,11 @@ func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
 	d.count++
+	d.mu.Unlock()
 }
 
 func (d *servedDocuments) served(t *testing.T) context.Context {

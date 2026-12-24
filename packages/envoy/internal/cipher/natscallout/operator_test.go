@@ -213,10 +213,10 @@ func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	nc, err := testnats.ConnectSeed(t, r.cluster.URL(), r.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream(nats.MaxWait(30 * time.Second))
+	js, err := nc.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
-		_, err := js.AccountInfo()
+		_, err := js.AccountInfo(nats.MaxWait(pollAsk))
 		return err == nil
 	})
 	return nc, js
@@ -382,6 +382,8 @@ type apiAnswer struct {
 }
 
 const answerWait = 30 * time.Second
+
+const pollAsk = 5 * time.Second
 
 func requestAnswer(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
 	t.Helper()
