@@ -187,6 +187,42 @@ test("refuses the scope wordings review-final found", () => {
   ]);
 });
 
+// Fails if the recheck items pass (review-final recheck N1-N4).
+test("refuses the wordings the review-final recheck found", () => {
+  for (const question of [
+    "Compare the last 24 hours with the previous 24 hours.",
+    "Compare the last 24 hours with the preceding 24 hours.",
+    "Compare the last 24 hours with the previous day.",
+    "How does this window compare with the one before it?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "How many issues are beyond the selected roots?",
+    "How many issues are not in these trees?",
+    "How many issues are there across projects?",
+    "How many issues are in another project?",
+    "Count issues including unselected ones.",
+    "How many issues are in the full database?",
+    "How many issues are in all repositories?",
+    "How many issues are there, unscoped?",
+    "How many sessions did experiment exp-42 have?",
+    "How many sessions worked on eng-12?",
+    "How many sessions worked on Eng-12?",
+    "What happened on demo-9999?",
+    "How many issues does DEMO-3 have?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(check("Summarize DEMO-3 and DEMO-11.")).not.toThrow();
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  expect(
+    parseQuestion(`What did session ${session} on worker-2 do?`, projects, now).sessionHost
+  ).toBe("worker-2");
+  expect(
+    parseQuestion(`What did session ${session} on DEMO-16 do?`, projects, now).sessionHost
+  ).toBeNull();
+  expect(check(`What did session ${session} on worker-2 do?`)).not.toThrow();
+});
+
 // Fails if the acceptance-final wordings pass the checks: a second relative period, "trailing",
 // the read model as a scope, abbreviated exclusions, other hyphens, a spaced key and "#16".
 test("refuses the wordings acceptance-final found", () => {

@@ -24,6 +24,8 @@ export type ParsedQuestion = {
     target: { kind: "all" } | { kind: "project"; project: string };
   }[];
   periods: Period[];
+  /** The question names an experiment; Ask reads issue scopes only. */
+  experiment: boolean;
   /** Tokens shaped like issue keys whose project the snapshot does not hold, such as "ENG-12". */
   foreign: string[];
   projects: string[];
@@ -83,10 +85,10 @@ const monthWord = `(${monthNames.flat().join("|")}|sept)`;
 
 const issueToken = /\b([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)-([1-9]\d*)\b(?![.]\d)/g;
 const sessionToken = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-// Any upper-case word, a hyphen and a number reads as an issue key ("ENG-12"). One whose project
-// the snapshot lacks is refused rather than ignored, so the answer never silently covers the
-// selection instead. Version names such as "UTF-8" are refused too.
-const foreignToken = /\b[A-Z][A-Z0-9]*-[1-9]\d*\b(?![.-]\d)/g;
+// Any word, a hyphen and a number reads as an issue key ("ENG-12", "eng-12"). One that is not an
+// issue of the snapshot is refused rather than ignored, so the answer never silently covers the
+// selection instead. Version names such as "UTF-8" and words such as "smoke-2" are refused too.
+const keyShaped = /\b[A-Za-z][A-Za-z0-9]*-[1-9]\d*\b(?![.-]\d)/g;
 // A negation reverses a scope request only when it governs the phrase directly, as in "not
 // across all projects" or "do not select all projects"; "not blocked across all projects" filters.
 const negation =
@@ -101,11 +103,12 @@ const asksAbout =
 const negative =
   /\b(?:\w*n['’]t|not|no|never|none|nor|neither|without|w\/o|wo|except\w*|exc|exception|excl\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*|plus|also|too|either|whether)\b/i;
 const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
-// The host after a session ID: "on host H", or "on H" when H is not an article or an issue key.
+// The host after a session ID: "on host H", or "on H" when H is not an article. An issue key there
+// names the issue, not a host; parseQuestion checks that against the snapshot's projects.
 const sessionWithHost =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(?:host\s+([A-Za-z0-9][A-Za-z0-9._-]*)|(?!(?:the|a|an|this|that|issue)\b)(?![A-Za-z][A-Za-z0-9]*-\d+\b)([A-Za-z0-9][A-Za-z0-9._-]*))/i;
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(host\s+)?(?!(?:the|a|an|this|that|issue)\b)([A-Za-z0-9][A-Za-z0-9._-]*)/i;
 const allProjects =
-  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?)|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+(?:fleet|store|database|org|organi[sz]ation|company|read\s+model|snapshot)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store|read\s+model|snapshot|data\s*set|data)|(?:outside|beyond)\s+(?:of\s+)?(?:the|this|these|those|its|their|my|our)\s+(?:trees?|selection|scope|roots?|issues?)|(?:ignor\w*|disregard\w*|regardless\s+of|without)\s+(?:the\s+)?(?:selection|scope|selected\s+(?:trees?|roots?|issues?))|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
+  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?|repos?|repositor(?:y|ies))|(?:all|every)\s+(?:of\s+the\s+)?projects|across\s+projects|(?:in|from|for)\s+another\s+(?:project|tree|team)|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole|full|complete)\s+(?:fleet|store|database|org|organi[sz]ation|company|read\s+model|snapshot|data\s*set)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store|read\s+model|snapshot|data\s*set|data)|(?:outside|beyond|not\s+in)\s+(?:of\s+)?(?:the|this|these|those|its|their|my|our)\s+(?:selected\s+|chosen\s+)?(?:trees?|selection|scope|roots?|issues?)|(?:ignor\w*|disregard\w*|regardless\s+of|without)\s+(?:the\s+)?(?:selection|scope|selected\s+(?:trees?|roots?|issues?))|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|unselected|unscoped|non-?selected|out[- ]of[- ]scope|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
 // Lower case and plural only: "the OTHER project" names a project called OTHER.
 const otherProjects =
   /\b(?:in|across|from|among|including)\s+(?:the\s+)?other\s+(?:projects|trees|teams)\b/g;
@@ -123,13 +126,14 @@ const projectPhrases = [
 ];
 const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
 const rolling =
-  /\b(?:last|past|previous|trailing|prior|preceding|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
+  /\b(?:last|past|trailing|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
   /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
 // Named periods that the rules above and chrono-node miss. Each names a span outside the URL's
 // window, so Ask refuses it rather than answer over the selected window.
+// "previous", "prior" and "preceding" name the span before another one, not the selected window.
 const namedPeriod =
-  /\b(?:q[1-4]|h[12]|(?:last|this|previous|current|next)\s+(?:sprint|quarter|half)|christmas|xmas|new\s+year'?s?(?:\s+(?:eve|day))?|boxing\s+day|thanksgiving|easter|(?:the|over|during)\s+(?:the\s+)?holidays?|eod|eow|eom|eoy|end\s+of\s+(?:the\s+)?(?:day|week|month|year|quarter)|week\s+\d{1,2}|(?:after|before|since|until|at)\s+(?:lunch|midnight|dinner|breakfast)|overnight|since\s+then|(?:on|since|from|until|till|before|after|by)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:previous|prior|last|next|following|other)\s+windows?|window\s+(?:before|after)|(?:before|after|outside)\s+(?:the|this)\s+window|(?:\d+|a|an|one|two|three|seven)\s+(?:minutes?|hours?|days?|weeks?|months?)\s+(?:before|after|earlier|prior|later|ago|back|ahead)|(?:next|coming|following|upcoming)\s+(?:\d+\s+)?(?:minutes?|hours?|days?|weeks?|months?))\b/i;
+  /\b(?:q[1-4]|h[12]|(?:last|this|previous|current|next)\s+(?:sprint|quarter|half)|christmas|xmas|new\s+year'?s?(?:\s+(?:eve|day))?|boxing\s+day|thanksgiving|easter|(?:the|over|during)\s+(?:the\s+)?holidays?|eod|eow|eom|eoy|end\s+of\s+(?:the\s+)?(?:day|week|month|year|quarter)|week\s+\d{1,2}|(?:after|before|since|until|at)\s+(?:lunch|midnight|dinner|breakfast)|overnight|since\s+then|(?:on|since|from|until|till|before|after|by)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:previous|prior|last|next|following|other)\s+windows?|window\s+(?:before|after)|(?:before|after|outside)\s+(?:the|this)\s+window|(?:\d+|a|an|one|two|three|seven)\s+(?:minutes?|hours?|days?|weeks?|months?)\s+(?:before|after|earlier|prior|later|ago|back|ahead)|(?:next|coming|following|upcoming)\s+(?:\d+\s+)?(?:minutes?|hours?|days?|weeks?|months?)|(?:previous|prior|preceding|earlier)\s+(?:\d+\s+|one\s+|two\s+|few\s+)?(?:minutes?|hours?|days?|weeks?|months?|periods?|windows?|fortnights?)|(?:one|period|window|time|span|day|week)\s+before\s+(?:it|that|this))\b/i;
 const yearOnly = /\b(in|during|since|for|throughout)\s+((?:19|20)\d{2})\b/i;
 const weekdayOnly = /\b(on|last)\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
 // "the last hour of the window" narrows inside the selected window; it does not name another one.
@@ -187,7 +191,7 @@ function blank(text: string, at: number, length: number) {
 function periodsOf(question: string, now: number): Period[] {
   let text = question;
   const found: Period[] = [];
-  for (let round = 0; round < 8; round++) {
+  for (let round = 0; round < 64; round++) {
     const next = periodOf(text, now);
     if (!next) break;
     found.push(next);
@@ -363,6 +367,14 @@ export function parseQuestion(
     }
 
   const session = sessionWithHost.exec(text);
+  const hostWord = session?.[2] ?? null;
+  const hostIsKey =
+    hostWord !== null && !session?.[1] && recognized(hostWord, projects, real, tokens);
+  const sessionHost = hostIsKey ? null : hostWord;
+  // Session IDs and the named host are not issue keys, so they are blanked before the key scan.
+  const scanned = text
+    .replace(sessionToken, (id) => " ".repeat(id.length))
+    .replace(sessionHost ? new RegExp(`\\b${escapeRegExp(sessionHost)}\\b`, "g") : /$^/, " ");
   return {
     text,
     named,
@@ -370,23 +382,43 @@ export function parseQuestion(
     unclear,
     neutral: neutral.filter((key) => !unclear.includes(key) && !focus.includes(key)),
     scope,
+    experiment: /\bexperiments?\b/i.test(text),
     periods: periodsOf(text, now),
     foreign: [
-      ...[...text.matchAll(/#\d+/g)]
-        .filter(
-          ({ index }) => !/(?:pull\s+requests?|prs?)\s*(?:number\s*)?$/i.test(before(text, index))
-        )
-        .map(([token]) => token),
-      ...new Set(
-        [...text.matchAll(foreignToken)]
+      ...new Set([
+        ...[...scanned.matchAll(/#\d+/g)]
+          .filter(
+            ({ index }) =>
+              !/(?:pull\s+requests?|prs?)\s*(?:number\s*)?$/i.test(before(scanned, index))
+          )
+          .map(([token]) => token),
+        ...[...scanned.matchAll(keyShaped)]
           .map(([token]) => token)
-          .filter((token) => !projects.has(token.slice(0, token.lastIndexOf("-"))))
-      ),
+          .filter((token) => !recognized(token, projects, real, tokens)),
+      ]),
     ],
     projects: [...mentioned],
     sessions: [...new Set([...text.matchAll(sessionToken)].map(([id]) => id.toLowerCase()))],
-    sessionHost: session?.[1] ?? session?.[2] ?? null,
+    sessionHost,
   };
+}
+
+function escapeRegExp(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Whether a key-shaped word is an issue key that the parse read: an upper-case key of a known
+ * project, or a lower-case one that the snapshot holds. */
+function recognized(
+  word: string,
+  projects: ReadonlySet<string>,
+  real: ReadonlySet<string>,
+  tokens: readonly RegExpMatchArray[]
+) {
+  const key = word.toUpperCase();
+  const prefix = key.slice(0, key.lastIndexOf("-"));
+  if (!projects.has(prefix)) return false;
+  return word === key ? tokens.some(([token]) => token === word) : real.has(key);
 }
 
 function describeScope(scope: Scope) {
@@ -434,18 +466,20 @@ export function checkQuestion(
         `The question says "${request.phrase}", but the selected scope is ${describeScope(scope)}.`
       );
   }
+  if (parsed.experiment)
+    throw conflict("Ask reads issue scopes, so it cannot answer about an experiment.");
   if (snapshot && parsed.foreign.length)
     throw conflict(
       `${parsed.foreign.join(", ")} ${parsed.foreign.length === 1 ? "looks like an issue key that is" : "look like issue keys that are"} not in this snapshot, so Ask cannot read ${parsed.foreign.length === 1 ? "it" : "them"}.`
     );
-  // A question that narrows to some issues and also names others ("in X plus Y") would read only
-  // the narrowed ones, so it is refused, even when the others are selected roots.
-  const unsure = [
-    ...parsed.unclear,
-    ...parsed.neutral.filter(
-      (key) => parsed.focus.length > 0 || scope.kind !== "roots" || !scope.roots.includes(key)
-    ),
-  ];
+  // A plain mention of selected roots reads the whole selection, which matches the question only
+  // when it names every root and narrows to no issue ("Summarize X and Y" over roots X and Y).
+  const roots = scope.kind === "roots" ? scope.roots : [];
+  const everyRoot =
+    parsed.focus.length === 0 &&
+    parsed.neutral.length === roots.length &&
+    roots.every((root) => parsed.neutral.includes(root));
+  const unsure = [...parsed.unclear, ...(everyRoot ? [] : parsed.neutral)];
   if (unsure.length)
     throw conflict(
       `Ask cannot tell how the question uses ${unsure.join(", ")}. To ask about one issue, write "on ${unsure[0]}" or "under ${unsure[0]}" in a sentence with no other condition, or select it as the scope.`
