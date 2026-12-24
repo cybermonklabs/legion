@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -51,10 +52,15 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 func TestThePrepareOperatorReadsEveryProtectedStream(t *testing.T) {
 	t.Parallel()
 	r := newOperatorRig(t, nil)
+	testnats.Trace8440(t.Name(), "rig ready")
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	testnats.Trace8440(t.Name(), "phase released set")
 	r.makeStreams(t, 1, 16, 0)
+	testnats.Trace8440(t.Name(), "streams made")
 	operator := r.connectOperator(t, hourLong(operatorAccount))
+	testnats.Trace8440(t.Name(), "operator connected")
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
+	testnats.Trace8440(t.Name(), "released decision read; refusals next")
 	for _, bucket := range otherProtected {
 		operator.refused(t, "$JS.API.STREAM.INFO."+kvBucket(bucket), nil)
 	}

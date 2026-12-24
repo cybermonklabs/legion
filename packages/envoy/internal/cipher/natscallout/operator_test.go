@@ -182,13 +182,17 @@ func newOperatorRig(t *testing.T, read func(context.Context) (natshold.Reading, 
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
+	testnats.Trace8440(t.Name(), "rig: callout cluster start began")
 	cluster := startCalloutCluster(t, keys, adminKey)
+	testnats.Trace8440(t.Name(), "rig: callout cluster started")
 	signer := newHoldSigner(t)
+	testnats.Trace8440(t.Name(), "rig: hold signer made")
 	hold := &holdStub{}
 	if read == nil {
 		read = hold.read
 	}
 	admission := startOperatorAdmission(t, cluster.URLs(), cluster.WithoutInterest, keys, read, signer, sessions...)
+	testnats.Trace8440(t.Name(), "rig: admission started")
 	return &operatorRig{operatorAdmission: admission, cluster: cluster, adminSeed: adminSeed, signer: signer, hold: hold}
 }
 
