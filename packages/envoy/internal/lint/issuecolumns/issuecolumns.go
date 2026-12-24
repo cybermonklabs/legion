@@ -19,7 +19,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "issuecolumns",
-	Doc:      "reports a write of an issue's status, labels or parent in a non-test file outside the writers issuecolumns.Writers names, a named writer that writes none, and a PATCH that does not call parentStatusConflictOf, R24's check of its plan",
+	Doc:      "reports writes of issue status, labels or parent outside the registered writers, stale writer entries, and missing parent-status checks at issue PATCH and engine close",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -28,6 +28,8 @@ const judgedIssueWriter = "internal/dispatch/api/issue_patch.go"
 
 const issueWritePlanCheck = "parentStatusConflictOf"
 
+const engineCloseGuard = "engineOpenChildren"
+
 type Writer struct {
 	Path, Reason      string
 	ServerImportsNone bool
@@ -35,6 +37,7 @@ type Writer struct {
 
 var Writers = []Writer{
 	{Path: judgedIssueWriter, Reason: "the PATCH's write core: it calls " + issueWritePlanCheck + ", which judges R24, before its first write"},
+	{Path: "internal/dispatch/api/issue_close_core.go", Reason: "the shared issue-row writer: PATCH judges its write plan and the engine close request refuses open descendants before calling it"},
 	{Path: "internal/dispatch/api/issue_create.go", Reason: "the creation of an issue, which judges R24 itself (createParentConflict): it writes the new issue's parent and labels, and no status"},
 	{Path: "cmd/dispatch-seed/", Reason: "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
 	{Path: "going/eval/write.go", Reason: "the evaluation seed inserts the historical issue rows before the server starts",
@@ -92,11 +95,15 @@ func run(pass *analysis.Pass) (any, error) {
 	if within != path.Dir(judgedIssueWriter) {
 		return nil, nil
 	}
-	if file, ok := files[judgedIssueWriter]; !ok {
-		report.Absence(pass, token.NoPos, "the rule did not read %s, the judged writer", judgedIssueWriter)
-	} else if !callsFunction(file, issueWritePlanCheck) {
-		report.Absence(pass, file.Package, "%s writes an issue's status, labels and parent and does not call %s, so R24 does not judge its writes",
-			judgedIssueWriter, issueWritePlanCheck)
+	for _, guard := range []struct{ path, check string }{
+		{judgedIssueWriter, issueWritePlanCheck},
+		{"internal/dispatch/api/close_requests.go", engineCloseGuard},
+	} {
+		if file, ok := files[guard.path]; !ok {
+			report.Absence(pass, token.NoPos, "the rule did not read %s, which checks the parent-status rule before writing", guard.path)
+		} else if !callsFunction(file, guard.check) {
+			report.Absence(pass, file.Package, "%s does not call %s, its parent-status check before writing", guard.path, guard.check)
+		}
 	}
 	return nil, nil
 }

@@ -124,7 +124,7 @@ var IndexPasses = map[string]string{
 	"api/reasoning_write.go#writeReasoningNodes":               "the request's nodes and tuples, its credential, the project of the issue it names and the state of each node it writes under",
 	"api/reasoning_write.go#writeReasoningPointer":             "the request's tuple, the node it goes out of and the far ends it names",
 	"api/reasoning_write.go#writeNodeState":                    "the request's state, the node's own row, the rows of every node under a node it takes gone, and the issue it stands under",
-	"api/issue_patch.go#writeIssueAttempt":                     "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
+	"api/issue_close_core.go#queueLockedIssueEvents":           "the requested change, the locked issue before and after the write, and the issue's own event",
 	"api/going.go#recordGoingRequest":                          "the POST's question, its project and the credential it proved",
 	"api/going.go#appendGoingEvent":                            "the frame its writer hands it and the run's last sequence",
 	"api/going.go#lockGoingRun":                                "one going_requests row an earlier build recorded with no node, and that run's going_events rows",

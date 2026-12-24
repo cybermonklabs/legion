@@ -33,7 +33,7 @@ type Writer struct {
 var Writers = []Writer{
 	{"access_group.changed", "internal/dispatch/access/store.go", "internal/dispatch/access/store.go"},
 	{"github_repository.invalidated", "internal/dispatch/delivery/github_authority.go", "internal/dispatch/delivery/github_authority.go"},
-	{"issue.closed", "internal/dispatch/api/owner.go", "internal/dispatch/api/issue_patch.go"},
+	{"issue.closed", "internal/dispatch/api/owner.go", "internal/dispatch/api/issue_close_core.go"},
 	{"issue.claimed", "internal/dispatch/api/owner.go", "internal/dispatch/api/issue_claim.go"},
 	{"comment.delivery", "internal/dispatch/outbox/role_expiry_notices.go", "internal/dispatch/outbox/role_expiry_notices.go"},
 	{"document.retired", "internal/dispatch/docs/ask_blocks.go", "internal/dispatch/docs/retire.go"},
