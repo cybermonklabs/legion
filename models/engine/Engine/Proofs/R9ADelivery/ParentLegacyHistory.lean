@@ -374,7 +374,7 @@ theorem reverseAbortSettlesParentDuty (r : Runner Original) (input : InputTrace)
           exact (actualFenceDoesNotOpenParent r fenced opening.2.1
             (opening.2.2.2.2 (edge + 1) (by omega) (by omega)).1).elim
         · omega
-      have blank := reverseDrainHasNoParentRows r boot configured fenced
+      have blank := reverseDrainHasNoParentRows (parent := parent) r boot configured fenced
         (fun k lo hi => (inside k lo hi).2.1) (fun k lo hi => (inside k lo hi).2.2.1)
       exact Or.inr (untabledOpeningTakesLegacyInstall r b boot configured afterReverse beforeQuery
         beforeAbort fenced before through blank inside abort rfl installed currentAfter)
