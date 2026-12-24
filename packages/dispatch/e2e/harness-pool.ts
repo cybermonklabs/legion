@@ -39,6 +39,7 @@ export interface StackPoolOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly bus?: boolean;
   readonly listeners?: readonly HarnessListener[];
+  readonly databaseTemplate?: string;
 }
 
 interface ControlServer {
@@ -390,7 +391,17 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     const postgres =
       count === 1 && given !== ""
         ? undefined
-        : stackPostgres({ dir: runDir, env, run: String(process.pid) });
+        : stackPostgres({
+            dir: runDir,
+            env,
+            templateArchive: options.databaseTemplate,
+            run: String(process.pid),
+          });
+    if (options.databaseTemplate && postgres === undefined) {
+      throw new Error(
+        "preparing a Postgres template requires a private Postgres, not DATABASE_URL"
+      );
+    }
     if (count > 1 && postgres === undefined) {
       throw new Error(
         `${count} Playwright workers run ${count} stacks, each with a Postgres of its own, so ` +
