@@ -953,10 +953,16 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 
 	endTurn(ctx, t, machine, implementer)
+	run("the close's effects after the implementer's turn ends")
 	awaitSent(t, machine)
 	takeHeldTask(ctx, t, machine, implementer)
 	if got := machine.Claim(); got.ServingRetro() != 1 || got.Pending == nil || got.Pending.ID != p.ID {
 		t.Fatalf("the implementer's next turn serves retro run %d on %+v, want run 1 on the retro's task %s", got.ServingRetro(), got.Pending, p.ID)
+	}
+	for _, call := range rt.Calls() {
+		if (call.Method == "Stop" || call.Method == "Release") && call.Locator.Claim == implementer {
+			t.Fatalf("the close's effects after the turn stopped the implementer (%s), want it kept for the retro", call.Method)
+		}
 	}
 }
 
