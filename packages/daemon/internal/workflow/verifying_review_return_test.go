@@ -206,9 +206,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 			if !verifies {
 				return
 			}
-			// The release: the issue's next change opens, the verifying ends, and the change starts r at
-			// its first step once a, sent back to its work there, passes again (releaseIntoNextChange). So
-			// r's no act above is a wait for m's verifying, not a stall.
 			releaseIntoNextChange(t, rig, gen, "r")
 		})
 	}

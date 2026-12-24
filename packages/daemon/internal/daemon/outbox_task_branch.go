@@ -93,9 +93,6 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			return fmt.Errorf("make the branch of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, id)
 		}
 		if need.CarriedUnmerged() {
-			// A need carried from an ended change whose work did not merge is no join input
-			// (record.PlanTask.CarriedUnmerged, as JoinInputs reads it): the task joins only what
-			// merged, the default branch where nothing did.
 			continue
 		}
 		if stored.TaskAttestations {

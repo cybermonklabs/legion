@@ -66,7 +66,6 @@ func TestTheCarriedAttestationsMigrationLeavesEveryRowBeforeItNull(t *testing.T)
 		t.Fatalf("the rules after a roll forward = %v, want %v", got, want)
 	}
 
-	// Up, back and up again on a database just below it, with nothing lost (roundTrip).
 	fresh := emptyStore(t)
 	migrateThrough(t, fresh, version-1)
 	if backExtra, backMissing, againExtra, againMissing := roundTrip(t, fresh, version, wayBack); len(backExtra)+len(backMissing)+len(againExtra)+len(againMissing) > 0 {

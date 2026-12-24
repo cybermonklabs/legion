@@ -177,26 +177,12 @@ type PlanTask struct {
 	StepWaitSince     *time.Time
 	AgentWaitEffect   int64
 	WaitedStart
-	PassedHead   string
-	JoinedHead   string
-	JoinedInputs map[string]string
-	JoinReported []int
-	JoinReturnTo int
-	// EndedUnmerged says that the task was carried into the issue's next change from the run before
-	// it, which ended, and that its work did not merge there: its passed head was empty, or its own
-	// pull request had not merged as the issue's work (workflow's versionChange, read before the
-	// change's clear deletes that run's pull request rows). A join reads such a task as no input
-	// once its steps passed (JoinInputs, the daemon's task_branch join): a task that needs it joins
-	// only what merged. A carry that carries its run copies it (CarryPlan); a new task, and a copy
-	// that starts its plan from its start, holds none. The task's return to its own work, a move to
-	// running (MoveTask), ends it: what the task passes from then on is its change's work.
+	PassedHead    string
+	JoinedHead    string
+	JoinedInputs  map[string]string
+	JoinReported  []int
+	JoinReturnTo  int
 	EndedUnmerged bool
-	// VerifyingOver says that the issue's verifying stands over this task, one task of its
-	// generation. Every entry into verifying with a plan writes it (MarkVerifyingOver), so the
-	// task still reads as the one the close waits over once a version makes another task the
-	// plan's sink. Where rows name none (a release before the name, or an older daemon after its
-	// migration), the engine names the task the loader reads as verifying before it writes a version
-	// (workflow's planGiven). A carry to a new generation copies no mark (CarryPlan).
 	VerifyingOver bool
 }
 
@@ -777,9 +763,6 @@ const planVersionColumns = `issue, generation, version, source, artifact_id, giv
 const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
 	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
 
-// planTaskAttestations is the run's completion rules, which Plan and PlansOf both read: its row's,
-// else, for a run with no row yet, the rules a next change carried onto its plan from the run before
-// (CarryRunRules, issue_plans.carried_task_attestations), else none.
 const planTaskAttestations = `coalesce((select run_retros.task_attestations from run_retros
 	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation),
 	(select bool_or(carried.carried_task_attestations) from issue_plans carried

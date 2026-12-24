@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// changeWithA stands the rig's root up to the end of a change: a next
-// change of the closed issue opens, and the owner gives it a plan of one task a (implementer,
-// reviewer), which merges; a stands in implementing.
 func changeWithA(t *testing.T) (*waitRig, int64) {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -27,10 +24,6 @@ func changeWithA(t *testing.T) (*waitRig, int64) {
 	return rig, defect
 }
 
-// endedChangeRig is changeWithA, then the change's end with no pull request of its own: its last
-// reported defect is withdrawn and a fresh read of the checks passes (endChange), so a is done where it
-// stood, its passed head empty, and the issue stands in verifying with no change open, at
-// changeGeneration.
 func endedChangeRig(t *testing.T) *waitRig {
 	t.Helper()
 	rig, defect := changeWithA(t)
@@ -51,8 +44,6 @@ func endedChangeRig(t *testing.T) *waitRig {
 	return rig
 }
 
-// versionTwo is the owner's version 2 over the change's plan, given at generation: it keeps a and adds
-// x, which needs a (x is the version's new sink).
 func versionTwo(t *testing.T, generation uint64) intake.PlanGiven {
 	t.Helper()
 	x := givenTask(t, "Do x.", "implementer")
@@ -60,13 +51,11 @@ func versionTwo(t *testing.T, generation uint64) intake.PlanGiven {
 	return ownersPlan(t, waitRoot, generation, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x)
 }
 
-// planAt is the plan of the rig's root at generation as the store holds it now.
 func planAt(t *testing.T, rig *waitRig, generation uint64) *record.StoredPlan {
 	t.Helper()
 	return planOf(t, rig, waitRoot, generation)
 }
 
-// planOf is the plan of key at generation as the store holds it now.
 func planOf(t *testing.T, rig *waitRig, key string, generation uint64) *record.StoredPlan {
 	t.Helper()
 	var stored *record.StoredPlan
@@ -81,15 +70,11 @@ func planOf(t *testing.T, rig *waitRig, key string, generation uint64) *record.S
 	return stored
 }
 
-// joinsAndStartsOf is the queued joins (task_branch rows) of task of the rig's root, and its count of worker
-// starts.
 func joinsAndStartsOf(t *testing.T, rig *waitRig, task string) ([]record.TaskBranch, int) {
 	t.Helper()
 	return joinsAndStartsOn(t, rig, waitRoot, task)
 }
 
-// joinsAndStartsOn is the queued joins (task_branch rows) of task of key, and its count of worker
-// starts.
 func joinsAndStartsOn(t *testing.T, rig *waitRig, key, task string) ([]record.TaskBranch, int) {
 	t.Helper()
 	var joins []record.TaskBranch
@@ -246,13 +231,6 @@ func TestAVersionAfterANextChangeEndedControls(t *testing.T) {
 	})
 }
 
-// keptVersionRig stands a child in verifying whose tree is not live with its version's request kept:
-// the child merged, its plan's task a done, while its root stands at done with its tree closed: not
-// live, and not lingering, which would refuse the version (versionRefusal). The owner's version 2
-// keeps a and adds x, which needs a, so the plan keeps one task no task needs, as intake requires
-// (plan.Supported). The version is taken, the request kept, carried by no
-// change, and nothing starts: the child stays in verifying at waitGeneration with x waiting. It
-// answers the rig and the root's record.
 func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -273,8 +251,6 @@ func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
 		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 	}
-	// The child ran the owner's version 1 (the rig seeds its run with the default plan, which this
-	// replaces): its one task a done.
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().DeletePlan(t.Context(), tx, waitChild, waitGeneration); err != nil {
 			return err
@@ -297,10 +273,6 @@ func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
 	return rig, root
 }
 
-// judgeStartsKept runs the root again and reads the child's checks past the merger's hour: the read
-// reaches the judge of the child's close (judgeClose), whose start of the change (startChangeIfDue)
-// the kept request is the reason of. It fails unless one change of the child opened at
-// waitGeneration+1, and answers that change's plan.
 func judgeStartsKept(t *testing.T, rig *waitRig, root record.Issue) *record.StoredPlan {
 	t.Helper()
 	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Implementing, "in_progress", "in_progress", nil

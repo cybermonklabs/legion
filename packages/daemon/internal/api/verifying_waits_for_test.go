@@ -30,10 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The tree root and the child of this file's fixture, the document of the child's plan, and the
-// instant the fixture's version is given and its state projected at. The records name the project
-// and the repository of waiting_reported_test.go (waitProject, waitRepo), which waitRepositories
-// resolves.
 const (
 	verifyingRoot  = "LEGION-230"
 	verifyingChild = "LEGION-231"
@@ -42,8 +38,6 @@ const (
 
 var verifyingNow = time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 
-// verifyingTask is one task of the child's plan: its id, its one step's role, what it needs, and
-// where version 1 leaves it.
 type verifyingTask struct {
 	id, role string
 	needs    []string

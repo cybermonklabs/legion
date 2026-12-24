@@ -29,8 +29,6 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		e.logOnCommit(ctx, "workflow: a plan of an earlier owner is set aside for a plan its owner gave", "issue", fact.Issue,
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
-	// Where the record names no task, the loader can read verifying over the plan's sink.
-	// Name the task before the write below can move that sink.
 	if given.issue != nil && given.issue.OwnState == record.IssueVerifying {
 		if err := e.coreEvents.NameVerifyingTask(ctx, tx, fact.Issue); err != nil {
 			return intake.Result{}, err
@@ -53,19 +51,6 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written, verifies)
 }
 
-// versionChange is what a version that adds a task does while a task of the recorded issue
-// verifies (verifies, CoreEvents.TaskVerifies: the issue's close waits over the task its verifying
-// stands over), in the workflow and with no change open: it starts one next change of the issue,
-// and the version's tasks run inside it, never at the generation whose work ended. The change
-// starts by the rule of new work on an issue whose work merged (D17), applied before the close:
-// where the issue starts its change in place (RequestInPlace), the change starts now
-// (StartRequestedChange), carrying the version's request, at the next generation, and the plan the
-// version wrote goes on in it (pendingVersion, carryVersion). The added tasks wait at no act until
-// the change's gate opens, whose first step keeps the rows its generation holds (planFirstStep) and
-// starts each ready task (startReady). Where the issue's change is admission's to place, the
-// request is kept for it (KeepRequest) and nothing starts now: the judge of the close starts that
-// change once the tree runs (startChangeIfDue), and carries the plan the same way. It answers
-// whether the version is the change's: false for every other version, which afterVersion takes.
 func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, verifies bool) (bool, error) {
 	issue := *given.issue
 	added := addedTasks(given, fact.Plan)
@@ -92,22 +77,11 @@ func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanG
 	return true, e.carryVersion(ctx, tx, issue.Key, carry, started)
 }
 
-// versionCarry is what the next change of an issue in verifying carries of the plan in force where a
-// version added a task to it (pendingVersion): the generation it is carried from, and the tasks whose
-// work did not merge in the run that ended there.
 type versionCarry struct {
 	from     uint64
 	unmerged []string
 }
 
-// pendingVersion reads, before a next change of issue starts, whether the plan in force at its
-// generation holds a task that waits at no act: while a task verifies only a version written after
-// the run's work ended adds one (versionChange). It answers nil where none waits. Otherwise it
-// answers the carry, with each task whose steps passed in that run and whose work did not merge
-// there, its passed head empty or its own pull request not merged as the issue's work
-// (ownPullRequestMerged). The read comes before the change's start, whose clear deletes that run's
-// pull request rows (record.Store.ClearChangeGeneration). A task that never ran there is the
-// change's own work and is not marked.
 func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Issue) (*versionCarry, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -132,24 +106,10 @@ func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return carry, nil
 }
 
-// holdsWaitingTask says whether stored holds a task that waits at no act (record.TaskWaiting). In
-// verifying only a version written after the run's work ended adds one, and while it waits that
-// version's request is kept (versionChange, KeepRequest): its change has not opened yet.
 func holdsWaitingTask(stored *record.StoredPlan) bool {
 	return stored != nil && slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.State == record.TaskWaiting })
 }
 
-// carryVersion carries the plan of carry (pendingVersion) into started, the next change that just
-// started of the issue keyed key, as versionChange carries it: with its run state
-// (record.Store.CarryPlan, carried), each task whose work did not merge marked so
-// (record.Store.MarkEndedUnmerged), which no join and no attester reads as an input once its steps
-// passed (record.StoredPlan.JoinInputs, AttestedInputs, and the workflow core's joinInputs and
-// attestedInputs), and the completion rules of the run it came from (record.Store.CarryRunRules).
-// The change's own run has no row until its first phase starts, and a plan whose run has no row
-// reads as one that does not attest; with the rules carried, a task carried waiting on a need that
-// passed counts that need as done at the change's gate (needsDone), as the run it came from did,
-// and the run's row takes the same rules at its start. A nil carry or no change started carries
-// nothing.
 func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *versionCarry, started *record.Issue) error {
 	if carry == nil || started == nil {
 		return nil

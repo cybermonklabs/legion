@@ -119,7 +119,6 @@ func TestACarriedTaskReworkedAtANewHeadIsAnInput(t *testing.T) {
 	}
 }
 
-// stepsOf is the steps of task among steps.
 func stepsOf(steps []PlanStep, task string) []PlanStep {
 	var of []PlanStep
 	for _, step := range steps {

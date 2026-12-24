@@ -99,8 +99,6 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 		query = `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
 		values ($1, $2, $3, $4, $5, false)` + conflict
 	} else {
-		// The rules a next change carried, where it carried any, go in first; the insert below then
-		// finds the row and keeps them.
 		carried := `with carried as (select bool_or(carried_task_attestations) as attests from issue_plans
 			where issue = $1 and generation = $2)
 		insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)

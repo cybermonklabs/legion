@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// verifyingOverOf is each task of the plan of key at generation the record names as the one its
-// issue's verifying stands over (record.PlanTask.VerifyingOver).
 func verifyingOverOf(t *testing.T, rig *waitRig, key string, generation uint64) []string {
 	t.Helper()
 	var named []string
@@ -62,14 +60,8 @@ func TestEachRouteIntoVerifyingNamesOneTask(t *testing.T) {
 	})
 }
 
-// verifyingOverVersion is the migration that adds plan_tasks.verifying_over.
 const verifyingOverVersion = 20261223234940
 
-// asTheReleaseBefore leaves the rig's rows as a release before the name of the task an issue's
-// verifying stands over left them: dropped is the database that release ran, the column and its
-// migration's row taken away by the way back the migration's header carries, and the migration then
-// applied as the store applies it on the deploy of this release; otherwise the rows an older daemon
-// writes after the migration, which name no task.
 func asTheReleaseBefore(t *testing.T, rig *waitRig, dropped bool) {
 	t.Helper()
 	if !dropped {

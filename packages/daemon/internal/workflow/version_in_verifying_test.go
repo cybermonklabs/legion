@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// readyChild stands waitRig's child at at with the owner's plan of two tasks: a (implementer,
-// reviewer), done at its review, and x (implementer), which needs a and waits at no act, so its
-// needs are done. At verifying the child stands where GitHub's merge left it (mergeChild), its
-// close waiting on its checks; at admitted its tree's gate is open.
 func readyChild(t *testing.T, at phase.Phase) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -60,8 +56,6 @@ func readyChild(t *testing.T, at phase.Phase) *waitRig {
 	return rig
 }
 
-// xStarts is how far x of the rig's child went toward a start: where it stands, the worker starts
-// queued for it and the joins of its needs queued (task_branch rows).
 type xStarts struct {
 	task   record.PlanTask
 	starts int
@@ -84,8 +78,6 @@ func xStartsOf(t *testing.T, rig *waitRig) xStarts {
 	return got
 }
 
-// unstarted says whether x stands as a task that never started: waiting at no act, with no start
-// and no join of it queued.
 func (x xStarts) unstarted() bool {
 	return x.task.State == record.TaskWaiting && !x.task.Place.Started() && x.starts == 0 && x.joins == 0
 }
@@ -190,11 +182,6 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 	}
 }
 
-// rootVerifyingBesideTester is the rig's root whose own pull request merged
-// (walkedMergeBesideTasks, mergeOwnPullRequest), so m verifies, with a passed and t, a passed
-// tester of a, waiting for the verifying; with addsX, version 3 also adds x, which needs m and waits
-// at no act, as a version written while the root verifies leaves it. It answers the rig and the
-// run's generation.
 func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 	t.Helper()
 	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
@@ -220,11 +207,6 @@ func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 	return rig, gen
 }
 
-// rootBesideTesterAddingLostX is walkedMergeBesideTasks' root with a passed and t, as
-// rootVerifyingBesideTester stands it, whose version 3 adds x, waiting at no act, with a step of
-// the plan's checker on a model the deployment no longer lists. With merged, m's own pull
-// request merged first, so the root's close waits in verifying; without it the root stands at its
-// merge, at work. It answers the rig and the run's generation.
 func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 	t.Helper()
 	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
@@ -250,8 +232,6 @@ func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 
 const lostSinkModel = "m-b"
 
-// putVersionAddingLostSink writes version 3 of the root's plan at gen as putVersionAddingSink does,
-// except x's step uses a role the plan defines on an unlisted model, so the boot's stop reaches x.
 func putVersionAddingLostSink(t *testing.T, tx pgx.Tx, gen uint64) error {
 	t.Helper()
 	ctx, store := t.Context(), record.NewStore()
@@ -310,8 +290,6 @@ func TestABootStopsALostPlanRoleWhileAnIssueVerifies(t *testing.T) {
 	}
 }
 
-// startsOfRootTask counts the starts queued for task of the rig's root (the supervise rows of kind
-// start).
 func startsOfRootTask(t *testing.T, rig *waitRig, task string) int {
 	t.Helper()
 	n := 0
@@ -323,7 +301,6 @@ func startsOfRootTask(t *testing.T, rig *waitRig, task string) int {
 	return n
 }
 
-// rootTodo is a person's move of the rig's root, as the record holds it in issue, to todo.
 func rootTodo(issue record.Issue) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: issue.Key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo",
 		Title: issue.Title, Rank: issue.Rank}
@@ -459,12 +436,6 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 	}
 }
 
-// endedChildChange stands the rig's child, in a tree that runs, where a next change that opened no
-// pull request ended (endChange): the child merged and verifies; a reported defect opens a change
-// at changeGeneration, past the merger's hour; the owner gives it a plan of one task a (implementer,
-// reviewer), whose first step starts; the defect is withdrawn, and a fresh read of the checks ends
-// the change. a is done where it stood, its passed head empty, and the child stands in verifying
-// at changeGeneration with no change open.
 func endedChildChange(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -495,8 +466,6 @@ func endedChildChange(t *testing.T) *waitRig {
 	return rig
 }
 
-// closeTree stands the rig's tree as not live: its root done and its lifecycle gone, so a request
-// for new work on the child is kept for the judge of its close (RequestInPlace).
 func closeTree(t *testing.T, rig *waitRig) {
 	t.Helper()
 	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
@@ -602,9 +571,6 @@ func TestAVersionThatMovesTheSinkKeepsTheVerifyingHold(t *testing.T) {
 	}
 }
 
-// putVersionAddingSink writes version 3 of the root's plan at gen, as a version kept while the issue
-// verifies writes it: every task of the plan in force as it stands, and x, an implementer waiting at
-// no act that needs m, so x is the plan's one task no task needs.
 func putVersionAddingSink(t *testing.T, tx pgx.Tx, gen uint64) error {
 	t.Helper()
 	ctx, store := t.Context(), record.NewStore()

@@ -340,9 +340,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				// A task held for a verifying, passed or running, names the task whose verifying holds
-				// it: the task the issue's verifying stands over (record.StoredPlan.VerifyingTask), not
-				// the plan's sink, which a version that adds a task needing that task moves.
 				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
 					if !verifyingRead {
 						verifying, verifies = (&record.StoredPlan{Tasks: tasks}).VerifyingTask()
