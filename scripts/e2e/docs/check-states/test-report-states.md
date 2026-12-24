@@ -28,7 +28,7 @@ Apply each patch alone in a separate scratch copy of the same head. Run the comm
 | --- | --- |
 | `check-states-report-no-outcome-read.patch` | `no-outcome-read` fails at `no-outcome-read`. The settler asks for the declared check's commit check-runs list, which the stand-in logs and refuses. |
 | `check-states-report-late-report.patch` | `late-report` fails at `late-yes`. H0's report is accepted before Dispatch sees that head, so the open and move deliveries still establish the initial states. Only the late H1 report's own transaction can mark H1 again. |
-| `check-states-report-report-before-start.patch` | `report-before-start` fails at `initial-event`. No startup path through `delivery.markOpenHeadsOwed` marks the open head. |
+| `check-states-report-report-before-start.patch` | `report-before-start` fails at `initial-event`. Neither startup mark marks the open head: `delivery.markOpenHeadsOwed` (the delivery durable's take-over and the CI record watch) and `cievents.MarkOpenHeadsOwed` (the CI intake's hold) both mark nothing. |
 | `check-states-report-former-head.patch` | `former-head` fails at `no-yes-at-h1`. The settler uses the current head's report when it settles the former head. |
 | `check-states-report-state-and-event.patch` | `state-and-event` fails at `stored-state`. Dispatch publishes the `yes` event without writing its `check_states` row. |
 
