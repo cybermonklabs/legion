@@ -92,11 +92,6 @@ func TestContinuationWritesRefusesADatabaseOutsideProductionsLocale(t *testing.T
 			SideColumns: []writesColumn{{"key", "text"}, {"updated_at", "timestamp with time zone"}, {"closed_at", "timestamp with time zone"}},
 			SideIndexes: []writesMetaIndex{{Primary: true, Valid: true, Definition: "CREATE UNIQUE INDEX issue_list_times_pkey ON public.issue_list_times USING btree (key)"}},
 			Triggers:    map[string]string{"issues_issue_list_times_insert": "O", "issues_issue_list_times_update": "O"},
-			Walinspect: &writesWalinspect{Schema: "public", Functions: []struct {
-				Name      string `json:"name"`
-				Arguments string `json:"arguments"`
-				Allowed   bool   `json:"allowed"`
-			}{{"pg_get_wal_records_info", "pg_lsn, pg_lsn", true}, {"pg_get_wal_block_info", "pg_lsn, pg_lsn, boolean", true}}},
 		}
 	}
 	for _, locale := range []string{"en_US.UTF-8", "en_US.UTF8", "en_US.utf8"} {

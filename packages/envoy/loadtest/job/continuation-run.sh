@@ -858,8 +858,7 @@ try:
     if not dsn.startswith((b"postgres://", b"postgresql://")) or b"\0" in dsn:
         raise Refused()
     # libpq takes the user and password from before the first @ of the part before the first /,
-    # Go's net/url, with which Dispatch's and loadgen's pgx read the same URL, ends them at a ? or
-    # #, and RFC 3986 allows no unencoded @, /, ? or # in a user or password. So a second @ in that
+    # and RFC 3986 allows no unencoded @, /, ? or # in a user or password. So a second @ in that
     # part, or a ? or # before its @, puts part of a credential into another field.
     authority = dsn.split(b"://", 1)[1].split(b"/", 1)[0]
     userinfo, at, _ = authority.partition(b"@")

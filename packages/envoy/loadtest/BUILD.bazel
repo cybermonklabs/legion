@@ -182,6 +182,7 @@ go_test(
         "continuation_run_test.go",
         "continuation_test.go",
         "continuation_writes_cleanup_test.go",
+        "continuation_writes_functions_test.go",
         "continuation_writes_test.go",
         "guard_test.go",
         "heaponly_kinds_test.go",
@@ -204,7 +205,13 @@ go_test(
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    # continuation_writes_functions_test.go reads the write phases' statements from the package's
+    # Go source.
+    data = glob(["testdata/**"]) + glob(
+        # keep
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ) + [
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         # heaponly_test.go and heaponly_kinds_test.go run this script's heap-only-judge mode and its
@@ -271,6 +278,7 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
