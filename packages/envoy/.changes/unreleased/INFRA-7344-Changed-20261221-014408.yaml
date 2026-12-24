@@ -13,16 +13,20 @@ body: |-
   write answers come from the same rows. So a route or a claim that changes after a write no
   longer changes who receives that write's event. An event that a server before this release
   wrote has no mark: the outbox chooses its recipients as before, and records them as rows. At
-  the write, a route that does not parse, or a session longer than 1,905 bytes (the longest
-  session id Envoy holds), gets no row and holds back none of the event's other copies, and the
-  write logs a warning naming such a route; on that older path only the same session bound
-  applies. A role of any length gets its row.
+  the write, a route that does not parse, a session longer than 1,905 bytes (the longest session
+  id Envoy holds) or a role longer than 2,538 bytes gets no row and no copy, holds back none of
+  the event's other copies, and the write logs a warning naming such a route. On that older path
+  a session past the bound gets no row, and a role past the bound is no destination at all. On the
+  release before, a person's event routed to a role whose subject is longer than 2,696 bytes failed
+  the outbox's record on every try, since the index of `published_destinations` refuses such a
+  subject, and held back every later event of the issue; this release sends that role nothing.
 
   An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
   lists an item from its write's commit, before any copy is sent: a routed item from its rows, and
-  a mention or a message to the session from its pending delivery intent. A copy to a role adds no
-  item to any session's answers, and the holder's taken attempt stays an item of the holder's. At
-  a past time the read no longer leaves out `items` and `total`.
+  a mention or a message to the session from the delivery intent its own write commits, until
+  that delivery's receipt. A Retry's delivery is listed once the listener takes it. A copy to a
+  role adds no item to any session's answers, and the holder's taken attempt stays an item of the
+  holder's. At a past time the read no longer leaves out `items` and `total`.
 
   The v1 incremental read accounts for recipient rows that catch-up can add after publication,
   including a marked event that an older outbox sent. Its opaque cursors identify these membership

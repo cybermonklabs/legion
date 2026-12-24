@@ -387,10 +387,9 @@ var CutReadTables = map[string]string{
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
 	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
 		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
-	"delivery_intents": "Only the intents created at or before the cut that the relay had not settled by it " +
-		"(settled_at null or after the cut): an intent pending at the cut, whatever it ended in. " +
-		"An intent settled taken by the cut is read through its attempt's shadow (comment_deliveries, message_deliveries) " +
-		"(sessionanswers' pendingIntents).",
+	"delivery_intents": "Only the intents created at or before the cut by their post's own write, which names the event it appended beside them " +
+		"and shares that event's created_at, whose attempt had no receipt at or before the cut: the attempt's shadow (comment_deliveries, message_deliveries) " +
+		"gives no state to an attempt that no receipt or reply at the cut dates (sessionanswers' pendingIntents).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",

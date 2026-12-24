@@ -24,44 +24,11 @@ func privateProjectFixture(t *testing.T) *answersFixture {
 
 func (f *answersFixture) positionFor(t *testing.T, viewer model.Viewer) Position {
 	t.Helper()
-	position, err := PositionAt(t.Context(), f.database.Pool, viewer, f.newest(t), answersReader, f.now.Add(-7*24*time.Hour))
+	position, err := PositionAt(t.Context(), f.database.Pool, viewer, f.newest(t), f.now.Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatalf("read %s's position: %v", viewer.Person, err)
 	}
 	return position
-}
-
-// A cursor tells its reader nothing of a pending intent whose post the reader may not read
-// (positionQuery): after a pending intent to the session of a comment, and of a message, on a
-// private project's issue, a reader who does not see the project gets the cursor it got before
-// the intent, and a reader who sees the project gets the intent's created_at as the cursor's
-// Unsettled.
-func TestACursorCarriesNoPendingIntentWhosePostItsReaderMayNotRead(t *testing.T) {
-	t.Parallel()
-	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			f := privateProjectFixture(t)
-			f.send()
-			before := f.positionFor(t, privateProjectNonmember)
-			at := f.now.Add(-10 * time.Minute)
-			var post, reason string
-			if kind == model.IntentPostComment {
-				post, reason = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "A private mention.", at: at}).ID, model.IntentReasonMention
-			} else {
-				target := "session:" + answersReader
-				post, reason = f.message(fixtureMessage{issue: "AN-1", author: alice, body: "A private message.", target: &target, at: at}).ID, model.IntentReasonDirect
-			}
-			f.intent(kind, post, "session:"+answersReader, answersReader, reason, "steer", model.IntentPending, at, nil)
-			f.send()
-			if got := f.positionFor(t, privateProjectNonmember); got.Cursor() != before.Cursor() {
-				t.Errorf("a reader who does not see the project gets cursor %s after the pending %s intent, want %s, the one before it", got.Cursor(), kind, before.Cursor())
-			}
-			if got := f.positionFor(t, privateProjectMember); !got.Unsettled.Equal(at) {
-				t.Errorf("a reader who sees the project gets Unsettled %v, want the pending %s intent's created_at %v", got.Unsettled, kind, at)
-			}
-		})
-	}
 }
 
 // A cursor tells its reader nothing of a person's event it may not read (positionQuery's event

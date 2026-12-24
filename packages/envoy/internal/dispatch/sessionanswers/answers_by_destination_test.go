@@ -540,10 +540,11 @@ type sessionsWindowRead struct {
 // condition alone. S1 reads event_recipients through recipientsIndex alone, by an Index Scan or a
 // Bitmap Heap Scan of its one Bitmap Index Scan, whose Index Cond names both the addressee and
 // event_at, and probes events by one Index Scan of eventsKey by the event's id. The other event
-// reads are answer_events' per-ask reads through askPayloadIndex and failed_receipt_ids' scan of
-// the session's failed receipts in the window. It returns S1's reads, or nil if the plan holds
-// none or more than one of either. Each failure names subject and prints the plan through
-// t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+// reads are answer_events' per-ask reads through askPayloadIndex, failed_receipt_ids' scan of the
+// session's failed receipts in the window, and one probe in each intent arm of an intent's event by
+// its id (isOwnWriteProbe). It returns S1's reads, or nil if the plan holds none or more than one of
+// either. Each failure names subject and prints the plan through t.Errorf, which is what a control
+// reads (explaintest.RequireControlFails).
 func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) *sessionsWindowRead {
 	t.Helper()
 	keyed := func(index explaintest.Node) bool {
@@ -552,6 +553,7 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	}
 	var reads []sessionsWindowRead
 	var probes []explaintest.Node
+	ownWrites := 0
 	for _, node := range explaintest.Nodes(t, plan) {
 		switch {
 		case node.Relation == "event_recipients" && node.Type == "Bitmap Heap Scan":
@@ -563,6 +565,8 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 			}
 			reads = append(reads, sessionsWindowRead{index: node, rows: node})
 		case node.Relation != "events" || node.Type == "Bitmap Heap Scan" || isFailedReceiptScan(node):
+		case isOwnWriteProbe(node):
+			ownWrites++
 		case (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex:
 		case node.Type == "Index Scan" && node.Index == eventsKey && explaintest.CondNamesFirstKey(node.IndexCond, "id"):
 			probes = append(probes, node)
@@ -588,6 +592,9 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 				subject, scan.Bitmap, eventsKey, plan)
 		}
 	}
+	if ownWrites != 2 {
+		t.Errorf("%s probes an intent's event %d times, want once in each of the two intent arms:\n%s", subject, ownWrites, plan)
+	}
 	if len(reads) != 1 || len(probes) != 1 {
 		t.Errorf("%s reads event_recipients through %s %d times and probes events through %s %d times, want each once:\n%s",
 			subject, recipientsIndex, len(reads), eventsKey, len(probes), plan)
@@ -602,4 +609,12 @@ func isFailedReceiptScan(node explaintest.Node) bool {
 	return node.Index == "events_session_failed_message_deliveries" &&
 		explaintest.CondNamesFirstKey(node.IndexCond, "id") &&
 		explaintest.CondNamesFirstKey(node.IndexCond, "created_at")
+}
+
+// isOwnWriteProbe is an intent arm's probe of an intent's event by its id, by which it tells an
+// intent its post's own write committed (ownWrite). EXPLAIN names each probe after the first by
+// the alias with a suffix of its own (own_write_1).
+func isOwnWriteProbe(node explaintest.Node) bool {
+	return (node.Alias == "own_write" || strings.HasPrefix(node.Alias, "own_write_")) && node.Type == "Index Scan" &&
+		node.Index == eventsKey && explaintest.CondNamesFirstKey(node.IndexCond, "id")
 }

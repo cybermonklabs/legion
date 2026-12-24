@@ -654,8 +654,9 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 }
 
 // requireMessageDeliveryPlan permits only the source's one index-only scan of the window, the two
-// command probes keyed by message ID, and the pending-intent arm's one probe of each intent's
-// message (noFailedAcceptance), not a window scan for each command.
+// command probes keyed by message ID, and the message intent arm's one probe of each intent's
+// attempt by its message and attempt (pendingIntents' messageAttempt), not a window scan for each
+// command.
 func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	var windows, probes, intentProbes int
@@ -667,8 +668,8 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 		case node.Alias == "md" && node.Type == "Index Only Scan" && node.Index == "message_deliveries_session_taken" &&
 			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= "):
 			windows++
-		case node.Alias == "failed_acceptance" && strings.HasPrefix(node.IndexCond, "(message_id = ") &&
-			strings.HasSuffix(node.IndexCond, ".post_id)"):
+		case node.Alias == "message_attempt" && strings.HasPrefix(node.IndexCond, "((message_id = ") &&
+			strings.Contains(node.IndexCond, ".post_id) AND (attempt = ") && strings.HasSuffix(node.IndexCond, ".attempt))"):
 			intentProbes++
 		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
 			probes++
@@ -683,15 +684,15 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 	}
 }
 
-// While a message's delivery intent to the session is pending, the list shows what the deliveries
-// show: an ordinary message no attempt took yet is listed from its intent, but a command the person
-// sent to the session itself is listed only once an attempt of it is taken or accepted
-// (noDirectCommand), and a message whose attempt the session accepted and then failed is not listed
-// from its intent (noFailedAcceptance): a failed command only through its failed receipt or its
-// recorded outcome, which only a reader of command outcomes takes. So it is in the read, in a read
-// at a cut, and in an after read, which names changed only the ordinary message and removed only
-// the ordinary message whose attempt failed, which its intent listed before the failure: no intent
-// ever lists a command (reachStatement).
+// While a message's own delivery intent to the session lists it, the list shows what the
+// deliveries show: an ordinary message whose attempt no session took yet is listed from its
+// intent, but a command the person sent to the session itself is listed only once an attempt of it
+// is taken or accepted (noDirectCommand), and a message whose attempt the session accepted and then
+// failed is not listed from its intent, whose attempt the failure's receipt ended: a failed command
+// only through its failed receipt or its recorded outcome, which only a reader of command outcomes
+// takes. So it is in the read, in a read at a cut after that receipt, and in an after read, which
+// names changed only the ordinary message and removed only the ordinary message whose attempt
+// failed, which its intent reached: no intent ever lists a command (reachStatement).
 func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -719,8 +720,11 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 		tc := &cases[i]
 		message := f.message(fixtureMessage{author: alice, body: tc.body, target: &target, at: at})
 		tc.id = message.ID
+		f.messageCreated(message)
 		if tc.attempt != nil {
 			f.commandDelivery(message, 1, *tc.attempt)
+		} else {
+			f.messageDelivery(message, "", "steer", "pending", at)
 		}
 		f.intent("message", message.ID, target, answersReader, model.IntentReasonDirect, "steer", "pending", at, nil)
 	}

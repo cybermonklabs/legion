@@ -1800,3 +1800,64 @@ func (f *answersFixture) listInBoth(t *testing.T, session string) displaymodel.S
 	}
 	return listed
 }
+
+// A post's own write lists its mention of the session from the write's commit, before any relay
+// takes the delivery: on a server that runs no relay, so each delivery stays pending, a comment
+// whose create mentions the session and a comment whose edit adds that mention each commit a
+// pending attempt and a delivery intent that names the write's event and shares its created_at
+// (sessionanswers' ownWrite). The full read lists each comment as a mention from that write, the
+// first after read from a cursor taken before the write names it changed, and the after read that
+// follows names nothing.
+func TestAPostsOwnWriteListsItsPendingMentionFromItsCommit(t *testing.T) {
+	t.Parallel()
+	listener, _ := newBroadcastListener(t, `[
+		{"session_id":"`+answersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200}
+	]`)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	issue := createInteractionIssue(t, handler, "ANS", "Session answers", "The issue's spec.")
+	f := &answersFixture{handler: handler, database: database, deps: deps, served: served, issue: issue.Key, title: "Session answers"}
+	target := "session:" + answersSession
+	requireListedFromItsWrite := func(t *testing.T, cursor, id, eventType string) {
+		t.Helper()
+		var pending, ownWrite bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select i.state = 'pending' and d.state = 'pending', e.type = $3 and e.created_at = i.created_at
+			from delivery_intents i
+			join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			join events e on e.id = i.event_id
+			where i.post_id = $1 and i.target = $2
+		`, id, target, eventType).Scan(&pending, &ownWrite); err != nil {
+			t.Fatalf("read the delivery intent of comment %s: %v", id, err)
+		}
+		if !pending || !ownWrite {
+			t.Fatalf("comment %s's intent and attempt are pending=%t, and its intent names its %s, created with it=%t; want both",
+				id, pending, eventType, ownWrite)
+		}
+		listed := f.list(t, answersSession, "")
+		if !slices.ContainsFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool {
+			return item.ID == id && item.Relation == model.SessionAnswerRelationMentionedYou
+		}) {
+			t.Fatalf("the full read lists %+v, want comment %s as %s", listed.Items, id, model.SessionAnswerRelationMentionedYou)
+		}
+		first := f.changesAfter(t, answersSession, cursor)
+		if len(first.Changed) != 1 || first.Changed[0].ID != id || len(first.Removed) != 0 {
+			t.Fatalf("the after read names %+v changed and %v removed, want only comment %s changed", first.Changed, first.Removed, id)
+		}
+		if idle := f.changesAfter(t, answersSession, first.Cursor); len(idle.Changed) != 0 || len(idle.Removed) != 0 {
+			t.Fatalf("the idle after read names %+v changed and %v removed, want nothing", idle.Changed, idle.Removed)
+		}
+	}
+
+	cursor := f.list(t, answersSession, "").Cursor
+	created := f.write(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
+		"body": "The queue needs an index.", "mentions": []map[string]any{{"target": target}},
+	}, "alice")
+	requireListedFromItsWrite(t, cursor, created, "comment.created")
+
+	edited := f.write(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "The pool needs a resize."}, "alice")
+	cursor = f.list(t, answersSession, "").Cursor
+	f.write(t, http.MethodPatch, "/api/v1/comments/"+edited, map[string]any{
+		"body": "The pool needs a resize, [session](dispatch://agent/" + answersSession + ").",
+	}, "alice")
+	requireListedFromItsWrite(t, cursor, edited, "comment.edited")
+}

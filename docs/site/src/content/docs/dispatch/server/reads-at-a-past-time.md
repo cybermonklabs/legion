@@ -157,7 +157,8 @@ So under a token that carries a cut, that poll gets the items of the 72 hours be
 At a cut, `GET /api/v1/agents/{session_id}/answers` reads the rows of `event_recipients` and the delivery intents under the rules that `asof.CutReadTables` states for them.
 A row that a write recorded at its event's commit counts where the events shadow holds that event.
 A row that the outbox's lookup path or the catch-up pass recorded, for an event that an older build wrote or published, counts only where the event's `published_at` is at or before the cut, whenever the row was written: the lookup path writes rows at every attempt, and the catch-up pass writes the rows of unpublished events too.
-A pending delivery counts where its intent was created by the cut and not settled by it (`delivery_intents.settled_at`), whatever it ended in, and a delivery the listener took counts where its receipt is at or before the cut.
+A delivery that a post's own write committed (its create, or an edit that adds a mention) counts where its intent was created by the cut and its attempt had no receipt at or before the cut, whatever it ended in.
+A delivery the listener took counts where its receipt is at or before the cut, and a delivery that a Retry or an older build opened counts only so.
 So the answer gives its items and its total at every cut, and leaves out only the question of an item's ask whose wording at the cut no record gives.
 At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
@@ -168,6 +169,7 @@ A server refuses a well-formed cursor from the older rules with `409 ANSWERS_CUR
 An older server refuses a cursor from these rules with `400 INVALID_QUERY`.
 After either incompatible-cursor refusal, the consumer reads the whole list without `after` and replaces its cached items and cursor with that response, rather than merging it into the previous list.
 Requests that alternate between builds can require repeated full reads until the rollout ends.
+An older build's process that changes a delivery intent with no event is not seen by an after read until the session reads its whole list again.
 The v2 route returns full pages and takes no `after` cursor.
 The agent host's `readSessionAnswers` also requests a full list with `maxChars`, so it uses no incremental-cursor recovery.
 

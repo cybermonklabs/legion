@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -53,7 +54,7 @@ func (f *answersFixture) newest(t *testing.T) int64 {
 
 func (f *answersFixture) position(t *testing.T) Position {
 	t.Helper()
-	position, err := PositionAt(context.Background(), f.database.Pool, *model.ServerViewer, f.newest(t), answersReader, time.Now().Add(-7*24*time.Hour))
+	position, err := PositionAt(context.Background(), f.database.Pool, *model.ServerViewer, f.newest(t), time.Now().Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatalf("read the position at the newest event: %v", err)
 	}
@@ -312,7 +313,7 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 						t.Fatal("the commit-time recipient's list lacks the comment before the catch-up pass")
 					}
 				}
-				cursor, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
+				cursor, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), time.Now().Add(-7*24*time.Hour))
 				if err != nil {
 					t.Fatalf("read the position before the catch-up pass: %v", err)
 				}
@@ -365,7 +366,7 @@ func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.
 			`)
 			f.send()
 
-			position, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
+			position, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), time.Now().Add(-7*24*time.Hour))
 			if err != nil {
 				t.Fatalf("read the position with an old published event: %v", err)
 			}
@@ -376,93 +377,210 @@ func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.
 	}
 }
 
-// A mention whose delivery intent to the reader is pending when a read takes its position is in
-// the reader's list from its write's commit. The relay can settle that intent with no event that
-// names the comment, where another sender settled its attempt first (api's settleRelayIntent,
-// with no attempt to update): the position keeps the time of the oldest intent to a session still
-// pending (Position.Unsettled), and the next after read reads the reader's intents from that time
-// again, so the comment, which the full read no longer renders once its intent ended failed (the
-// control), is named removed.
-func TestAnAfterReadNamesAMentionWhoseIntentSettledWithNoReceiptRemoved(t *testing.T) {
-	t.Parallel()
-	f := afterReadFixture(t)
-	target := "session:" + answersReader
-	at := time.Now().Add(-time.Minute)
-	mention := f.mentionedComment("AN-3", "@session-reader, the shard moved.", target, at, &at,
-		issueOwner("AN-3").topic("comment.created"), roleTopic)
-	f.commentDelivery(mention, answersReader, "failed", at)
-	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
-		CommentID: mention.ID, Target: target, Attempt: 1, Delivery: "steer", SessionID: new(answersReader), State: "failed",
-	}, at.Add(time.Second))
-	f.intent("comment", mention.ID, target, answersReader, "mention", "steer", "pending", at, nil)
-	f.send()
-	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
-	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
-		t.Fatal("control: the reader's list lacks the mention while its intent is pending")
+// requireNamedThenQuiet fails unless the reader's after read from cursor names exactly changed, each
+// as the full read renders it, and exactly removed, and the two after reads that follow it, each
+// from the cursor the one before answered, name nothing. It answers the first after read.
+func (f *answersFixture) requireNamedThenQuiet(t *testing.T, cursor Position, changed, removed []model.SessionAnswerRef) Change {
+	t.Helper()
+	first := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, first.Changed, changed...)
+	if !slices.Equal(first.Removed, removed) {
+		t.Errorf("the after read names %v removed, want %v", first.Removed, removed)
 	}
-	cursor := f.position(t)
-	f.exec(`
-		update delivery_intents set state = 'failed', last_error = 'the session refused the send', settled_at = now()
-		where post_id = $1
-	`, mention.ID)
-	f.send()
-	if _, ok := f.rendered(t, answersReader)[ref]; ok {
-		t.Fatal("control: the reader's list holds the mention after its intent ended failed")
-	}
+	f.requireQuiet(t, first.Next)
+	return first
+}
 
-	change := f.changesSince(t, answersReader, cursor)
-	if len(change.Changed) != 0 || !slices.Equal(change.Removed, []model.SessionAnswerRef{ref}) {
-		t.Fatalf("the after read names %v changed and %v removed, want only the mention %s removed", change.Changed, change.Removed, mention.ID)
+// requireQuiet fails unless two after reads of the reader from next, each from the cursor the one
+// before answered, name nothing.
+func (f *answersFixture) requireQuiet(t *testing.T, next Position) {
+	t.Helper()
+	for read := range 2 {
+		idle := f.changesSince(t, answersReader, next)
+		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
+			t.Fatalf("idle after read %d from %+v names %v changed and %v removed, want nothing", read+1, next, idle.Changed, idle.Removed)
+		}
+		next = idle.Next
 	}
 }
 
-// A Retry commits its attempt's delivery intent with no event that names the comment, so no after
-// read walks to it, yet the full read lists the mention from that commit (the control). An after
-// read reads the session's intents created after its cursor's event, so the first after read from
-// a position taken before the Retry names the comment as the full read renders it.
-func TestAnAfterReadCarriesAMentionARetryLeftPending(t *testing.T) {
-	t.Parallel()
-	f := afterReadFixture(t)
-	target := "session:" + answersReader
-	at := time.Now().Add(-time.Minute)
-	mention := f.mentionedComment("AN-3", "@session-reader, the shard is back.", target, at, &at,
-		issueOwner("AN-3").topic("comment.created"), roleTopic)
-	f.commentDelivery(mention, answersReader, "failed", at)
-	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
-		CommentID: mention.ID, Target: target, Attempt: 1, Delivery: "steer", SessionID: new(answersReader), State: "failed",
-	}, at.Add(time.Second))
-	f.intent("comment", mention.ID, target, answersReader, "mention", "steer", "failed", at, new(at.Add(time.Second)))
-	f.send()
-	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
-	if _, ok := f.rendered(t, answersReader)[ref]; ok {
-		t.Fatal("control: the reader's list holds the mention whose only attempt failed")
+// catchUp runs the catch-up pass over every published event, so no position keeps the time of an
+// event it has not passed (PositionAt) and an after read re-reads no row.
+func (f *answersFixture) catchUp(t *testing.T) {
+	t.Helper()
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the catch-up pass: %v", err)
 	}
-	cursor := f.position(t)
-	retried := time.Now()
+}
+
+// ownMention writes what a comment's write commits beside the event of eventType that it appends
+// for c, its comment.created or the comment.edited of an edit that adds the mention: the first
+// attempt of c's mention of the reader, pending, and that attempt's delivery intent, which names
+// the event and, as the event does, takes the transaction's now() for its created_at (api's
+// queueMentionAttempt and queueLatestEventDeliveryIntent).
+func (f *answersFixture) ownMention(c *writtenComment, eventType string) {
+	target := "session:" + answersReader
 	f.exec(`
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
-		values ($1, $2, 2, 'steer', 'pending', $3)
-	`, mention.ID, target, retried)
+		select $1::uuid, $2, 1, 'steer', 'pending', e.created_at
+		from events e where e.type = $3 and e.payload->>'id' = $1::text
+	`, c.ID, target, eventType)
 	f.exec(`
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, state, created_at)
-		select post_kind, post_id, target, 2, event_id, addressee, reason, delivery, dedupe_id, 'pending', $2
-		from delivery_intents where post_id = $1 and attempt = 1
-	`, mention.ID, retried)
-	f.send()
-	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
-		t.Fatal("control: the reader's list lacks the mention while its Retry's intent is pending")
-	}
-
-	first := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, first.Changed, ref)
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
+		select 'comment', $1::uuid, $2, 1, e.id, $3, 'mention', 'steer', $4, e.created_at
+		from events e where e.type = $5 and e.payload->>'id' = $1::text
+	`, c.ID, target, answersReader, model.CommentMentionIdempotencyKey(c.ID, target, "steer"), eventType)
 }
 
-// An intent written with its message's event shares that event's created_at, and the read that
-// takes a cursor at or above that event reads the intent with it, so the walk's read of the
-// intents created after the cursor's event leaves it out: once the intent has settled and an after
-// read named the message, an idle after read names nothing, even where the cursor's event began
-// before the message's transaction and committed after it, so that the intent was created after
-// the cursor's event.
+// retryMention writes what a Retry of c's mention of the reader commits for attempt, at at: the
+// attempt, pending, and its delivery intent, which names the comment's comment.created, an event an
+// earlier transaction wrote, and no event of its own (api's commitMentionRetryIntent).
+func (f *answersFixture) retryMention(c *writtenComment, attempt int, at time.Time) {
+	target := "session:" + answersReader
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
+		values ($1, $2, $3, 'steer', 'pending', $4)
+	`, c.ID, target, attempt, at)
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
+		select 'comment', $1::uuid, $2, $3, e.id, $4, 'mention', 'steer', $5, $6
+		from events e where e.type = 'comment.created' and e.payload->>'id' = $1::text
+	`, c.ID, target, attempt, answersReader, model.CommentMentionIdempotencyKey(c.ID, target, "steer"), at)
+}
+
+// settleMention writes what the relay's settle of attempt of c's mention of the reader writes in
+// its one transaction: the attempt in state, with the reader's session, its comment.delivery
+// receipt at at, and the attempt's intent settled with that receipt (api's settleRelayIntent).
+func (f *answersFixture) settleMention(c *writtenComment, attempt int, state string, at time.Time) {
+	target := "session:" + answersReader
+	f.exec(`
+		update comment_deliveries set state = $4, session_id = $5
+		where comment_id = $1 and target = $2 and attempt = $3
+	`, c.ID, target, attempt, state, answersReader)
+	f.event(c.owner, "comment.delivery", c.Author, model.CommentDeliveryEventPayload{
+		CommentID: c.ID, Target: target, Attempt: attempt, Delivery: "steer", SessionID: new(answersReader), State: state,
+	}, at)
+	f.exec(`
+		update delivery_intents set state = $4, settled_at = $5, receipt_event_id = `+store.LatestEventID+`
+		where post_kind = 'comment' and post_id = $1 and target = $2 and attempt = $3
+	`, c.ID, target, attempt, state, at)
+}
+
+// ownMessage writes what the write of m, a message to the reader, commits beside its
+// message.created: the first attempt, pending, and that attempt's delivery intent, which names the
+// event and takes its created_at (api/messages.go).
+func (f *answersFixture) ownMessage(m *writtenMessage) {
+	f.exec(`
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		select $1::uuid, 1, 'steer', '', 'pending', e.created_at
+		from events e where e.type = 'message.created' and e.payload->>'id' = $1::text
+	`, m.ID)
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
+		select 'message', $1::uuid, $2, 1, e.id, $3, 'direct', 'steer', $4, e.created_at
+		from events e where e.type = 'message.created' and e.payload->>'id' = $1::text
+	`, m.ID, "session:"+answersReader, answersReader, model.MessageIdempotencyKey(m.ID, "steer"))
+}
+
+// retryMessage writes what a Retry of m commits for attempt, at at: the attempt, pending, and its
+// delivery intent, which names the message's message.created and no event of its own (api's
+// commitMessageRetryIntent).
+func (f *answersFixture) retryMessage(m *writtenMessage, attempt int, at time.Time) {
+	f.exec(`
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		values ($1, $2, 'steer', '', 'pending', $3)
+	`, m.ID, attempt, at)
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
+		select 'message', $1::uuid, $2, $3, e.id, $4, 'direct', 'steer', $5, $6
+		from events e where e.type = 'message.created' and e.payload->>'id' = $1::text
+	`, m.ID, "session:"+answersReader, attempt, answersReader, model.MessageIdempotencyKey(m.ID, "steer"), at)
+}
+
+// settleMessage writes what the relay's settle of attempt of m writes in its one transaction: the
+// attempt in state, with the reader's session, its message.delivery receipt at at, and the
+// attempt's intent settled with that receipt (api's settleRelayIntent).
+func (f *answersFixture) settleMessage(m *writtenMessage, attempt int, state string, at time.Time) {
+	f.exec(`update message_deliveries set state = $3, session_id = $4 where message_id = $1 and attempt = $2`,
+		m.ID, attempt, state, answersReader)
+	f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{
+		MessageID: m.ID, Attempt: attempt, Delivery: "steer", SessionID: answersReader, State: state,
+	}, at)
+	f.exec(`
+		update delivery_intents set state = $3, settled_at = $4, receipt_event_id = `+store.LatestEventID+`
+		where post_kind = 'message' and post_id = $1 and attempt = $2
+	`, m.ID, attempt, state, at)
+}
+
+// unnamedEventAt writes an event that names no item, created at at: the cursor's event of a read
+// that follows it, whatever the created_at of the events before it.
+func (f *answersFixture) unnamedEventAt(at time.Time) {
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
+	`, at)
+}
+
+// A mention's own write commits its attempt, pending, and the attempt's delivery intent beside the
+// comment's event: the full read lists the comment from that commit, and the first after read from
+// a cursor taken before the write names it changed, by that event. While the attempt stays
+// pending, as one the relay backs off from does, nothing changes, and the after reads that follow
+// name nothing.
+func TestAPostsOwnPendingIntentListsItFromItsCommit(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	cursor := f.position(t)
+	at := time.Now().Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard moved.", "session:"+answersReader, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.ownMention(mention, "comment.created")
+	f.exec(`update delivery_intents set attempt_count = 5, next_attempt_at = now() + interval '1 hour' where post_id = $1`, mention.ID)
+	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("the reader's list lacks the mention whose own write committed its attempt pending")
+	}
+
+	f.requireNamedThenQuiet(t, cursor, []model.SessionAnswerRef{ref}, nil)
+}
+
+// A comment edit that adds a mention commits the mention's attempt, pending, and its delivery
+// intent beside the comment.edited event, which the intent names: the full read lists the comment
+// from the edit's commit, the first after read from a cursor taken before the edit names it
+// changed, and the after reads that follow name nothing while the attempt stays pending.
+func TestAnEditThatAddsAMentionListsTheCommentFromTheEditsCommit(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	comment := f.comment(fixtureComment{issue: "AN-3", author: alice, body: "The shard moved.", at: time.Now().Add(-2 * time.Minute)})
+	f.commentCreated(comment, roleTopic)
+	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the comment before an edit mentions the reader")
+	}
+	cursor := f.position(t)
+	edited := time.Now().Add(-time.Minute)
+	f.editComment(comment, "@session-reader, the shard moved.", edited, roleTopic)
+	f.exec(`insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, $2, 'steer', $3)`,
+		comment.ID, "session:"+answersReader, edited)
+	f.ownMention(comment, "comment.edited")
+	f.send()
+	f.catchUp(t)
+	if item, ok := f.rendered(t, answersReader)[ref]; !ok || item.Relation != model.SessionAnswerRelationMentionedYou {
+		t.Fatalf("the reader's list holds the comment as %+v (listed %t) after the edit that mentions the reader, want it %s",
+			item, ok, model.SessionAnswerRelationMentionedYou)
+	}
+
+	f.requireNamedThenQuiet(t, cursor, []model.SessionAnswerRef{ref}, nil)
+}
+
+// An intent written with its message's event shares that event's created_at, so the full read
+// lists the message from its write, before any attempt is taken. The relay's settle of the attempt
+// sent appends its receipt, which the first after read names the message by, and the after reads
+// that follow name nothing, even where the cursor's event began before the message's transaction
+// and committed after it.
 func TestAnIdleAfterReadNamesNoIntentWrittenWithItsEventOnceItSettled(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -470,119 +588,311 @@ func TestAnIdleAfterReadNamesNoIntentWrittenWithItsEventOnceItSettled(t *testing
 	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "The shard is back.", target: &target, at: at})
 	f.messageCreated(message)
-	f.intent("message", message.ID, target, answersReader, model.IntentReasonDirect, "steer", "pending", at, nil)
-	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
-	`, at.Add(-time.Second))
+	f.ownMessage(message)
+	f.unnamedEventAt(at.Add(-time.Second))
 	f.send()
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the catch-up pass: %v", err)
-	}
+	f.catchUp(t)
 	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindMessage, ID: message.ID}
 	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
-		t.Fatal("control: the reader's list lacks the message while its intent is pending")
+		t.Fatal("the reader's list lacks the message while its own attempt is pending")
 	}
 	cursor := f.position(t)
 	if !cursor.CreatedAt.Before(at) {
 		t.Fatalf("the cursor's event was created at %v, want before the message's intent at %v", cursor.CreatedAt, at)
 	}
-	f.messageDelivery(message, answersReader, "steer", "sent", at)
-	f.exec(`update delivery_intents set state = 'sent', settled_at = now() where post_id = $1`, message.ID)
+	f.settleMessage(message, 1, "sent", time.Now())
 	f.send()
 
-	first := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, first.Changed, ref)
-	for range 2 {
-		idle := f.changesSince(t, answersReader, first.Next)
-		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
-			t.Fatalf("an idle after read from %+v names %v changed and %v removed, want nothing", first.Next, idle.Changed, idle.Removed)
-		}
-	}
+	f.requireNamedThenQuiet(t, cursor, []model.SessionAnswerRef{ref}, nil)
 }
 
-// A Retry's intent has no event of its own: its event_id is its comment's first event. Once the
-// relay settles it with a receipt at or below the cursor's event, the read that took the cursor
-// read that receipt, so an idle after read names nothing, even where the cursor's event began
-// before the Retry's transaction and was inserted after the receipt, so that the intent was
-// created after the cursor's event.
-func TestAnIdleAfterReadNamesNoRetryWhoseReceiptTheCursorCovers(t *testing.T) {
+// A Retry commits its attempt, pending, and the attempt's delivery intent with no event of its own,
+// and is no source of the list: while the attempt is pending, the full read lacks the comment,
+// whose one earlier attempt failed, and an after read names nothing. Once the relay settles the
+// attempt sent, with its receipt, the full read lists the comment from the attempt, the first
+// after read names it changed, and the after reads that follow name nothing.
+func TestAPendingRetryIsListedOnlyOnceItsAttemptIsTaken(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
-	target := "session:" + answersReader
-	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
-	mention := f.mentionedComment("AN-3", "@session-reader, the shard is back.", target, at.Add(-time.Minute), new(at.Add(-time.Minute)),
+	at := time.Now().Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard is back.", "session:"+answersReader, at, &at,
 		issueOwner("AN-3").topic("comment.created"), roleTopic)
-	f.commentDelivery(mention, answersReader, "failed", at.Add(-time.Minute))
-	f.intent("comment", mention.ID, target, answersReader, "mention", "steer", "failed", at.Add(-time.Minute), new(at.Add(-time.Minute)))
-	retried, settled := at.Add(time.Second), at.Add(2*time.Second)
-	f.exec(`
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
-		values ($1, $2, 2, 'steer', $3, 'sent', $4)
-	`, mention.ID, target, answersReader, retried)
-	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
-		CommentID: mention.ID, Target: target, Attempt: 2, Delivery: "steer", SessionID: new(answersReader), State: "sent",
-	}, settled)
-	f.exec(`
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id,
-		                              state, created_at, settled_at, receipt_event_id)
-		select post_kind, post_id, target, 2, event_id, addressee, reason, delivery, dedupe_id, 'sent', $2, $3,
-		       (select max(e.id) from events e where e.type = 'comment.delivery' and e.payload->>'comment_id' = $1)
-		from delivery_intents where post_id::text = $1 and attempt = 1
-	`, mention.ID, retried, settled)
-	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
-	`, at)
+	f.ownMention(mention, "comment.created")
+	f.settleMention(mention, 1, "failed", at.Add(time.Second))
 	f.send()
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the catch-up pass: %v", err)
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the mention whose only attempt failed")
 	}
+	cursor := f.position(t)
+	f.retryMention(mention, 2, time.Now())
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("the reader's list holds the mention while its Retry's attempt is pending")
+	}
+	pending := f.changesSince(t, answersReader, cursor)
+	if len(pending.Changed) != 0 || len(pending.Removed) != 0 {
+		t.Fatalf("the after read names %v changed and %v removed while the Retry's attempt is pending, want nothing", pending.Changed, pending.Removed)
+	}
+	f.settleMention(mention, 2, "sent", time.Now())
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("the reader's list lacks the mention its Retry delivered")
+	}
+
+	f.requireNamedThenQuiet(t, pending.Next, []model.SessionAnswerRef{ref}, nil)
+}
+
+// A Retry's comment enters the reader's list at the receipt of its attempt: the first after read
+// from a cursor taken before the Retry names the comment changed, and the after reads that follow
+// name nothing, though their cursor's event began before the Retry's transaction and was inserted
+// after the receipt.
+func TestARetryIsNamedOnceAtItsReceiptWhenTheCursorsEventBeganBeforeIt(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	mentioned := at.Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard is back.", "session:"+answersReader, mentioned, &mentioned,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.ownMention(mention, "comment.created")
+	f.settleMention(mention, 1, "failed", mentioned.Add(time.Second))
+	f.send()
+	f.catchUp(t)
+	cursor := f.position(t)
+	retried := at.Add(time.Second)
+	f.retryMention(mention, 2, retried)
+	f.settleMention(mention, 2, "sent", at.Add(2*time.Second))
+	f.unnamedEventAt(at)
+	f.send()
+	f.catchUp(t)
 	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
 	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
 		t.Fatal("control: the reader's list lacks the mention its Retry delivered")
 	}
-	cursor := f.position(t)
-	if !cursor.CreatedAt.Before(retried) {
-		t.Fatalf("the cursor's event was created at %v, want before the Retry's intent at %v", cursor.CreatedAt, retried)
-	}
 
-	for range 2 {
-		idle := f.changesSince(t, answersReader, cursor)
-		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
-			t.Fatalf("an idle after read from %+v names %v changed and %v removed, want nothing", cursor, idle.Changed, idle.Removed)
-		}
+	first := f.requireNamedThenQuiet(t, cursor, []model.SessionAnswerRef{ref}, nil)
+	if !first.Next.CreatedAt.Before(retried) {
+		t.Fatalf("the next cursor's event was created at %v, want before the Retry at %v", first.Next.CreatedAt, retried)
 	}
 }
 
-// Another session's intent that stays pending, as a Retry waiting out the relay's back-off does,
-// is no source of the reader's list, so it keeps no part of the reader's position unsettled: an
-// after read of the reader from its newest position, with nothing new for the reader, names
-// nothing and answers the same position.
-func TestAnotherSessionsPendingRetryAddsNothingToAnAfterRead(t *testing.T) {
+// A settled Retry is named once, at its receipt, while another mention's own intent to the reader
+// stays pending, backed off by the relay: the first after read names both comments changed, the
+// one by its event and the other by the Retry's receipt, and the after reads that follow name
+// nothing, as neither intent changes the list again.
+func TestASettledRetryIsNamedOnceWhileAnotherIntentBacksOff(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
-	other := noiseSession(3)
-	target := "session:" + other
-	at := time.Now().Add(-2 * time.Hour)
-	mention := f.mentionedComment("AN-3", "@session-noise-03, the shard is stuck.", target, at, &at,
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute)
+	earlier := at.Add(-time.Hour)
+	retried := f.mentionedComment("AN-3", "@session-reader, the shard is back.", target, earlier, &earlier,
 		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.ownMention(retried, "comment.created")
+	f.settleMention(retried, 1, "failed", earlier.Add(time.Second))
+	f.send()
+	f.catchUp(t)
+	cursor := f.position(t)
+	backingOff := f.mentionedComment("AN-3", "@session-reader, the shard moved.", target, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.ownMention(backingOff, "comment.created")
+	f.exec(`update delivery_intents set attempt_count = 5, next_attempt_at = now() + interval '1 hour' where post_id = $1`, backingOff.ID)
+	f.retryMention(retried, 2, at.Add(time.Second))
+	f.settleMention(retried, 2, "sent", at.Add(2*time.Second))
+	f.send()
+	f.catchUp(t)
+	refs := []model.SessionAnswerRef{
+		{Kind: model.SessionAnswerKindComment, ID: backingOff.ID}, {Kind: model.SessionAnswerKindComment, ID: retried.ID},
+	}
+	for _, ref := range refs {
+		if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+			t.Fatalf("control: the reader's list lacks the comment %s", ref.ID)
+		}
+	}
+
+	f.requireNamedThenQuiet(t, cursor, refs, nil)
+}
+
+// The session's error callback fails a Retry's attempt of a message, writing the attempt failed
+// and the session's message.delivery receipt in one transaction, and the relay then settles the
+// Retry's intent with no event. The Retry never listed the message, whose own attempt failed
+// before the cursor, so the first after read names it removed once, at the session's receipt, as
+// one its own intent reached, and the after reads that follow name nothing, though their cursor's
+// event began before the Retry's transaction.
+func TestARetryTheSessionsFailureReceiptSettlesIsNamedOnce(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Please look at the pool.", target: &target, at: at.Add(-time.Minute)})
+	f.messageCreated(message)
+	f.ownMessage(message)
+	f.settleMessage(message, 1, "failed", at.Add(-time.Minute+time.Second))
+	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindMessage, ID: message.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the message whose only attempt failed")
+	}
+	cursor := f.position(t)
+	retried := at.Add(time.Second)
+	f.retryMessage(message, 2, retried)
+	const refused = "the session refused the send"
+	f.exec(`update message_deliveries set state = 'failed', error = $2, session_id = $3 where message_id = $1 and attempt = 2`,
+		message.ID, refused, answersReader)
+	f.event(message.owner, "message.delivery", reader, model.MessageDeliveryEventPayload{
+		MessageID: message.ID, Attempt: 2, Delivery: "steer", SessionID: answersReader, State: "failed", Error: refused,
+	}, at.Add(2*time.Second))
+	f.exec(`
+		update delivery_intents set state = 'failed', last_error = $2, settled_at = $3, next_attempt_at = null
+		where post_kind = 'message' and post_id = $1 and attempt = 2
+	`, message.ID, refused, at.Add(3*time.Second))
+	f.unnamedEventAt(at)
+	f.send()
+	f.catchUp(t)
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the message whose Retry the session failed")
+	}
+
+	first := f.requireNamedThenQuiet(t, cursor, nil, []model.SessionAnswerRef{ref})
+	if !first.Next.CreatedAt.Before(retried) {
+		t.Fatalf("the next cursor's event was created at %v, want before the Retry at %v", first.Next.CreatedAt, retried)
+	}
+}
+
+// The list reads whether a mention's attempt is still pending, never its intent's state: another
+// sender that settles the attempt first, failed, writes the attempt and its comment.delivery
+// receipt in one transaction, and the first after read names the comment removed, at that receipt.
+// The relay then settles the intent with no event, after that receipt, which changes nothing the
+// list holds: the full read lacks the comment before that settlement and after it, and the after
+// reads that follow name nothing.
+func TestAnIntentSettledAfterAnotherSendersReceiptChangesNothing(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard moved.", target, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.ownMention(mention, "comment.created")
+	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the mention while its attempt is pending")
+	}
+	cursor := f.position(t)
+	const refused = "the session refused the send"
+	f.exec(`
+		update comment_deliveries set state = 'failed', session_id = $3, error = $4
+		where comment_id = $1 and target = $2 and attempt = 1
+	`, mention.ID, target, answersReader, refused)
+	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: mention.ID, Target: target, Attempt: 1, Delivery: "steer", SessionID: new(answersReader), State: "failed", Error: refused,
+	}, at.Add(time.Second))
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("the reader's list holds the mention whose attempt another sender failed, while its intent is pending")
+	}
+
+	first := f.changesSince(t, answersReader, cursor)
+	if len(first.Changed) != 0 || !slices.Equal(first.Removed, []model.SessionAnswerRef{ref}) {
+		t.Fatalf("the after read names %v changed and %v removed, want only the mention %s removed", first.Changed, first.Removed, mention.ID)
+	}
+	f.exec(`
+		update delivery_intents set state = 'failed', last_error = $2, settled_at = now(), next_attempt_at = null
+		where post_id = $1
+	`, mention.ID, refused)
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("the reader's list holds the mention once its intent settled")
+	}
+	f.requireQuiet(t, first.Next)
+}
+
+// An older build's mention writes the comment's event and the mention's first attempt, pending,
+// and no delivery intent; the outbox adopts the attempt later, inserting its intent in a
+// transaction of its own, with no event. That intent is no source of the list: while the attempt
+// is pending, the full read lacks the comment, as it lacks any attempt no session took, and an
+// after read names nothing. Once the relay settles the attempt sent, with its receipt, the first
+// after read names the comment changed, and the after reads that follow name nothing.
+func TestAnAdoptedIntentListsNothingUntilItsAttemptIsTaken(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-2 * time.Minute)
+	comment := f.comment(fixtureComment{issue: "AN-3", author: alice, body: "@session-reader, the shard moved.", at: at})
+	f.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, comment.ID, target)
+	f.commentCreated(comment, roleTopic)
 	f.exec(`
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
 		values ($1, $2, 1, 'steer', 'pending', $3)
-	`, mention.ID, target, at)
-	f.intent("comment", mention.ID, target, other, "mention", "steer", "pending", at, nil)
-	f.exec(`update delivery_intents set attempt_count = 5, next_attempt_at = now() + interval '1 hour' where post_id = $1`, mention.ID)
+	`, comment.ID, target, at)
 	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the mention whose older build's attempt is pending")
+	}
 	cursor := f.position(t)
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
+		select 'comment', $1::uuid, $2, 1, e.id, $3, 'mention', 'steer', $4, $5
+		from events e where e.type = 'comment.created' and e.payload->>'id' = $1::text
+	`, comment.ID, target, answersReader, model.CommentMentionIdempotencyKey(comment.ID, target, "steer"), at.Add(time.Minute))
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("the reader's list holds the mention while its adopted attempt is pending")
+	}
+	adopted := f.changesSince(t, answersReader, cursor)
+	if len(adopted.Changed) != 0 || len(adopted.Removed) != 0 {
+		t.Fatalf("the after read names %v changed and %v removed once the attempt is adopted, want nothing", adopted.Changed, adopted.Removed)
+	}
+	f.settleMention(comment, 1, "sent", time.Now())
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the mention its adopted attempt delivered")
+	}
 
-	change := f.changesSince(t, answersReader, cursor)
-	if len(change.Changed) != 0 || len(change.Removed) != 0 {
-		t.Fatalf("the reader's after read names %v changed and %v removed, want nothing for another session's pending retry", change.Changed, change.Removed)
+	f.requireNamedThenQuiet(t, adopted.Next, []model.SessionAnswerRef{ref}, nil)
+}
+
+// A Retry that supersedes a mention's own pending attempt writes, in one transaction, that attempt
+// failed with its comment.delivery receipt, and the Retry's attempt, pending, with its intent and
+// no event. The comment leaves the reader's list at the superseded attempt's receipt, whatever the
+// state of that attempt's intent, and the Retry's pending attempt does not list it: the first after
+// read names it removed, and the after reads that follow name nothing.
+func TestARetryThatSupersedesAPendingAttemptRemovesItsCommentOnce(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard moved.", target, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.ownMention(mention, "comment.created")
+	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the mention while its own attempt is pending")
 	}
-	if change.Next != cursor {
-		t.Fatalf("the reader's after read answers position %+v, want the cursor's %+v", change.Next, cursor)
+	cursor := f.position(t)
+	superseded := time.Now()
+	const supersededError = "not sent: a later attempt of this mention superseded it"
+	f.exec(`
+		update comment_deliveries set state = 'failed', error = $3
+		where comment_id = $1 and target = $2 and attempt = 1
+	`, mention.ID, target, supersededError)
+	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: mention.ID, Target: target, Attempt: 1, Delivery: "steer", State: "failed", Error: supersededError,
+	}, superseded)
+	f.retryMention(mention, 2, superseded)
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("the reader's list holds the mention once a Retry superseded its pending attempt")
 	}
+
+	f.requireNamedThenQuiet(t, cursor, nil, []model.SessionAnswerRef{ref})
 }
 
 // A person's event the outbox has not published for longer than Window, whose rows may still grow,
@@ -786,9 +1096,10 @@ var touchedItemIndexes = []string{
 }
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
-// events only by the ids of the touched items (touchedItemIndexes), never the session's window
-// through its rows, and every relation under an index condition. Each failure names subject and
-// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+// events only by the ids of the touched items (touchedItemIndexes) and the event of each of their
+// intents by its id (isOwnWriteProbe), never the session's window through its rows, and every
+// relation under an index condition. Each failure names subject and prints the plan through
+// t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -797,7 +1108,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 		if node.Index == "" || !onEvents {
 			continue
 		}
-		if !slices.Contains(touchedItemIndexes, node.Index) {
+		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) {
 			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
 				subject, node, touchedItemIndexes, plan)
 		}
@@ -808,11 +1119,11 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 // An after read renders the items it touched by their ids, so its cost follows what changed
 // rather than the session's window: under the generic plan a prepared statement settles on and
 // under the plan made for its values, both run, the render and the reach read events only through
-// the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
-// fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
-// deliveries of a week. The control is the full read (query), which reads the session's window
-// through its rows of event_recipients and each row's event by its primary key: the same check
-// must fail on it.
+// the indexes of the touched items' payload ids, and the event of each of their intents by its id
+// (readsTheTouchedItemsByID), over the answers fixture, whose window holds 4,000 events delivered
+// to other sessions and the reader's own deliveries of a week. The control is the full read (query),
+// which reads the session's window through its rows of event_recipients and each row's event by its
+// primary key: the same check must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -863,8 +1174,8 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 }
 
-// intentsIndex is the index an after read reads a session's delivery intents through: by their
-// target, then their created_at.
+// intentsIndex is the index the list reads a session's delivery intents through: by their target,
+// then their created_at.
 const intentsIndex = "delivery_intents_session_target"
 
 // readsTheSessionsIntentsByTheirIndex holds plan to reading delivery_intents only through
@@ -890,25 +1201,26 @@ func readsTheSessionsIntentsByTheirIndex(t testing.TB, plan json.RawMessage, sub
 	}
 }
 
-// An after read reads the session's delivery intents by that session and from a time on, never
-// the pending intents of every session: the position's read of the session's pending intents
-// (positionQuery) and the walk's two reads of the intents created from their floors on
-// (touchedQuery) each read delivery_intents through intentsIndex alone, by an index condition that
-// names the target and bounds created_at from below (readsTheSessionsIntentsByTheirIndex), under
-// the generic plan and under the plan for their values, both run, with sequential scans off and
-// 400 pending intents of 20 other sessions in the table. The control is a position that reads
-// every session's pending intents, through which one session's long-pending intent would widen
-// every session's after read: the same check must fail on it.
-func TestAnAfterReadReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
+// The list reads the session's delivery intents by that session and from an hour before its window
+// on, never the pending intents of every session: each intent arm of the full read
+// (pendingIntents), with command outcomes and without, reads delivery_intents through intentsIndex
+// alone, by an index condition that names the target and bounds created_at from below
+// (readsTheSessionsIntentsByTheirIndex), under the generic plan and under the plan for its values,
+// both run, with sequential scans off and 400 pending intents of each post kind of 20 other
+// sessions in the table. The control is a read whose intent arms read every session's pending
+// intents, through which one session's long-pending intent would widen every session's read: the
+// same check must fail on it.
+func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
-		select 'comment', gen_random_uuid(), 'session:' || s.session, 1, s.session, 'mention', 'steer', gen_random_uuid()::text,
+		select k.post_kind, gen_random_uuid(), 'session:' || s.session, 1, s.session, k.reason, 'steer', gen_random_uuid()::text,
 		       now() - make_interval(mins => n)
 		from generate_series(1, 400) n
 		cross join lateral (select 'session-noise-' || lpad((n % 20)::text, 2, '0') as session) s
+		cross join (values ('comment', 'mention'), ('message', 'direct'), ('broadcast', 'broadcast')) k (post_kind, reason)
 	`)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `analyze delivery_intents`); err != nil {
@@ -919,32 +1231,29 @@ func TestAnAfterReadReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	newest, since := f.newest(t), time.Now().Add(-7*24*time.Hour)
-	position := []any{newest, answersReader, since, serverVisibility}
-	everySession := strings.Replace(positionQuery,
-		"where di.target = 'session:' || $2 and di.created_at >= $3::timestamptz - interval '1 hour'",
-		"where di.state = 'pending' and di.target like 'session:%' and $2::text is not null and $3::timestamptz is not null", 1)
-	if everySession == positionQuery {
-		t.Fatal("the control's text names no read of the session's pending intents to replace")
+	list := []any{answersReader, time.Now().Add(-Window), serverVisibility}
+	const sessionsIntents = "where i.target = 'session:' || $1 and "
+	if arms := strings.Count(query, sessionsIntents); arms != 2 {
+		t.Fatalf("the read names %d reads of the session's intents, want its two intent arms", arms)
 	}
+	everySession := strings.ReplaceAll(query, sessionsIntents, "where i.state = 'pending' and i.target like 'session:%' and ")
 	for number, text := range []struct {
 		name, statement string
-		arguments       []any
 		control         bool
 	}{
-		{"the position's read", positionQuery, position, false},
-		{"the walk", touchedQuery, []any{newest, newest, since, since.Add(-time.Hour), answersReader, since.Add(-time.Hour)}, false},
-		{"a position that reads every session's pending intents", everySession, position, true},
+		{"the read", query, false},
+		{"the read with command outcomes", commandQuery, false},
+		{"a read of every session's pending intents", everySession, true},
 	} {
-		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
+		parameters, literals := benchtime.PreparedArguments(t, text.name, list...)
 		for _, plan := range []struct {
 			name string
 			plan json.RawMessage
 		}{
-			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("after_read_intents_%d", number),
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("list_intents_%d", number),
 				text.statement, parameters, literals, "set local enable_seqscan = off")},
 			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
-				[]string{"set local enable_seqscan = off"}, text.arguments...)},
+				[]string{"set local enable_seqscan = off"}, list...)},
 		} {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
 			if text.control {
@@ -1067,7 +1376,7 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 			if _, err := f.database.Pool.Exec(ctx, `analyze event_recipients_catch_up`); err != nil {
 				t.Fatalf("analyze event_recipients_catch_up: %v", err)
 			}
-			arguments := []any{newest, answersReader, test.since, serverVisibility}
+			arguments := []any{newest, test.since, serverVisibility}
 			parameters, literals := benchtime.PreparedArguments(t, test.name, arguments...)
 			for textNumber, text := range []struct {
 				name, statement string

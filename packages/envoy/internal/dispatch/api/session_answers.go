@@ -91,7 +91,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, viewer, horizon, session, now.Add(-sessionAnswersOldest))
+		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, viewer, horizon, now.Add(-sessionAnswersOldest))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
