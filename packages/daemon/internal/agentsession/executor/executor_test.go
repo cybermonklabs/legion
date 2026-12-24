@@ -148,6 +148,35 @@ func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
 	r.open()
 }
 
+func TestClosingExecutorDoesNotWaitForAFollowersCommandSlot(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	// A Run holds the session command slot. Its orphaned follower must not
+	// keep Close waiting for that other command to return.
+	slot := r.e.session(r.sid)
+	defer slot.mu.Unlock()
+	const call = "orphaned"
+	path := recordPath(r.dir, r.sid, call)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := toolwrap.WriteRecord(path, &toolwrap.Record{State: toolwrap.StateRunning,
+		Session: r.sid, Call: call, Output: outputPath(r.dir, r.sid, call)}); err != nil {
+		t.Fatal(err)
+	}
+	r.e.follow(r.sid, call, nil)
+	closed := make(chan error, 1)
+	go func() { closed <- r.e.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("executor Close waited for a follower blocked on the command slot")
+	}
+}
+
 func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 	t.Run("removed while a call runs", func(t *testing.T) {
 		r := newRig(t)
@@ -343,8 +372,12 @@ func newRig(t *testing.T) *rig {
 // newRigIn is a rig whose tools run in work as user, nil for the executor's own.
 func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 	t.Helper()
+	work, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
 	log := newTestLog(t)
-	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t), epoch: 1, user: user}
+	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t, work), epoch: 1, user: user}
 	r.e = r.open()
 	return r
 }
@@ -365,7 +398,7 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		}
 	}
 	e, err := New(Config{
-		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Workdir: r.work, Toolwrap: toolwrapBin,
+		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: toolwrapBin,
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
 		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf,
 	})
@@ -373,6 +406,13 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	e.BindRegistration(incarnation)
 	return e
 }
 
@@ -408,7 +448,7 @@ func (r *rig) command(call string, a shellArgs) Run {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
 }
 
 func (r *rig) run(call, command string) {
@@ -765,19 +805,184 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 	})
 }
 
+func TestRunUsesTheRequestedDirectory(t *testing.T) {
+	t.Parallel()
+	r := newRigIn(t, t.TempDir(), nil)
+	dir := r.work
+	ctx := testwait.Context(t)
+	command := func(call, name, cwd string, args json.RawMessage) Run {
+		r.log.plan(t, r.sid, call)
+		wire, err := json.Marshal(map[string]any{
+			"session": r.sid, "epoch": r.epoch, "call": call, "name": name,
+			"dir": cwd, "args": args, "env": map[string]string{"PATH": "/usr/bin:/bin"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run Run
+		if err := json.Unmarshal(wire, &run); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	// File tools and shell commands must share the session's directory.
+	write := command("write-session-file", "write", dir, json.RawMessage(`{"path":"marker","content":"session"}`))
+	if err := r.e.Run(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result(write.Call); res.Status != event.StatusOK {
+		t.Fatalf("file write: %+v", res)
+	}
+	marker := filepath.Join(dir, "marker")
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "session" {
+		t.Fatalf("write at %s: %q, %v; want session", marker, data, err)
+	}
+	sh := command("read-session-file", "sh", dir, json.RawMessage(`{"command":"pwd -P; cat marker"}`))
+	if err := r.e.Run(ctx, sh); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := text(r.result(sh.Call)), dir+"\nsession"; got != want {
+		t.Errorf("session command output %q, want %q", got, want)
+	}
+	missing := filepath.Join(dir, "no-directory")
+	bad := command("missing-directory", "sh", missing, json.RawMessage(`{"command":"touch unexpected"}`))
+	if err := r.e.Run(ctx, bad); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("Run with invalid directory: %v, want refusal naming %s", err, missing)
+	}
+	if _, ok := r.log.started(t, r.sid, bad.Call); ok {
+		t.Error("invalid-directory call committed a start")
+	}
+}
+
+func TestReconcileOneMalformedRecordDoesNotHideARunningCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("running", waitForGo)
+	r.stopRunningToolAtCleanup(r.record("running"))
+	path := recordPath(r.dir, r.sid, "malformed")
+	if err := os.WriteFile(path, []byte(`{"state":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.e.Reconcile(testwait.Context(t), Reconcile{
+		Session: r.sid, Epoch: r.epoch, Calls: []string{"malformed", "running"},
+	})
+	if err != nil || len(got.Missing) != 1 || got.Missing[0] != "malformed" ||
+		len(got.Live) != 1 || got.Live[0] != "running" || len(got.Exited) != 0 {
+		t.Fatalf("Reconcile answered %+v, %v; want malformed missing and running live", got, err)
+	}
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("running"); res.Status != event.StatusOK || text(res) != "done\n" {
+		t.Fatalf("the running call returned %+v; want its successful result", res)
+	}
+}
+
+func TestToolExitStopsItsGroup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("background", `sh -c 'trap "echo term > term; exit" TERM; touch ready; while :; do sleep .02; done' &
+		echo $! > child.pid
+		sh -c 'trap "" TERM; touch stubborn-ready; exec sleep 30' &
+		echo $! > stubborn.pid
+		while [ ! -e ready ] || [ ! -e stubborn-ready ] || [ ! -e exit ]; do sleep .02; done`)
+	child, start := r.pidIn("child.pid")
+	stubborn, stubbornStart := r.pidIn("stubborn.pid")
+	t.Cleanup(func() {
+		if toolwrap.Alive(child, start) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+		if toolwrap.Alive(stubborn, stubbornStart) {
+			_ = syscall.Kill(stubborn, syscall.SIGKILL)
+		}
+	})
+	if err := os.WriteFile(r.file("exit"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("background"); res.Status != event.StatusOK || toolwrap.Alive(child, start) || toolwrap.Alive(stubborn, stubbornStart) {
+		t.Fatalf("normal tool exit left its child running or failed: %+v", res)
+	}
+	if data, err := os.ReadFile(r.file("term")); err != nil || string(data) != "term\n" {
+		t.Fatalf("background child did not get a chance to handle SIGTERM: %q, %v", data, err)
+	}
+}
+
+func TestKillOfAnExitedRecordStopsItsVerifiedGroup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	call := "exited"
+	r.log.plan(t, r.sid, call)
+	cmd := exec.Command("/bin/sh", "-c", treeScript)
+	cmd.Dir = r.work
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+	})
+	child, childStart := r.pidIn("grandchild.pid")
+	t.Cleanup(func() {
+		if toolwrap.Alive(child, childStart) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
+	pid := cmd.Process.Pid
+	start, ok := toolwrap.StartTime(pid)
+	if !ok {
+		t.Fatal("fixture's group leader vanished")
+	}
+	path := recordPath(r.dir, r.sid, call)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := &toolwrap.Record{State: toolwrap.StateExited, Session: r.sid, Call: call,
+		Supervisor: pid, SupervisorStart: start + 1, PID: pid, PGID: pid, Start: start + 1}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err == nil ||
+		!toolwrap.Alive(child, childStart) {
+		t.Fatalf("Kill trusted an exited record with no matching process identity: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if !toolwrap.Alive(child, childStart) {
+		t.Fatal("fixture child did not survive the leader")
+	}
+	record.GroupRemaining = []toolwrap.ProcessRef{{PID: child, Start: childStart}}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err != nil {
+		t.Fatal(err)
+	}
+	if toolwrap.Alive(child, childStart) {
+		t.Fatal("Kill left the exited record's background child running")
+	}
+}
+
 // treeScript starts a grandchild in the call's process group and writes its pid.
 const treeScript = `sleep 300 & echo $! > grandchild.pid; wait`
 
-// Kill ends the call's whole process group, a grandchild included. The control kills only the
-// shell, the group's leader, and the grandchild lives on: the check that it died can see it live.
+// Kill ends the call's whole process group, including the grandchild.
 func TestKillCallProcessGroup(t *testing.T) {
 	t.Parallel()
-	t.Run("control: killing only the shell leaves its child running", func(t *testing.T) {
+	t.Run("leader killed externally", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("shell", treeScript)
 		grandchild, start := r.pidIn("grandchild.pid")
-		t.Cleanup(func() { _ = syscall.Kill(grandchild, syscall.SIGKILL) })
+		t.Cleanup(func() {
+			if toolwrap.Alive(grandchild, start) {
+				_ = syscall.Kill(grandchild, syscall.SIGKILL)
+			}
+		})
 		started, ok := r.log.started(t, r.sid, "shell")
 		if !ok {
 			t.Fatal("no tool_started for the call")
@@ -785,11 +990,8 @@ func TestKillCallProcessGroup(t *testing.T) {
 		if err := syscall.Kill(started.PID, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
-		if res := r.result("shell"); res.Status != event.StatusError {
-			t.Fatalf("result %+v, want error for the killed shell", res)
-		}
-		if !toolwrap.Alive(grandchild, start) {
-			t.Fatal("the grandchild died with the shell alone killed: this control cannot tell a group kill from a kill of the shell")
+		if res := r.result("shell"); res.Status != event.StatusError || toolwrap.Alive(grandchild, start) {
+			t.Fatalf("killing the shell left its child running or returned the wrong status: %+v", res)
 		}
 	})
 	t.Run("Kill ends every process of the call", func(t *testing.T) {

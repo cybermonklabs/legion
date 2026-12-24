@@ -91,13 +91,15 @@ const (
 	PlacementDriver   Placement = "driver"
 )
 
-// ToolStarted is the body of KindToolStarted, which the executor writes fenced by its Run's epoch
-// before it starts the process.
+// ToolStarted records a start before the tool runs. Executor authors must name their live
+// registration and the claimed workspace; a driver starting a compiled tool only names the call.
 type ToolStarted struct {
-	CallID     string `json:"call_id"`
-	ExecutorID string `json:"executor_id"`
-	PID        int    `json:"pid"`
-	PGID       int    `json:"pgid"`
+	CallID              string `json:"call_id"`
+	ExecutorID          string `json:"executor_id"`
+	PID                 int    `json:"pid"`
+	PGID                int    `json:"pgid"`
+	WorkspaceDir        string `json:"workspace_dir,omitempty"`
+	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that

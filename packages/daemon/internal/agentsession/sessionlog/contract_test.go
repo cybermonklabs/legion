@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -41,6 +42,76 @@ func mustWrite(t *testing.T, l *PG, sid uuid.UUID, epoch int64, evs ...event.Eve
 		t.Fatal(err)
 	}
 	return seqs
+}
+
+func registeredToolWorkspace(t *testing.T, l *PG, id string) (uuid.UUID, event.ToolStarted) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	dir, err := canonicalDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := &event.WorkspaceRef{ExecutorID: id, Dir: dir}
+	sid, err := l.Create(ctx, testOwner, SessionSpec{Agent: "implementer", Workspace: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incarnation, err := l.RegisterExecutor(ctx, Executor{ID: id, URL: "http://127.0.0.1:1", Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sid, event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, ExecutorIncarnation: incarnation.String()}
+}
+
+func TestExecutorStartRequiresLiveRegistrationAndClaimedWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, valid := registeredToolWorkspace(t, l, "claimed")
+	_, other := registeredToolWorkspace(t, l, "other")
+	epoch := acquire(t, l, sid, "driver")
+	valid.CallID = "tool"
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: valid.CallID, Name: "bash", Placement: event.PlacementExecutor}))
+
+	refuse := func(t *testing.T, b event.ToolStarted, reason string) {
+		t.Helper()
+		_, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, b))
+		if !errors.Is(err, ErrWriter) || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("tool start %+v: %v, want ErrWriter naming %q", b, err, reason)
+		}
+	}
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*event.ToolStarted)
+	}{
+		{"omitted incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = "" }},
+		{"malformed incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = "not-a-uuid" }},
+		{"unknown incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = uuid.NewString() }},
+		{"wrong directory", "workspace", func(b *event.ToolStarted) { b.WorkspaceDir = other.WorkspaceDir }},
+		{"wrong executor", "workspace", func(b *event.ToolStarted) {
+			b.ExecutorID, b.ExecutorIncarnation = other.ExecutorID, other.ExecutorIncarnation
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := valid
+			tc.change(&b)
+			refuse(t, b, tc.reason)
+		})
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update executors set expires_at = '-infinity' where id = $1`, valid.ExecutorID))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, valid, "registration")
+	next, err := l.RegisterExecutor(ctx, Executor{ID: valid.ExecutorID, URL: "http://127.0.0.1:1", Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid.ExecutorIncarnation = next.String()
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, valid))
 }
 
 func isPermissionDenied(err error) bool {
@@ -113,7 +184,9 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1"})
+	const workdir = "/workspace"
+	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1",
+		Workspace: &event.WorkspaceRef{ExecutorID: "exec-1", Dir: workdir}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +215,13 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	mustWrite(t, drv, sid, epoch,
 		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}}),
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "c1", Name: "bash", Placement: event.PlacementExecutor}))
-	mustWrite(t, exe, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c1", ExecutorID: "exec-1"}))
+	start := event.ToolStarted{CallID: "c1", ExecutorID: "exec-1", WorkspaceDir: workdir, ExecutorIncarnation: first.String()}
+	if _, err := exe.Write(ctx, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start)); !errors.Is(err, ErrWriter) ||
+		!strings.Contains(err.Error(), "registration") {
+		t.Fatalf("the superseded executor could start a tool: %v", err)
+	}
+	start.ExecutorIncarnation = incarnation.String()
+	mustWrite(t, exe, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start))
 	chunk := mustEvent(t, event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: "c1"})
 	chunk.Raw = []byte("out\x00")
 	result := mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c1", Status: event.StatusOK, Result: event.TextResult("out", false)})
@@ -540,13 +619,18 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, registered := registeredToolWorkspace(t, l, "placement")
 	epoch := acquire(t, l, sid, "driver")
 	plan := func(call string, placement event.Placement) event.Event {
 		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: call, Name: "task", Placement: placement})
 	}
 	start := func(call string, author event.Author) event.Event {
-		return mustEvent(t, event.KindToolStarted, author, event.ToolStarted{CallID: call})
+		body := event.ToolStarted{CallID: call}
+		if author == event.AuthorExecutor {
+			body = registered
+			body.CallID = call
+		}
+		return mustEvent(t, event.KindToolStarted, author, body)
 	}
 	mustWrite(t, l, sid, epoch, plan("in-driver", event.PlacementDriver), plan("in-executor", event.PlacementExecutor))
 	if _, err := l.Write(ctx, sid, epoch, start("in-executor", event.AuthorDriver)); !errors.Is(err, ErrWriter) {
@@ -598,6 +682,101 @@ func TestACancelAppliedDefaultsToCancelledAndStopsLaterStarts(t *testing.T) {
 	if _, err := l.Write(ctx, sid, epoch, empty); !errors.Is(err, ErrWriter) {
 		t.Fatalf("a stop with an explicitly empty code: %v, want ErrWriter", err)
 	}
+}
+
+func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid, registered := registeredToolWorkspace(t, l, "exec-1")
+	epoch := acquire(t, l, sid, "driver")
+	first := uuid.MustParse(registered.ExecutorIncarnation)
+	endpoint := Executor{ID: registered.ExecutorID, URL: "http://127.0.0.1:1", Token: "secret"}
+	start := func(turn int, calls ...string) {
+		t.Helper()
+		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}))
+		for _, call := range calls {
+			body := registered
+			body.CallID = call
+			mustWrite(t, l, sid, epoch,
+				mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+					event.ToolPlanned{Turn: turn, CallID: call, Name: "bash", Placement: event.PlacementExecutor}),
+				mustEvent(t, event.KindToolStarted, event.AuthorExecutor, body))
+		}
+	}
+	mayHaveRun := func(call string) event.Event {
+		return mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{
+			CallID: call, Status: event.StatusMayHaveRun, Result: event.TextResult("could not confirm the stop", true),
+		})
+	}
+	checkStops := func(incarnation uuid.UUID, want ...ExecutorStop) {
+		t.Helper()
+		if got, err := l.ExecutorStops(ctx, endpoint.ID, incarnation); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("stops for %s: %v, %v; want %v", incarnation, got, err, want)
+		}
+	}
+	start(1, "cancelled")
+	seq := mustWrite(t, l, sid, epoch,
+		mustEvent(t, event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: 1, Code: event.CodeCancelled}),
+		mayHaveRun("cancelled"),
+		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled}))[1]
+	checkStops(first, ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch})
+
+	// The same text and status in a turn without a cancel_applied must not enqueue a stop.
+	start(2, "not-cancelled")
+	mustWrite(t, l, sid, epoch, mayHaveRun("not-cancelled"),
+		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 2, Code: event.CodeDone}))
+	if err := l.Release(ctx, sid, epoch); err != nil {
+		t.Fatal(err)
+	}
+	epoch = acquire(t, l, sid, "next-driver")
+	current, err := l.RegisterExecutor(ctx, endpoint)
+	if err != nil || current == first {
+		t.Fatalf("replacement incarnation: %s, %v", current, err)
+	}
+	registered.ExecutorIncarnation = current.String()
+	stop := ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch}
+	checkStops(first)
+	if err := l.FinishExecutorStop(ctx, endpoint.ID, first, stop); !errors.Is(err, ErrNoExecutor) {
+		t.Fatalf("stale executor acknowledged a stop: %v", err)
+	}
+	checkStops(current, stop)
+	if err := l.FinishExecutorStop(ctx, endpoint.ID, current, stop); err != nil {
+		t.Fatal(err)
+	}
+	checkStops(current)
+
+	if dup := mustWrite(t, l, sid, epoch, mayHaveRun("cancelled"))[0]; dup != seq {
+		t.Fatalf("repeat result returned seq %d, want original seq %d", dup, seq)
+	}
+	checkStops(current)
+	evs, err := l.Range(ctx, sid, seq, seq)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("range the original result: %v, %v", evs, err)
+	}
+	result, err := event.Decode[event.ToolResult](evs[0].Body)
+	if err != nil || result.CallID != "cancelled" || result.Status != event.StatusMayHaveRun {
+		t.Fatalf("original result after stop: %+v, %v", result, err)
+	}
+
+	// If the result commits first, only an exact killed-list match from the same turn
+	// can create the obligation. The earlier turn's result still does not qualify.
+	start(3, "late-cancel", "late-cancel-extra")
+	mustAppend(t, l, sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+		event.CancelRequested{DeliveryID: "cancel-turn-3"}), AppendOpts{})
+	mustWrite(t, l, sid, epoch, mayHaveRun("late-cancel"), mayHaveRun("late-cancel-extra"))
+	checkStops(current)
+	cancel := mustEvent(t, event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{
+		Turn: 3, Code: event.CodeCancelled, Killed: []string{"late-cancel", "not-cancelled"},
+	})
+	mustWrite(t, l, sid, epoch, cancel)
+	late := ExecutorStop{Session: sid, Call: "late-cancel", Epoch: epoch}
+	checkStops(current, late)
+	if err := l.FinishExecutorStop(ctx, endpoint.ID, current, late); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, l, sid, epoch, cancel)
+	checkStops(current)
 }
 
 // An ended session takes no gateway input of any kind, under the row's lock, while a repeat of a

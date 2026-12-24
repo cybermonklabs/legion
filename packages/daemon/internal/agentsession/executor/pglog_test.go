@@ -39,10 +39,12 @@ func newTestLog(t *testing.T) *pgLog {
 }
 
 // session creates a session of the test's own, with its lease at epoch 1.
-func (p *pgLog) session(t *testing.T) uuid.UUID {
+func (p *pgLog) session(t *testing.T, work string) uuid.UUID {
 	t.Helper()
 	ctx := testwait.Context(t)
-	sid, err := p.Create(ctx, event.Person("test-owner@example.com"), sessionlog.SessionSpec{Agent: "executor-test"})
+	sid, err := p.Create(ctx, event.Person("test-owner@example.com"), sessionlog.SessionSpec{
+		Agent: "executor-test", Workspace: &event.WorkspaceRef{ExecutorID: "executor-test", Dir: work},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -406,8 +406,8 @@ type Skill struct {
 	Name, Description, Path string
 }
 
-// LoadSkills finds each named skill as <dir>/<name>/SKILL.md in the first of dirs that holds it,
-// and reads its name and description. A name no directory holds is an error.
+// LoadSkills finds each named skill as <dir>/<name>/SKILL.md in the first install root that
+// holds it. A skill definition cannot read outside that root, including via a symbolic link.
 func LoadSkills(dirs, names []string) ([]Skill, error) {
 	out := make([]Skill, 0, len(names))
 	for _, name := range names {
@@ -421,9 +421,38 @@ func LoadSkills(dirs, names []string) ([]Skill, error) {
 }
 
 func findSkill(dirs []string, name string) (Skill, error) {
+	if !filepath.IsLocal(name) || filepath.Clean(name) == "." {
+		return Skill{}, fmt.Errorf("skill %q must name a path inside the install root", name)
+	}
+	rel := filepath.Join(name, "SKILL.md")
 	for _, dir := range dirs {
-		path := filepath.Join(dir, name, "SKILL.md")
-		data, err := os.ReadFile(path)
+		base, err := filepath.Abs(dir)
+		if err == nil {
+			base, err = filepath.EvalSymlinks(base)
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Skill{}, fmt.Errorf("resolve skill root %q: %w", dir, err)
+		}
+		path, err := filepath.EvalSymlinks(filepath.Join(base, rel))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Skill{}, fmt.Errorf("resolve skill %q: %w", name, err)
+		}
+		resolved, err := filepath.Rel(base, path)
+		if err != nil || !filepath.IsLocal(resolved) {
+			return Skill{}, fmt.Errorf("skill %q resolves outside its install root %q", name, base)
+		}
+		root, err := os.OpenRoot(base)
+		if err != nil {
+			return Skill{}, fmt.Errorf("open skill root %q: %w", base, err)
+		}
+		data, err := root.ReadFile(resolved)
+		_ = root.Close()
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -88,14 +89,18 @@ func (l *PG) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int
 	return nil
 }
 
+// ExecutorLease is measured by Postgres. A process renews it several times within this window.
+const ExecutorLease = 30 * time.Second
+
 // RegisterExecutor records e, replacing an earlier record of its id with a fresh incarnation.
 func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error) {
 	var incarnation uuid.UUID
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation)
-			values ($1, $2, $3, gen_random_uuid())
-			on conflict (id) do update set url = $2, token = $3, incarnation = gen_random_uuid()
-			returning incarnation`, e.ID, e.URL, e.Token)).Scan(&incarnation)
+		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation, expires_at)
+			values ($1, $2, $3, gen_random_uuid(), clock_timestamp() + $4 * interval '1 second')
+			on conflict (id) do update set url = $2, token = $3, incarnation = gen_random_uuid(),
+				expires_at = clock_timestamp() + $4 * interval '1 second'
+			returning incarnation`, e.ID, e.URL, e.Token, ExecutorLease.Seconds())).Scan(&incarnation)
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("sessionlog: register executor %s: %w", e.ID, err)
@@ -103,11 +108,34 @@ func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error
 	return incarnation, nil
 }
 
+// RenewExecutor renews only the current, still-live incarnation. An expired process cannot
+// make itself routable again or renew a replacement's lease.
+func (l *PG) RenewExecutor(ctx context.Context, id string, incarnation uuid.UUID) error {
+	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		tag, err := tx.Exec(ctx, pg.Write(`update executors
+			set expires_at = clock_timestamp() + $3 * interval '1 second'
+			where id = $1 and incarnation = $2 and expires_at > clock_timestamp()`, id, incarnation, ExecutorLease.Seconds()))
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrNoExecutor
+		}
+		return err
+	})
+}
+
+// reapExecutors removes expired registrations, not sessions or call records.
+func (l *PG) reapExecutors(ctx context.Context) error {
+	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`delete from executors where expires_at <= clock_timestamp()`))
+		return err
+	})
+}
+
 // ResolveExecutor reads executor id's record.
 func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 	e := Executor{ID: id}
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select url, token, incarnation from executors where id = $1`, id)).
+		err := tx.QueryRow(ctx, pg.Read(`select url, token, incarnation from executors
+			where id = $1 and expires_at > clock_timestamp()`, id)).
 			Scan(&e.URL, &e.Token, &e.Incarnation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoExecutor
@@ -122,7 +150,8 @@ func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 
 // ExecutorIncarnations reads a single registry snapshot of the requested IDs without their tokens.
 func (l *PG) ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error) {
-	rows, err := l.pool.QueryText(ctx, `select id, incarnation from executors where id = any($1)`, ids)
+	rows, err := l.pool.QueryText(ctx, `select id, incarnation from executors
+		where id = any($1) and expires_at > clock_timestamp()`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("sessionlog: read executor incarnations: %w", err)
 	}
