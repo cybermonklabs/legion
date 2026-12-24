@@ -4622,6 +4622,9 @@ test("the bridge's handoff line of an accepted Send records its handoff in Dispa
       ["handoff", MESSAGE, 1],
     ])
     answer.resolve()
+    await until("the Send's frame settling", () =>
+      session.nats.repliesOn("_INBOX.send").includes("done"),
+    )
   } finally {
     await session.close()
   }

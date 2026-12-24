@@ -2365,7 +2365,6 @@ test("in a terminal session, a Send a Stop covered while the mod wrote it, a row
     expect(restarted.session.state.withdrawal(key)).toBeUndefined()
   } finally {
     await restarted.session.close()
-    write.settle({ as: "prompt" })
   }
 })
 
