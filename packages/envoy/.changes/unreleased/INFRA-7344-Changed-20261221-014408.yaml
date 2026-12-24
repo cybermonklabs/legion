@@ -31,11 +31,15 @@ body: |-
   leaves out `items` and `total`.
 
   The v1 incremental read accounts for recipient rows that catch-up can add after publication,
-  including a marked event that an older outbox sent. Its opaque cursors identify these membership
-  rules. This build refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`; an older server
-  refuses this build's cursor with `400 INVALID_QUERY`. After either incompatible-cursor refusal,
-  a consumer reads the full list and replaces its cached items and cursor. Alternating builds can
-  require repeated full reads. The agent host already requests full lists with `maxChars`.
+  including a marked event that an older outbox sent. For an older build's event the outbox
+  records a session's row only once its copy reached the session's subject, and the catch-up pass
+  from the copies an older outbox recorded, so such a row counts from its write at the present,
+  as the release before listed the event, and at a past time once the event was published. Its
+  opaque cursors identify these membership rules. This build refuses a valid older cursor with
+  `409 ANSWERS_CURSOR_STALE`; an older server refuses this build's cursor with
+  `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the full list
+  and replaces its cached items and cursor. Alternating builds can require repeated full reads.
+  The agent host already requests full lists with `maxChars`.
 
   A catch-up pass, at boot and every 5 seconds in each process, writes the rows of what a server
   before this release published, from a cursor kept in `event_recipients_catch_up`; the first boot
