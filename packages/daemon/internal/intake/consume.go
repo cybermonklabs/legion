@@ -131,6 +131,7 @@ type Consumers struct {
 
 	names       consumerNaming
 	projectWake atomic.Pointer[projectWake]
+	lanes       *wakeLanes
 	// Boot and the project wake loop set this only after finding no committed record.
 	waitingForWakeTrustMount bool
 
@@ -180,7 +181,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, maxAge: stream.CachedInfo().Config.MaxAge,
 		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery,
-		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames), names: names}
+		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames), names: names, lanes: newWakeLanes()}
 	opened := false
 	defer func() {
 		if !opened {
@@ -729,6 +730,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	})
 	if c.spec.WakeTrustFile != "" {
 		group.Go(func() error { return c.runProjectWake(consumeContext, handlers) })
+		group.Go(func() error { return c.watchWakeLanes(consumeContext) })
 	}
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
@@ -752,7 +754,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
-			remade: c.remade, refused: refused, applied: applied}
+			remade: c.remade, refused: refused, applied: applied, lanes: c.lanes}
 		if p := c.projectWake.Load(); p != nil && progress == p.progress {
 			run.projectWake = p
 			id, err := c.projectWakeEvidence(ctx, p, metadata)
@@ -964,6 +966,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if run.appliedCopy(work, metadata, position, decoded) {
 		stop()
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
+		run.noteWake(message.Subject(), decoded, "", false)
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	}
 	started := time.Now()
@@ -991,11 +994,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.failed(ctx, message, metadata, decoded, outcome)
 	case outcomeApplied:
 		run.remember(metadata, decoded)
+		run.noteWake(message.Subject(), decoded, outcome.reached, true)
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeNotStored:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeDuplicate:
 		run.remember(metadata, decoded)
+		run.noteWake(message.Subject(), decoded, "", false)
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	default:
@@ -1034,6 +1039,7 @@ type messageOutcome struct {
 	what    string
 	nakWhat string
 	err     error
+	reached string
 }
 
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
@@ -1112,7 +1118,9 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			"error", result.Refusal.Message,
 		)
 	}
-	return appliedOutcome()
+	outcome := appliedOutcome()
+	outcome.reached = result.WakeReached
+	return outcome
 }
 
 func readDispatchFact(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage) (decodedMessage, messageOutcome, bool) {

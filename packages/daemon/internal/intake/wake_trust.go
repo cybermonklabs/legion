@@ -171,6 +171,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 // An absent mount cannot establish a new boundary, but it does not revoke a committed one.
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	if p := c.projectWake.Load(); p != nil {
+		c.lanes.reading(p.progress.name, c.spec.Clock.Now())
 		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
 	}
 	c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
@@ -188,6 +189,7 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 			continue
 		}
 		if project != nil {
+			c.lanes.reading(project.progress.name, c.spec.Clock.Now())
 			return c.consumeConsumer(ctx, project.consumer, project.progress, handlers)
 		}
 	}

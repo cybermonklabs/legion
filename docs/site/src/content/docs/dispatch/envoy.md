@@ -1111,6 +1111,11 @@ has its project copy on `private.<KEY>.notifications.legion.<project>.wake` and 
 public project wake subject; its shared copy on `notifications.legion.wake` continues. The list is
 empty by default; a project goes on it once its daemon reads that lane, and the listener's NATS
 user must publish `private.*.notifications.legion.*.wake`, which the listener grants hold.
+A project named in `ENVOY_SHARED_WAKE_CUT_PROJECTS` has its wakes on its project lane alone, with no
+copy on `notifications.legion.wake`; while that list names a project, a wake no project can name
+(`not_a_legion_role`, `no_registry_key`) is counted and not stored. `listener_ready` and an owed
+wake keep their shared copy. `ENVOY_SHARED_WAKE_RESTORE=true`, restore mode, stores every wake's
+shared copy again. Both are off by default.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 So a daemon that reads only

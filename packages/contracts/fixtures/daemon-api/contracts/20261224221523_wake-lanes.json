@@ -1,0 +1,43 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "wakeLanes",
+        "wakeLanes.gate",
+        "wakeLanes.gate.reason",
+        "wakeLanes.gate.verdict",
+        "wakeLanes.misses",
+        "wakeLanes.misses.*",
+        "wakeLanes.misses.*.appliedAt",
+        "wakeLanes.misses.*.eventId",
+        "wakeLanes.misses.*.session",
+        "wakeLanes.ownLaneApplied",
+        "wakeLanes.projectLane",
+        "wakeLanes.readingBothSince",
+        "wakeLanes.sharedOnlyMisses",
+        "wakeLanes.windowSeconds"
+      ],
+      "addValues": {
+        "wakeLanes.gate.verdict": [
+          "pass",
+          "refused",
+          "unknown"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "wakeLanes.gate.verdict",
+      "values": [
+        "pass",
+        "refused",
+        "unknown"
+      ]
+    }
+  ]
+}

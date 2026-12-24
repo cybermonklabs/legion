@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  `LegionStateResponse` reads an optional `wakeLanes` (daemon API contract entry 20261224221523,
+  wake-lanes): `projectLane`, `readingBothSince`, `windowSeconds`, `ownLaneApplied`,
+  `sharedOnlyMisses`, `misses` and `gate` with its `verdict` (`LEGION_WAKE_LANE_GATE_VERDICTS`) and
+  `reason`. The fixture `fixtures/daemon-api/contracts/20261224221523_wake-lanes.json` records the
+  key paths and the verdict values.
+time: 2026-12-24T22:31:51Z
+custom:
+    Issue: INFRA-9380

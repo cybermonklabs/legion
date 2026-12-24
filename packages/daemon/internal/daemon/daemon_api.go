@@ -49,6 +49,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
+	var wakeLanes func() intake.WakeLaneReading
 	var streamPoint func(context.Context) (intake.StreamPoint, error)
 	var architectStalls architectStallReader
 	var stateRun string
@@ -70,6 +71,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
+		consumers := workflow.consumers
+		wakeLanes = func() intake.WakeLaneReading { return consumers.WakeLanes(time.Now()) }
 		streamPoint = workflow.streamAt
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
@@ -106,6 +109,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                   state,
 		ConsumerLag:             consumerLag,
+		WakeLanes:               wakeLanes,
 		Intake:                  giveUps,
 		CallerPod:               callerPodOf(s.runtime),
 		Ready:                   ready.serving,

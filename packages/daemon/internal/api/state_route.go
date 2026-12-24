@@ -30,6 +30,10 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []
 	if s.consumerLag != nil {
 		state.Consumers = ConsumerLagViewsOf(s.consumerLag(reading))
 	}
+	if s.wakeLanes != nil {
+		view := WakeLanesViewOf(s.wakeLanes())
+		state.WakeLanes = &view
+	}
 	state.LowestPluginContract = lowestPluginContract(claims)
 	return state, claims, true
 }

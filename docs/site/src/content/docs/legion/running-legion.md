@@ -2690,6 +2690,15 @@ Closing the terminal leaves the project without one, and the daemon logs
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not
   decode, `deliveries`, `gaveUpAt`, `reason` and the first 300 characters of `lastError`; both
   lists empty, never null, while none is open),
+  `wakeLanes`, when the daemon runs intake (`projectLane`, the project wake durable it reads, empty
+  while it reads the shared lane alone; `readingBothSince`, since when it has read both lanes with no
+  start or stall between, null while it reads one; `windowSeconds`, 86400; `ownLaneApplied`, the
+  wakes for its own sessions that came on its project lane in the window; `sharedOnlyMisses`, the
+  wakes it applied from the shared lane for its own sessions with no project copy of the same event
+  within 15 minutes, and `misses`, the newest 64, each `session`, `eventId` and `appliedAt`; and
+  `gate`, the cut's per-project gate, `verdict` `pass`, `refused` or `unknown` with its `reason`;
+  each miss also logs `intake: shared-only wake miss` with `project`, `session`, `event_id`,
+  `applied_at` and `window`),
   `settings` (the daemon's resolved `legion.yaml` — `worker_boot_timeout_seconds`,
   `hooks` with each hook's `name`, `on`, `moves`, `every`, `roles` and `prompt_file` but never its
   words, and the rest as the daemon runs them — with every credential, credential source and credential

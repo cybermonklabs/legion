@@ -45,6 +45,7 @@ type State struct {
 	Repositories          RepositoriesView        `json:"repositories"`
 	Settings              Settings                `json:"settings"`
 	Consumers             []ConsumerLagView       `json:"consumers"`
+	WakeLanes             *WakeLanesView          `json:"wakeLanes,omitempty"`
 	LowestPluginContract  *int                    `json:"lowestPluginContract,omitempty"`
 	IntakeGiveUps         IntakeGiveUpsView       `json:"intakeGiveUps"`
 	ProjectRelease        *ProjectReleaseResponse `json:"projectRelease,omitempty"`
@@ -80,6 +81,43 @@ func ConsumerLagViewsOf(lags []intake.ConsumerLag) []ConsumerLagView {
 		views[i] = view
 	}
 	return views
+}
+
+// WakeLanesView is the daemon's reading of its two Legion wake lanes over the cut's 24-hour gate
+// window (intake.WakeLaneReading): the shared lane notifications.legion.wake and its project's own.
+type WakeLanesView struct {
+	ProjectLane      string             `json:"projectLane"`
+	ReadingBothSince *time.Time         `json:"readingBothSince"`
+	WindowSeconds    int64              `json:"windowSeconds"`
+	OwnLaneApplied   int                `json:"ownLaneApplied"`
+	SharedOnlyMisses int                `json:"sharedOnlyMisses"`
+	Misses           []WakeLaneMissView `json:"misses"`
+	Gate             WakeLaneGateView   `json:"gate"`
+}
+
+type WakeLaneMissView struct {
+	Session   string    `json:"session"`
+	EventID   string    `json:"eventId"`
+	AppliedAt time.Time `json:"appliedAt"`
+}
+
+type WakeLaneGateView struct {
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason"`
+}
+
+func WakeLanesViewOf(reading intake.WakeLaneReading) WakeLanesView {
+	view := WakeLanesView{ProjectLane: reading.ProjectLane, WindowSeconds: int64(reading.Window / time.Second),
+		OwnLaneApplied: reading.OwnLaneApplied, SharedOnlyMisses: reading.SharedOnlyMisses, Misses: []WakeLaneMissView{},
+		Gate: WakeLaneGateView{Verdict: reading.Gate.Verdict, Reason: reading.Gate.Reason}}
+	if !reading.ReadingBothSince.IsZero() {
+		since := reading.ReadingBothSince
+		view.ReadingBothSince = &since
+	}
+	for _, miss := range reading.Misses {
+		view.Misses = append(view.Misses, WakeLaneMissView{Session: miss.Session, EventID: miss.EventID, AppliedAt: miss.AppliedAt})
+	}
+	return view
 }
 
 type IntakeGiveUpsView struct {

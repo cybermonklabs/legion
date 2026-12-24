@@ -1399,6 +1399,105 @@ suffix. The template's `user-data` is `gcp/testdata/cloud-config.golden` byte fo
 then applies it. The listener of the module's first example reaches this hub with `natsUrls` set
 to `nats://example-hub:4222` and the seed of `example-host-a`.
 
+## Cutting the shared copy of Legion wakes
+
+A listener stores each Legion wake of a known project twice: on the shared subject
+`notifications.legion.wake`, which every daemon reads, and on its project's lane
+`notifications.legion.<project token>.wake`, which a daemon reads once its wake trust record is
+committed. Two listener settings cut the shared copy project by project:
+
+- `ENVOY_SHARED_WAKE_CUT_PROJECTS`: Dispatch project keys, separated by commas or white space.
+  Each named project's wakes go on its project lane alone. Every other project keeps both copies.
+  While the list names a project, a wake no project can name (a role that is no Legion role, a
+  session id the Legion agent registry cannot key) is counted on
+  `envoy_listener_wakes_without_project_total` and not stored. `listener_ready`, and a wake owed
+  until its session's project resolves, keep their shared copy. Unset, the default, cuts nothing.
+- `ENVOY_SHARED_WAKE_RESTORE=true`: restore mode. Every wake's shared copy is stored again,
+  whatever the list names. Unset or `false`, the default, is off.
+
+Set both the same way on every listener that publishes Legion wakes; an edge listener refuses the
+list. A project that `ENVOY_PRIVATE_WAKE_PROJECTS` names may not be cut, since restore mode covers
+public wakes only. Each listener logs the list or restore mode at its start.
+
+### The gates before a project joins the cut
+
+Read each gate on each stack. An input that cannot be read is UNKNOWN, and UNKNOWN keeps the
+shared copy: for that project, or for the whole stack when the list of its projects is empty.
+
+1. **Every serving publisher has converged.** Each listener Deployment that publishes wakes runs a
+   build that stores the project copy and keeps an unresolved wake owed, and is rolled out:
+
+   ```sh
+   kubectl -n <namespace> get deployment <listener> -o json | jq -e '{generation: .metadata.generation,
+     observed: .status.observedGeneration, replicas: .status.replicas, updated: .status.updatedReplicas,
+     ready: .status.readyReplicas, images: [.spec.template.spec.containers[].image]}'
+   ```
+
+   `observed` must equal `generation`, and `updated`, `ready` and `replicas` must be equal. A
+   listener on an older build can leave a wake on the shared lane alone while the project's reader
+   looks healthy.
+2. **Every daemon takes a project's privacy from its mounted wake trust record**, on the release
+   that does, deployed before any project is cut.
+3. **Each running daemon acknowledges one real wake on its own lane.** List the stack's daemons and
+   read each Deployment's `spec.replicas`. A daemon at replicas 0 is not running: its project keeps
+   the shared copy, and joins only after its first start passes these gates. For a running daemon,
+   read its selected project durable, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`,
+   as a baseline (`ack_floor.stream_seq`), send a real wake to one of its sessions, and read it
+   again: the acknowledgement floor must pass the wake's stream sequence. Waiting pulls alone do
+   not count.
+4. **A clean 24-hour window.** On the daemon, `legion state --json | jq .wakeLanes`:
+   `gate.verdict` must be `pass`. The gate passes only when the daemon has read both lanes for
+   the whole window with no start or stall (`readingBothSince` at least 24 hours back), at least
+   one wake for its own sessions came on its project lane (`ownLaneApplied`, which the reading
+   prints), and no wake it applied from the shared lane for its own sessions lacked a project copy
+   of the same event identity within 15 minutes (`sharedOnlyMisses` 0). `refused` gives the reason
+   and names the sessions of the newest misses; `unknown`, or a state with no `wakeLanes`, keeps
+   the project off. A quiet project gets a real wake sent to one of its sessions, not more hours.
+   Each miss also writes the daemon's log line `intake: shared-only wake miss`, with `project`,
+   `session`, `event_id`, `applied_at` and `window`.
+5. **An unread registry read loses no wake.** The deployed listener build passes
+   `TestAnUnreadRegistryReadStillStoresTheProjectWakeOnce`: with the project cut, a wake whose
+   registry read fails, runs past its bound or finds the registry not open keeps its shared copy,
+   and its project copy is stored once the read answers.
+
+Then add the project to `ENVOY_SHARED_WAKE_CUT_PROJECTS` on every listener that publishes wakes,
+and read each listener's start line.
+
+### Pending wakes before and after the cut
+
+Read the pending wakes of the projects being cut before the cut and after it, the same way both
+times, with a read-only JetStream credential, and keep both readings with the cut's record:
+
+```sh
+date -u
+nats --inbox-prefix _INBOX_legion_jsread stream info ENVOY_NOTIFICATIONS --json
+for name in legion-go-<KEY>-wake legion-go-<KEY>-wake-project; do
+  nats --inbox-prefix _INBOX_legion_jsread consumer info ENVOY_NOTIFICATIONS "$name" --json |
+    jq -e '{name,created,filter:.config.filter_subject,filters:.config.filter_subjects,delivered,ack_floor,num_pending,num_ack_pending,num_redelivered,num_waiting}'
+done
+```
+
+A lower `num_pending` after the cut is a drain only when `delivered` and `ack_floor` moved past the
+earlier reading: expiry at the stream's maximum age, a consumer reset or a new durable at the tail
+lower it too.
+
+### Restore mode
+
+Before any restore of `ENVOY_NOTIFICATIONS`, set `ENVOY_SHARED_WAKE_RESTORE=true` on every listener
+that publishes Legion wakes, and read each listener's start line `restore mode`. A restore can put
+the stream's next sequences at or below a daemon's committed boundary, which refuses the project
+copies there; the shared copy then reaches the daemon, and its `(source, event_id)` mark applies
+each wake once across both copies.
+
+- After a restore that kept the stream ID, keep restore mode on until each daemon's project
+  durable has delivered past its committed boundary again.
+- After a restore that gave the stream a new ID, keep it on until each daemon's new boundary under
+  the new stream ID is active. A daemon does not resume project intake on a new ID by passing the
+  old boundary, so with this release restore mode stays on.
+
+Restore mode covers wakes the listener writes on public lanes only: a private project's wake never
+takes the shared lane, so no private project may be cut.
+
 ## The clustered hub, `gcp:ClusteredNatsHub`
 
 `envoy-infra:gcp:ClusteredNatsHub` serves this hub's users from three nats-server pods of a GKE
@@ -1443,28 +1542,30 @@ you restore:
 Hold also a complete inventory of every place a writer of either hub runs. Do not start without
 all of them. `create --break-glass` cannot replace `check` or a restore credential. In this order:
 
-1. Stop every listener and envoy-dispatch that reaches either hub, the clustered hub's own listener
+1. Turn restore mode on, as [Restore mode](#restore-mode) says, if any listener cuts a project's
+   shared wake copy.
+2. Stop every listener and envoy-dispatch that reaches either hub, the clustered hub's own listener
    included (scale it to 0), and confirm on each host that it has ended.
-2. Run `envoy-infra buckets check` against the destination clustered hub as the buckets user, with
+3. Run `envoy-infra buckets check` against the destination clustered hub as the buckets user, with
    the complete inventory. It must pass. On a GKE Autopilot cluster it never passes: for each
    `--kube-context`, `check` reads every node's runtime list
    (`kubectl get --raw /api/v1/nodes/<node>/proxy/runningpods/`), which Autopilot refuses
    (`nodes/proxy`), and a node whose list does not answer blocks. This build does not include the
    writer hold, `envoy-infra hold`, needed to make this move safe there.
-3. Restore each copied bucket's stream as the buckets user, with
+4. Restore each copied bucket's stream as the buckets user, with
    `--inbox-prefix=_INBOX_envoy_buckets`.
-4. Restore `ENVOY_NOTIFICATIONS`, and each other stream you move, under the credential granted that
+5. Restore `ENVOY_NOTIFICATIONS`, and each other stream you move, under the credential granted that
    stream's restore subjects.
-5. While every writer is still at zero, run `envoy-infra buckets create` against the same hub as
+6. While every writer is still at zero, run `envoy-infra buckets create` against the same hub as
    the buckets user: it creates any copied bucket the restore did not bring, and leaves the
    others. A restored bucket at other copies than the run asks for, or with another configuration
    than its own, stops the run with exit 1, a `differs:` line naming each difference, and nothing
    is created, the missing buckets included: run it again with a `--bucket` for each bucket the
    restore did not bring, which leaves the restored ones as they are.
-6. Start them.
+7. Start them, restore mode still on.
 
-Nothing holds the state `check` found through the restores: a writer that starts between steps 2
-and 6 gets past it, the "unheld restore" the command warns of on every `check` run, until
+Nothing holds the state `check` found through the restores: a writer that starts between steps 3
+and 7 gets past it, the "unheld restore" the command warns of on every `check` run, until
 the coming server-side hold lands, which leaves no writer but the operator a connection.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
