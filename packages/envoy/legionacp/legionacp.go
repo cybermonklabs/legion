@@ -169,6 +169,7 @@ var stopReasons = map[string]acp.StopReason{
 	"refused_loop":     acp.StopReasonMaxTurnRequests,
 	"model_refused":    acp.StopReasonRefusal,
 	"provider_error":   acp.StopReasonEndTurn,
+	"history_refused":  acp.StopReasonEndTurn,
 }
 
 // StopReason is the ACP stop reason of a turn code, and whether the table holds the code; an
