@@ -52,6 +52,8 @@ type keptRoleSweep struct {
 	// copy below it was passed by its lane's cursor when the last completed pass read the lane.
 	from    uint64
 	adopted bool
+	// now is the wall clock that spaces the record's writes (keptSweepRecordRefresh).
+	now func() time.Time
 }
 
 // keptOpenRange is a lane's stretch, from through through, whose copies past the lane's cursor
@@ -64,8 +66,13 @@ type keptOpenRange struct {
 }
 
 func newKeptRoleSweep() *keptRoleSweep {
-	return &keptRoleSweep{slots: make(chan struct{}, roleKeepSweepHandovers)}
+	return &keptRoleSweep{slots: make(chan struct{}, roleKeepSweepHandovers), now: time.Now}
 }
+
+// keptSweepRecordRefresh is the longest a listener leaves the record unwritten while its held
+// state does not change, by the wall clock: a listener that starts walks at most about this much
+// of the kept prefix again in one read.
+const keptSweepRecordRefresh = 5 * time.Minute
 
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	last, ok := sweep.begin(ctx, cfg)

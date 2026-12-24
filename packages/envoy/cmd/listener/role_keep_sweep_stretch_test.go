@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -197,16 +198,18 @@ func TestAStateTooLargeEvenAsRangesWritesARecordThatRelistsItsUnseenLanes(t *tes
 	}
 }
 
-// TestEachCompletedPassWritesTheRecord runs two passes over a lane whose held copy does not
-// change. Each must write the record, so a listener that starts reads at most one pass interval of
-// kept messages again. The control is a pass whose context ended before it began: it completes
-// nothing and must write no record.
-func TestEachCompletedPassWritesTheRecord(t *testing.T) {
+// TestTheRecordIsWrittenWhenItsHeldStateChangesOrFiveMinutesPass runs passes over a lane whose held
+// copy does not change, with the sweep's clock held. The first completed pass must write the
+// record, a second pass at the same time must not, a pass after a copy kept on another lane must,
+// and a pass five minutes later with nothing changed must write it again, so a listener that
+// starts walks at most about five minutes of kept messages again. The control is a pass whose
+// context ended before it began: it completes nothing and writes no record.
+func TestTheRecordIsWrittenWhenItsHeldStateChangesOrFiveMinutesPass(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	cfg := harness.config
 	ctx := testwait.Context(t)
-	keepUnended(t, harness.client, "sweep-record-every-pass")
+	keepUnended(t, harness.client, "sweep-record-cadence")
 	recorded := func() uint64 {
 		t.Helper()
 		seq, err := harness.client.LastStoredSequence(ctx, bus.KeptSweepSubject)
@@ -215,7 +218,9 @@ func TestEachCompletedPassWritesTheRecord(t *testing.T) {
 		}
 		return seq
 	}
+	at := time.Now()
 	sweep := newKeptRoleSweep()
+	sweep.now = func() time.Time { return at }
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
 	sweepPassEnded(ended, cfg, sweep)
@@ -228,8 +233,19 @@ func TestEachCompletedPassWritesTheRecord(t *testing.T) {
 		t.Fatal("the first completed pass wrote no record")
 	}
 	sweepAgain(t, cfg, sweep)
-	if again := recorded(); again <= first {
-		t.Errorf("the second completed pass, whose held state did not change, left the record at %d, want a new write past %d", again, first)
+	if again := recorded(); again != first {
+		t.Fatalf("a second pass at the same time, whose held state did not change, wrote the record at %d after %d, want no write", again, first)
+	}
+	keepUnended(t, harness.client, "sweep-record-cadence-other")
+	sweepAgain(t, cfg, sweep)
+	changed := recorded()
+	if changed <= first {
+		t.Fatalf("the pass after a copy kept on another lane left the record at %d, want a new write past %d", changed, first)
+	}
+	at = at.Add(keptSweepRecordRefresh)
+	sweepAgain(t, cfg, sweep)
+	if again := recorded(); again <= changed {
+		t.Errorf("a pass %v after the last write, whose held state did not change, left the record at %d, want a new write past %d", keptSweepRecordRefresh, again, changed)
 	}
 }
 
