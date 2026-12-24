@@ -42,6 +42,16 @@ go_test(
         "-test.skip",
         anchored(OPERATION_RACE_TESTS),
     ],  # keep
+    case_caps = {
+        "admit_test": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test.tsv",
+        "admit_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_2.tsv",
+        "admit_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_3.tsv",
+        "admit_test_shard_4": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_4.tsv",
+        "admit_test_shard_5": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_5.tsv",
+        "admit_test_shard_6": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_6.tsv",
+        "admit_test_shard_7": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_7.tsv",
+        "admit_test_shard_8": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_8.tsv",
+    },
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
@@ -101,7 +111,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-    case_caps = {"admit_test": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test.tsv", "admit_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_2.tsv", "admit_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_3.tsv", "admit_test_shard_4": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_4.tsv", "admit_test_shard_5": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_5.tsv", "admit_test_shard_6": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_6.tsv", "admit_test_shard_7": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_7.tsv", "admit_test_shard_8": "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test_shard_8.tsv"},
 )
 
 # keep
