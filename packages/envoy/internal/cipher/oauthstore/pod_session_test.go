@@ -18,22 +18,13 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// registrarA and registrarB are two daemons' login accounts, the registrars the writes below
-// name. Every test but the three of the session name's binding writes as registrarA alone, so each
-// row it writes is its own registrar's and keeps the generation rule.
 const (
 	registrarA = "system:serviceaccount:legion-system:legion-daemon-a"
 	registrarB = "system:serviceaccount:legion-system:legion-daemon-b"
 )
 
-// registeredAccount is what the pod token of every write below proved: one account, from one
-// issuer.
 var registeredAccount = oauthstore.PodEvidence{Account: "system:serviceaccount:example:worker", Issuer: "https://issuer.example"}
 
-// TestAWriteWithoutAThumbprintKeepsTheBinding: a registration bound to a role's key stays bound
-// while the row lives. A later write naming no key, which is how a session watch writes,
-// extends the row and leaves the key required: an exchange proved with another key is refused as
-// bound to another key, and one proved with the bound key is admitted.
 func TestAWriteWithoutAThumbprintKeepsTheBinding(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -55,10 +46,6 @@ func TestAWriteWithoutAThumbprintKeepsTheBinding(t *testing.T) {
 	}
 }
 
-// TestALateOlderGenerationLeavesTheNewerKey: a role's new incarnation writes (P, S, kB, gen 2),
-// and its old incarnation's write (P, S, kA, gen 1), which the broker commits only afterwards,
-// changes nothing: the row stays bound to kB at generation 2 with the expiry the newer write
-// left, the late write is answered that row, and the exchange keeps admitting kB and refusing kA.
 func TestALateOlderGenerationLeavesTheNewerKey(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -79,9 +66,6 @@ func TestALateOlderGenerationLeavesTheNewerKey(t *testing.T) {
 	}
 }
 
-// TestAWriteOfTheSameGenerationIsApplied: a write of the row's own generation is applied, as a
-// renewal of one incarnation and every write of a session watch, which sends none, are: a key it
-// names replaces the row's, and its expiry is never earlier than the row's.
 func TestAWriteOfTheSameGenerationIsApplied(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -99,11 +83,6 @@ func TestAWriteOfTheSameGenerationIsApplied(t *testing.T) {
 	}
 }
 
-// TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced: each write answers whether it set the row
-// and the key it replaced with another. A first write replaces nothing; a renewal with the key
-// the row holds, a write naming no key and a write binding a row bound to the pod alone replace
-// nothing; a write naming another key replaces the row's; and a write of a lower generation is
-// not applied and replaces nothing.
 func TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -129,15 +108,11 @@ func TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced(t *testing.T) {
 	}
 }
 
-// writeAnswer is what one RegisterPodSession call answered.
 type writeAnswer struct {
 	stored oauthstore.PodSessionRegistration
 	err    error
 }
 
-// whileHeld runs other, another writer's statement given args, in a transaction of its own, calls
-// write while that transaction is open, waits until write waits on it, commits it, and answers
-// what write answered: what it did once the other writer had committed.
 func whileHeld(t *testing.T, pool *pgxpool.Pool, other string, args []any, write func() (oauthstore.PodSessionRegistration, error)) writeAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -161,18 +136,9 @@ func whileHeld(t *testing.T, pool *pgxpool.Pool, other string, args []any, write
 	return <-answered
 }
 
-// insertedBy is the statement another write's first insert of a registration is: the pod $1,
-// the session $2, the key $3, the generation $4 and the registrar $5. Each caller names the
-// registrar of the write it races, since a row of another registrar or of none is taken whole by
-// that write and the cases here hold the generation rule of the writer's own row.
 const insertedBy = `insert into oauth_pod_sessions (pod_uid, session, expires_at, jkt, generation, registrar)
 	values ($1, $2, now() + interval '1 day', $3, $4, $5)`
 
-// TestAWriteNamesTheKeyTheRowHeldWhenItWrote: the key a write says it replaced is the one the row
-// held when this write changed it, not one an earlier read of the row saw. A write that waits on
-// another writer's change of the row's key names the key that writer committed; a write that
-// finds no row and then waits on another writer's insert of it names the key that writer
-// inserted, rather than reporting a first write.
 func TestAWriteNamesTheKeyTheRowHeldWhenItWrote(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -200,10 +166,6 @@ func TestAWriteNamesTheKeyTheRowHeldWhenItWrote(t *testing.T) {
 	}
 }
 
-// newStoreDefaulting is newStore on a migrated database of its own whose
-// default_transaction_isolation is isolation, as a deployment's database may be configured, so a
-// transaction that names no level of its own runs at it. It fails t unless a transaction begun
-// with no level reports isolation.
 func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -235,7 +197,6 @@ func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgx
 	return oauthstore.New(pool), pool
 }
 
-// rowOf is the key and generation the pod's registration for session holds.
 func rowOf(t *testing.T, pool *pgxpool.Pool, pod, session string) (jkt string, generation int64) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select coalesce(jkt, ''), generation from oauth_pod_sessions
@@ -245,14 +206,6 @@ func rowOf(t *testing.T, pool *pgxpool.Pool, pod, session string) (jkt string, g
 	return jkt, generation
 }
 
-// TestConcurrentFirstRegistrationsKeepTheHigherGeneration: two first writes of one pod and
-// session, of generations 1 and 2 with different keys, leave the row at generation 2 and its key
-// whichever commits first, and the write of generation 1 is answered unapplied when it came
-// second. Both writes may read no row, so the one that inserts second finds the other's insert,
-// waits for it to commit, and reads the row as it committed, which only a statement of its own
-// under read committed sees. On a database whose default isolation is repeatable read the
-// transaction's one snapshot could not see that row and the insert would fail to serialize, so
-// RegisterPodSession names read committed itself, and both databases run here.
 func TestConcurrentFirstRegistrationsKeepTheHigherGeneration(t *testing.T) {
 	const pod, k1, k2 = "pod-uid-issue", "thumbprint-of-generation-1", "thumbprint-of-generation-2"
 	for _, isolation := range []string{"read committed", "repeatable read"} {
@@ -288,10 +241,6 @@ func TestConcurrentFirstRegistrationsKeepTheHigherGeneration(t *testing.T) {
 	}
 }
 
-// TestARegistrationInsideAnotherTransactionIsRefused: RegisterPodSession opens a transaction of
-// its own at read committed, which the generation rule and the replaced key rest on, so it
-// refuses a context that already carries a transaction, whose level and lifetime it would not
-// choose, and writes nothing in it.
 func TestARegistrationInsideAnotherTransactionIsRefused(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -310,8 +259,6 @@ func TestARegistrationInsideAnotherTransactionIsRefused(t *testing.T) {
 	}
 }
 
-// registrationsOf is every registration of session, each as its pod and the registrar that wrote
-// it, in pod order.
 func registrationsOf(t *testing.T, pool *pgxpool.Pool, session string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select pod_uid || ' of ' || coalesce(registrar, 'no registrar') from oauth_pod_sessions
@@ -326,19 +273,6 @@ func registrationsOf(t *testing.T, pool *pgxpool.Pool, session string) []string 
 	return registrations
 }
 
-// TestTwoDaemonsFirstWritesOfOneNameAdmitOne: two registrars' first writes of one session name,
-// each for a pod of its own, touch no row of oauth_pod_sessions in common, so nothing but the
-// primary key of the name's binding (pod_session_registrars.session_name) keeps both from being
-// admitted. registrarA's write is held open once it has bound the name and inserted its row,
-// before it commits (the store's write hook), and registrarB's starts then, on another replica of
-// the broker; A's is let go once B's has returned or is seen waiting on a lock behind A's backend.
-// B's insert of the binding conflicts on that key with A's uncommitted one, so it waits, then
-// does nothing once A's commits, and B's write reads the name bound to A and is refused
-// ErrPodSessionHeld naming A, and A's row alone stands.
-//
-// Control: make the binding insert's on conflict (session_name) do nothing a do update set
-// registrar = excluded.registrar, the last writer winning, and B's write, which still waits on
-// A's, then takes the binding, is applied, and both rows stand.
 func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 	ctx := testwait.Context(t)
 	_, pool := newStore(t)
@@ -395,34 +329,16 @@ func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 	}
 }
 
-// TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds: a row of a pod and name that is no live,
-// unreleased registration of the writing registrar's own is taken whole by that registrar's next
-// write. Each row is written by hand with no binding of its name, to reach states the route does
-// not produce: a released row of registrarA's, a lapsed row of registrarB's and a live row no
-// registrar wrote (as a broker of the build before registrars writes one), each bound to an old
-// key at a high generation. Before A's write the exchange honours none of them, in the order
-// PodSessionRegistered answers: the released row is refused as released, naming A, before the
-// name's missing binding is read, and the other two are answered as no registration is, the
-// lapsed one being no live row and the unnamed one naming no registrar, so neither reaches the
-// binding either. A's write binds each name to A, which none was bound to, and sets each row to
-// A, the key A's write names (none, for a write naming none), A's lower generation and a fresh
-// expiry, with no release mark, so nothing of the registration that ended carries over and the
-// exchange honours the pod again. A lapsed row of A's own, which A did not release, keeps the
-// generation rule: A's write of a lower generation binds the name and is not applied, and the row
-// is left as it was.
 func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
 	const kOld, kNew, high = "thumbprint-of-the-ended-registration", "thumbprint-of-the-next-one", 9
 	for _, c := range []struct {
 		what, pod, session string
-		// The registrar of the row before A's write ("" for none), whether it is released, and
-		// whether it has lapsed.
-		registrar        string
-		released, lapsed bool
-		// The key A's write names, and whether that write takes the row whole.
-		jkt   string
-		taken bool
+		registrar          string
+		released, lapsed   bool
+		jkt                string
+		taken              bool
 	}{
 		{"a released row of A's", "pod-uid-released", "released-session", registrarA, true, false, kNew, true},
 		{"a released row of A's, written again naming no key", "pod-uid-released-unbound", "released-unbound-session", registrarA, true, false, "", true},
@@ -471,15 +387,6 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 	}
 }
 
-// TestARegistrationNamesTheBindingOnce: a session name's first registration binds it to its
-// registrar, and nothing after moves that binding. registrarA's write of pod P for S binds S to A
-// at the moment of that write. A's write of a second pod P2 for S, as a relaunch writes, is
-// applied and leaves the binding as it was, its moment included. Once every row of S has lapsed
-// and the sweep has deleted them all, registrarB's write of S is refused ErrPodSessionHeld naming
-// A and writes nothing, and the binding is still A's from that first moment. That last case is one
-// no other test holds: the registration route's tests lapse a name's rows and leave them in the
-// table, and here no row of the name is left at all, so a check that read the name's rows, lapsed
-// or live, would admit B.
 func TestARegistrationNamesTheBindingOnce(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -522,8 +429,6 @@ func TestARegistrationNamesTheBindingOnce(t *testing.T) {
 	}
 }
 
-// bindingOf is the registrar session is bound to and the moment it was bound, or "" and the zero
-// time for a name bound to none.
 func bindingOf(t *testing.T, pool *pgxpool.Pool, session string) (registrar string, since time.Time) {
 	t.Helper()
 	err := pool.QueryRow(context.Background(), `select registrar, registered_at from pod_session_registrars where session_name = $1`, session).Scan(&registrar, &since)
@@ -536,8 +441,6 @@ func bindingOf(t *testing.T, pool *pgxpool.Pool, session string) (registrar stri
 	return registrar, since
 }
 
-// registrationRow is the pod's registration for session as the table holds it: its registrar,
-// its key, its generation, whether it is released and whether it is live.
 func registrationRow(t *testing.T, pool *pgxpool.Pool, pod, session string) string {
 	t.Helper()
 	var registrar, jkt string

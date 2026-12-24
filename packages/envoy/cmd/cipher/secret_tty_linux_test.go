@@ -1,8 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// The value prompt's reader (readHidden) at a real pseudo-terminal: what a person types or pastes
-// at it, Ctrl-D, and what it leaves for the shell once it returns. Linux-only: the pseudo-terminal
-// pair is opened with Linux's /dev/ptmx ioctls.
 package main
 
 import (
@@ -29,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openPTY opens a pseudo-terminal: the controller, the side a terminal emulator writes what a
-// person types or pastes to, and the blocking terminal a program reads. The test owns both files;
-// integer descriptors borrowed through rawFd remain valid until their file closes.
 func openPTY(t *testing.T) (controller, terminal *os.File) {
 	t.Helper()
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
@@ -62,7 +56,6 @@ func openPTY(t *testing.T) (controller, terminal *os.File) {
 	return ptmx, terminal
 }
 
-// lflag is the terminal's local mode flags.
 func lflag(t *testing.T, fd int) uint32 {
 	t.Helper()
 	tio, err := unix.IoctlGetTermios(fd, unix.TCGETS)
@@ -72,8 +65,6 @@ func lflag(t *testing.T, fd int) uint32 {
 	return tio.Lflag
 }
 
-// testBinary is the running test binary's absolute path, for a helper started in another
-// directory, where os.Args[0] as `go test -c` and a relative path run it would name nothing.
 func testBinary(t *testing.T) string {
 	t.Helper()
 	path, err := os.Executable()
@@ -83,15 +74,11 @@ func testBinary(t *testing.T) string {
 	return path
 }
 
-// promptRead is what readHidden returned.
 type promptRead struct {
 	line []byte
 	err  error
 }
 
-// typeAtPrompt starts readHidden at a fresh terminal and, once it has turned echo off, writes typed
-// to the controller as a terminal emulator does for a person's keys or a paste. It answers the
-// pseudo-terminal and the reader's answer after checking that its reads returned all the input.
 func typeAtPrompt(t *testing.T, typed string) (*os.File, int, promptRead) {
 	t.Helper()
 	controller, terminal, got, reads := typeAtPromptInWrites(t, typed)
@@ -99,16 +86,12 @@ func typeAtPrompt(t *testing.T, typed string) (*os.File, int, promptRead) {
 	return controller, terminal, got
 }
 
-// promptWriteReads reports what was written, how many bytes the prompt read and which waits took
-// the input.
 type promptWriteReads struct {
 	input             []string
 	waits             []int
 	returned, written int
 }
 
-// requireAllReturned checks that the prompt read every byte written to the controller. Its failure
-// names the input, so a loop over rows says which row failed.
 func (r promptWriteReads) requireAllReturned(t *testing.T) {
 	t.Helper()
 	if r.returned != r.written {
@@ -116,7 +99,6 @@ func (r promptWriteReads) requireAllReturned(t *testing.T) {
 	}
 }
 
-// requireOpenPasteWait checks that the one later part arrived during an open-paste wait.
 func (r promptWriteReads) requireOpenPasteWait(t *testing.T) {
 	t.Helper()
 	want := int(maxPasteDrain.Milliseconds())
@@ -125,11 +107,6 @@ func (r promptWriteReads) requireOpenPasteWait(t *testing.T) {
 	}
 }
 
-// typeAtPromptInWrites writes each part after the first when a read begins after every byte of
-// the preceding parts has been read. If the prompt answers first, it writes all remaining parts
-// so the caller can check that answer and what was left for the shell. reads.waits holds the
-// timeout argument in milliseconds of the read that first returned bytes from each part after
-// the first, in order; it omits parts from which no byte was returned.
 func typeAtPromptInWrites(t *testing.T, writes ...string) (controller *os.File, terminal int, got promptRead, reads promptWriteReads) {
 	t.Helper()
 	controller, tty := openPTY(t)
@@ -194,7 +171,6 @@ func typeAtPromptInWrites(t *testing.T, writes ...string) (controller *os.File, 
 	return controller, terminal, got, reads
 }
 
-// awaitEchoOff waits until the prompt has turned the terminal's echo off.
 func awaitEchoOff(t *testing.T, terminal int) {
 	t.Helper()
 	testwait.Until(t, "the prompt to turn terminal echo off", func() (uint32, bool) {
@@ -203,25 +179,6 @@ func awaitEchoOff(t *testing.T, terminal int) {
 	})
 }
 
-// stopReaderFirst makes the goroutine that reads t's terminal end before t does, even where t
-// fails while it reads. A reader left running after its test reads the package variables a later
-// test sets (readHidden as it starts, readTerminal at each read), a data race, and keeps the
-// prompt's lock (promptBusy), so a later test's prompt never starts. A hang-up does not end every
-// reader: gVisor's pseudo-terminal shows a hang-up to no poll (requireHangUpShown), so a reader
-// waiting there never learns of it. So stopReaderFirst sets readTerminal to the prompt's own read
-// with a stop beside it (stopsOn), and answers that read, which a test that wraps readTerminal
-// itself calls in its wrapper. Its cleanup ends the stop and waits for the goroutine to close
-// ended as it returns; only then does readTerminal go back. A reader blocked outside readTerminal
-// cannot be stopped this way. If it does not return, the test process ends without closing a
-// descriptor it may still poll or restoring variables it may still read. That exit comes before
-// the testing package reports t, so a run without -v or -json loses t's own failure text and
-// keeps only the exit's line and stacks: run the failing test again with -v to read it. CI's
-// unit step reads go test -json, which keeps it.
-// A passing test waits until the binary's wait deadline; only a failed test uses testwait.CleanupShare.
-//
-// Cleanups run last-registered first, so call it once t has set everything else the reader reads
-// (useTerminal, readHidden, stdinTerminal, valueReadWindow), and before the goroutine starts. A
-// test whose own read holds the reader releases that hold in a cleanup registered after this call.
 func stopReaderFirst(t *testing.T) (read func(fd, wake int, buf []byte, timeout int) (int, error), ended chan struct{}) {
 	t.Helper()
 	stop, release, err := os.Pipe()
@@ -277,12 +234,6 @@ func stopReaderFirst(t *testing.T) (read func(fd, wake int, buf []byte, timeout 
 	return read, ended
 }
 
-// stopsOn is read with stop, a pipe's read end, polled beside the terminal and the watcher's pipe
-// in readTerminal's own wait. Once the pipe's write end is closed, stop polls as hung up, and each
-// read answers EIO, as a read of a hung-up terminal does, without calling read. Until then a wait
-// that input, a hang-up or a watcher event ends hands the read to read with no wait of its own, so
-// read answers as it would have; a wait that its timeout or a signal ends answers as readTerminal
-// does then.
 func stopsOn(read func(fd, wake int, buf []byte, timeout int) (int, error), stop int) func(fd, wake int, buf []byte, timeout int) (int, error) {
 	return func(fd, wake int, buf []byte, timeout int) (int, error) {
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(wake), Events: unix.POLLIN}, {Fd: int32(stop), Events: unix.POLLIN}}
@@ -301,8 +252,6 @@ func stopsOn(read func(fd, wake int, buf []byte, timeout int) (int, error), stop
 	}
 }
 
-// A watcher can discard ready input before the product read's second poll. That is a retry,
-// not end of input, even though the second poll has no wait of its own.
 func TestStopsOnRetriesWhenReadyInputDisappears(t *testing.T) {
 	t.Parallel()
 	typed, input, err := os.Pipe()
@@ -373,12 +322,6 @@ func requireKernel(t *testing.T, has bool, needs, found string) {
 	}
 }
 
-// requireHangUpShown is the kernel probe of a test that hangs a pseudo-terminal up under its
-// reader. Once the controller closes, Linux shows the hang-up to a poll of the terminal side
-// (POLLHUP), and the reader's next read answers end of input. gVisor shows none, not even to a
-// poll made after the close, so a reader there never learns of the hang-up, and the test would
-// wait for its answer until the test binary's deadline. The probe closes a fresh pair's controller
-// and polls its terminal once, with no wait.
 func requireHangUpShown(t *testing.T) {
 	t.Helper()
 	controller, tty := openPTY(t)
@@ -565,8 +508,6 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	requireNothingLeft(t, fake, broker, "NEW_TEST")
 }
 
-// unread is how many bytes the terminal holds unread, which the shell would read once the form
-// exits: with canonical mode turned off, so a last line without a newline counts too.
 func unread(t *testing.T, fd int) int {
 	t.Helper()
 	tio, err := unix.IoctlGetTermios(fd, unix.TCGETS)
@@ -585,9 +526,6 @@ func unread(t *testing.T, fd int) int {
 	return n
 }
 
-// shown returns the terminal's output before a marker written after the prompt answered. The
-// caller must know the prompt read all input, or have written it before the answer and checked
-// that unread is zero. The marker orders output already produced, not input still to be read.
 func shown(t *testing.T, controller *os.File, terminal int) []byte {
 	t.Helper()
 	deadline, _ := testwait.GiveUpAt(t)
@@ -598,8 +536,6 @@ func shown(t *testing.T, controller *os.File, terminal int) []byte {
 	return out
 }
 
-// shownBy writes a marker and reads up to it. A give-up diagnostic can call it while the
-// prompt is still running; then it reports only the output preceding the marker.
 func shownBy(controller *os.File, terminal int, deadline time.Time) ([]byte, error) {
 	fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", terminal), unix.O_WRONLY|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -921,11 +857,6 @@ func TestPromptSignalHelper(t *testing.T) {
 	fmt.Printf("RETURNED %v\n", err)
 }
 
-// TestPromptCtrlCEndsTheProcessBySIGINT: Ctrl-C at the prompt ends the process by SIGINT, echo back
-// on, so a calling shell stops its list rather than running the next command. The prompt runs in a
-// process of its own, the session leader whose controlling terminal sends the Ctrl-C, started by
-// `env --default-signal`, so it does not inherit a SIGINT this test process ignores (as a job run in
-// the background of a script does), at which the prompt rightly goes on reading.
 func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 	t.Parallel()
 	reset := []string{"env", "--default-signal=INT,TERM"}
@@ -979,11 +910,6 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 	}
 }
 
-// TestPromptQuitEndsTheProcessBySIGQUITWithNoCore: Ctrl-\ at the prompt restores echo and ends the
-// process by SIGQUIT, which a shell reads as 131, with no goroutine dump from Go's runtime and no
-// core, which would hold what was typed. The prompt runs with its core limit raised to the hard
-// limit, in a directory of its own, so a core the kernel would write shows in its wait status and
-// in that directory.
 func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 	t.Parallel()
 	controller, tty := openPTY(t)
@@ -1038,15 +964,6 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 	}
 }
 
-// endChild is the cleanup of a test that started cmd as the leader of a session of its own
-// (Setsid) and waits for it on a goroutine that closes waited once cmd.Wait returns. A child
-// still running then, as after a failure before its end, is ended with its whole process group
-// and waited for, so it does not outlive its test, nor does a prompt that a bash list started in
-// that group: killing the bash alone left such a prompt running under gVisor once the test closed
-// the terminal. A process SIGKILL reaches runs no more code of its own. A test that has not failed
-// waits for that end as for any fact, until the binary's waits give up; only a failed test, whose
-// cleanup can run after a wait of its own gave up, waits testwait.CleanupShare, as
-// stopReaderFirst's cleanup does.
 func endChild(t *testing.T, cmd *exec.Cmd, waited <-chan struct{}) {
 	select {
 	case <-waited:

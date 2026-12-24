@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// testPool is a pool on a migrated schema of the test's own, and that schema's name, which the
-// hold's read names its table by.
 func testPool(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	dsn := storetest.URL(t)
@@ -32,8 +30,6 @@ func testPool(t *testing.T) (*pgxpool.Pool, string) {
 	return pool, parsed.Query().Get("search_path")
 }
 
-// The read answers no row as not found, a stored row as it is stored, and an error for a table it
-// cannot read: every one of those is a reading the auth service must tell apart.
 func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()
@@ -58,14 +54,6 @@ func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	}
 }
 
-// The read takes its own deadline, ReadDeadline, over the connection's acquire and the whole
-// transaction, whatever deadline its caller's context carries: a read held behind a lock on the row
-// fails with its deadline rather than waiting, though its caller's context has none.
-//
-// The lock is a real Postgres's, and the test waits on the fact: the read returns an error that is
-// its deadline's. A read that waited on the lock would wait until the holder's rollback when the
-// test ends, so the shared wait fails naming it, however slow the machine. The read is not shorter
-// than its deadline, since a timer does not fire early.
 func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()

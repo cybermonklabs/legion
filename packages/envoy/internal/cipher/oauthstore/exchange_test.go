@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The principals a session name is claimed for here, spelled as the exchange spells them: a listed
-// service account, a listed workflow and a person, the three kinds the exchange decides, and a
-// second account standing for any other caller.
 const (
 	accountPrincipal  = "account:system:serviceaccount:example-ns:example-worker"
 	daemonPrincipal   = "account:system:serviceaccount:example-ns:example-daemon"
@@ -30,9 +27,6 @@ const (
 	personPrincipal   = "person:ada@example.com"
 )
 
-// exchangeRequest is an exchanged token's request: the exchange client, an ExchangeSession
-// carrying the claims an exchange decided and the tokens it decided from, and no launcher
-// credential, because an exchanged token follows no machine login.
 func exchangeRequest(t *testing.T, s *oauthstore.Store, requestID string) *oauth2.Request {
 	t.Helper()
 	client, err := s.GetClient(context.Background(), oauthwire.ExchangeClientID)
@@ -57,10 +51,6 @@ func exchangeRequest(t *testing.T, s *oauthstore.Store, requestID string) *oauth
 	return request
 }
 
-// TestASessionNameIsHeldByThePrincipalThatClaimedIt: the first principal to claim a session name
-// holds it until SessionRetention past the expiry of the last token it claimed it for: re-claiming
-// extends the claim and never shortens it, and another principal is refused by name meanwhile,
-// even once that token has expired. Only a claim past its retention is taken over.
 func TestASessionNameIsHeldByThePrincipalThatClaimedIt(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -107,14 +97,6 @@ func TestASessionNameIsHeldByThePrincipalThatClaimedIt(t *testing.T) {
 	}
 }
 
-// TestTheNamesTheConfigurationFixesAreHeldForTheirEntries: ReserveSessions holds every name it is
-// handed for its principal unless another principal holds it, and says who does; the entry's own
-// claim, which its configuration fixes the name for, takes it from that holder and says whom.
-// From then on any other principal is refused it, its own principal claims it as often as it
-// likes, and no claim or sweep lets it run out. A name a later configuration no longer fixes goes
-// back to the ordinary rule: its principal keeps it for SessionRetention from then, and nobody
-// else takes it meanwhile. A configuration re-pointing a name takes it at its new entry's claim,
-// and an older configuration reserving again afterwards takes nothing back.
 func TestTheNamesTheConfigurationFixesAreHeldForTheirEntries(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -202,10 +184,6 @@ func TestTheNamesTheConfigurationFixesAreHeldForTheirEntries(t *testing.T) {
 	}
 }
 
-// The accounts the pair tests claim names for, spelled as kubernetes.Principal spells them:
-// the shared account a deployment's pods run as before an operator moves them, the project's own
-// account they move to, a third account each test pairs with one of those two and not the other,
-// and an account paired with nobody (BROKER_SESSION_ACCOUNT_PAIRS).
 const (
 	sharedWorkerPrincipal  = "account:system:serviceaccount:example-ns:shared-worker"
 	projectWorkerPrincipal = "account:system:serviceaccount:example-ns:project-worker"
@@ -213,8 +191,6 @@ const (
 	unpairedPrincipal      = "account:system:serviceaccount:example-ns:unpaired-worker"
 )
 
-// heldBy reads the row holding session: its principal, its expiry, and whether it is held with no
-// expiry ('infinity', which reads as the zero time).
 func heldBy(t *testing.T, pool *pgxpool.Pool, session string) (principal string, expires time.Time, forever bool) {
 	t.Helper()
 	var at pgtype.Timestamptz
@@ -224,11 +200,6 @@ func heldBy(t *testing.T, pool *pgxpool.Pool, session string) (principal string,
 	return principal, at.Time, at.InfinityModifier == pgtype.Infinity
 }
 
-// raceForName makes first's claim of session, for an hour's token, in a transaction it holds
-// open; starts second's claim of it, which runs in a transaction of BindSession's own; sees that
-// claim wait on a lock first's transaction holds; and only then commits first's. It answers what
-// first's claim answered and what second's answered once first's had committed, so a test reads
-// the decision the waiting claim made after the row it waited on changed under it.
 func raceForName(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, session, first, second string) (firstTaken, secondTaken string, secondErr error) {
 	t.Helper()
 	ctx := context.Background()
@@ -259,11 +230,6 @@ func raceForName(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, session,
 	return firstTaken, a.taken, a.err
 }
 
-// TestAPairedAccountTakesTheNameItsPairHolds: an account paired with the holder of a live session
-// name takes it, says whom it took it from, and holds it for its own claim's retention rather
-// than for the longer hold it took the name from. The pair works both ways: the account the name
-// was taken from takes it back the same way, again for its own claim's retention, though the
-// claim it takes the name from runs out later.
 func TestAPairedAccountTakesTheNameItsPairHolds(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -293,12 +259,6 @@ func TestAPairedAccountTakesTheNameItsPairHolds(t *testing.T) {
 	}
 }
 
-// TestAnAccountNotPairedWithTheHolderIsRefused: a claim reads the claimant's own pairs, and every
-// pair works both ways, so only an account paired with the holder takes its name. With the shared
-// account paired with the project's and the project's with a third, the third is refused the
-// shared account's name, since a pair does not chain, and so is an account paired with nobody;
-// neither refusal moves the name or its expiry. A store given no pairs, the broker with
-// BROKER_SESSION_ACCOUNT_PAIRS unset, refuses even the project's account.
 func TestAnAccountNotPairedWithTheHolderIsRefused(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -327,12 +287,6 @@ func TestAnAccountNotPairedWithTheHolderIsRefused(t *testing.T) {
 	refused("the project's account, with no pairs given", projectWorkerPrincipal)
 }
 
-// TestAPairNeverTakesANameTheConfigurationFixes: a name the configuration fixes goes to its entry
-// and to no pair. The account paired with the holder is refused a name held with no expiry,
-// whether ReserveSessions or the entry's own fixed claim wrote it and though this replica's
-// configuration fixes neither (another replica's did); and it is refused a name this replica's
-// configuration fixes (Store.Reserved) that its pair still holds as an ordinary claim. Every row
-// keeps its principal and its expiry.
 func TestAPairNeverTakesANameTheConfigurationFixes(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -368,14 +322,6 @@ func TestAPairNeverTakesANameTheConfigurationFixes(t *testing.T) {
 	}
 }
 
-// TestTwoClaimsRacingForAPairsNameEndWithOneHolder: a claim that waits on a name's row behind
-// another claim decides on the row that claim committed, not on the one it found before waiting,
-// so the two end with one holder. With the shared account paired with the project's account and
-// with a third, which are not paired with each other, the project's account takes the shared
-// account's name: the third, waiting behind it, is refused, though it would have taken the name
-// from the shared account, and the shared account, waiting behind it, takes the name back. Two
-// claims racing for an unheld name end the same way: the later takes it only from an account it
-// is paired with.
 func TestTwoClaimsRacingForAPairsNameEndWithOneHolder(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -418,12 +364,6 @@ func TestTwoClaimsRacingForAPairsNameEndWithOneHolder(t *testing.T) {
 	}
 }
 
-// TestAPairedTakeNamesTheHolderTheUpdateRead: a claim that waited on a name's row behind a pair's
-// take answers the holder its own update took the name from, the principal whose take committed
-// while it waited, and not the one that held the name when it began. With the shared account
-// paired with the project's account and that one with a third, the project's account takes the
-// shared account's name, and the third, waiting behind it, takes the name from the project's
-// account, which is whom it must name.
 func TestAPairedTakeNamesTheHolderTheUpdateRead(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -445,9 +385,6 @@ func TestAPairedTakeNamesTheHolderTheUpdateRead(t *testing.T) {
 	}
 }
 
-// TestAJWTIdIsAcceptedOnce: the exchange's replay store accepts a jti once and refuses it while
-// the token it came from is live. A record whose token has expired is taken over, so the sweep's
-// deletions refuse nothing.
 func TestAJWTIdIsAcceptedOnce(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -475,12 +412,10 @@ func TestAJWTIdIsAcceptedOnce(t *testing.T) {
 	}
 }
 
-// TestAnExchangeSessionRoundTrips: an exchanged token's session is stored and read back whole —
-// the claims the exchange decided, the subject and actor tokens it decided from, the DPoP key it
-// is bound to and its expiry — because an introspection of that token answers from the row.
 func TestAnExchangeSessionRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	request := exchangeRequest(t, s, "request-1")
 	stored := request.Session.(*oauthstore.ExchangeSession)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", request); err != nil {
@@ -519,12 +454,10 @@ func TestAnExchangeSessionRoundTrips(t *testing.T) {
 	}
 }
 
-// TestAnExchangedTokenNamesNoLauncherCredential: an exchanged token follows no machine login, so
-// its row holds no credential and no revoke of a credential can end it; a machine login's token
-// that has lost its credential is still refused, which is the fault the check was written for.
 func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", exchangeRequest(t, s, "request-1")); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
 	}
@@ -550,13 +483,10 @@ func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 	}
 }
 
-// TestATokenSessionIsReadIntoEitherKind: the library reads the subject access token of an
-// exchange into the exchange request's own session, so a row written from a machine login's
-// *oauth2.DefaultSession must read back into an *ExchangeSession, and a row written from an
-// exchange session must read back into a plain one. A third kind is still refused.
 func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	credentialID := newCredential(t, pool)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", credentialID)); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
@@ -580,5 +510,32 @@ func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	}
 	if _, err := s.GetAccessTokenSession(ctx, "access-2", &otherSession{}); err == nil {
 		t.Error("a read into a third session type = nil, want an error")
+	}
+}
+
+// TestCreateAccessTokenSessionRefusesUnsupportedActorClaim verifies that an ExchangeSession whose
+// SetClaimActor received an act map with an extra member (such as a nested act map copied from a
+// subject token by rfc8693's buildActClaim) fails issuance with ErrUnsupportedActorClaim and
+// stores no access-token row.
+func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
+	request := exchangeRequest(t, s, "request-unsupported-act")
+	session := request.Session.(*oauthstore.ExchangeSession)
+	session.SetClaimActor(map[string]any{
+		"sub": "outer-actor",
+		"act": map[string]any{
+			"sub": "prior-actor",
+			"iss": "https://issuer.example",
+		},
+	})
+	err := s.CreateAccessTokenSession(ctx, "access-unsupported-act", request)
+	if !errors.Is(err, oauthstore.ErrUnsupportedActorClaim) {
+		t.Fatalf("CreateAccessTokenSession = %v, want ErrUnsupportedActorClaim", err)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where signature = 'access-unsupported-act'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("oauth_access_tokens rows for refused issuance = %d (%v), want 0", rows, err)
 	}
 }

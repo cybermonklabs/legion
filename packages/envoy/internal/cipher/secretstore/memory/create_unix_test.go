@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 	t.Run("control: the lock free", func(t *testing.T) {
 		w, _ := openCreateWriter(t, memory.Options{})

@@ -6,25 +6,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// unsetIssue is the issue an issue.created's changed list is measured from: no field holds a
-// value, and its components inherit from nobody (componentsScan.resolve's unassigned attachment).
 var unsetIssue = model.Issue{Components: model.IssueComponents{Mode: "inherit"}}
 
-// issueChangedFields is an issue event's changed list: the name of every field whose value differs
-// between before and after, in one fixed order. resolved_priority and priority_from move with the
-// priority the issue resolves to and the issue it comes from (refs.IssuePriorityTerms), which a
-// write of its own priority or a reparent can move, together or either alone. repo moves with the
-// issue's own repository or the one it resolves to (a reparent can move the second alone), and
-// components with the effective attachment, so an inherited change counts too. closed_at moves
-// only with a close or a reopen (whether the issue is closed, not the time), which a status alone
-// cannot say: a reader learns from it that the issue's open asks entered or left the Inbox and the
-// projects' open-ask counts.
 func issueChangedFields(before, after model.Issue) []string {
 	changed := []string{}
 	add := func(field string, moved bool) {
@@ -67,10 +57,6 @@ func issueComponentsEqual(left, right model.IssueComponents) bool {
 		stringPointersEqual(left.InheritedFrom, right.InheritedFrom)
 }
 
-// issueAncestors is an issue event's ancestors: issue's parent chain, parent first up to the
-// root, [] for a root, which it answers without a query. The walk is refs.IssueAncestors, the
-// server's one recursive ancestor query, bounded by parentDepthCap as every recursive issue walk
-// is. issue is as loadIssue read it in q, so a nil Parent is a null parent_key.
 func issueAncestors(ctx context.Context, q queryer, issue model.Issue) ([]string, error) {
 	if issue.Parent == nil {
 		return []string{}, nil
@@ -78,10 +64,6 @@ func issueAncestors(ctx context.Context, q queryer, issue model.Issue) ([]string
 	return refs.IssueAncestors(ctx, q, issue.Key)
 }
 
-// newIssueEventPayload is the payload of an issue.created, issue.updated or issue.closed: the
-// issue after the write, what it moved in the reference graph, the fields it changed, and the
-// issue's ancestors read in tx. The caller adds thread_logins when the status or the assignee
-// moved (api/issue_patch.go, events.IssueLoginsOf).
 func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, changes model.ReferenceChanges, changed []string) (model.IssueEventPayload, error) {
 	ancestors, err := issueAncestors(ctx, tx, issue)
 	if err != nil {
@@ -106,18 +88,11 @@ func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor m
 }
 
 func (s *server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueEvent(ledger, issueOwner(*after.Parent).event("child.status", actor, map[string]any{
-		"child_key": after.Key, "from": previousStatus, "to": after.Status,
+	return s.queueEvent(ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
 
-// issueEdgeChanges names the issues whose reads an issue write moves through the issue's own
-// child_of and blocked_by edges. A retitle (retitled) names its parent and the issues it is blocked
-// by: the graph keeps those edges, but the excerpt they show (refs.Edges cuts it from an issue's
-// title) moves. Every issue the write added to or removed from blocked_by is named too, since its
-// referenced_by_count counts the edge. A create passes unsetIssue as before, which names every
-// blocker the new issue holds. CountedChanges names each target once, so a blocker both reasons
-// name appears once.
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
 	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
 	name := func(key string) {

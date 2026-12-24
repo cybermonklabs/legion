@@ -42,9 +42,6 @@ func runChildSignalHelper(pidFile string) int {
 	return 0
 }
 
-// TestASignalKillsAnyRunningChildsGroup: an interrupt that ends agent-secrets while a store's
-// child runs - here an `op` stand-in, not gcloud - ends it by SIGINT and kills the child's whole
-// group, the grandchild that held its output among them.
 func TestASignalKillsAnyRunningChildsGroup(t *testing.T) {
 	t.Parallel()
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
