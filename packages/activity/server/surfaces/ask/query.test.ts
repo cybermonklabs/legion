@@ -410,6 +410,31 @@ test("refuses a plan that carries model SQL", async () => {
   ).rejects.toMatchObject({ code: "invalid_plan" });
 });
 
+// Fails if a transcript or session question with an extra condition gets the fixed transcript read,
+// which would ignore the condition and still be labelled verified.
+test("a transcript or session question with a condition goes to the planner", async () => {
+  const { deps } = fixture(() => (async function* () {})());
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const cases: [string, { question: string; focus: string[] } | undefined][] = [
+    [
+      "Show me the transcript for the last three hours of the window.",
+      { question: "Investigate DEMO-16.", focus: ["DEMO-16"] },
+    ],
+    [`What did session ${session} do after its first pull request?`, undefined],
+  ];
+  for (const [question, prior] of cases) {
+    const systems: string[] = [];
+    await ask(deps, question, {
+      prior,
+      complete: async (system) => {
+        systems.push(system.slice(0, 20));
+        return { read: "unsupported" };
+      },
+    }).catch(() => undefined);
+    expect(systems[0]).toBe("Choose one Activity ");
+  }
+});
+
 // Fails if a named host is ignored when two hosts hold the same session ID.
 test("a question that names a session and its host reads that host's transcript", async () => {
   const named = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";

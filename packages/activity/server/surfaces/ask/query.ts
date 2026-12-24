@@ -122,10 +122,10 @@ const barePull =
   /^(?:show(?: me)? |list )?(?:the )?(merged )?(?:pull requests?|prs?) (?:number |#)\s*(\d+)[?.!]?$/i;
 const bareInvestigate = /^investigate (?:the )?(?:issue )?[A-Za-z][\w-]*-\d+[.!]?(?:\s|$)/i;
 const evidenceRequest =
-  /^(?:show|give|list)(?: me)? (?:the )?(?:source )?(?:evidence|sources?|links?)\b/i;
-const transcriptRequest = /^(?:show|open|give)(?: me)?\b.*\btranscripts?\b/i;
+  /^(?:show|give|list)(?: me)? (?:the )?(?:source )?(?:evidence|sources?|links?)(?: (?:and|&) (?:the )?(?:links?|sources?))?(?: links)?[.!?]?$/i;
+const transcriptRequest = /^(?:show|open|give)(?: me)? (?:the |its |a )?transcripts?[.!?]?$/i;
 const sessionWork =
-  /\b(?:do|did|does|doing|done|say|said|work(?:ed)?|transcripts?|happen(?:ed)?)\b/i;
+  /^(?:what did|show(?: me)? what) session [0-9a-f-]{36}(?: on (?:host )?[A-Za-z0-9][A-Za-z0-9._-]*)? (?:do|did|work on)[.!?]?$/i;
 
 function fixedPlan(
   { text, focus, named, sessions }: ParsedQuestion,

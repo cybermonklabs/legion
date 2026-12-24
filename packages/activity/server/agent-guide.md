@@ -1,6 +1,6 @@
 # Activity for agents
 
-Use the same preview URL as the browser. The private network edge signs you in and sets your identity. Do not send an identity header.
+Use the same preview URL as the browser. On the preview, the private network edge signs you in and sets your identity, so do not send an identity header there. When you call a build that is not behind the edge, such as a local or port-forwarded build, send `Tailscale-User-Login: <your login>` with every request.
 
 1. Read `GET /api/preview` to confirm your identity and the build revision.
 2. Read `GET /api/openapi.json` for the paths, inputs and response fields of this build.
@@ -24,7 +24,27 @@ curl --fail-with-body "$ACTIVITY_URL/api/timeline?root=DEMO-17&related=DEMO-25&h
 
 Other surfaces add their paths to OpenAPI. Read each surface's receipt to confirm that it covers the work you report.
 
-If a page has a `next` value, send it as `cursor` with the same selection. For Timeline detail, send the issue key, `receipt.generation` and the window from the receipt. A 409 with code `stale_generation` means a newer snapshot replaced that generation: load the first page again. Do not mix results from different generations.
+If a page has a `next` value, send it as `cursor` with the same selection. A 409 with code `stale_generation` means a newer snapshot replaced that generation: load the first page again. Do not mix results from different generations.
+
+For one issue's detail, call these with the issue key, the first response's `generation` and the window from its receipt:
+
+1. `GET /api/timeline/roles`: the roles that worked on the issue.
+2. `GET /api/timeline/sessions` with a `role` from step 1: that role's sessions.
+3. `GET /api/timeline/transcript` with a session's `host` and `session`: its entries, page by page with `cursor`.
+
+`GET /api/timeline/markers` needs only the issue key (host and session are optional), so call it at any time.
+
+A row's `status` is the status in the issue's latest snapshot before the generation's data cut. It is not the status at the end of the selected window.
+
+All durations are in milliseconds. `timeByState` splits a session's time by the classifier's states:
+
+- `model`: the model producing a reply. `tool_work`: a tool call doing work.
+- `poll_loop`: inside a running poll tool. `message_wait`: inside a running wait-for-message tool. `parked`: between turns.
+- `stalled`: a background launch that stalled. `interrupted`: an interrupted turn.
+- `outside_classifier`: inside the session's transcript span, before its first or after its last classified interval.
+- `residual_gap`: inside the classifier's span, but in no counted interval.
+
+`timeByPart` groups them: work is `model` plus `tool_work`; waiting is `poll_loop`, `message_wait` and `parked`; stalled, interrupted, outside classifier and residual gap stand alone; unknown is time from another classifier version or an unknown state. `density[i]` is the number of distinct sessions with recorded activity in bucket i, which covers `[window.from + i × bucketMs, window.from + (i + 1) × bucketMs)`. A row's `buckets` hold the same count for that row's sessions.
 
 A host and a session ID together identify a session. A link between a session and an issue does not tell when the session worked on the issue. Model and tool time is work only where the interval source certified the session. Report pending or unknown time separately.
 
@@ -62,12 +82,16 @@ An exploratory result holds at most 50 rows and about 1 MB of data. If more rows
 
 Each entry in `answer.queries` shows the source, the SQL, the bound parameters, the returned rows and `truncated` (more rows matched than the entry shows). A store read also has `queryId`, the ID of that query in the store's query log. An empty result from the correct source is a real zero for that source. Read the coverage before you say that nothing happened.
 
+Pull request events come from `events.issue_pull_requests_public`, which holds only pull requests linked to an issue key. A zero there means that no linked pull request matched; a pull request that names no issue key is not in the source. The receipt's "pull requests (live read)" coverage row is `unknown` because the source reports no completeness watermark.
+
+Links in answers are web addresses: Dispatch comments, asks and artifacts as `https://…/issues/<key>/comments|asks|artifacts/<id>`, pull requests on GitHub, and transcripts as a relative `/api/ask/transcript?…` path on this service.
+
 ### Follow-ups, transcripts and cancel
 
-To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. A follow-up keeps the issues that the previous question named, unless it names other issues or asks about the whole selection.
+To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. A follow-up keeps the issue and the session that the conversation named, unless it names other issues or another session.
 
-A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first entries of that session on the current snapshot. It stays valid after a new snapshot while the session is still linked to the selected issues.
+A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist. It stays valid after a new snapshot while the session is still linked to the selected issues. To read the rest, page through `GET /api/timeline/transcript` with its cursor.
 
-To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
+To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
 
 The failure codes are listed in the OpenAPI schema of `/api/ask/status`. `deadline` means the question took longer than 90 seconds. `memory_limit` means the question needed more than 2 GiB of memory: ask a narrower question. `source_unavailable` and `answer_unavailable` mean the result is unknown.
