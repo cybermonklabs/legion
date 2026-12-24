@@ -1,7 +1,9 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -80,4 +82,90 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 			}
 		})
 	}
+}
+
+// A checks settlement waits on no legacy CI read while event CI serves: the window reads the
+// serving mode through the pool and reads the legacy records only in legacy mode, so a legacy
+// reader that would block is never called. Where event CI stops serving between that read and the
+// window's transaction, the delivery is handed back unrecorded, and its next attempt reads the
+// legacy runs and journals the settlement with its run's time.
+func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		stopsServing bool
+	}{
+		{name: "event CI serves throughout"},
+		{name: "event CI stops serving before the transaction", stopsServing: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const repo = "acme/widgets"
+			head := sha("e")
+			window := CIWindow{Repos: []string{repo}}
+			seedWindowLanePull(t, ctx, pool, window.Repos, repo, 7, head, "lint")
+			listener, records := openJournalCIStore(t, ctx)
+			run := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+				CheckRunID: 700, AppID: "15368", Status: "completed", Conclusion: "failure", ObservedAt: "2026-01-01T00:17:00Z"}
+			if err := listener.Record(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			state, found, err := records.Head(ctx, "acme", "widgets", "7", head)
+			if err != nil || !found {
+				t.Fatalf("read legacy settlement: found=%t, err=%v", found, err)
+			}
+			payload := map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cistore.SummaryOf(state).CheckRuns}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settlement := &contracts.Envelope{SourceEventID: "legacy-check-700", Payload: string(raw)}
+			since := journalLastID(t, ctx, pool)
+			cieventstest.ServeForTest(t, pool)
+			unread := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: window.Repos, windowCI: unreadCIRecords{t}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if !row.stopsServing {
+				if _, err := unread.route(ctx, nil, settlement); err != nil {
+					t.Fatalf("an event-mode settlement answered %v, want it handled", err)
+				}
+				if got := journalRowsSince(t, ctx, pool, since); got != "" {
+					t.Fatalf("an event-mode settlement journalled %q, want no row", got)
+				}
+				return
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatal(err)
+			}
+			source := windowPayloadSource(window.Repos, flatPayload(fields), fields)
+			runs, err := windowLegacyCheckRuns(ctx, pool, unreadCIRecords{t}, unread.windowLog(), source.p)
+			if err != nil {
+				t.Fatalf("read the legacy runs in event mode: %v", err)
+			}
+			if _, err := pool.Exec(ctx, `update ci_lane_controls set serving = false`); err != nil {
+				t.Fatal(err)
+			}
+			err = applyWindowSource(ctx, pool, runs, unread.attributor.approvalCheck, source, nil)
+			if !errors.Is(err, errWindowServingMoved) || !errors.Is(err, errWindowNotRecorded) {
+				t.Fatalf("the window's write after event CI stopped serving answered %v, want it handed back unrecorded", err)
+			}
+			if got := journalRowsSince(t, ctx, pool, since); got != "" {
+				t.Fatalf("the handed-back settlement journalled %q, want no row", got)
+			}
+			legacy := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: window.Repos, windowCI: records, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if _, err := legacy.route(ctx, nil, settlement); err != nil {
+				t.Fatalf("the settlement's next attempt answered %v", err)
+			}
+			if want := repo + " #7 check_run head=" + head + " github:700 at=2026-01-01T00:17:00Z"; journalRowsSince(t, ctx, pool, since) != want {
+				t.Fatalf("the next attempt journalled %q, want %q", journalRowsSince(t, ctx, pool, since), want)
+			}
+		})
+	}
+}
+
+type unreadCIRecords struct{ t *testing.T }
+
+func (r unreadCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+	r.t.Error("the legacy CI records were read while event CI served")
+	return cistore.State{}, false, nil
 }
