@@ -18,11 +18,12 @@ import {
   getIssue,
   syncArchitectureSource,
 } from "./api";
-import { asTester, OPTIONS, openSurface, QUESTION } from "./ask-card";
+import { asTester, OPTIONS } from "./ask-card";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
 import { doorRowsFault } from "./door-rows";
 import { documentEditor, liveEditable, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
@@ -710,7 +711,17 @@ test("each box the writing list leaves without a picker opens none at any door",
 }) => {
   test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ assignee: "alice", project: "CORE", title: "A title to edit" });
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: "CORE",
+    title: "A title to edit",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { options: [...OPTIONS], question: "Which build do we keep?" },
+    asTester
+  );
   const priority = await createPriority({ owner: "alice", title: "Keep one build" });
   const alice = await asUser(browser, "alice");
   const reached = new Set<DispatchWritingBox>();
@@ -748,29 +759,21 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
     await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));
 
-    const ask = await createAsk(
-      issue.key,
-      { options: [...OPTIONS], question: QUESTION, urgency: "high" },
-      asTester
-    );
-    const hand = await openSurface(page, "conversation", {
-      artifactId: issue.primary_artifact_id,
-      askId: ask.id,
-      issueKey: issue.key,
-    });
-    await hand.grab();
-    await page.keyboard.press("Shift+R");
-    const instructions = hand.frame.locator("[data-rewrite-instructions-field]");
-    await expect(instructions).toBeFocused();
-    await expectNone("rewrite-instructions", instructions);
-    await page.keyboard.press("Escape");
-
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);
     await expectIssuePageDrawn(page);
     await editTitleButton(page).click();
     const issueTitle = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expectNone("issue-title", issueTitle);
+    await page.keyboard.press("Escape");
+
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"] [data-ask-card="${ask.id}"]`);
+    await expect(card).toBeVisible();
+    await card.locator("[data-ask-menu-button]").click();
+    await page.locator('[data-ask-menu] [data-ask-menu-item="rewrite-with-instructions"]').click();
+    await expectNone("rewrite-instructions", card.locator("[data-rewrite-instructions-field]"));
     await page.keyboard.press("Escape");
 
     const covered = new Set(
