@@ -2221,19 +2221,39 @@ def DeadlineStable {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n id d, (world (r.state n)).dispatch.obligations id = some d →
     (world (r.state (n + 1))).dispatch.obligations id = some d
 
+/-- The daemon records receipt of the ordinary end. Distinct terminal,
+retire, timeout and autonomous exhaustion edges cannot supply this label. -/
+def OrdinaryWorkerEnd {rules : Rules} (r : Runner rules) (b : Boundary) (m id : Nat)
+    (key : EscalationKey) (since : Nat) : Prop :=
+  (r.event m).capturedFleet = some (.base (.engine (.engine (.attemptEnded id)))) ∧
+  r.owner m = .daemon ∧
+  (world (r.state m)).daemon.attempts id = some ⟨key, .worker, .running⟩ ∧
+  (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩ ∧
+  (world (r.state m)).daemon.clocks id = some since ∧
+  (world (r.state (m + 1))).daemon.clocks id = (world (r.state m)).daemon.clocks id ∧
+  b.workerSpent m id < b.workerBudget key.issue
+
+/-- Credit only the stale-attempt retirement transition of this live worker. -/
+def StaleWorkerRetirement {rules : Rules} (r : Runner rules) (m id : Nat) (key : EscalationKey) : Prop :=
+  r.event m = .retireOlder id ∧
+  (world (r.state m)).daemon.attempts id = some ⟨key, .worker, .running⟩ ∧
+  (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩
+
 def WorkerDeadline {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n id key since, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
     (world (r.state n)).daemon.clocks id = some since →
     since + b.workerLimit key.issue ≤ (timed (r.state n)).now →
-    ∃ m ≥ n, (b.workerActivity m id ∧ ¬ b.stillWorking m id ∧ ¬ b.keepRunning m id) ∨
-      IssueReplaced r m key ∨ b.workerExhausted m id ∨
-      ∃ obligation, b.sourceCommit m = some (.session id since, key, obligation) ∧
-        DutyOpen (r.state (m + 1)) key (.work obligation)) ∧
+    (∃ m ≥ n, (b.workerActivity m id ∧ ¬ b.stillWorking m id ∧ ¬ b.keepRunning m id) ∨
+      IssueReplaced r m key ∨ b.workerExhausted m id ∨ OrdinaryWorkerEnd r b m id key since ∨
+      StaleWorkerRetirement r m id key) ∨
+    ∃ m obligation, b.sourceCommit m = some (.session id since, key, obligation) ∧
+      DutyOpen (r.state (m + 1)) key (.work obligation)) ∧
   (∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
     b.workerBudget key.issue ≤ b.workerSpent n id →
     ∃ m ≥ n, IssueReplaced r m key ∨
       (b.workerExhausted m id ∧
-       (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩)) ∧
+       (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩) ∨
+      StaleWorkerRetirement r m id key) ∧
   (∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
     b.workerSpent n id ≤ b.workerSpent (n + 1) id ∧
     ((b.stillWorking n id ∨ b.keepRunning n id) → ¬ b.workerActivity n id ∧
@@ -3659,13 +3679,28 @@ def r12_14_unsolicitedWorker : Prop :=
     (fun r _ n w => Seen r n (.worker w.1 w.2) ∧ ∃ m ≥ n,
       (world (r.state (m + 1))).daemon.attempts w.2 = some ⟨w.1, .worker, .running⟩)
 
+/-- A historical request row is not by itself an outstanding reply obligation. -/
+def ReplyDischarged {rules : Rules} (r : Runner rules) (n m : Nat) : RequestRef → Prop
+  | .work id =>
+    (∃ report authored, (fleet (r.state n)).workRequests id = some (.deliver report) ∧
+      (world (r.state n)).agents.reports report = some authored ∧ IssueReplaced r m authored.key) ∨
+    (∃ owed decision, (fleet (r.state n)).workRequests id = some (.commit owed decision) ∧
+      IssueReplaced r m decision.key)
+  | .grant id =>
+    ∃ res, (fleet (r.state n)).grants id = some res ∧
+      (res.route = .alreadyWorking ∨ res ∉ (fleet (r.state m)).occupied ∨ IssueReplaced r m res.key)
+  | .terminal id =>
+    ∃ request, (fleet (r.state n)).finalRequests id = some request ∧ IssueReplaced r m request.key
+  | .parent key => IssueReplaced r m key.parent ∨ IssueReplaced r m key.child
+
 def AllReplyTransport {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n req reply, b.senderReceipt n req = some reply → DurableReply (r.state n) req = some reply) ∧
   (∀ n req, b.retrySent n req → ∃ expired < n, (b.lostReply expired req ∨ b.replySilence expired req) ∧
     ∀ m ≤ n, b.senderReceipt m req = none) ∧
   (∀ n req, b.lostReply n req ∨ b.replySilence n req → RequestRecorded (r.state n) req →
     (∀ m < n, b.senderReceipt m req = none) →
-    ∃ k ≥ n, ∃ reply, b.senderReceipt k req = some reply ∧ DurableReply (r.state k) req = some reply)
+    ∃ k ≥ n, (∃ reply, b.senderReceipt k req = some reply ∧ DurableReply (r.state k) req = some reply) ∨
+      ReplyDischarged r n k req)
 
 def Requests {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9A r b ∧ r9C r ∧ RetrySafe r ∧ RetryCompletes r ∧ AllReplyTransport r b ∧ OncePerAction r b
