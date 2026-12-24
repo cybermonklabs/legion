@@ -13,6 +13,9 @@ Read this when you subscribe to one of these sources or test its routing.
 
 - Reply in a thread with `slack_post`.
 
+- A `slack_post` to a person, by their user id or `D...` channel, subscribes you to `notifications.slack.*.<D...>.message`, so their reply reaches you.
+  A direct message no session follows goes on `notifications.slack.<team>.<channel>.unfollowed`.
+
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])
 ```

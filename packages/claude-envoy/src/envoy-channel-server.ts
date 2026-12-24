@@ -11,6 +11,8 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN,
+  slackDirectMessageTopic,
   zodSchemaApi,
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
@@ -2505,7 +2507,15 @@ export async function executeEnvoyTool(
         threadTs: args.thread_ts,
         text: args.text,
       })
-      return { channel: posted.channel, thread_ts: posted.threadTs, ts: posted.ts }
+      const result = { channel: posted.channel, thread_ts: posted.threadTs, ts: posted.ts }
+      if (!SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN.test(posted.channel)) return result
+      const topic = slackDirectMessageTopic(posted.channel)
+      const { registrationError } = await runtime.session
+        .follow([topic])
+        .catch((error: unknown) => ({ registrationError: messageFor(error) }))
+      return registrationError === undefined
+        ? { ...result, follows: topic }
+        : { ...result, follow_error: registrationError }
     }
   }
 }

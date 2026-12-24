@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN`, a Slack direct message channel id (`D…`), and
+  `slackDirectMessageTopic(channel)`, `notifications.slack.*.<channel>.message`, the topic of a
+  person's replies in that direct message, which `slack_post` follows after a post there.
+time: 2026-12-24T18:42:32Z
+custom:
+  Issue: INFRA-9936

@@ -311,8 +311,9 @@ Three envelope fields the server acts on and shows nowhere:
 
 The server exposes the shared Envoy messaging contract, every tool of `envoyToolSpecs`: the ten
 `envoy_*` tools, `envoy_inbox` and `envoy_role_get` among them, and `slack_post`, a new message in a
-Slack channel or a reply in one of its threads. It exposes no Dispatch tool: a `dispatch_*` call is
-an unknown tool.
+Slack channel or a reply in one of its threads. A `slack_post` to a person's direct message also
+follows that direct message's `notifications.slack.*.<channel>.message`, so the person's reply
+reaches the session. It exposes no Dispatch tool: a `dispatch_*` call is an unknown tool.
 A tool that fails answers a tool result with `isError: true` whose text is the error, so the model
 reads the listener's own sentence for a refused send or publish, a refusal for the sender's rate
 among them. An unknown tool, and a call before the server has started, answer a JSON-RPC error.

@@ -1,7 +1,9 @@
 package webhook
 
 import (
+	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
@@ -67,8 +69,34 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 					return
 				}
 			}
+			if unfollowed, ok := slackUnfollowed(ctx, waits.slackFollowed, payload, items); ok {
+				if err := publisher.PublishEachWithin(ctx, unfollowed, nil); err != nil {
+					deliveryFailed(w, "slack publish", err, failedOn{stringValue(payload["event_id"]), typeName(inner["type"]), unfollowed.Topic})
+					return
+				}
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}
+}
+
+func slackUnfollowed(ctx context.Context, followed func(context.Context, ...string) (bool, error), payload map[string]any, items []contracts.Envelope) (contracts.Envelope, bool) {
+	if followed == nil {
+		return contracts.Envelope{}, false
+	}
+	unfollowed, direct := contracts.SlackUnfollowed(payload, items)
+	if !direct || unfollowed.Validate() != nil {
+		return contracts.Envelope{}, false
+	}
+	topics := make([]string, 0, len(items))
+	for _, item := range items {
+		topics = append(topics, item.Topic)
+	}
+	found, err := followed(ctx, topics...)
+	if err != nil {
+		log.Printf("slack direct message %s: whether a session follows it is unknown, so it goes on %s too: %v", stringValue(payload["event_id"]), unfollowed.Topic, err)
+		return unfollowed, true
+	}
+	return unfollowed, !found
 }

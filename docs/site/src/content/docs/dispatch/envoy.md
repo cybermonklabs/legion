@@ -260,7 +260,8 @@ event (its `app_mentions:read` scope). The listener checks every delivery's sign
 `ENVOY_SLACK_SIGNING_SECRET`, the app's signing secret, before it reads the delivery as JSON,
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
 `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
-`chat:write`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
+`chat:write`, `channels:history`, `groups:history` and `im:history` bot scopes, the `app_mention`
+and `message.im` bot events, and a Messages tab a person can write in.
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
@@ -304,6 +305,21 @@ the broker's airlock, which spends it on `POST /api/chat.postMessage` to a chann
 owner named and on nothing else, so such a session posts only to its project's channels and cannot
 read a thread with the token
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
+
+A person's reply in a direct message with the app reaches the session that wrote to them there. The
+app subscribes to the `message.im` bot event (its `im:history` scope), and its Messages tab is on
+and not read-only, or Slack tells the person that sending messages to the app has been turned off.
+The listener publishes a person's message in a direct message channel (`D…`) as it publishes a
+channel message, on `notifications.slack.<team>.<channel>.message` and, inside a thread, a second
+time under the thread's root. It publishes nothing for the app's own posts there, nor for an edit
+or a deletion. A `slack_post` to a person's user id or to a direct message channel subscribes the
+posting session to `notifications.slack.*.<channel>.message`, so each session that wrote in that
+direct message gets the reply, and a gone Legion session is woken for it as for any topic it
+follows. When no session follows that channel's topics, the listener publishes the message again,
+under the same `dedupe_key`, on `notifications.slack.<team>.<channel>.unfollowed`; a deployment
+hands those to a project's controller by naming `notifications.slack.*.*.unfollowed` among that
+controller role's topics in `ENVOY_ROLE_TOPICS`. While the listener cannot tell whether a session
+follows the channel, as before its interest registry opens, it publishes that copy as well.
 
 ## How Dispatch's events arrive
 
@@ -460,6 +476,8 @@ back as bookkeeping alongside `thread_logins` and `references_changed`.
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
 | `notifications.slack.*.<channel>.mention` | Every mention of the Slack app in one channel, whatever the team. |
+| `notifications.slack.*.<channel>.message` | Every message in one channel; in a direct message channel (`D…`), a person's messages alone. `slack_post` subscribes the posting session to it for a direct message. |
+| `notifications.slack.*.*.unfollowed` | A person's direct message to the app that no session followed when it arrived. |
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
 | `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`. For a subscription to such a `notifications.` topic, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
 

@@ -561,6 +561,75 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
   }
 })
 
+test("slack_post to a person follows their direct message, and says so when it cannot", async () => {
+  const restore = captureEnvironment(["PATH", "SLACK_POST_API_URL"])
+  let slack: Server<undefined> | undefined
+  try {
+    const dir = makeDirectory()
+    writeFileSync(
+      join(dir, "agent-secrets"),
+      '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nLEGION_SLACK_BOT_TOKEN=xoxb-granted exec "$@"\n',
+    )
+    chmodSync(join(dir, "agent-secrets"), 0o755)
+    let posts = 0
+    slack = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const { refusal } = await readStandinBody(request)
+        if (refusal !== undefined) return refusal
+        posts += 1
+        return Response.json({ ok: true, channel: "D00000000", ts: "1700000000.000200" })
+      },
+    })
+    process.env["PATH"] = `${dir}${delimiter}${process.env["PATH"] ?? ""}`
+    process.env["SLACK_POST_API_URL"] = `http://127.0.0.1:${slack.port}/api`
+    const followed: string[] = []
+    const client = createEnvoyClient({
+      baseUrl: "http://envoy.test",
+      fetch: async () => Response.json({}),
+    })
+    const runtime: ChannelToolRuntime = {
+      identity,
+      client,
+      session: sessionWith(followed),
+      clientInstanceID: INSTANCE,
+    }
+    const refusing: ChannelToolRuntime = {
+      ...runtime,
+      session: {
+        ...sessionWith([]),
+        follow: async () => Promise.reject(new Error("the listener is unreachable")),
+      },
+    }
+
+    const posted = await executeEnvoyTool(runtime, "slack_post", {
+      channel: "U00000000",
+      text: "Ship ACME-12?",
+    })
+    const unfollowed = await executeEnvoyTool(refusing, "slack_post", {
+      channel: "U00000000",
+      text: "Ship ACME-12?",
+    })
+
+    expect(posted).toEqual({
+      channel: "D00000000",
+      ts: "1700000000.000200",
+      follows: "notifications.slack.*.D00000000.message",
+    })
+    expect(followed).toEqual(["notifications.slack.*.D00000000.message"])
+    expect(unfollowed).toEqual({
+      channel: "D00000000",
+      ts: "1700000000.000200",
+      follow_error: "the listener is unreachable",
+    })
+    expect(posts).toBe(2)
+  } finally {
+    slack?.stop(true)
+    restore()
+  }
+})
+
 test("envoy_list reports the union of live NATS subscriptions and registry interests", async () => {
   const client = createEnvoyClient({
     baseUrl: "http://envoy.test",

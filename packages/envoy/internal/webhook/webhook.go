@@ -18,6 +18,7 @@ type HandlerOption func(*handlerWaits)
 type handlerWaits struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
+	slackFollowed                func(context.Context, ...string) (bool, error)
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
@@ -47,6 +48,10 @@ func WithSlackAnswerClock(c clock.Clock) HandlerOption {
 
 func WithSlackRoomWait(wait time.Duration) HandlerOption {
 	return func(w *handlerWaits) { w.slackRoom = wait }
+}
+
+func WithSlackFollowers(followed func(context.Context, ...string) (bool, error)) HandlerOption {
+	return func(w *handlerWaits) { w.slackFollowed = followed }
 }
 
 type Publisher interface {

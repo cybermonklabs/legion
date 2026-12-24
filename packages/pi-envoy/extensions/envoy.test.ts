@@ -6852,6 +6852,30 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("slack_post to a person subscribes this session to the replies in their direct message", async () => {
+    const rig = await slackPostRig({ ok: true, channel: "D00000000", ts: "1700000000.000200" });
+    try {
+      const result = await rig.tool.execute("", {
+        channel: "U00000000",
+        text: "Should I ship ACME-12?",
+      });
+
+      expect(result.isError).not.toBe(true);
+      expect(result.content[0]?.text).toBe(
+        "posted 1700000000.000200 in D00000000; a reply in this direct message reaches this session (notifications.slack.*.D00000000.message)"
+      );
+      expect(result.details).toStrictEqual({
+        channel: "D00000000",
+        ts: "1700000000.000200",
+        follows: "notifications.slack.*.D00000000.message",
+      });
+      expect(natsState.controls.has("notifications.slack.*.D00000000.message")).toBe(true);
+      expect(rig.posts).toHaveLength(1);
+    } finally {
+      rig.stop();
+    }
+  });
+
   test("a short subscription is followed and removed by its canonical name", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})

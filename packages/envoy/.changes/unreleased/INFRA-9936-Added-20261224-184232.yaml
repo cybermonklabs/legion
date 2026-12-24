@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The listener's Slack route takes a person's direct message to the Legion app. A message event
+  in a direct message channel (`channel_type` `im`) is published only when a person wrote it: the
+  app's own posts, edits and deletions there publish nothing. A person's message goes on its
+  channel's `notifications.slack.<team>.<channel>.message` (and its thread's topic), and, when no
+  session follows those topics in the interest registry, or the listener cannot tell yet, again on
+  `notifications.slack.<team>.<channel>.unfollowed` under the same `dedupe_key`, which a deployment
+  hands to a controller role through `ENVOY_ROLE_TOPICS`. The Slack app manifest
+  (`internal/intake/receiver/legion-app-manifest.yaml`) adds the `im:history` bot scope, the
+  `message.im` bot event and a Messages tab a person can write in.
+time: 2026-12-24T18:42:32Z
+custom:
+  Issue: INFRA-9936

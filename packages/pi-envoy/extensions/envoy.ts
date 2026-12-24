@@ -40,6 +40,8 @@ import {
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
+  SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN,
+  slackDirectMessageTopic,
   slackTopicChannel,
   topicForms,
   topicNamesGithubKind,
@@ -7125,22 +7127,54 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             threadTs: optionalStringFor(parameters, "thread_ts"),
             text: stringFor(parameters, "text"),
           });
-          return toolSuccess(
+          const said =
             posted.threadTs === undefined
               ? `posted ${posted.ts} in ${posted.channel}`
-              : `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`,
-            {
-              channel: posted.channel,
-              ...(posted.threadTs === undefined ? {} : { thread_ts: posted.threadTs }),
-              ts: posted.ts,
-            }
+              : `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`;
+          const details = {
+            channel: posted.channel,
+            ...(posted.threadTs === undefined ? {} : { thread_ts: posted.threadTs }),
+            ts: posted.ts,
+          };
+          if (!SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN.test(posted.channel)) {
+            return toolSuccess(said, details);
+          }
+          const topic = slackDirectMessageTopic(posted.channel);
+          const failure = directMessageFollowFailure(
+            await execute(EnvoyToolOperation.subscribe, { topics: [topic] }, context),
+            topic
           );
+          return failure === undefined
+            ? toolSuccess(
+                `${said}; a reply in this direct message reaches this session (${topic})`,
+                {
+                  ...details,
+                  follows: topic,
+                }
+              )
+            : toolSuccess(
+                `${said}; a reply in this direct message does not reach this session: ${failure}`,
+                { ...details, follow_error: failure }
+              );
         }
       }
     } catch (error) {
       return toolFailure(error);
     }
   }
+}
+
+function directMessageFollowFailure(result: ToolResult, topic: string): string | undefined {
+  if (result.isError === true) {
+    const [first] = result.content;
+    return first?.type === "text" ? first.text : `envoy_subscribe refused ${topic}`;
+  }
+  const { registrationError, refused } = result.details;
+  if (typeof registrationError === "string") return registrationError;
+  if (Array.isArray(refused) && refused.includes(topic)) {
+    return `the listener refused ${topic} for this session's projects`;
+  }
+  return undefined;
 }
 
 function schemaFor(pi: PiApi, operation: EnvoyToolOperation): unknown {

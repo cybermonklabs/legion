@@ -587,6 +587,87 @@ func TestSlackEnvelopesNoThread(t *testing.T) {
 	}
 }
 
+func slackDirectMessageBody(event map[string]any) map[string]any {
+	base := map[string]any{"type": "message", "channel": "D01234567", "channel_type": "im", "ts": "1700000000.000200"}
+	maps.Copy(base, event)
+	return map[string]any{"team_id": "T01234567", "event_id": "EvDM1", "event": base}
+}
+
+func TestSlackEnvelopesDeliverAPersonsDirectMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		event map[string]any
+		want  []string
+	}{
+		{"a message", map[string]any{"user": "U01234567", "text": "yes, ship it"},
+			[]string{"notifications.slack.T01234567.D01234567.message"}},
+		{"a thread reply", map[string]any{"user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"},
+			[]string{"notifications.slack.T01234567.D01234567.thread.1700000000_000100.message", "notifications.slack.T01234567.D01234567.message"}},
+		{"a file", map[string]any{"subtype": "file_share", "user": "U01234567", "files": []any{map[string]any{"name": "shot.png"}}},
+			[]string{"notifications.slack.T01234567.D01234567.message"}},
+		{"a thread reply also sent to the channel", map[string]any{"subtype": "thread_broadcast", "user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"},
+			[]string{"notifications.slack.T01234567.D01234567.thread.1700000000_000100.message", "notifications.slack.T01234567.D01234567.message"}},
+	} {
+		items := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: slackDirectMessageBody(tc.event)})
+		var topics []string
+		for _, item := range items {
+			topics = append(topics, item.Topic)
+		}
+		if !slices.Equal(topics, tc.want) {
+			t.Errorf("%s: topics %q, want %q", tc.name, topics, tc.want)
+		}
+	}
+}
+
+func TestSlackEnvelopesDropTheAppsOwnDirectMessagesAndEdits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		event map[string]any
+	}{
+		{"the app's own post", map[string]any{"user": "UAPPBOT01", "bot_id": "B01234567", "app_id": "A01234567", "text": "Should I ship it?"}},
+		{"a bot message", map[string]any{"subtype": "bot_message", "bot_id": "B01234567", "text": "Should I ship it?"}},
+		{"an edit", map[string]any{"subtype": "message_changed", "message": map[string]any{"user": "U01234567", "text": "yes, ship it now", "ts": "1700000000.000200"}}},
+		{"a deletion", map[string]any{"subtype": "message_deleted", "deleted_ts": "1700000000.000200"}},
+	} {
+		if items := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: slackDirectMessageBody(tc.event)}); len(items) != 0 {
+			t.Errorf("%s: %d envelopes, want none: %+v", tc.name, len(items), items)
+		}
+	}
+	channel := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: map[string]any{
+		"team_id": "T01234567", "event_id": "EvC1",
+		"event": map[string]any{"type": "message", "channel": "C01234567", "channel_type": "channel", "bot_id": "B01234567", "text": "Build passed"},
+	}})
+	if len(channel) != 1 || channel[0].Topic != "notifications.slack.T01234567.C01234567.message" {
+		t.Fatalf("a bot's channel message: %+v, want its one channel envelope", channel)
+	}
+}
+
+func TestSlackUnfollowedCopiesAPersonsDirectMessageOntoItsChannelsUnfollowedTopic(t *testing.T) {
+	t.Parallel()
+	body := slackDirectMessageBody(map[string]any{"user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"})
+	items := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: body})
+	copied, ok := SlackUnfollowed(body, items)
+	if !ok {
+		t.Fatal("a person's direct message has no unfollowed copy")
+	}
+	want := items[len(items)-1]
+	want.Topic = "notifications.slack.T01234567.D01234567.unfollowed"
+	if !reflect.DeepEqual(copied, want) {
+		t.Fatalf("unfollowed copy %+v, want the channel envelope on the unfollowed topic %+v", copied, want)
+	}
+	channelBody := map[string]any{"team_id": "T01234567", "event_id": "EvC1",
+		"event": map[string]any{"type": "message", "channel": "C01234567", "channel_type": "channel", "user": "U01234567", "text": "hi"}}
+	if _, ok := SlackUnfollowed(channelBody, SlackEnvelopes(SlackEnvelopeInput{EventID: "e2", TraceID: "t2", Body: channelBody})); ok {
+		t.Error("a channel message has an unfollowed copy")
+	}
+	own := slackDirectMessageBody(map[string]any{"bot_id": "B01234567", "text": "Should I ship it?"})
+	if _, ok := SlackUnfollowed(own, SlackEnvelopes(SlackEnvelopeInput{EventID: "e3", TraceID: "t3", Body: own})); ok {
+		t.Error("the app's own direct message has an unfollowed copy")
+	}
+}
+
 func TestSlackEnvelopeDefaultsUnknownTeamAndChannel(t *testing.T) {
 	t.Parallel()
 	item := SlackEnvelope(SlackEnvelopeInput{

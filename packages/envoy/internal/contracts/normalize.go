@@ -695,15 +695,7 @@ type SlackEnvelopeInput struct {
 }
 
 func SlackEnvelope(input SlackEnvelopeInput) Envelope {
-	team := stringValue(input.Body["team_id"])
-	if team == "" {
-		team = "unknown"
-	}
-	event := mapValue(input.Body["event"])
-	channel := stringValue(event["channel"])
-	if channel == "" {
-		channel = "unknown"
-	}
+	team, channel := slackAddress(input.Body)
 	text := slackDeliveredText(input.Body)
 	return Envelope{
 		EventID:        input.EventID,
@@ -719,9 +711,12 @@ func SlackEnvelope(input SlackEnvelopeInput) Envelope {
 }
 
 func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
+	event := mapValue(input.Body["event"])
+	if slackDirectMessage(event) && !slackPersonPost(event) {
+		return nil
+	}
 	item := SlackEnvelope(input)
 	out := []Envelope{item}
-	event := mapValue(input.Body["event"])
 	thread := stringValue(event["thread_ts"])
 	if thread != "" {
 		team := stringValue(input.Body["team_id"])
@@ -733,6 +728,45 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 		}
 	}
 	return out
+}
+
+const SlackUnfollowedKind = "unfollowed"
+
+func SlackUnfollowed(body map[string]any, items []Envelope) (Envelope, bool) {
+	if len(items) == 0 || !slackDirectMessage(mapValue(body["event"])) {
+		return Envelope{}, false
+	}
+	team, channel := slackAddress(body)
+	item := items[len(items)-1]
+	item.Topic = SlackSubject(team, channel, SlackUnfollowedKind)
+	return item, true
+}
+
+func slackAddress(body map[string]any) (team, channel string) {
+	team = stringValue(body["team_id"])
+	if team == "" {
+		team = "unknown"
+	}
+	channel = stringValue(mapValue(body["event"])["channel"])
+	if channel == "" {
+		channel = "unknown"
+	}
+	return team, channel
+}
+
+func slackDirectMessage(event map[string]any) bool {
+	return stringValue(event["type"]) == "message" && stringValue(event["channel_type"]) == "im"
+}
+
+func slackPersonPost(event map[string]any) bool {
+	if stringValue(event["bot_id"]) != "" {
+		return false
+	}
+	switch stringValue(event["subtype"]) {
+	case "", "file_share", "thread_broadcast":
+		return true
+	}
+	return false
 }
 
 func githubTopic(owner string, repo string, event string, body map[string]any) string {
