@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -83,6 +84,30 @@ type unreadableProof struct {
 	owner  unreadableCaller
 }
 
+func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, settings map[string]string, hooks bool) *e2eServer {
+	t.Helper()
+	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
+	if !hooks {
+		without = append(without, "DISPATCH_TEST_HOOKS")
+	}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: without})
+	process.waitHealthy(t)
+	server := &e2eServer{rig: rig, process: process, issues: map[string]string{}}
+	backend, err := url.Parse(process.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.frontDoor = rig.serveFrontDoor(t, backend)
+	server.caller = rig.client(t, server.frontDoor, e2eCallerSeven, nil)
+	server.local = rig.client(t, "", "127.0.0.1", nil)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the output of %s:\n%s", binary, process.Output.String())
+		}
+	})
+	return server
+}
+
 func TestUnreadableRowsLiveTester(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
@@ -95,7 +120,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = unreadableServiceAudience
-	server := rig.start(t, head, settings)
+	server := unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)
 	client := openAPILiveClient(t, "127.0.0.1")
 	signIn := server.signIn(t, strings.TrimPrefix(e2eCanonical, "https://"))
 	if signIn.cookie == nil {

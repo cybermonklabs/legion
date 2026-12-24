@@ -24,10 +24,10 @@ type approveRoute struct {
 }
 
 // (refuseLimitedToken), so a route added later stays closed to it until its file states
-func approveList(declared []routeDecl) []approveRoute {
+func approveList(declared []routeDecl, testHooks bool) []approveRoute {
 	var list []approveRoute
 	for _, route := range declared {
-		if route.ApproveOnly {
+		if route.ApproveOnly && (testHooks || !route.TestHook) {
 			list = append(list, approveRoute{v1: route.Method + " " + route.Pattern, state: route.ApproveState, approvalsOnly: route.ApproveApprovalAsks})
 		}
 	}
@@ -105,7 +105,7 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
-		if !route.ApproveOnly {
+		if !route.ApproveOnly || strings.Contains(route.Pattern, "/_test") {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

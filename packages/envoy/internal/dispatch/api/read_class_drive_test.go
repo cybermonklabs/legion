@@ -369,6 +369,8 @@ var readRowDrives = map[string]rowDrive{
 	},
 	"GET /api/v1/issues/_test/task-progress-worker": {target: "/api/v1/issues/_test/task-progress-worker",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/_test/read-check/{kind}/{id}": {target: "/api/v1/_test/read-check/message/$message",
+		statement: statementOf(`\bfrom\s+messages\s+m\s+where\s+m\.id\s*=\s*\$1\b`)},
 }
 
 var getWriteDrives = map[string]rowDrive{

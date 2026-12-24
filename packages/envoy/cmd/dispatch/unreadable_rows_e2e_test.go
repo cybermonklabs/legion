@@ -5,11 +5,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +193,7 @@ func (r unreadableLiveRow) leaks(answer unreadableLiveAnswer) string {
 type unreadableLiveServer struct {
 	name                             string
 	server                           *e2eServer
+	hooks                            *dispatchProcess
 	client                           *http.Client
 	callers                          []unreadableLiveCaller
 	hidden, restricted, conversation map[unreadableLiveKind][]unreadableLiveRow
@@ -197,13 +203,10 @@ type unreadableLiveServer struct {
 }
 
 func (l *unreadableLiveServer) admits(caller unreadableLiveCaller, which int) bool {
-	switch {
-	case caller.gated():
-		return false
-	case which == unreadableLivePeopleThread:
-		return !caller.restricted
+	if which == unreadableLivePartylessMessage {
+		return !l.partylessRefused[caller.name]
 	}
-	return !l.partylessRefused[caller.name]
+	return !caller.gated() && !caller.restricted
 }
 
 func (l *unreadableLiveServer) hiddenFor(caller unreadableLiveCaller, kind unreadableLiveKind) []unreadableLiveRow {
@@ -240,14 +243,17 @@ func TestUnreadableRowsLive(t *testing.T) {
 	mergeBase := openAPILiveBinary(t, unreadableLiveMergeBaseBinEnv)
 	t.Setenv(e2eIssuerBinEnv, openAPILiveBinary(t, e2eIssuerBinEnv))
 	t.Setenv(e2eDispatchBinEnv, head)
-	dispatchSlots.reserve(t, 2)
+	dispatchSlots.reserve(t, 3)
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
+	settings["DISPATCH_SIGNING_KEY"] = e2eRandom(t)
 	client := openAPILiveClient(t, "127.0.0.1")
 	servers := [2]*unreadableLiveServer{
-		unreadableLiveFixtures(t, rig, client, "head", rig.start(t, head, settings)),
-		unreadableLiveFixtures(t, rig, client, "merge base", rig.startOn(t, mergeBase, storetest.Empty(t), settings)),
+		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
+		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, mergeBase, storetest.Empty(t), settings, false)),
 	}
+	servers[0].hooks = unreadableStart(t, rig, head, servers[0].server.process.databaseURL, settings, true).process
+	unreadableLiveSameCredentials(t, servers[0].server.process, servers[0].hooks)
 	routes := unreadableLiveRoutes()
 
 	if !t.Run("conversation-rule", func(t *testing.T) { proveConversationRule(t, servers[0]) }) {
@@ -284,6 +290,69 @@ func TestUnreadableRowsLive(t *testing.T) {
 			unreadableLiveIndexChanges(t, bodies[0], bodies[1])
 		}
 	})
+}
+
+var unreadableLiveProcessOwn = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "DISPATCH_PORT", "DISPATCH_LISTEN_FD", "DISPATCH_WEB_DIST"}
+
+func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess) {
+	t.Helper()
+	environment := func(process *dispatchProcess) map[string]string {
+		held := map[string]string{}
+		for _, entry := range process.Cmd.Env {
+			name, value, _ := strings.Cut(entry, "=")
+			held[name] = value
+		}
+		return held
+	}
+	digest := func(process *dispatchProcess) string {
+		content, err := os.ReadFile(process.Cmd.Path)
+		if err != nil {
+			t.Fatalf("read the binary %s: %v", process.Cmd.Path, err)
+		}
+		sum := sha256.Sum256(content)
+		return hex.EncodeToString(sum[:])
+	}
+	servedSum, hookedSum := digest(served), digest(hooked)
+	t.Logf("the pair-serving head: pid %d, binary %s, sha256 %s, port %d, database %s",
+		served.Cmd.Process.Pid, served.Cmd.Path, servedSum, served.port, served.database)
+	t.Logf("the read-check process: pid %d, binary %s, sha256 %s, port %d, database %s",
+		hooked.Cmd.Process.Pid, hooked.Cmd.Path, hookedSum, hooked.port, hooked.database)
+	if servedSum != hookedSum {
+		t.Errorf("the read-check process runs a binary of sha256 %s, and the pair-serving head one of %s, want one binary", hookedSum, servedSum)
+	}
+	servedEnv, hookedEnv := environment(served), environment(hooked)
+	names := map[string]bool{}
+	for name := range servedEnv {
+		names[name] = true
+	}
+	for name := range hookedEnv {
+		names[name] = true
+	}
+	shown := func(held map[string]string, name string) string {
+		if value, set := held[name]; set {
+			return strconv.Quote(value)
+		}
+		return "unset"
+	}
+	var same []string
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		servedValue, servedSet := servedEnv[name]
+		hookedValue, hookedSet := hookedEnv[name]
+		switch {
+		case servedSet == hookedSet && servedValue == hookedValue:
+			same = append(same, name)
+		case name == "DISPATCH_TEST_HOOKS" || slices.Contains(unreadableLiveProcessOwn, name):
+			t.Logf("the environments differ in %s: the pair-serving head %s, the read-check process %s", name, shown(servedEnv, name), shown(hookedEnv, name))
+		default:
+			t.Errorf("the environments differ in %s, which only DISPATCH_TEST_HOOKS and each process's own %v may: the pair-serving head %s, the read-check process %s",
+				name, unreadableLiveProcessOwn, shown(servedEnv, name), shown(hookedEnv, name))
+		}
+	}
+	if _, set := servedEnv["DISPATCH_TEST_HOOKS"]; set || hookedEnv["DISPATCH_TEST_HOOKS"] != "1" {
+		t.Errorf("DISPATCH_TEST_HOOKS is %s at the pair-serving head and %s at the read-check process, want unset and \"1\"",
+			shown(servedEnv, "DISPATCH_TEST_HOOKS"), shown(hookedEnv, "DISPATCH_TEST_HOOKS"))
+	}
+	t.Logf("the environments hold the same value of %s", strings.Join(same, ", "))
 }
 
 func unreadableLiveIndexChanges(t *testing.T, head, mergeBase []byte) {
@@ -331,52 +400,48 @@ func unreadableLiveIndexChanges(t *testing.T, head, mergeBase []byte) {
 }
 
 func proveConversationRule(t *testing.T, head *unreadableLiveServer) {
+	readable := map[unreadableLiveKind]string{}
+	for _, kind := range unreadableLiveConversationKinds {
+		readable[kind] = head.fresh(t, kind)
+	}
 	for _, caller := range head.callers {
-		if caller.gated() || caller.approveOnly {
-			continue
-		}
 		for _, kind := range unreadableLiveConversationKinds {
-			if refused, said := head.readRefused(t, caller, kind, unreadableLiveMissing); !refused {
-				t.Errorf("the capability route judges the %s's edit of a %s no row holds %s, want at-call TARGET_NOT_READABLE", caller.name, kind, said)
+			if admitted := head.readCheck(t, caller, kind, readable[kind]); admitted != caller.reads {
+				t.Errorf("the head's read check admits the %s to a %s of %s: %t, want %t, as the test sends it a readable-row pair",
+					caller.name, kind, head.readable, admitted, caller.reads)
 			}
 			for _, row := range head.conversation[kind] {
-				refused, said := head.readRefused(t, caller, kind, row.id)
-				t.Logf("%s, %s: %s", caller.name, row.name, said)
-				if !refused {
-					t.Errorf("the head's conversation rule admits the %s to %s: the capability route judges its edit %s, want at-call TARGET_NOT_READABLE",
-						caller.name, row.name, said)
+				admitted := head.readCheck(t, caller, kind, row.id)
+				t.Logf("%s, %s: the head's read check admits it: %t", caller.name, row.name, admitted)
+				if admitted {
+					t.Errorf("the head's conversation rule admits the %s to %s, want it refused", caller.name, row.name)
 				}
 			}
 		}
 		row := head.noParty[unreadableLivePartylessMessage]
-		refused, said := head.readRefused(t, caller, unreadableLiveMessage, row.id)
-		t.Logf("%s, %s: %s", caller.name, row.name, said)
-		head.partylessRefused[caller.name] = refused
+		admitted := head.readCheck(t, caller, unreadableLiveMessage, row.id)
+		t.Logf("%s, %s: the head's read check admits it: %t", caller.name, row.name, admitted)
+		head.partylessRefused[caller.name] = !admitted
 	}
 }
 
-func (l *unreadableLiveServer) readRefused(t *testing.T, caller unreadableLiveCaller, kind unreadableLiveKind, id string) (bool, string) {
+var unreadableLiveReadCheckKinds = map[unreadableLiveKind]string{
+	unreadableLiveMessage: "message", unreadableLiveComment: "comment", unreadableLiveAsk: "ask",
+	unreadableLiveApproval: "ask", unreadableLiveResult: "result",
+}
+
+func (l *unreadableLiveServer) readCheck(t *testing.T, caller unreadableLiveCaller, kind unreadableLiveKind, id string) bool {
 	t.Helper()
-	command, target, policy := "dispatch_edit_ask", "ask", map[string]any{"question": "Is the row kept, reworded?"}
-	switch kind {
-	case unreadableLiveMessage:
-		command, target, policy = "dispatch_edit_message", "message", map[string]any{"body": "Edited by the unreadable rows check."}
-	case unreadableLiveComment:
-		command, target, policy = "dispatch_edit_comment", "comment", map[string]any{"body": "Edited by the unreadable rows check."}
+	path := "/api/v2/_test/read-check/" + unreadableLiveReadCheckKinds[kind] + "/" + id
+	answer := capabilityLiveSend(t, l.client, l.hooks, caller.credential, http.MethodGet, path, "", "")
+	answer.require(t, http.StatusOK, "")
+	read := openAPILiveJSON[struct {
+		Admitted *bool `json:"admitted"`
+	}](t, answer)
+	if read.Admitted == nil {
+		t.Fatalf("%s as the %s answered no admitted: %.512s", answer.request, caller.name, answer.body)
 	}
-	if caller.acting {
-		policy["actor"] = map[string]string{"kind": "session", "id": unreadableLiveActing}
-	}
-	check := capabilityLiveSend(t, l.client, l.server.process, caller.credential, http.MethodPost, capabilityChecksPath, "",
-		capabilityLiveJSON(t, map[string]any{"command": command, "targets": map[string]string{target: id}, "policy": policy}))
-	check.require(t, http.StatusOK, "")
-	answer := openAPILiveJSON[capabilityLiveAnswer](t, check)
-	if len(answer.Steps) != 1 {
-		t.Fatalf("%s as the %s answered %d steps, want one: %.1024s", check.request, caller.name, len(answer.Steps), check.body)
-	}
-	step := answer.Steps[0]
-	return step.Verdict == "at-call" && step.Reason == "TARGET_NOT_READABLE",
-		fmt.Sprintf("%s %q (reason %q)", step.Verdict, step.Code, step.Reason)
+	return *read.Admitted
 }
 
 func (l *unreadableLiveServer) send(t *testing.T, caller unreadableLiveCaller, route unreadableLiveRoute, id, body string) unreadableLiveAnswer {
@@ -475,15 +540,24 @@ func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unr
 }
 
 func proveReadableRows(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) {
-	for i, caller := range servers[0].callers {
-		if !caller.reads || !caller.sends(route) {
+	head, base := servers[0], servers[1]
+	for i, caller := range head.callers {
+		if !caller.sends(route) {
 			continue
 		}
-		var answers [2]unreadableLiveAnswer
-		for j, live := range servers {
-			answers[j] = live.send(t, live.callers[i], route, live.fresh(t, route.kind), route.bodyFor(caller))
+		id := head.fresh(t, route.kind)
+		admitted := head.readCheck(t, caller, route.kind, id)
+		t.Logf("%s, a row the head's read check is asked about: admitted %t", caller.name, admitted)
+		if admitted != caller.reads {
+			t.Errorf("%s on %s: the head's read check admits the %s to a %s of the readable rows: %t, and the test sends it a readable-row pair: %t",
+				route.label, route.version(), caller.name, route.kind, admitted, caller.reads)
 		}
-		requireBaseAnswer(t, route, caller, "a row the caller reads", answers[0], answers[1])
+		if !caller.reads {
+			continue
+		}
+		body := route.bodyFor(caller)
+		requireBaseAnswer(t, route, caller, "a row the caller reads",
+			head.send(t, caller, route, id, body), base.send(t, base.callers[i], route, base.fresh(t, route.kind), body))
 	}
 }
 
@@ -549,7 +623,7 @@ func unreadableLiveCallers(t *testing.T, rig *e2eRig, credentials []openAPILiveC
 		{name: "restricted member's project-scoped token", scoped: true, restricted: true, credential: unreadableLiveBroker(rig,
 			"unreadable-rows-restricted-scoped", "unreadable-rows-restricted-scoped-session", unreadableLiveRestricted,
 			ciphertoken.ProjectScopeNamed, unreadableLivePublic)},
-		{name: "delegated token", credential: capabilityLiveDelegated(rig), delegated: true},
+		{name: "delegated token", credential: capabilityLiveDelegated(rig), delegated: true, reads: true},
 		{name: "approve-only token", credential: capabilityLiveCredential(t, credentials, "approve-only"), approveOnly: true, reads: true},
 		{name: "restricted member's token", restricted: true, credential: unreadableLiveBroker(rig,
 			"unreadable-rows-restricted", "unreadable-rows-restricted-session", unreadableLiveRestricted, ciphertoken.ProjectScopePerson, "")},

@@ -3315,6 +3315,7 @@ walk api.server.optionalActor	caller api.server.getMergeBotShadow	1
 walk api.server.optionalActor	caller api.server.getProjectController	1
 walk api.server.optionalActor	caller api.server.getProjectExclusionRoster	1
 walk api.server.optionalActor	caller api.server.getProjectRepositories	1
+walk api.server.optionalActor	caller api.server.getReadCheck	1
 walk api.server.optionalActor	caller api.server.getReaderWords	1
 walk api.server.optionalActor	caller api.server.getReferenceQuestions	1
 walk api.server.optionalActor	caller api.server.getReferenceTargets	1
