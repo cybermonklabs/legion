@@ -81,10 +81,12 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_check_attempts_test": [
         "TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit",
+        "TestAResultStoredBeforeCheckAttemptsReachesNoPublicView",
         "TestTimelineCheckAttempts",
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+        "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
     "telemetry_containers_timeline_unknown_test": [
         "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",
@@ -390,6 +392,7 @@ go_test(
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",

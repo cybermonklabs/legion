@@ -2,6 +2,10 @@
 
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
 
+Every command of `rig.sh` runs on the Bun release the repository's `.bun-version` pins, and starts each Bun by that binary's path.
+Its top reads `rig-world.json` with `jq`, checks and makes the work directory and sources its libraries, and then, before the command starts anything, asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, whose entry in [`scripts/e2e/docs/lib/rig.md`](../../../../scripts/e2e/docs/lib/rig.md#librigsh) names what it refuses).
+Put the pinned release first on `PATH`.
+
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
 The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.

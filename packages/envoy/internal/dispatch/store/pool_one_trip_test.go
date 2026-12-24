@@ -166,10 +166,11 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			readThree(t, pool.SendBatchInOneTrip, true, &zero)
 			if name == "new connection" {
 				trips := sent.RoundTrips()[before:]
-				if len(trips) != 2 || trips[0].Kind != storetest.RoundTripStartup || trips[1].Connection != trips[0].Connection {
-					t.Fatalf("first call: got %+v, want startup followed by one exchange on that connection", trips)
+				if len(trips) != 3 || trips[0].Kind != storetest.RoundTripStartup || len(trips[1].Statements) != 1 ||
+					trips[1].Statements[0].SQL != store.RecordDefaultStatementTimeoutQuery || trips[2].Connection != trips[0].Connection {
+					t.Fatalf("first call: got %+v, want startup, the connect hook's record of the default statement_timeout, then one exchange on that connection", trips)
 				}
-				before++
+				before += 2
 			}
 			trip := checkTrips(t, before, []string{first, second, third})[0]
 			if trip.Kind != storetest.RoundTripSync || !slices.Equal(trip.Prepared, []string{first, second, third}) || trip.Closes != 0 {

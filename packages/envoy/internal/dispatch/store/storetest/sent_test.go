@@ -532,7 +532,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			{kind: RoundTripStartup}, simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
 		}, run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, sent *SentStatements) {
 			other := acquire(t, pool).Conn()
-			trip, statement := len(sent.RoundTrips()), len(sent.Statements())
+			trip, statement := len(withoutConnectHooks(sent.RoundTrips())), len(sent.Statements())
 			frontend := conn.Conn().PgConn().Frontend()
 			frontend.Send(&pgproto3.Parse{Query: batchFirst})
 			frontend.Send(&pgproto3.Bind{Parameters: [][]byte{[]byte("1")}})
@@ -555,7 +555,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 				}
 				break
 			}
-			if len(sent.RoundTrips()) != trip || len(sent.Statements()) != statement+1 {
+			if len(withoutConnectHooks(sent.RoundTrips())) != trip || len(sent.Statements()) != statement+1 {
 				t.Fatal("the first statement completed before Sync, but its exchange must still be open")
 			}
 			selectOne(t, other)
@@ -565,7 +565,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			}
 			drain(t, frontend, false)
 			selectOne(t, other)
-			trips := sent.RoundTrips()
+			trips := withoutConnectHooks(sent.RoundTrips())
 			if len(trips) != trip+3 || trip < 2 {
 				t.Fatalf("got exchanges %+v, want two startups followed by three queries", trips)
 			}
@@ -600,10 +600,10 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, conn, pool, sent)
 			}
-			before, beforeStatement := len(sent.RoundTrips()), len(sent.Statements())
+			before, beforeStatement := len(withoutConnectHooks(sent.RoundTrips())), len(sent.Statements())
 			ping = tc.ping
 			tc.run(t, conn, pool, sent)
-			trips := sent.RoundTrips()
+			trips := withoutConnectHooks(sent.RoundTrips())
 			if len(trips)-before != len(tc.want) {
 				t.Fatalf("exchanges after %d: got %+v, want %+v", before, trips, tc.want)
 			}
@@ -642,7 +642,7 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 	if _, err := conn.Exec(ctx, "select 1"); err != nil {
 		t.Fatal(err)
 	}
-	trips := sent.RoundTrips()
+	trips := withoutConnectHooks(sent.RoundTrips())
 	if len(trips) != 4 {
 		t.Fatalf("exchanges: %+v, want one startup and query per connection", trips)
 	}
@@ -725,7 +725,7 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 			if err := recorded.Pool.QueryRow(ctx, tc.sql, tc.mode, tc.arg).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
-			statements := sent.Statements()
+			statements := slices.DeleteFunc(sent.Statements(), connectHook)
 			if len(statements) != 1 || len(sent.Blind()) != 0 {
 				t.Fatalf("got %+v, blind %v; want one statement and no blind messages", statements, sent.Blind())
 			}
@@ -738,4 +738,17 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 			}
 		})
 	}
+}
+
+// connectHook is the statement in which each connection a pool opens records the session's default
+// statement_timeout (store.RecordDefaultStatementTimeoutQuery), before any statement a test sends.
+func connectHook(statement SentStatement) bool {
+	return statement.ConnectionFirst && statement.SQL == store.RecordDefaultStatementTimeoutQuery
+}
+
+// withoutConnectHooks is trips without the exchange that holds only a connection's connect hook.
+func withoutConnectHooks(trips []RoundTrip) []RoundTrip {
+	return slices.DeleteFunc(trips, func(trip RoundTrip) bool {
+		return len(trip.Statements) == 1 && connectHook(trip.Statements[0])
+	})
 }

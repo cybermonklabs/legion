@@ -91,7 +91,7 @@ func (r roundTripRoute) target(c threadCorpus) string {
 var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
 
 var (
-	askCountsStage         = readStage{"refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"}
+	askCountsStage         = readStage{"store.SaveStatementTimeout", "refs.backlinkCountStatementTimeout", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
 	askDetailsStage        = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
 	askListDetailsStage    = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
 	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
@@ -313,11 +313,18 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	refs.QueueAskPartRows(&batch, ids)
 	add("refs.AskPartRowsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
+	// The count runs between its statement_timeout's save and set before it and the restore
+	// after it (store.QueueStatementTimeout).
 	for _, ids := range [][]string{ids, {missingReadID, missingReadID}} {
+		from := batch.Len()
 		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.Actor{}, ids, nil); err != nil {
 			t.Fatal(err)
 		}
-		add("refs.QueueAskBacklinkCounts", batch.QueuedQueries[batch.Len()-1].SQL)
+		queued := batch.QueuedQueries[from:]
+		add("store.SaveStatementTimeout", queued[0].SQL)
+		add("refs.backlinkCountStatementTimeout", queued[1].SQL)
+		add("refs.QueueAskBacklinkCounts", queued[2].SQL)
+		add("store.RestoreStatementTimeout", queued[3].SQL)
 	}
 	probe := new(statementProbe)
 	_, _, _ = refs.Node(t.Context(), probe, model.Actor{}, "comment", missingReadID, false)
@@ -397,6 +404,11 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 			continue
 		}
 		if len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing {
+			continue
+		}
+		// Opening a connection is the pool's work before any read: its connect hook's exchange is
+		// none of the read's round trips.
+		if len(trip.Statements) == 1 && trip.Statements[0].ConnectionFirst && trip.Statements[0].SQL == store.RecordDefaultStatementTimeoutQuery {
 			continue
 		}
 		exchanges = append(exchanges, trip)
@@ -551,7 +563,8 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	for i, stage := range r.stages {
 		for _, statement := range stage {
 			switch statement {
-			case "refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement", "inboxsql.AskRewrites":
+			case "store.SaveStatementTimeout", "refs.backlinkCountStatementTimeout", "refs.QueueAskBacklinkCounts",
+				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "inboxsql.AskRewrites":
 				continue
 			case "askEditsAndRewriteStatement":
 				statement = "inboxsql.AskEdits"

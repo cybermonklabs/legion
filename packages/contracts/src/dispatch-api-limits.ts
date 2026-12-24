@@ -6,6 +6,8 @@ import type {
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
 
+export const PUSH_DEVICE_LABEL_MAX_RUNES = 64;
+
 export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
 
 export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
