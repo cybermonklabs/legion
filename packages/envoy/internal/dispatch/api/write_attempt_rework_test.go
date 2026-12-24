@@ -85,6 +85,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"specresults", "Reads.workflowAt"}:               "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
 	{"store", "AnnounceAccessChange"}:                 "The notification is part of the transaction that changes what someone sees. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"store", "Store.InsertWritingCheckEvent"}:        "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so whether the row's COMMIT answered or not, no other attempt repeats its audit row.",
+	{"store", "ExecLockWaitTag"}:                      "Sends on the caller's transaction the timeout save and lift, one lock-only statement and the restore; all of it ends with that transaction, and a new attempt takes the lock again in its own.",
 	{guardModule + "agentloop", "run.ask"}:            "A Define's or a Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:                "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 }
@@ -98,15 +99,14 @@ var attemptReadBoundaries = map[guardSite]string{
 const goHandoff = "go statement"
 
 var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
-	{"api", "server.goReadWorker"}:                  {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
-	{"api", "server.ensureSearchTermStats"}:         {reason: "Records the launch before handing the refresh to singleflight on the server's lifetime."},
-	{"docs", "Service.failRoomLocked"}:              {reason: "The eviction registers a wait on this failed room's recovery; the attempt runner waits for it outside the failed transaction before retrying."},
-	{"docs", "Service.scheduleSettleAfterLocked"}:   {"Replaces the room's timer and settles the current room state, never the aborted transaction's fork.", "AfterFunc"},
-	{"docs", "Service.coldReadAt"}:                  {"Readers share a fold keyed by the stored document stamp; it reads committed history and caches the rendering under the stamp it loaded.", "DoChan"},
-	{"docs", "Service.refuseClosedIssueAppend"}:     {"Closes the room for an already closed issue, not for a change made by the attempt; the instance's close mark lets only one close start.", goHandoff},
-	{"docs", "Service.refuseDeletedDocumentAppend"}: {"Closes the room of an already deleted document, not for a change made by the attempt; the instance's delete-close mark lets only one close start.", goHandoff},
-	{guardModule + "internal/bus", "startBounded"}:  {"Starts the one NATS call that Bounded and its kin wait on, so that their caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe.", goHandoff},
-	{guardModule + "internal/bus", "readWithin"}:    {"Reads the connection's state so that its caller can stop waiting at its deadline; the read writes nothing, and an answer that comes late is dropped.", goHandoff},
+	{"api", "server.goReadWorker"}:                 {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
+	{"api", "server.ensureSearchTermStats"}:        {reason: "Records the launch before handing the refresh to singleflight on the server's lifetime."},
+	{"docs", "Service.failRoomLocked"}:             {reason: "The eviction registers a wait on this failed room's recovery; the attempt runner waits for it outside the failed transaction before retrying."},
+	{"docs", "Service.scheduleSettleAfterLocked"}:  {"Replaces the room's timer and settles the current room state, never the aborted transaction's fork.", "AfterFunc"},
+	{"docs", "Service.coldReadAt"}:                 {"Readers share a fold keyed by the stored document stamp; it reads committed history and caches the rendering under the stamp it loaded.", "DoChan"},
+	{"docs", "Service.closeRefusedAppend"}:         {"Fails delivery to a room instance whose append was refused, then closes and evicts the room, for a closed issue, a deleted document or lost project access that the attempt found, never for a change the attempt made. With an instance, refusedAppendClose's compare-and-swap lets one close start; with none, a closed issue's or deleted document's room is closed by name again at each refusal, from the state that close reads then. A new attempt reaches the room loaded again from the store.", goHandoff},
+	{guardModule + "internal/bus", "startBounded"}: {"Starts the one NATS call that Bounded and its kin wait on, so that their caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe.", goHandoff},
+	{guardModule + "internal/bus", "readWithin"}:   {"Reads the connection's state so that its caller can stop waiting at its deadline; the read writes nothing, and an answer that comes late is dropped.", goHandoff},
 }
 
 func exemptHandoff(fn *lockFunction, kind string) bool {
