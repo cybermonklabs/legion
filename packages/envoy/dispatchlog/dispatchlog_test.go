@@ -409,7 +409,7 @@ func TestServerLinesPassesOverALineThatNamesAMemberTwice(t *testing.T) {
 	}
 }
 
-func TestWithoutServerLinesCutsEachFormOutOfAnotherWritersLine(t *testing.T) {
+func TestWithoutServerLinesAndEmbeddedServerLinesFindEachFormInAnotherWritersLine(t *testing.T) {
 	t.Parallel()
 	text, slogJSON, cloud := lines(t, "text.stderr")[3], lines(t, "slog-json.stderr")[1], lines(t, "json.stderr")[3]
 	trace := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->%s9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
@@ -417,19 +417,27 @@ func TestWithoutServerLinesCutsEachFormOutOfAnotherWritersLine(t *testing.T) {
 	whole := inside("")
 	for _, row := range []struct {
 		what, text, want string
+		embedded         []string
 	}{
-		{"slog's text line inside a collection's line", inside(text + "\n"), whole},
-		{"slog's JSON line inside a collection's line", inside(slogJSON + "\n"), whole},
-		{"the Cloud form's line inside a collection's line", inside(cloud + "\n"), whole},
-		{"a line of each form between two lines", whole + text + "\n" + slogJSON + "\n" + cloud + "\n" + whole, whole + whole},
-		{"slog's text line with a word that is no field after it", inside(text + " x\n"), inside(text + " x\n")},
-		{"slog's JSON line with text after its object", inside(slogJSON + " x\n"), inside(slogJSON + " x\n")},
-		{"the Cloud form's line with text after its object", inside(cloud + " x\n"), inside(cloud + " x\n")},
-		{"a last text line with no newline", whole + text, whole + text},
-		{"a last Cloud line with no newline", whole + cloud, whole + cloud},
+		{"slog's text line inside a collection's line", inside(text + "\n"), whole, []string{text}},
+		{"slog's JSON line inside a collection's line", inside(slogJSON + "\n"), whole, []string{slogJSON}},
+		{"the Cloud form's line inside a collection's line", inside(cloud + "\n"), whole, []string{cloud}},
+		{"a line of each form between two lines", whole + text + "\n" + slogJSON + "\n" + cloud + "\n" + whole, whole + whole, []string{text, slogJSON, cloud}},
+		{"slog's text line with a word that is no field after it", inside(text + " x\n"), inside(text + " x\n"), nil},
+		{"slog's JSON line with text after its object", inside(slogJSON + " x\n"), inside(slogJSON + " x\n"), nil},
+		{"the Cloud form's line with text after its object", inside(cloud + " x\n"), inside(cloud + " x\n"), nil},
+		{"a last text line with no newline", whole + text, whole + text, nil},
+		{"a last Cloud line with no newline", whole + cloud, whole + cloud, nil},
 	} {
 		if got := dispatchlog.WithoutServerLines(row.text); got != row.want {
 			t.Errorf("%s: WithoutServerLines gives\n%q, want\n%q", row.what, got, row.want)
+		}
+		var raws []string
+		for _, line := range dispatchlog.EmbeddedServerLines(row.text) {
+			raws = append(raws, line.Raw)
+		}
+		if !slices.Equal(raws, row.embedded) {
+			t.Errorf("%s: EmbeddedServerLines reads\n%q, want\n%q", row.what, raws, row.embedded)
 		}
 	}
 }

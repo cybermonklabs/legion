@@ -30,6 +30,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -39,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -701,8 +701,8 @@ func noBlockIndexPass(window string, opened time.Time) error {
 
 func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
-	for _, line := range logtest.ServerLines(window) {
-		if line.Message != "dispatch: block index" {
+	for _, line := range dispatchlog.EmbeddedServerLines(window) {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") {
 			continue
 		}
 		if value, found := line.Field("time"); found {

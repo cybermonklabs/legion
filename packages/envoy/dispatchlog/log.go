@@ -3,6 +3,7 @@ package dispatchlog
 import (
 	"encoding/json/jsontext"
 	"fmt"
+	"iter"
 	"strings"
 )
 
@@ -75,30 +76,67 @@ func stringMembers(names ...string) func(map[string]jsontext.Value) error {
 // begins to the stream's next newline.
 func WithoutServerLines(text string) string {
 	var kept strings.Builder
-	start, scan := 0, 0
-	for scan < len(text) {
-		at := strings.IndexAny(text[scan:], "{t")
-		if at < 0 {
-			break
-		}
-		at += scan
-		length := strings.IndexByte(text[at:], '\n')
-		if length < 0 {
-			break
-		}
-		if !isServerLine(text[at : at+length]) {
-			scan = at + 1
-			continue
-		}
+	start := 0
+	for at, end := range serverLineSpans(text) {
 		kept.WriteString(text[start:at])
-		start = at + length + 1
-		scan = start
+		start = end + 1
 	}
 	if start == 0 {
 		return text
 	}
 	kept.WriteString(text[start:])
 	return kept.String()
+}
+
+// EmbeddedServerLines is each line of the server's log in text, in any of its three forms, read
+// wherever it begins, as WithoutServerLines finds it: a line that lands inside another writer's
+// line, as one can inside a collection's line under GODEBUG=gctrace=1, is read as well as one that
+// begins a line of the stream.
+func EmbeddedServerLines(text string) []Line {
+	var lines []Line
+	for at, end := range serverLineSpans(text) {
+		if line, ok := serverLine(text[at:end]); ok {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func serverLineSpans(text string) iter.Seq2[int, int] {
+	return func(yield func(int, int) bool) {
+		scan := 0
+		for scan < len(text) {
+			at := strings.IndexAny(text[scan:], "{t")
+			if at < 0 {
+				return
+			}
+			at += scan
+			length := strings.IndexByte(text[at:], '\n')
+			if length < 0 {
+				return
+			}
+			if !isServerLine(text[at : at+length]) {
+				scan = at + 1
+				continue
+			}
+			if !yield(at, at+length) {
+				return
+			}
+			scan = at + length + 1
+		}
+	}
+}
+
+func serverLine(raw string) (Line, bool) {
+	if strings.HasPrefix(raw, "{") {
+		if line, err := readJSON(raw, "severity", "message", cloudKeys); err == nil {
+			return line, true
+		}
+		line, err := readJSON(raw, "level", "msg", slogKeys)
+		return line, err == nil
+	}
+	line, err := TextLine(raw)
+	return line, err == nil
 }
 
 func isServerLine(raw string) bool {
