@@ -62,6 +62,7 @@ go_test(
     name = "api_test",
     size = "medium",
     srcs = glob(["*_test.go"]),  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
@@ -147,7 +148,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
 )
 
 go_tagged_inner(

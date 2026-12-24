@@ -142,6 +142,7 @@ go_test(
     args = [
         "-test.parallel=4",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + [
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
@@ -271,7 +272,6 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
 )
 
 # keep

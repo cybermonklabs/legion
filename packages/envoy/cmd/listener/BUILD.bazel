@@ -966,6 +966,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 270,  # keep
     embed = [":listener_lib"],
@@ -1065,7 +1066,6 @@ go_test(
         "@com_github_pires_go_proxyproto//:go-proxyproto",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
 )
 
 _NATSLIVE_BINARIES = json.encode({
@@ -1086,6 +1086,7 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
@@ -1093,7 +1094,6 @@ go_tagged_test(
     tag = "natslive",
     tags = [],
     tools = ["nats_servers"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
 )
 
 # keep
@@ -1101,19 +1101,19 @@ go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
     of = "listener_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
     services = [],
     tag = "serverchange",
     tags = [],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
 )
 
 # keep
 listener_test_parts(
     name = "listener_group1_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
     cases = GROUPS[0],
     parts = 8,
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
 )
 
 # keep
@@ -1132,16 +1132,16 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[2]),
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
+    shared = True,
 )
 
 # keep
 listener_test_parts(
     name = "listener_group4_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group4_test.tsv",
     cases = GROUPS[3],
     parts = 6,
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group4_test.tsv",
 )
 
 # keep
@@ -1166,6 +1166,7 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
     data = _LISTENER_TEST_DATA,
     deadline = 180,
     env = {
@@ -1175,7 +1176,6 @@ go_test_part(
         "clickhouse",
         "nats_event_store",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
 )
 
 # keep
