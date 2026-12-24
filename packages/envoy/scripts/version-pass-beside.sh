@@ -25,9 +25,12 @@
 # which fetches the history and tags the checkout lacks and takes an entry of DISPATCH_BUILD_CACHE
 # where one holds the commit. Last it runs
 #   go test -tags twobuild -v -count=1 -timeout 1800s -run '<test pattern>' ./cmd/dispatch
-# from packages/envoy, with DISPATCH_PREVIOUS_BUILD naming that build, keeps its whole output in a
-# file it names, and fails unless go test passed, each test the pattern names printed its
-# --- PASS line, and no --- SKIP line appears.
+# from packages/envoy, with DISPATCH_PREVIOUS_BUILD naming that build and
+# DISPATCH_TWOBUILD_READ_BACK_RESTORE and DISPATCH_VERSION_PASS_FLOOR_BUILD unset, so neither
+# skips the read-back's restore nor replaces that build. It keeps go test's whole output in a file
+# it names, and fails unless go test passed, each test the pattern names printed its --- PASS line,
+# the read-back test's restore subtest and its control printed theirs where the pattern names that
+# test, and no --- SKIP line appears.
 set -euo pipefail
 
 usage() {
@@ -127,6 +130,7 @@ note "go test's whole output goes to $log"
 export DISPATCH_TEST_DATABASE_URL=$dsn
 status=0
 (cd "$root/packages/envoy" &&
+  unset DISPATCH_TWOBUILD_READ_BACK_RESTORE DISPATCH_VERSION_PASS_FLOOR_BUILD &&
   DISPATCH_PREVIOUS_BUILD=$build go test -tags twobuild -v -count=1 -timeout 1800s -run "$pattern" ./cmd/dispatch) 2>&1 |
   tee "$log" || status=$?
 
@@ -134,6 +138,10 @@ failed=()
 ((status == 0)) || failed+=("go test exited $status")
 for name in "${names[@]}"; do
   grep -q -- "^--- PASS: $name " "$log" || failed+=("no --- PASS line of $name")
+  if [[ $name == TestEveryVersionThePreviousReleaseWroteReadsBackTheSame ]]; then
+    grep -q -- "^    --- PASS: $name/restore " "$log" || failed+=("no --- PASS line of $name/restore")
+    grep -q -- "^    --- PASS: $name/restore_control:" "$log" || failed+=("no --- PASS line of $name/restore_control")
+  fi
 done
 if grep -q -- '--- SKIP' "$log"; then
   failed+=("a --- SKIP line: $(grep -m 1 -- '--- SKIP' "$log")")

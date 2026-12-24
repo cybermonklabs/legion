@@ -83,6 +83,7 @@ func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 type cliRun struct {
 	code           int
 	stdout, stderr string
+	pid            int
 }
 
 func (r cliRun) String() string {
@@ -113,15 +114,18 @@ func (c cliBuild) runAll(t *testing.T, server *dispatchProcess, homes []string, 
 	}
 	component.requirePath(t, c.argv[1])
 	ctx, program := testwait.Context(t), c.program(t)
-	runs := make([]cliRun, len(calls))
-	pids := make([]int, len(calls))
-	failures := make([]error, len(calls))
+	type attempt struct {
+		run cliRun
+		err error
+	}
+	attempts := make([]attempt, len(calls))
 	next := make(chan int)
 	var workers sync.WaitGroup
 	for _, home := range homes {
 		workers.Go(func() {
 			for index := range next {
-				runs[index], pids[index], failures[index] = c.exec(ctx, program, server, home, calls[index])
+				run, err := c.exec(ctx, program, server, home, calls[index])
+				attempts[index] = attempt{run: run, err: err}
 			}
 		})
 	}
@@ -135,18 +139,20 @@ func (c cliBuild) runAll(t *testing.T, server *dispatchProcess, homes []string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index := range calls {
-		if failures[index] != nil {
-			t.Fatal(failures[index])
+	runs := make([]cliRun, len(attempts))
+	for index, attempt := range attempts {
+		if attempt.err != nil {
+			t.Fatal(attempt.err)
 		}
+		runs[index] = attempt.run
 		keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "cli", Input: c.input,
 			Component: "dispatch.js", Path: path, SHA256: component.sha256, Measurement: "pre-post-path-identity",
-			PID: pids[index], Address: server.url(""), ServerPID: server.Cmd.Process.Pid, ExitCode: &runs[index].code})
+			PID: runs[index].pid, Address: server.url(""), ServerPID: server.Cmd.Process.Pid, ExitCode: &runs[index].code})
 	}
 	return runs
 }
 
-func (c cliBuild) exec(ctx context.Context, program string, server *dispatchProcess, home string, args []string) (cliRun, int, error) {
+func (c cliBuild) exec(ctx context.Context, program string, server *dispatchProcess, home string, args []string) (cliRun, error) {
 	cmd := exec.CommandContext(ctx, program, append(slices.Clone(c.argv[1:]), args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
@@ -162,18 +168,18 @@ func (c cliBuild) exec(ctx context.Context, program string, server *dispatchProc
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
-		return cliRun{}, 0, fmt.Errorf("start %s: %w", c.name, err)
+		return cliRun{}, fmt.Errorf("start %s: %w", c.name, err)
 	}
 	err := cmd.Wait()
-	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String()}
+	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String(), pid: cmd.Process.Pid}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
 		run.code = exit.ExitCode()
 	case err != nil:
-		return run, cmd.Process.Pid, fmt.Errorf("run %s %v: %w", c.name, args, err)
+		return run, fmt.Errorf("run %s %v: %w", c.name, args, err)
 	}
-	return run, cmd.Process.Pid, nil
+	return run, nil
 }
 
 func (c cliBuild) runOK(t *testing.T, server *dispatchProcess, serverName, home string, args ...string) cliRun {

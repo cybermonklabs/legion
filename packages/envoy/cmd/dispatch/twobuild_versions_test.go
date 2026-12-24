@@ -1435,8 +1435,6 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 }
 
 // readBackRestoreSetting, set to off, skips the read-back test's restore subtest and its control.
-// dispatch_twobuild_previous_test alone sets it: beside the previous release the rest of the test
-// leaves its 120 s shard too little time for them.
 const readBackRestoreSetting = "DISPATCH_TWOBUILD_READ_BACK_RESTORE"
 
 func readBackRestores(t *testing.T) bool {
@@ -1447,7 +1445,7 @@ func readBackRestores(t *testing.T) bool {
 	case "off":
 		return false
 	default:
-		t.Fatalf("%s=%q: the setting is off or unset", readBackRestoreSetting, value)
+		t.Fatalf("%s=%q: want off, or unset", readBackRestoreSetting, value)
 		return false
 	}
 }
@@ -1460,7 +1458,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 	t.Helper()
 	deltas := deltasOf(t, builds, world.documents)
 	began := time.Now()
-	restored, process := startOnARestore(t, builds, tools, "read-back")
+	restored, process := startOnARestore(t, builds, tools)
 	t.Run("restore", func(t *testing.T) {
 		awaitNothingOwed(t, restored)
 		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
@@ -1525,12 +1523,12 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 
 // startOnARestore dumps the pair's database whole with tools (storetest.Dump), restores the dump
 // into an empty database (storetest.Restore) and starts this tree's server alone on it, with the
-// options the pair's current process starts with but its version pass off and a NATS of its own:
-// it then joins none of the pair's durable consumers while the pair still serves. It answers the
-// restored database and the server, once the server serves.
-func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, name string) (*store.Store, *dispatchProcess) {
+// pair's options (twoBuilds.options), its version pass off and a NATS of its own: it then joins
+// none of the pair's durable consumers while the pair still serves. It answers the restored
+// database and the server, once the server serves.
+func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools) (*store.Store, *dispatchProcess) {
 	t.Helper()
-	restoredURL := storetest.Restore(t, tools, storetest.Dump(t, tools, builds.database, name))
+	restoredURL := storetest.Restore(t, tools, storetest.Dump(t, tools, builds.database, "read-back"))
 	restored, err := store.Open(context.Background(), restoredURL)
 	if err != nil {
 		t.Fatalf("open the restored database: %v", err)
@@ -1736,8 +1734,9 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 	t.Helper()
 	var problems []string
 	var cliReads time.Duration
+	type cliRead struct{ subject, number, text string }
 	for _, reader := range readers {
-		var subjects, numbers, texts []string
+		var reads []cliRead
 		var calls [][]string
 		for _, document := range documents {
 			for _, version := range document.versions {
@@ -1753,7 +1752,7 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 					problems = append(problems, fmt.Sprintf("%s through GET %s?download=true as %d, %d bytes of SHA-256 %x; want 200 and the %d bytes written, of SHA-256 %x",
 						subject, path, download.status, len(download.body), got, len(version.text), want))
 				}
-				subjects, numbers, texts = append(subjects, subject), append(numbers, n), append(texts, version.text)
+				reads = append(reads, cliRead{subject: subject, number: n, text: version.text})
 				calls = append(calls, []string{"doc-read", "--issue", issue, "--artifact", document.id, "--version", n})
 			}
 		}
@@ -1765,8 +1764,8 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 		runs := reader.cli.runAll(t, reader.process, homes, calls)
 		cliReads += time.Since(began)
 		for index, run := range runs {
-			if run.code != 0 || strings.HasPrefix(run.stdout, "File ") || !strings.Contains(run.stdout, texts[index]) {
-				problems = append(problems, fmt.Sprintf("%s through its CLI (dispatch doc-read --version %s) as\n%s\nwant the text written", subjects[index], numbers[index], run))
+			if read := reads[index]; run.code != 0 || strings.HasPrefix(run.stdout, "File ") || !strings.Contains(run.stdout, read.text) {
+				problems = append(problems, fmt.Sprintf("%s through its CLI (dispatch doc-read --version %s) as\n%s\nwant the text written", read.subject, read.number, run))
 			}
 		}
 	}

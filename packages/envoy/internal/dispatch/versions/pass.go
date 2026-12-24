@@ -40,8 +40,7 @@ const RepointStatement = `
 	 where v.id = f.version_id and v.artifact_id = $1::uuid and v.number between $2 and $3 - 1
 	   and f.text_form = 2 and f.delta_base < $3`
 
-// DB is what the pass runs on: it reads and deletes a mark outside a transaction and writes a
-// document inside one. *store.Pool meets it.
+// DB is what the pass runs on. *store.Pool meets it.
 type DB interface {
 	Querier
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
