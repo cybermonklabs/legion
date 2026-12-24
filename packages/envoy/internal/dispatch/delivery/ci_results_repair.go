@@ -160,6 +160,8 @@ type CIResultsRepair struct {
 	ciRuns                   map[ciRunsKey]ciRunsListing
 	queuedJobs               map[specresults.RunKey]jobsAnswer
 	recentSince, recentUntil time.Time
+	firstRepository          string
+	missingUntil             map[ciRunsKey]time.Time
 }
 
 // NewCIResultsRepair is the repair a deployment runs: it reads GitHub with github, the App client
@@ -299,20 +301,39 @@ func (r *CIResultsRepair) readCIResultsRuns(ctx context.Context, c *ciResultsCou
 		}
 		repositories = append(repositories, ciResultsRepository{project: projects[0], owner: owner, name: name})
 	}
+	repositories = r.inTurn(repositories)
 	listings := [...]func(ctx context.Context, c *ciResultsCounts, project, owner, name, path string, until time.Time) (*ciResultsStop, string, bool){r.readRecentRuns, r.readRunsOf}
 	for _, list := range listings {
-		for _, repository := range repositories {
+		for i, repository := range repositories {
+			pages := c.runPages
 			for _, path := range ciResultsPaths {
 				if c.runsRead >= CIResultsReadsPerPass {
 					return nil, ""
 				}
 				if at, where, ended := list(ctx, c, repository.project, repository.owner, repository.name, path, until); ended {
+					if c.pagesCapped {
+						next := repositories[i]
+						if c.runPages > pages {
+							next = repositories[(i+1)%len(repositories)]
+						}
+						r.firstRepository = next.owner + "/" + next.name
+					}
 					return at, where
 				}
 			}
 		}
 	}
 	return nil, ""
+}
+
+func (r *CIResultsRepair) inTurn(repositories []ciResultsRepository) []ciResultsRepository {
+	first := slices.IndexFunc(repositories, func(repository ciResultsRepository) bool {
+		return repository.owner+"/"+repository.name == r.firstRepository
+	})
+	if first <= 0 {
+		return repositories
+	}
+	return append(slices.Clone(repositories[first:]), repositories[:first]...)
 }
 
 func (r *CIResultsRepair) readRecentRuns(ctx context.Context, c *ciResultsCounts, project, owner, name, path string, until time.Time) (at *ciResultsStop, where string, ended bool) {
@@ -362,6 +383,9 @@ func (r *CIResultsRepair) readRunsOf(ctx context.Context, c *ciResultsCounts, pr
 }
 
 func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, project, owner, name string, key ciRunsKey, since, until time.Time, listing, warning string, afterWindow func(windowUntil, open time.Time)) (finished bool, at *ciResultsStop, where string, ended bool) {
+	if r.clock().Before(r.missingUntil[key]) {
+		return true, nil, "", false
+	}
 	var open time.Time
 	capped := c.runsCapped
 	window := ciResultsRunsPerWindow
@@ -428,6 +452,7 @@ func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, proj
 		return false, nil, "", true
 	}
 	if noRunsListed(err) {
+		remember(&r.missingUntil, key, r.clock().Add(CIResultsMissingWorkflowWait))
 		return true, nil, "", false
 	}
 	githubreads.NoteFailure(ctx, err)

@@ -88,6 +88,8 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - `ci_results_run_pages` counts listing pages, `ci_results_runs_listed` counts completed runs listed, including a run once in its recent listing and again in the sweep, and `ci_results_runs_read` counts attempts not already recorded.
   A listing asks for windows and pages of up to 50 runs (`githubapp.MaxWorkflowRunsPage`), and a pass asks for at most 20 listing pages (`delivery.CIResultsPagesPerPass`); `ci_results_pages_capped` is true where that cap ended the pass, and the next pass goes on from the sweep's position or the watermark.
+  A pass the cap ended makes the next pass start at the repository after the last one it listed, so each default repository is listed within as many passes as there are default repositories.
+  A listing GitHub answered 404, because the repository has no such workflow or the App is not installed on it, is not asked again for an hour (`delivery.CIResultsMissingWorkflowWait`).
 
 - Of the runs read, `ci_results_runs_recorded` counts those whose read recorded the run's results, `ci_results_runs_refused` those whose read refused the run, and `ci_results_runs_pending` those whose attempt GitHub had not completed; a run another reader recorded in between is none of the three.
 
