@@ -153,8 +153,9 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags ...string) (Decision, *jwt.UserClaims, *Refusal) {
 	t.Helper()
 	req := r.request(t, occupant, tags)
+	anchor := r.deps.now()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, req, decision, asRefusal(err))
+	user, refused := admit(placementAccount, req, anchor, decision, asRefusal(err))
 	return decision, user, refused
 }
 
@@ -569,8 +570,9 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: time.Now().Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, Request{UserNkey: "UUSER", ServerID: "NSERVER"}, decision, nil)
+			now := time.Now()
+			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
+			user, refused := admit(config.GlobalNATSAccount, Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
 				require.Equal(t, "$SYS", user.Audience)

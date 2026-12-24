@@ -456,7 +456,7 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 			answer = map[string]any{
 				"active": true, "session": s.id, "person": "person@example.com",
 				"client_id": sessionClientID, "project_scope": sessionProjectScope,
-				"jkt": base64.RawURLEncoding.EncodeToString(sum), "exp": time.Now().Add(time.Hour).Unix(),
+				"jkt": base64.RawURLEncoding.EncodeToString(sum), "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

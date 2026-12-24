@@ -399,6 +399,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	kind := credentialKind(req)
 	var decision Decision
 	var refused *Refusal
+	var anchor time.Time
 	switch {
 	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
@@ -409,9 +410,10 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		}
 		return
 	default:
+		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, req, decision, refused)
+	user, refused := admit(a.account, req, anchor, decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -463,7 +465,9 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
-func admit(account string, req Request, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+const userLife = 900 * time.Second
+
+func admit(account string, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -473,10 +477,14 @@ func admit(account string, req Request, decision Decision, refused *Refusal) (*j
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
+	expires := anchor.Add(userLife)
+	if decision.Expires.Before(expires) {
+		expires = decision.Expires
+	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account
 	user.Name = decision.Name
-	user.Expires = decision.Expires.Unix()
+	user.Expires = expires.Unix()
 	user.Pub.Allow.Add(decision.Grant.Publish...)
 	user.Sub.Allow.Add(decision.Grant.Subscribe...)
 	user.Pub.Deny.Add(decision.Grant.PublishDeny...)
