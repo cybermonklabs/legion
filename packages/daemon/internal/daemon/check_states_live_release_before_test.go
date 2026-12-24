@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const statesReleaseBefore = "338a6aeafd137691d9bf6a79e80dad94b3a00865"
+const statesReleaseBefore = "37ca51f2d73622e8be2ef2dcfbbe901ceea62ef5"
 
 const statesOldBoot = 90 * time.Second
 
