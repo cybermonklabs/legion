@@ -472,16 +472,22 @@ function commandLine(
   psTimeoutMs?: number,
   why: (failure: string) => void = () => {},
 ): ProcessArguments | undefined {
-  const argv = codexArguments(pid)
+  const argv = procArguments(pid)
   return argv !== undefined ? { argv } : psLine(psNow("args", pid, psTimeoutMs), why)
 }
 
 async function commandLineLater(pid: number): Promise<ProcessArguments | undefined> {
-  const argv = codexArguments(pid)
+  const argv = procArguments(pid)
   return argv !== undefined ? { argv } : psLine(await psLater("args", pid))
 }
 
-export function codexArguments(pid: number): string[] | undefined {
+export function codexArguments(pid: number): readonly string[] | undefined {
+  const args = commandLine(pid)
+  if (args === undefined) return undefined
+  return "argv" in args ? args.argv : args.line.split(" ")
+}
+
+function procArguments(pid: number): string[] | undefined {
   try {
     return readFileSync(`${processReads.proc}/${pid}/cmdline`, "utf8").split("\0")
   } catch {

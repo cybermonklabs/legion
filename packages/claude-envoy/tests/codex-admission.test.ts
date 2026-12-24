@@ -1917,23 +1917,12 @@ test("readiness refuses a host the shipped admission hook cannot identify", asyn
 
 test("readiness and the admission hook use the same supported ps host identity", async () => {
   const options = setup()
-  const readFile = fs.readFileSync
   const readlink = fs.readlinkSync
-  const unavailable = () => {
-    throw Object.assign(new Error("no proc"), { code: "ENOENT" })
-  }
-  spyOn(fs, "readFileSync").mockImplementation(
-    new Proxy(readFile, {
-      apply(read, receiver, args) {
-        if (String(args[0]).startsWith(`/proc/${nativeHost.pid}/`)) return unavailable()
-        return Reflect.apply(read, receiver, args)
-      },
-    }),
-  )
   spyOn(fs, "readlinkSync").mockImplementation(
     new Proxy(readlink, {
       apply(read, receiver, args) {
-        if (String(args[0]) === `/proc/${nativeHost.pid}/exe`) return unavailable()
+        if (String(args[0]) === `/proc/${nativeHost.pid}/exe`)
+          throw Object.assign(new Error("no proc"), { code: "ENOENT" })
         return Reflect.apply(read, receiver, args)
       },
     }),
