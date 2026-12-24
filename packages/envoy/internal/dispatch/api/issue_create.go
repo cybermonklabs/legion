@@ -561,6 +561,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The write phase: the statements from here on run back to back.
 	var written int
 	var projectDefaultAssignee string
+	var projectDefaultMode *string
 	if err := tx.QueryRow(r.Context(), `
 		update projects
 		set next_number = next_number + 1
@@ -568,8 +569,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		-- default_assignee as it stands: the column names a person and refuses nothing
 		-- (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so the
 		-- chain's last step always lands and this statement reads no other table for it.
-		returning next_number - 1, default_assignee
-	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
+		returning next_number - 1, default_assignee, (select default_mode from project_engine_state where project_key = $1)
+	`, input.Project).Scan(&written, &projectDefaultAssignee, &projectDefaultMode); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -614,16 +615,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			with created as (
-				insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-				returning key, project_key
-			)
-			insert into issue_engine_state (issue_key, mode)
-			select created.key, settings.default_mode
-			from created join project_engine_state settings using (project_key)
-			where settings.default_mode = 'a2'
+			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
+		if projectDefaultMode != nil && *projectDefaultMode == "a2" {
+			b.Queue("", `insert into issue_engine_state (issue_key, mode) values ($1, 'a2')`, key)
+		}
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
