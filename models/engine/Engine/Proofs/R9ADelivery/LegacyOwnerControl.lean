@@ -1172,5 +1172,19 @@ theorem lateReverseMeetsOwnerExclusion (merge : OpaqueMerge.State) :
 
 #print axioms lateReverseMeetsOwnerExclusion
 
+/-- The comparison uses the same booted causal and temporal run, not a
+new trace chosen to satisfy the owner predicate. -/
+theorem lateReverseFairOwnerControl (merge : OpaqueMerge.State) :
+    let r := lateReverseRun merge
+    let input := lateReverseInputs merge
+    Boots r ∧ CausalInputs r input ∧ Temporal r ∧ FirstExecutable r 30 root (.work 9) ∧
+    (world (r.state 30)).currentArchitect root 3 ∧
+    LegacyOwnsDeliveryDuty r (project r input) 30 root (.work 9) :=
+  ⟨lateReverseRunBoots merge, lateReverseRunCausal merge, lateReverseRunTemporal merge,
+    lateReverseRunFirstExecutable merge, currentReaderFromObservation merge 30 (by decide),
+    lateReverseMeetsOwnerExclusion merge⟩
+
+#print axioms lateReverseFairOwnerControl
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
