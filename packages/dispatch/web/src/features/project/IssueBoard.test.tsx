@@ -1031,7 +1031,8 @@ test("Load more pressed from the keyboard keeps the focus, says it is busy and s
   }
 });
 
-test("Load more reached from the keyboard hands the focus on once its last page lands", async () => {
+async function tabToLoadMoreThenLand(readStartsEarly: boolean) {
+  const user = userEvent.setup();
   restoreViewport();
   const viewport = installIntersectionObserver((target) =>
     target.hasAttribute("data-board-column") ? {} : undefined
@@ -1063,9 +1064,22 @@ test("Load more reached from the keyboard hands the focus on once its last page 
     const board = await screen.findByRole("region", { name: "Project board" });
     const todo = within(board).getByRole("region", { name: "Todo" });
     const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
-    act(() => more.focus());
-    act(() => viewport.show(more));
-    await waitFor(() => expect(nextReads).toBe(1));
+    const last = within(todo).getAllByRole("article").at(-1);
+    if (last === undefined) throw new Error("the column drew no card");
+    act(() => within(last).getAllByRole("link")[0]?.focus());
+    await user.tab();
+    expect(within(last).getByRole("button", { name: /^Priority of CORE-50\b/ })).toHaveFocus();
+    if (readStartsEarly) {
+      act(() => viewport.show(more));
+      await waitFor(() => expect(nextReads).toBe(1));
+      expect(more).toHaveAccessibleName("Loading more Todo cards…");
+      await user.tab();
+    } else {
+      await user.tab();
+      expect(more).toHaveFocus();
+      act(() => viewport.show(more));
+      await waitFor(() => expect(nextReads).toBe(1));
+    }
     expect(more).toHaveFocus();
     expect(more).toHaveAccessibleName("Loading more Todo cards…");
     await act(async () => nextPage.resolve());
@@ -1085,7 +1099,13 @@ test("Load more reached from the keyboard hands the focus on once its last page 
     cleanup();
     main.remove();
   }
-});
+}
+
+test("Load more reached from the keyboard hands the focus on once its last page lands", () =>
+  tabToLoadMoreThenLand(true));
+
+test("guard: Load more that holds the focus when its read starts hands the focus on once its last page lands", () =>
+  tabToLoadMoreThenLand(false));
 
 test("a refused Shift+L puts the card back in its column with the focus on it", async () => {
   const user = userEvent.setup();

@@ -260,12 +260,22 @@ test("Board Load more reached from the keyboard hands the focus on once its last
     (request) => new URL(request.url()).searchParams.get("offset") === "50"
   );
   try {
-    await more.focus();
+    const last = todo.getByRole("article").last();
+    await last.getByRole("link").first().focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      last.getByRole("button", { name: /^Priority of PAGE-50\b/ }),
+      "Tab from the last card's link reaches its Priority"
+    ).toBeFocused();
     await expect
-      .poll(held.count, { message: "the button in view reads the next page once" })
+      .poll(held.count, { message: "the Tab that brings Load more into view reads the next page" })
       .toBe(1);
+    await expect(more, "Load more says it is busy before the Tab reaches it").toHaveAccessibleName(
+      "Loading more Todo cards…"
+    );
+    await page.keyboard.press("Tab");
     await afterPress(page);
-    await expect(more, "Load more keeps the focus while its read runs").toBeFocused();
+    await expect(more, "the next Tab reaches Load more while its read runs").toBeFocused();
   } finally {
     await held.release();
   }
