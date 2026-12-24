@@ -857,7 +857,9 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 				name: "full-margin edit", kind: liveHeapWindow, kill: true,
 				during: func(p *memoryServer) error {
 					var err error
+					start := time.Now()
 					fullMarginAnswer, err = p.tryEdit(artifactID, edit)
+					t.Logf("diagnostic full-margin edit: shape=%q request=%s status=%d error=%v", shape.name, time.Since(start), fullMarginAnswer.status, err)
 					return err
 				},
 			}
