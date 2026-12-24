@@ -238,6 +238,8 @@ func (s *session) resume() error {
 	}
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
+	// The live state reuses its call array; the window's replay base keeps its own.
+	s.state.Calls = slices.Clone(s.state.Calls)
 	// Every plan of the tail is read first, so a reply fed before its calls' plans takes the
 	// placement they were planned with.
 	for _, ev := range slices.Concat(loaded.Calls, loaded.Tail) {
@@ -491,11 +493,13 @@ func (s *session) reconcileWith(ctx context.Context, id string, calls []string) 
 // The loop does not feed new events while a model call runs; catchUp aborts the call if it
 // sees a cancel or close request in the meantime.
 func (s *session) apply(e core.Event) []core.Effect {
-	if s.d.cfg.Stepped != nil {
-		s.d.cfg.Stepped(s.id, s.state, e)
-	}
 	var effects []core.Effect
-	s.state, effects = core.Step(s.state, e)
+	if observe := s.d.cfg.Stepped; observe != nil {
+		observe(s.id, s.state, e)
+		s.state, effects = core.Step(s.state, e)
+	} else {
+		effects = core.StepOwned(&s.state, e)
+	}
 	if _, ok := e.(core.CancelApplied); ok {
 		s.stopping = false
 	}

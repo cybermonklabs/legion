@@ -234,6 +234,119 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	}
 }
 
+func TestReplyAndPlanAreOneStatementAndRollBackTogether(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	reply := func(seq int64, step int) event.Event {
+		return mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: step, RequestSeq: seq, Model: "m"})
+	}
+	plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor})
+
+	trace := new(appendTrace)
+	cfg := l.pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &PG{pool: pg.Wrap(raw)}
+	t.Cleanup(writer.Close)
+	seqs, err := writer.Write(ctx, sid, epoch, reply(1, 1), plan)
+	if err != nil || !slices.Equal(seqs, []int64{2, 3}) {
+		t.Fatalf("reply and plan got %v, %v; want [2 3], nil", seqs, err)
+	}
+	if q := trace.queries; len(q) != 3 || q[0] != "begin isolation level read committed" || q[2] != "commit" {
+		t.Errorf("batch sent %d statements, want BEGIN, one body statement, COMMIT: %q", len(q), q)
+	}
+	if seqs, err := writer.Write(ctx, sid, epoch, reply(3, 2), plan); !errors.Is(err, ErrWriter) || len(seqs) != 0 {
+		t.Fatalf("duplicate plan with a new reply got %v, %v; want no sequences and ErrWriter", seqs, err)
+	}
+	late, err := l.Range(ctx, sid, 4, 4)
+	if err != nil || len(late) != 0 {
+		t.Fatalf("reply after its plan failed: %v, %v; want no event", late, err)
+	}
+	if head := actorHead(t, l, sid); head.HeadSeq != 3 || !slices.Equal(head.OpenCalls, []string{"c"}) {
+		t.Fatalf("head after failed batch: seq %d, open calls %v; want 3, [c]", head.HeadSeq, head.OpenCalls)
+	}
+}
+
+func TestReplyAndPlanWaitingOnTheSessionLockChecksTheFenceAfterIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, 2*time.Second)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "writer")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, RequestSeq: 1, Model: "m"})
+	plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor})
+
+	held, release := make(chan int32, 1), make(chan struct{})
+	holderDone, done := make(chan error, 1), make(chan error, 1)
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	go func() {
+		holderDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			var pid int32
+			if err := tx.QueryRow(ctx, pg.Write(`select pg_backend_pid() from sessions where id = $1 for share`, sid)).Scan(&pid); err != nil {
+				return err
+			}
+			held <- pid
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	var holder int32
+	select {
+	case holder = <-held:
+	case err := <-holderDone:
+		t.Fatalf("could not hold the session row: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() {
+		_, err := l.Write(ctx, sid, epoch, reply, plan)
+		done <- err
+	}()
+	testwait.Eventually(t, "the reply-plan write to wait on the held row with a live lease", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("reply and plan answered before getting the row: %v", err)
+		default:
+		}
+		var waiting, live bool
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Observe(`select exists (select 1 from pg_stat_activity
+				where datname = current_database() and $1 = any(pg_blocking_pids(pid))),
+				lease_expires_at > clock_timestamp()
+				from sessions where id = $2`, holder, sid)).Scan(&waiting, &live)
+		})
+		if err != nil || waiting && !live {
+			t.Fatalf("waiting on row: %v, lease live: %v, query: %v; want waiting with live lease", waiting, live, err)
+		}
+		return waiting
+	})
+	waitPastExpiry(t, l, sid)
+	unblock()
+	if err := testwait.Receive(t, "the holder to finish", holderDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the expired reply and plan to be refused", done); !errors.Is(err, ErrFenced) {
+		t.Fatalf("reply and plan after lease expiry: %v; want ErrFenced", err)
+	}
+	got, err := l.Range(ctx, sid, 2, 3)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("reply or plan committed after expiry: %v, %v; want no events", got, err)
+	}
+}
+
 // The outer SELECT can take its snapshot before the cancel commits. The call check still
 // has to see the cancel after acquiring the row lock.
 func TestToolStartWaitingOnCancelSeesItsCommit(t *testing.T) {
