@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -215,4 +216,21 @@ func TestTheV1SameListNamesEveryV1IssueAndDocumentRead(t *testing.T) {
 			t.Errorf("%s names %s, which is not a matching /api/v1 GET route in the server's route table", v1SameRoutesPath, name)
 		}
 	}
+}
+
+// asOfKindName is kind as a failure names it.
+func asOfKindName(kind asOfKind) string {
+	switch kind {
+	case asOfUnset:
+		return "asOfUnset"
+	case asOfAnswers:
+		return "asOfAnswers"
+	case asOfNoHistory:
+		return "asOfNoHistory"
+	case asOfCaller:
+		return "asOfCaller"
+	case asOfMemberReads:
+		return "asOfMemberReads"
+	}
+	return fmt.Sprintf("asOfKind(%d), which is no kind", int(kind))
 }
