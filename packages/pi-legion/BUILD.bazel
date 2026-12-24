@@ -54,12 +54,12 @@ _PACK_DATA = _PLUGIN_SOURCES + [
 _PACKS = ["//:bun_install_inputs"]
 
 _COMPILED = [
-    "//packages/dispatch:e2e_files",
+    "//packages/dispatch:reads_pi_legion",
     "//packages/envoy-client:test_support",
-    "//packages/pi-envoy:tree",
+    "//packages/pi-envoy:reads_pi_legion",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
-    "//scripts/e2e/lib:all_files",
+    "//scripts/e2e/lib:reads_pi_legion",
     "//scripts/sessions:archive_reader",
 ]
 
@@ -102,10 +102,10 @@ _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//packages/contracts:reads_pi_legion",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:test_support",
-    "//packages/pi-envoy:tree",
+    "//packages/pi-envoy:reads_pi_legion",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
-    "//scripts/e2e/lib:all_files",
+    "//scripts/e2e/lib:reads_pi_legion",
 ]
 
 _PLUGIN_TOOLS = [
@@ -115,8 +115,8 @@ _PLUGIN_TOOLS = [
 
 _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//:.omp-pin",
-    "//packages/dispatch:e2e_files",
     "//packages/daemon:docker/worker.Dockerfile",
+    "//packages/dispatch:reads_pi_legion",
     "//packages/envoy:.gitignore",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
@@ -367,15 +367,21 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
     data = _PLUGIN_SOURCES + _COMPILED + glob([
         "**/*.test.ts",
         "scripts/**/*.ts",
         "test/**/*.ts",
     ]) + [
-        "//packages/contracts:api_documents",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
+    overlay = API_GENERATED,
     tags = ["resources:memory:1800"],
     tools = ["node"],
 )

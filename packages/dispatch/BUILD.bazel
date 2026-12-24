@@ -1257,6 +1257,40 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "e2e/api.ts",
+        "e2e/configurations.ts",
+        "e2e/fake-broker.ts",
+        "e2e/fake-broker-account-token",
+        "e2e/fake-broker-exchange.ts",
+        "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
+        "e2e/fake-broker-token.ts",
+        "e2e/harness-broker.ts",
+        "e2e/harness-embedder.ts",
+        "e2e/harness-github-events.ts",
+        "e2e/harness-ports.ts",
+        "e2e/harness-processes.ts",
+        "e2e/harness-real-broker.ts",
+        "e2e/harness-signin.ts",
+        "e2e/one-pixel-png.ts",
+        "e2e/package.json",
+        "e2e/pg-url.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/run-server.sh",
+        "e2e/testdata/identity/dev-oidc-id-token.reused-email-new-subject.runtime-verified.json",
+        "e2e/tsconfig.json",
+        "e2e/verified-identity.ts",
+        "package.json",
+        "tsconfig.json",
+        "web/src/api/paths.ts",
+        "web/src/api/types.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 exports_files(
     [
         "ARCHITECTURE.md",

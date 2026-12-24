@@ -187,6 +187,33 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "held-port.py",
+        "install-key-file-model-route.sh",
+        "install-model-gateway.sh",
+        "install-plugin-profile.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "model-endpoint.sh",
+        "model-gateway-unserved.sh",
+        "model-gateway-url.sh",
+        "nats-image.sh",
+        "omp-home.sh",
+        "pack-plugin.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "row-waits.ts",
+        "script-functions.ts",
+        "subreaper.sh",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 # What lib/live-daemon-proof.sh reads in a live proof's Bazel target (proofs.bzl): the lib, the
 # helpers it sources, the loopback guard's parser, and Envoy's nats-host.sh and pg-url.sh.
 filegroup(

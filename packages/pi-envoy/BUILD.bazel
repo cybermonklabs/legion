@@ -194,9 +194,14 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
@@ -303,6 +308,12 @@ filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_legion",
+    srcs = _SRCS + ["README.md"],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 filegroup(

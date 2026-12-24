@@ -73,13 +73,14 @@ filegroup(
 )
 
 _TEST_DATA = _SETTINGS + _WORKSPACE_DATA + [
-    "//packages/contracts:reads_envoy_client",
     "//packages/envoy/internal/bus:reads_envoy_client",
     "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
 ]
+
+_CONTRACT_FIXTURES = ["//packages/contracts:reads_envoy_client"]
 
 _LONG = [
     "src/__tests__/broker-credential-signins.test.ts",
@@ -173,27 +174,28 @@ _DISPATCH_SUBCOMMANDS = [
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA,
+        data = _TEST_DATA + fixtures,
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
     )
-    for name, files in [
+    for name, files, fixtures in [
         (
             "bun_test",
             glob(
                 ["**/*.test.ts"],
                 exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
+            _CONTRACT_FIXTURES,
         ),
-        ("bun_test_connections", _CONNECTION_TESTS),
-        ("bun_test_delivery", _DELIVERY_TESTS),
-        ("bun_test_device_login", _DEVICE_LOGIN),
-        ("bun_test_dispatch", _DISPATCH_TESTS),
-        ("bun_test_dispatch_cli", _DISPATCH_CLI),
-        ("bun_test_dispatch_io", _DISPATCH_IO),
-        ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
-        ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
+        ("bun_test_connections", _CONNECTION_TESTS, _CONTRACT_FIXTURES),
+        ("bun_test_delivery", _DELIVERY_TESTS, _CONTRACT_FIXTURES),
+        ("bun_test_device_login", _DEVICE_LOGIN, []),
+        ("bun_test_dispatch", _DISPATCH_TESTS, _CONTRACT_FIXTURES),
+        ("bun_test_dispatch_cli", _DISPATCH_CLI, []),
+        ("bun_test_dispatch_io", _DISPATCH_IO, []),
+        ("bun_test_dispatch_proxy", _DISPATCH_PROXY, []),
+        ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS, []),
     ]
 ]
 
@@ -235,25 +237,43 @@ bun_test(
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
-    overlay = API_GENERATED,
     script = None,
 )
 
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
+    data = _TEST_DATA + _CONTRACT_FIXTURES + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
-        "//packages/contracts:api_documents",
     ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
 bun_script_test(
     name = "build",
     size = "small",
-    data = [":srcs"],
+    command = [
+        "bun",
+        "-e",
+        "'for (const entry of new Bun.Glob(\"*.js\").scanSync(\"dist\")) await import(\"./dist/\" + entry)'",
+    ],
+    data = [":dist"],
+    install = False,
+)
+
+bun_build(
+    name = "dist",
+    srcs = [":srcs"],
+    out_dir = "dist",
+    script = "build",
 )
 
 _STACK_BUNDLE = "//packages/envoy:envoy_stack_binaries"
@@ -362,7 +382,7 @@ bun_test(
         name = name,
         size = "small",
         srcs = [test],
-        api = True,
+        api = api,
         bun_args = [test] + args,
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
@@ -371,7 +391,7 @@ bun_test(
         script = None,
         services = _DISPATCH_SERVICES,
     )
-    for name, test, args in [
+    for name, test, args, api in [
         (
             "bun_test_ci_report",
             "src/__tests__/ci-report.live.test.ts",
@@ -379,6 +399,7 @@ bun_test(
                 "-t",
                 "\"^(?!.*(matrix|ends the proxy|grant ended|failed proxy))\"",
             ],
+            True,
         ),
         (
             "bun_test_ci_report_airlock",
@@ -387,8 +408,9 @@ bun_test(
                 "-t",
                 "\"(matrix|ends the proxy|grant ended|failed proxy)\"",
             ],
+            True,
         ),
-        ("bun_test_ci_report_long_output", "src/__tests__/ci-report-long-output.live.test.ts", []),
+        ("bun_test_ci_report_long_output", "src/__tests__/ci-report-long-output.live.test.ts", [], False),
     ]
 ]
 
@@ -471,7 +493,6 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/test-fixtures:srcs",
     ],
