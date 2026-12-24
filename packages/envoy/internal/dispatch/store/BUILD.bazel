@@ -15,12 +15,28 @@ ADDED_MIGRATIONS = "^TestAddedMigrations"
 
 # keep
 ADDED_MIGRATIONS_PARTS = {
+    "added_migrations_bodies_test": [
+        "TestAddedMigrationsHoldEachBodyAndFunctionFormToTheRule",
+        "TestAddedMigrationsRefuseABodyThatRebuildsOrMovesARelation",
+    ],
     "added_migrations_change_base_test": [
         "TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes",
         "TestAddedMigrationsPassTheRuleOverTheChangeBase",
     ],
+    "added_migrations_effects_test": [
+        "TestAddedMigrationsCountAFillThroughACalledBodyOrATemplate",
+        "TestAddedMigrationsCountAFillWherePostgreSQLWritesIt",
+        "TestAddedMigrationsFollowACallOfAnEarlierFunction",
+        "TestAddedMigrationsJudgeARewriteByWhatPostgreSQLDid",
+        "TestAddedMigrationsReadAStoredExpressionsFunctionsFromTheCatalog",
+        "TestAddedMigrationsReadTheBasesRelationsFromTheCatalog",
+    ],
     "added_migrations_embedded_test": [
         "TestAddedMigrationsLeaveEachOwedBuildBuildable",
+    ],
+    "added_migrations_forms_test": [
+        "TestAddedMigrationsCountACreatedTableAsTheBasesOnceItHoldsOrReadsTheBases",
+        "TestAddedMigrationsHoldEachFormToTheRule",
     ],
     "added_migrations_later_test": [
         "TestAddedMigrationsAlterTableSpellingOfAlterIndex",

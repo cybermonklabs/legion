@@ -40,68 +40,36 @@ func dropRolesAtEnd(t *testing.T, roles ...string) {
 	})
 }
 
-// A migration a change adds is applied over a seeded base: t (c, k not null) with the index
-// t_k_idx, r renamed to r2, and the partitioned p with its partition p1. A plain non-unique build
-// or a reindex of a relation of the base, a renamed one included, is refused with a marked build
-// as its route, whatever -- squawk-ignore or waiver line stands before it, and so is a build on
-// only an ordinary table. A plain unique build, a unique constraint or an inline unique, a primary
-// key and an index's alter on a relation of the base, and a rewrite, a cluster, an attach, a
-// partition of and a reindex on any table pass only where a -- pgmigrate:large-table-reviewed line
-// with a reason stands right before the statement, the unique forms with a marked unique build as
-// their other route. A column added with a volatile default rewrites its table, on a table the
-// change creates and fills too, and an identity column rewrites a table the change creates. A
-// table the change creates takes a plain build, a primary key and a unique key with no waiver.
-// Each form the guard refuses at any size is refused, the guard naming its fix, waiver or not: a
-// statement the reader does not classify, an attribute change of a composite type, a rename or
-// schema move of a function, a rename of a schema, DDL in a do body, a function's body or an
-// execute, an execute of anything but a format template of the plain shape, a template's
-// placeholder for a whole constraint or for an on conflict table, a backslash before a quote in a
-// body, a temporary relation, a relation, schema or function of another schema, a change of
-// search_path or standard_conforming_strings, a definition under a pg_catalog name, an operator
-// and a cast, and a domain whose check calls or applies a function of public. A do body that
-// computes a check's bound from t's rows passes with its entry on the list, by version and the
-// checksum of its text, which lifts only the refusal of its body's DDL and stands as its waiver; a
-// %I in its template, a plain build of t at top level, a '…' body, a call, a typed constant or a
-// using in its format call and an exception block are refused under it, and so is a plain build on
-// a partition its body makes of a base table. A stored expression that depends on a
-// function outside pg_catalog, directly, through an operator or by an unqualified name, needs the
-// waiver, on only too, and so does a default that calls a function an earlier migration defines
-// stable, which no rewrite shows. A trigger's execute function, a policy's using and with check,
-// the alter role template, a default of now or of nextval, and a role's, a policy's, a grant's,
-// a security definer function's and an owned sequence's statements pass.
-func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
-	t.Parallel()
-	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int not null);\ncreate index t_k_idx on t (k);\n" +
+func holdEachFormBase(t *testing.T) fixtureBase {
+	t.Helper()
+	return newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int not null);\ncreate index t_k_idx on t (k);\n" +
 		"create table r (c int);\nalter table r rename to r2;\ncreate table p (id int not null) partition by list (id);\ncreate table p1 partition of p for values in (1, 2);\n" +
 		"create function ib_owner(integer) returns boolean language sql stable as $f$ select true $f$;\n" +
 		"create function ib_trigger() returns trigger language plpgsql as $f$ begin return new; end $f$;\n" +
 		"create function fill_t() returns integer language sql as $f$ select 0 $f$;\n"}), nil)
+}
+
+// A migration a change adds is applied over a seeded base (holdEachFormBase): t (c, k not null)
+// with the index t_k_idx, r renamed to r2, and the partitioned p with its partition p1. A plain
+// non-unique build or a reindex of a relation of the base, a renamed one included, is refused with
+// a marked build as its route, whatever -- squawk-ignore or waiver line stands before it, and so is
+// a build on only an ordinary table. A plain unique build, a unique constraint or an inline unique,
+// a primary key and an index's alter on a relation of the base, and a rewrite, a cluster, an
+// attach, a partition of and a reindex on any table pass only where a
+// -- pgmigrate:large-table-reviewed line with a reason stands right before the statement, the
+// unique forms with a marked unique build as their other route. A column added with a volatile
+// default rewrites its table, on a table the change creates and fills too, and an identity column
+// rewrites a table the change creates. A table the change creates takes a plain build, a primary
+// key and a unique key with no waiver. A trigger's execute function, a policy's using and with
+// check, the alter role template, a default of now or of nextval, and a role's, a policy's, a
+// grant's, a security definer function's and an owned sequence's statements pass.
+func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
+	t.Parallel()
+	base := holdEachFormBase(t)
 	suffix := time.Now().UnixNano()
 	roles := []string{fmt.Sprintf("ib_reader_%d", suffix), fmt.Sprintf("ib_body_%d", suffix)}
 	dropRolesAtEnd(t, roles...)
-	const boundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
-	const earlierBoundText = "do $$ declare b bigint; begin select count(*) + 1 into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
-	const namedBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table %I add constraint k check (c between 0 and %s)', 't', b); end $$;\n"
-	const boundAndBuildText = boundText + "create index t_c on t (c);\n"
-	const uniqueBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); alter table t add constraint u unique (c); end $$;\n"
-	const quotedBoundText = "do 'declare b bigint; begin select count(*) into b from t; execute format(''alter table t add constraint k check (c between 0 and %s)'', b); end';\n"
-	const callArgumentText = "do $$ begin execute format('alter table t add constraint k check (c <> %L)', public.fill_t()); end $$;\n"
-	const variableArgumentText = "do $$ declare v integer := public.fill_t(); begin execute format('alter table t add constraint k check (c <> %L)', v); end $$;\n"
-	const usingText = "do $$ begin execute format('alter table t add constraint k check (c > 0)') using public.fill_t(); end $$;\n"
-	const typedArgumentText = "do $$ begin execute format('alter table t add constraint k check (c <> %L)', public.d '1'); end $$;\n"
-	const handledText = "do $$ begin begin alter table t add constraint k check (c > 0); exception when others then null; end; end $$;\n"
-	const partitionText = "do $$ declare n bigint; begin select coalesce(max(id), 0) + 1 into n from p; execute format('create table p_next partition of p for values in (%s)', n); end $$;\ncreate index p_next_id on p_next (id);\n"
-	const checkFunction = "create function ib_k() returns int language plpgsql as $f$ begin alter table t add constraint j check (c > 0); return 1; end $f$;\n"
-	const checkCall = "select ib_k();\n"
-	boundEntry := func(text string) pgmigrate.AdmittedTexts {
-		return pgmigrate.AdmittedTexts{{Version: 2, Checksum: tokenChecksum(t, text), Reason: "k bounds c by the count of t's rows, which only a body can read"}}
-	}
-	at := "migration " + added + ": "
-	withIbF := func(text string) map[string]string {
-		return map[string]string{"0002_f.up.sql": "create function ib_f() returns int language plpgsql as $f$ begin create index t_f on t (c); return 1; end $f$;\n", "0003_call.up.sql": text}
-	}
 	const fillW = "create table w (c int);\ninsert into w select g from generate_series(1, 10) g;\n"
-	const immFunction = "create function imm(integer) returns integer language sql immutable as $f$ select $1 $f$;\n"
 	requireAddedRows(t, base, []addedRow{
 		{name: "a build on t through its new name", added: one("create table s (c int);\nalter table s rename to s_old;\nalter index t rename to s;\ncreate index s_c on s (c);\n"), refused: []string{added + " runs create index s_c on s, a relation of its base", markedBuildRoute}},
 		{name: "an if not exists over a table of the base", added: one("create table if not exists t (c int);\ncreate index t_c2 on t (c);\n"), refused: []string{added + " runs create index t_c2 on t, a relation of its base", markedBuildRoute}},
@@ -185,7 +153,64 @@ func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
 		{name: "a waived reindex of an index the migration builds and renames", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_c2;\n" + addedWaiver + "reindex index u_c2;\n")},
 		{name: "a waived reindex after a swap of index names", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_old;\nalter index t_k_idx rename to u_c;\n" + addedWaiver + "reindex index u_c;\n"),
 			refused: []string{added + " runs reindex index u_c of t, a relation of its base", reindexBuildRoute}},
+		{name: "an attach of a table the change creates to a keyed partitioned table it creates, whose bound calls public.fill_t(), with no waiver",
+			added:   one("create table pk (id int primary key) partition by list (id);\ncreate table q (id int not null);\nalter table pk attach partition q for values in (public.fill_t());\n"),
+			refused: []string{added + " attaches to pk the partition q: ", definitionsRoute}},
+		{name: "the fill_t attach under the waiver", added: one("create table pk (id int primary key) partition by list (id);\ncreate table q (id int not null);\n" + addedWaiver + "alter table pk attach partition q for values in (public.fill_t());\n")},
+		{name: "a plain attach of a table the change creates to a partitioned table it creates, with no waiver", added: one("create table pc (id int) partition by list (id);\ncreate table q (id int);\nalter table pc attach partition q for values in (1);\n"),
+			refused: []string{added + " attaches to pc the partition q: ", definitionsRoute}},
+		{name: "the plain attach under the waiver", added: one("create table pc (id int) partition by list (id);\ncreate table q (id int);\n" + addedWaiver + "alter table pc attach partition q for values in (1);\n")},
+		{name: "a partition of a partitioned table the change creates, with no waiver", added: one("create table pc (id int) partition by list (id);\ncreate table pc1 partition of pc for values in (1);\n"),
+			refused: []string{added + " creates pc1 as a partition of pc: ", definitionsRoute}},
+		{name: "the partition under the waiver", added: one("create table pc (id int) partition by list (id);\n" + addedWaiver + "create table pc1 partition of pc for values in (1);\n")},
+		{name: "a partition of a table of the base whose bound is a typed constant, with no waiver", added: one("create table q partition of p for values in ('3'::int);\n"),
+			refused: []string{added + " creates q as a partition of p: ", definitionsRoute}},
+		{name: "the base table's partition under the waiver", added: one(addedWaiver + "create table q partition of p for values in ('3'::int);\n")},
+	})
+}
 
+// Over the seeded base of TestAddedMigrationsHoldEachFormToTheRule (holdEachFormBase), each form
+// the guard refuses at any size is refused, the guard naming its fix, waiver or not: a statement
+// the reader does not classify, an attribute change of a composite type, a rename or schema move of
+// a function, a rename of a schema, DDL in a do body, a function's body or an execute, an execute
+// of anything but a format template of the plain shape, a template's placeholder for a whole
+// constraint or for an on conflict table, a backslash before a quote in a body, a temporary
+// relation, a relation, schema or function of another schema, a change of search_path or
+// standard_conforming_strings, a definition under a pg_catalog name, an operator and a cast, and a
+// domain whose check calls or applies a function of public. A do body that computes a check's
+// bound from t's rows passes with its entry on the list, by version and the checksum of its text,
+// which lifts only the refusal of its body's DDL and stands as its waiver; a %I in its template, a
+// plain build of t at top level, a '…' body, a call, a typed constant or a using in its format call
+// and an exception block are refused under it, and so is a plain build on a partition its body
+// makes of a base table. A stored expression that depends on a function outside pg_catalog,
+// directly, through an operator or by an unqualified name, needs the waiver, on only too, and so
+// does a default that calls a function an earlier migration defines stable, which no rewrite shows.
+func TestAddedMigrationsHoldEachBodyAndFunctionFormToTheRule(t *testing.T) {
+	t.Parallel()
+	base := holdEachFormBase(t)
+	const boundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
+	const earlierBoundText = "do $$ declare b bigint; begin select count(*) + 1 into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
+	const namedBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table %I add constraint k check (c between 0 and %s)', 't', b); end $$;\n"
+	const boundAndBuildText = boundText + "create index t_c on t (c);\n"
+	const uniqueBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); alter table t add constraint u unique (c); end $$;\n"
+	const quotedBoundText = "do 'declare b bigint; begin select count(*) into b from t; execute format(''alter table t add constraint k check (c between 0 and %s)'', b); end';\n"
+	const callArgumentText = "do $$ begin execute format('alter table t add constraint k check (c <> %L)', public.fill_t()); end $$;\n"
+	const variableArgumentText = "do $$ declare v integer := public.fill_t(); begin execute format('alter table t add constraint k check (c <> %L)', v); end $$;\n"
+	const usingText = "do $$ begin execute format('alter table t add constraint k check (c > 0)') using public.fill_t(); end $$;\n"
+	const typedArgumentText = "do $$ begin execute format('alter table t add constraint k check (c <> %L)', public.d '1'); end $$;\n"
+	const handledText = "do $$ begin begin alter table t add constraint k check (c > 0); exception when others then null; end; end $$;\n"
+	const partitionText = "do $$ declare n bigint; begin select coalesce(max(id), 0) + 1 into n from p; execute format('create table p_next partition of p for values in (%s)', n); end $$;\ncreate index p_next_id on p_next (id);\n"
+	const checkFunction = "create function ib_k() returns int language plpgsql as $f$ begin alter table t add constraint j check (c > 0); return 1; end $f$;\n"
+	const checkCall = "select ib_k();\n"
+	boundEntry := func(text string) pgmigrate.AdmittedTexts {
+		return pgmigrate.AdmittedTexts{{Version: 2, Checksum: tokenChecksum(t, text), Reason: "k bounds c by the count of t's rows, which only a body can read"}}
+	}
+	at := "migration " + added + ": "
+	withIbF := func(text string) map[string]string {
+		return map[string]string{"0002_f.up.sql": "create function ib_f() returns int language plpgsql as $f$ begin create index t_f on t (c); return 1; end $f$;\n", "0003_call.up.sql": text}
+	}
+	const immFunction = "create function imm(integer) returns integer language sql immutable as $f$ select $1 $f$;\n"
+	requireAddedRows(t, base, []addedRow{
 		{name: "a composite type's attribute change", added: one("alter type ib_comp add attribute b int;\n"), refused: []string{at, anySize}},
 		{name: "a waived composite type's attribute change", added: one(addedWaiver + "alter type ib_comp add attribute b int;\n"), refused: []string{at, anySize}},
 		{name: "a composite type's attribute's type change", added: one("alter type ib_comp alter attribute b type bigint;\n"), refused: []string{at, anySize}},
@@ -272,19 +297,6 @@ func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
 			"0002_imm.up.sql": immFunction, "0003_pw.up.sql": "create table pw (c int) partition by list (c);\ncreate index pw_imm on only pw ((c + public.imm(0)));\n"},
 			refused: []string{"0003_pw.up.sql runs create index pw_imm on only pw, after which index pw_imm depends on function imm(integer)", functionRoute}},
 		{name: "the on only imm index under the waiver", added: map[string]string{"0002_imm.up.sql": immFunction, "0003_pw.up.sql": "create table pw (c int) partition by list (c);\n" + addedWaiver + "create index pw_imm on only pw ((c + public.imm(0)));\n"}},
-		{name: "an attach of a table the change creates to a keyed partitioned table it creates, whose bound calls public.fill_t(), with no waiver",
-			added:   one("create table pk (id int primary key) partition by list (id);\ncreate table q (id int not null);\nalter table pk attach partition q for values in (public.fill_t());\n"),
-			refused: []string{added + " attaches to pk the partition q: ", definitionsRoute}},
-		{name: "the fill_t attach under the waiver", added: one("create table pk (id int primary key) partition by list (id);\ncreate table q (id int not null);\n" + addedWaiver + "alter table pk attach partition q for values in (public.fill_t());\n")},
-		{name: "a plain attach of a table the change creates to a partitioned table it creates, with no waiver", added: one("create table pc (id int) partition by list (id);\ncreate table q (id int);\nalter table pc attach partition q for values in (1);\n"),
-			refused: []string{added + " attaches to pc the partition q: ", definitionsRoute}},
-		{name: "the plain attach under the waiver", added: one("create table pc (id int) partition by list (id);\ncreate table q (id int);\n" + addedWaiver + "alter table pc attach partition q for values in (1);\n")},
-		{name: "a partition of a partitioned table the change creates, with no waiver", added: one("create table pc (id int) partition by list (id);\ncreate table pc1 partition of pc for values in (1);\n"),
-			refused: []string{added + " creates pc1 as a partition of pc: ", definitionsRoute}},
-		{name: "the partition under the waiver", added: one("create table pc (id int) partition by list (id);\n" + addedWaiver + "create table pc1 partition of pc for values in (1);\n")},
-		{name: "a partition of a table of the base whose bound is a typed constant, with no waiver", added: one("create table q partition of p for values in ('3'::int);\n"),
-			refused: []string{added + " creates q as a partition of p: ", definitionsRoute}},
-		{name: "the base table's partition under the waiver", added: one(addedWaiver + "create table q partition of p for values in ('3'::int);\n")},
 		{name: "a domain whose check calls a function of public", added: one("create domain dk as integer check (public.fill_t() is not null);\n"), refused: []string{at, anySize}},
 		{name: "a domain whose check applies an operator of public", added: one("create domain dk as integer check (value operator(public.===) 0);\n"), refused: []string{at, "applies the operator public.===", anySize}},
 		{name: "a domain whose check calls pg_catalog's", added: one("create domain dk as text check (lower(value) = value);\n")},
