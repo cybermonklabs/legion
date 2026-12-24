@@ -766,6 +766,11 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 	t.Logf("full-margin memory: -test.timeout=%s", flag.Lookup("test.timeout").Value.String())
 	var builds []admittedBuild
 	for index, build := range heaviestAdmittedBuilds() {
+		// The stored document spells both hard breaks alike. The backslash input
+		// reaches the same break count and leaves room for more text.
+		if build.name == "hard breaks of two spaces" {
+			continue
+		}
 		if index%2 == part && slices.Contains(fullMarginLastBuilds, build.name) == last {
 			builds = append(builds, build)
 		}

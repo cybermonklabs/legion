@@ -43,6 +43,7 @@ func collections(output string) ([]collection, error) {
 }
 
 func liveHeapFromTrace(idle, last collection, window string) (heapBounds, error) {
+	const traceRounding = (1 << 20) - 1
 	if last.number <= idle.number {
 		return heapBounds{}, fmt.Errorf("final collection %d did not follow idle collection %d", last.number, idle.number)
 	}
@@ -63,7 +64,7 @@ func liveHeapFromTrace(idle, last collection, window string) (heapBounds, error)
 		// At mark termination, heapLive still counts last cycle's marked
 		// bytes and every allocation since it. It bounds every live heap
 		// since then. Undo gctrace's truncation to whole MiB.
-		high = max(high, cycle.beforeSweep+(1<<20)-1)
+		high = max(high, cycle.beforeSweep+traceRounding)
 		next++
 	}
 	if next != last.number+1 {
@@ -72,7 +73,7 @@ func liveHeapFromTrace(idle, last collection, window string) (heapBounds, error)
 	if low > high {
 		return heapBounds{}, fmt.Errorf("the sampled live heap %d exceeds its upper bound %d:\n%s", low, high, window)
 	}
-	return heapBounds{lower: low - idle.live, upper: high - idle.live}, nil
+	return heapBounds{lower: max(0, low-idle.live-traceRounding), upper: high - idle.live}, nil
 }
 
 func TestLiveHeapTraceBoundsTheWholeWindow(t *testing.T) {
@@ -83,8 +84,8 @@ func TestLiveHeapTraceBoundsTheWholeWindow(t *testing.T) {
 	const early = "gc 2 @0.2s 1%: timings, 60->64->39 MB, 25 MB goal\n"
 	const final = "gc 3 @0.3s 1%: timings, 78->191->11 MB, 48 MB goal\n"
 	bounds, err := liveHeapFromTrace(idle, last, early+final)
-	if err != nil || bounds.lower != 29*mib || bounds.upper != 182*mib-1 {
-		t.Fatalf("bounds = %+v, error = %v; want a lower bound of 29 MiB and an upper bound of 182 MiB less one byte", bounds, err)
+	if err != nil || bounds.lower != 28*mib+1 || bounds.upper != 182*mib-1 {
+		t.Fatalf("bounds = %+v, error = %v; want a lower bound of 28 MiB plus one byte and an upper bound of 182 MiB less one byte", bounds, err)
 	}
 	if _, err := liveHeapFromTrace(idle, last, early); err == nil {
 		t.Fatal("trace without the final collection gave a bound")

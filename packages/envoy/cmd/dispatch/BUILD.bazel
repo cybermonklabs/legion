@@ -837,7 +837,7 @@ go_tagged_test(
 
 # keep
 _FULL_MARGIN_CASES = [
-    ("dispatch_full_margin_memory_test", 8, 6),
+    ("dispatch_full_margin_memory_test", 7, 5),
     ("dispatch_full_margin_memory_other_test", 4, 2),
     ("dispatch_full_margin_memory_other_test_shard_2", 3, 2),
 ]
