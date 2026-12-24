@@ -1,0 +1,21 @@
+Control term-marker-blind-re-store of fanout-v-engine: after a term marker's publish got no answer,
+the writer's read of the mailbox does not take that marker as the tip where the stream stored it,
+so the next attempt stores another term marker under a fresh nonce at once, expecting the first,
+and the mailbox holds two term markers of one term.
+It must fail TestATermMarkerWhoseAnswerIsLostIsReadBackNotStoredAgain, in its rows where the
+first marker is stored:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATermMarkerWhoseAnswerIsLostIsReadBackNotStoredAgain$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -605,8 +605,8 @@
+ 	switch {
+ 	case err != nil:
+ 		return mailboxTip{}, fmt.Errorf("store: read the last message on %s for its term marker: %w", mw.mailbox, err)
+-	case found && w.unansweredMarker(mw.mailbox, last):
+-		return mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}, nil
++	// Control term-marker-blind-re-store: the read before a term marker does not look for a marker
++	// the writer sent with no answer, so the next attempt stores another under a fresh nonce at once.
+ 	case found:
+ 		expected = mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}
+ 	}
