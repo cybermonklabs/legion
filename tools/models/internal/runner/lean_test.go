@@ -56,6 +56,7 @@ func TestComparison(t *testing.T) {
 	if got := answer(); got != 42 { t.Fatal(got) }
 }
 `)
+	omitFaultLibrary := false
 	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		if !slices.Equal(c.Args, []string{"lake", "build"}) {
 			return checker.Capture(ctx, c)
@@ -65,7 +66,9 @@ func TestComparison(t *testing.T) {
 			return checker.Output{Code: 1, Text: err.Error()}
 		}
 		file(t, c.Dir, ".lake/build/bin/airlock-model", "")
-		file(t, c.Dir, ".lake/build/cgo/include/answer.h", string(b))
+		if !omitFaultLibrary || string(b) == "#define ANSWER 42\n" {
+			file(t, c.Dir, ".lake/build/cgo/include/answer.h", string(b))
+		}
 		return checker.Output{Text: "Build completed successfully.\n"}
 	}
 	t.Run("run", func(t *testing.T) {
@@ -91,6 +94,12 @@ func TestComparison(t *testing.T) {
 `)
 		m.Faults = []manifest.Fault{{Name: "changed-library", Patch: "fault.patch", Violates: "agrees"}}
 		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+		out.Reset()
+		omitFaultLibrary = true
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "lake build did not produce .lake/build/cgo") {
+			t.Fatal(out)
+		}
 	})
 }
 

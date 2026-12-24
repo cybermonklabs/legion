@@ -302,7 +302,11 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 				return err
 			}
 			defer root.Close()
-			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, copyMode{verbatim: true}); err != nil {
+			mode := copyMode{verbatim: true}
+			if m.Lean.Cgo {
+				mode.removed = map[string]bool{filepath.Join(lake, "build", "cgo"): true}
+			}
+			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, mode); err != nil {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
