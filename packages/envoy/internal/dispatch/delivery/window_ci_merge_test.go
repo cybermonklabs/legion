@@ -84,11 +84,6 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 	}
 }
 
-// A checks settlement waits on no legacy CI read while event CI serves: the window reads the
-// serving mode through the pool and reads the legacy records only in legacy mode, so a legacy
-// reader that would block is never called. Where event CI stops serving between that read and the
-// window's transaction, the delivery is handed back unrecorded, and its next attempt reads the
-// legacy runs and journals the settlement with its run's time.
 func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

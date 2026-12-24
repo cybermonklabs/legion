@@ -152,7 +152,6 @@ func listModule(info *types.Info) (string, *moduleImporter, error) {
 	}, nil
 }
 
-// A benchmark harness the server does not link holds no server code, though it imports no testing package.
 var unlinkedHarnesses = []string{guardDispatch + "legion/legionbench"}
 
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {

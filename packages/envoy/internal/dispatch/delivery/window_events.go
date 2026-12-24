@@ -49,12 +49,8 @@ type windowEvent struct {
 	at             *time.Time
 }
 
-// legacyCheckRuns is what a checks envelope's journal read of its head's legacy CI records before
-// the window's transaction, so that the transaction waits on no NATS read.
 type legacyCheckRuns struct {
-	outcome legacyRunsOutcome
-	// repoErr is the envelope's repository failing to parse. The journal answers it only where a
-	// required-checks row holds the head, since an envelope that journals nothing needs no repository.
+	outcome   legacyRunsOutcome
 	repoErr   error
 	completed map[uint64]*time.Time
 }
