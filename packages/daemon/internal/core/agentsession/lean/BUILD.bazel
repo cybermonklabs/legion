@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":cores.bzl", "lean_cores")
 
 all_files(exclude = [".lake/**"])
@@ -37,11 +38,12 @@ lean_cores(
     ],
 )
 
-harness_test(
+tool_harness_test(
     name = "entry_test_test",
     size = "small",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
+    tools = ["tar"],
 )
 
 harness_test(
