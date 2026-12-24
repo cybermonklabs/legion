@@ -1,23 +1,122 @@
 package executor
 
 import (
-	"bufio"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestToolwrapMasksRegisteredCredentialsBeforeSpooling(t *testing.T) {
 	work := t.TempDir()
-	out := filepath.Join(work, "output")
+	spec := toolwrap.Spec{
+		Session: uuid.New(), Call: "secret-output", Epoch: 1,
+		Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
+		Argv:      []string{"/bin/sh", "-c", `printf 'ok:%s' "$CRED"; printf '|%s|%s|%s|%s' "$B64" "$URL64" "$PERCENT" "$SHORT" >&2`},
+		Env:       []string{"CRED=/>ab+cde?", "B64=Lz5hYitjZGU/", "URL64=Lz5hYitjZGU_", "PERCENT=%2f%3Eab%2bcde%3F", "SHORT=normal"},
+		SecretEnv: []string{"CRED", "SHORT"},
+	}
+	_, got := runToolwrapCapture(t, spec, nil)
+	const want = "ok:[redacted:CRED]|[redacted:CRED]|[redacted:CRED]|[redacted:CRED]|normal"
+	if got != want {
+		t.Fatalf("private spool = %q; want %q", got, want)
+	}
+}
+
+func TestToolwrapPreservesDetachedOutputTail(t *testing.T) {
+	testToolwrapDetachedCapture(t, "")
+}
+
+func TestToolwrapDiscardsDetachedOutputTailOnAbnormalCutoff(t *testing.T) {
+	for _, ending := range []toolwrap.Ending{toolwrap.EndedCancelled, toolwrap.EndedTimeout} {
+		t.Run(string(ending), func(t *testing.T) {
+			testToolwrapDetachedCapture(t, ending)
+		})
+	}
+}
+
+func testToolwrapDetachedCapture(t *testing.T, ending toolwrap.Ending) {
+	t.Helper()
+	work := t.TempDir()
+	spec := toolwrap.Spec{
+		Session: uuid.New(), Call: "detached-output", Epoch: 1,
+		Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
+		Argv: []string{"/bin/sh", "-ec", `
+			setsid /bin/sh -ec 'echo $$ > detached; exec sleep 10' &
+			while [ ! -s detached ]; do sleep 0.01; done
+			printf '%0128d' 0
+			if [ -z "$ENDING" ]; then
+				printf '|%s|ordinary tail\n' "$CRED"
+				exit 0
+			fi
+			printf '|%s' "${CRED%-secret}"
+			: > tail-ready
+			exec sleep 10
+		`},
+		Env:       []string{"PATH=/usr/bin:/bin", "CRED=private-canary-secret", "ENDING=" + string(ending)},
+		SecretEnv: []string{"CRED"},
+	}
+	if ending == toolwrap.EndedTimeout {
+		spec.Deadline = 1000
+	}
+	var pid int
+	var start uint64
+	rec, got := runToolwrapCapture(t, spec, func(proc *os.Process) {
+		testwait.Eventually(t, "detached pipe holder", func() bool {
+			data, err := os.ReadFile(filepath.Join(work, "detached"))
+			if err != nil {
+				return false
+			}
+			pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+			return err == nil && pid > 0
+		})
+		var err error
+		start, err = toolwrap.StartTime(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = toolwrap.SignalKnown(pid, start, syscall.SIGKILL) })
+		if ending != "" {
+			testwait.Eventually(t, "partial credential to reach the pipe before cutoff", func() bool {
+				_, err := os.Stat(filepath.Join(work, "tail-ready"))
+				return err == nil
+			})
+		}
+		if ending == toolwrap.EndedCancelled {
+			if err := proc.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if !toolwrap.Alive(pid, start) {
+		t.Fatal("the detached pipe holder did not outlive capture")
+	}
+	if rec.Ended != ending || rec.OutputIncomplete != (ending != "") {
+		t.Fatalf("ended = %q, output incomplete = %v; want %q, %v", rec.Ended, rec.OutputIncomplete, ending, ending != "")
+	}
+	if ending == "" {
+		want := strings.Repeat("0", 128) + "|[redacted:CRED]|ordinary tail\n"
+		if got != want {
+			t.Fatalf("private spool = %q; want %q", got, want)
+		}
+	} else if got == "" || strings.Trim(got, "0") != "" {
+		t.Fatalf("private spool = %q; want only the safe prefix before the cutoff", got)
+	}
+}
+
+func runToolwrapCapture(t *testing.T, spec toolwrap.Spec, afterRelease func(*os.Process)) (*toolwrap.Record, string) {
+	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), toolwrapBin)
+	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -31,34 +130,36 @@ func TestToolwrapMasksRegisteredCredentialsBeforeSpooling(t *testing.T) {
 	}
 	defer cmd.Wait()
 	defer in.Close()
-	spec := map[string]any{
-		"session": uuid.New(), "call": "secret-output", "epoch": 1,
-		"record": filepath.Join(work, "record"), "output": out, "dir": work,
-		"argv":       []string{"/bin/sh", "-c", `printf 'ok:%s' "$CRED"; printf '|%s|%s|%s|%s' "$B64" "$URL64" "$PERCENT" "$SHORT" >&2`},
-		"env":        []string{"CRED=/>ab+cde?", "B64=Lz5hYitjZGU/", "URL64=Lz5hYitjZGU_", "PERCENT=%2f%3Eab%2bcde%3F", "SHORT=normal"},
-		"secret_env": []string{"CRED", "SHORT"},
-	}
 	if err := json.NewEncoder(in).Encode(spec); err != nil {
 		t.Fatal(err)
 	}
-	lines := bufio.NewReader(answers)
-	if line, err := lines.ReadString('\n'); err != nil || len(line) == 0 {
-		t.Fatalf("ready: %q, %v", line, err)
+	replies := json.NewDecoder(answers)
+	var ready toolwrap.Ready
+	if err := replies.Decode(&ready); err != nil || ready.PID <= 0 || ready.Error != "" {
+		t.Fatalf("ready: %+v, %v", ready, err)
 	}
-	if _, err := in.Write([]byte("go\n")); err != nil {
+	if _, err := in.Write([]byte(toolwrap.GoLine)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lines.ReadString('\n'); err != nil {
-		t.Fatal(err)
+	var running toolwrap.Ready
+	if err := replies.Decode(&running); err != nil || !running.Running {
+		t.Fatalf("running: %+v, %v", running, err)
+	}
+	if afterRelease != nil {
+		afterRelease(cmd.Process)
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(out)
-	const want = "ok:[redacted:CRED]|[redacted:CRED]|[redacted:CRED]|[redacted:CRED]|normal"
-	if err != nil || string(got) != want {
-		t.Fatalf("private spool = %q, %v; want %q", got, err, want)
+	rec, err := toolwrap.ReadRecord(spec.Record)
+	if err != nil || rec == nil || rec.State != toolwrap.StateExited {
+		t.Fatalf("final record: %+v, %v", rec, err)
 	}
+	got, err := os.ReadFile(spec.Output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec, string(got)
 }
 
 func TestMaskedOutputReachesChunksAndModelPreview(t *testing.T) {

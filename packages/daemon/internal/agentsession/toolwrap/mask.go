@@ -34,8 +34,28 @@ func maskForms(env, names []string) []maskForm {
 				forms = append(forms, maskForm{value: form, marker: marker, percent: percent})
 			}
 			add(value, false)
-			for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-				add(enc.EncodeToString([]byte(value)), false)
+			padded := make([]byte, len(value)+2)
+			copy(padded[2:], value)
+			buf := make([]byte, 0, base64.StdEncoding.EncodedLen(len(padded)))
+			for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+				for shift, skip := range [...]int{0, 2, 3} {
+					encoded := enc.AppendEncode(buf[:0], padded[2-shift:])
+					raw := bytes.TrimRight(encoded, "=")
+					partial := len(raw) < len(encoded)
+					if shift == 0 {
+						add(string(encoded), false)
+						if !partial {
+							continue
+						}
+						add(string(raw), false)
+					}
+					// Match the characters that depend only on the secret. Skip
+					// those that include preceding or following bits.
+					if partial {
+						raw = raw[:len(raw)-1]
+					}
+					add(string(raw[skip:]), false)
+				}
 			}
 			add(url.PathEscape(value), true)
 			add(url.QueryEscape(value), true)

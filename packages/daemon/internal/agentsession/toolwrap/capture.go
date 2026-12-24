@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,6 +17,7 @@ type outputCapture struct {
 	forms              []maskForm
 	done               chan error
 	keep               chan bool
+	normalDrain        atomic.Bool
 }
 
 func captureOutput(spool *os.File, forms []maskForm) (*outputCapture, error) {
@@ -34,7 +36,7 @@ func (c *outputCapture) abort() {
 func (c *outputCapture) start() {
 	_ = c.write.Close()
 	go func() {
-		err := maskOutput(c.spool, c.read, c.forms)
+		err := maskOutput(c.spool, c, c.forms)
 		c.done <- errors.Join(err, c.spool.Close())
 		if <-c.keep {
 			// Detached servers may still log. Don't let the closed transcript
@@ -46,6 +48,14 @@ func (c *outputCapture) start() {
 	}()
 }
 
+func (c *outputCapture) Read(p []byte) (int, error) {
+	n, err := c.read.Read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) && c.normalDrain.Load() {
+		return n, io.EOF
+	}
+	return n, err
+}
+
 func (w *wrapped) finishCapture() {
 	w.completeCapture(false)
 }
@@ -54,8 +64,12 @@ func (w *wrapped) completeCapture(keep bool) {
 	if w.capture == nil {
 		return
 	}
-	// An escaped descendant can hold a pipe open even after the leader exits.
-	// Give the reader a finite time to finish, then discard the undecided suffix.
+	// A detached descendant can hold the pipe open after the leader exits.
+	// On normal completion the drain deadline ends the transcript; elsewhere
+	// a read error leaves the undecided suffix unwritten.
+	if w.rec.State == StateRunning && w.rec.Ended == "" && w.cmd.ProcessState != nil {
+		w.capture.normalDrain.Store(true)
+	}
 	if err := w.capture.read.SetReadDeadline(time.Now().Add(outputDrain)); err != nil && !errors.Is(err, os.ErrClosed) {
 		_ = w.capture.read.Close()
 	}

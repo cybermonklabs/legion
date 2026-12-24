@@ -2,8 +2,10 @@ package toolwrap
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"io"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -23,21 +25,138 @@ func (r *segmentedOutput) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func FuzzMaskAcrossChunks(f *testing.F) {
-	f.Add(uint16(1), uint16(0))
-	f.Add(uint16(17), uint16(32767))
-	f.Add(uint16(4096), uint16(32768))
-	f.Fuzz(func(t *testing.T, block, offset uint16) {
-		const parts = "/>ab+cde?|Lz5hYitjZGU/|Lz5hYitjZGU_|%2F%3eab%2Bcde%3f"
-		const marker = "[redacted:CRED]"
-		left := strings.Repeat("!", int(offset)) + "\xf0\x9f"
-		right := "\x8d\x95|normal|" + strings.Repeat("?", int(offset)%31)
-		forms := maskForms([]string{"CRED=/>ab+cde?", "SHORT=normal"}, []string{"CRED", "SHORT"})
+func TestMaskCanonicalAcrossChunks(t *testing.T) {
+	const parts = "/>ab+cde?|Lz5hYitjZGU/|Lz5hYitjZGU_|%2F%3eab%2Bcde%3f"
+	const marker = "[redacted:CRED]"
+	forms := maskForms([]string{"CRED=/>ab+cde?", "SHORT=normal"}, []string{"CRED", "SHORT"})
+	for _, tc := range []struct{ block, offset int }{{1, 0}, {17, 32767}, {4096, 32768}} {
+		left := strings.Repeat("!", tc.offset) + "\xf0\x9f"
+		right := "\x8d\x95|normal|" + strings.Repeat("?", tc.offset%31)
 		var got bytes.Buffer
-		err := maskOutput(&got, &segmentedOutput{input: left + parts + right, step: 1 + int(block)%32768, end: io.EOF}, forms)
+		err := maskOutput(&got, &segmentedOutput{input: left + parts + right, step: 1 + tc.block, end: io.EOF}, forms)
 		want := left + marker + "|" + marker + "|" + marker + "|" + marker + right
 		if err != nil || got.String() != want {
-			t.Fatalf("partition %d, offset %d: got %d bytes and error %v, want %d masked bytes", block, offset, got.Len(), err, len(want))
+			t.Fatalf("partition %d, offset %d: got %d bytes and error %v, want %d masked bytes", tc.block, tc.offset, got.Len(), err, len(want))
+		}
+	}
+}
+
+func TestMaskBase64Alignments(t *testing.T) {
+	// These bytes produce alphabet-specific characters at all three alignments.
+	const value = "ab\xff\xff\xff/cdef"
+	for _, variant := range []struct {
+		name string
+		enc  *base64.Encoding
+	}{
+		{"standard", base64.StdEncoding},
+		{"standard-unpadded", base64.RawStdEncoding},
+		{"url", base64.URLEncoding},
+		{"url-unpadded", base64.RawURLEncoding},
+	} {
+		for _, tc := range []struct{ name, prefix, suffix string }{
+			{"whole", "", ""},
+			{"following-byte", "", "\xff"},
+			{"offset-one", "a", ""},
+			{"offset-two", "user:", ""},
+			{"offset-two-following-byte", "user:", "\xff"},
+			{"newline", "", "\n"},
+		} {
+			t.Run(variant.name+"/"+tc.name, func(t *testing.T) {
+				for _, secret := range []string{value[:8], value[:9], value} {
+					forms := maskForms([]string{"CRED=" + secret}, []string{"CRED"})
+					encoded := variant.enc.EncodeToString([]byte(tc.prefix + secret + tc.suffix))
+					const left, right = "Authorization: Basic ", "\nuntouched text\n"
+					var got bytes.Buffer
+					err := maskOutput(&got, &segmentedOutput{input: left + encoded + right, step: 2, end: io.EOF}, forms)
+					text := got.String()
+					if err != nil || !strings.HasPrefix(text, left) || !strings.HasSuffix(text, right) ||
+						strings.Count(text, "[redacted:CRED]") != 1 || strings.Contains(text, encoded) {
+						t.Fatalf("length %d: output %q, %v; want one marker in the encoded value only", len(secret), text, err)
+					}
+					if tc.prefix == "" && tc.suffix == "" && text != left+"[redacted:CRED]"+right {
+						t.Fatalf("standalone encoding was not fully replaced: %q", text)
+					}
+				}
+			})
+		}
+	}
+}
+
+// referenceMask enumerates matches in the complete input before merging overlaps.
+// A span uses the marker of the earliest, longest match, with ties in form order.
+func referenceMask(in []byte, forms []maskForm) []byte {
+	type span struct {
+		start, end int
+		marker     string
+	}
+	var spans []span
+	for _, f := range forms {
+		for p := f.find(in, 0); p >= 0; p = f.find(in, p+1) {
+			spans = append(spans, span{p, p + len(f.value), f.marker})
+		}
+	}
+	sort.SliceStable(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+	var out []byte
+	at := 0
+	for _, s := range spans {
+		if s.start >= at {
+			out = append(out, in[at:s.start]...)
+			out = append(out, s.marker...)
+		}
+		at = max(at, s.end)
+	}
+	return append(out, in[at:]...)
+}
+
+type maskStepReader struct {
+	in    []byte
+	steps []byte
+	i     int
+}
+
+func (r *maskStepReader) Read(p []byte) (int, error) {
+	if len(r.in) == 0 {
+		return 0, io.EOF
+	}
+	step := 1
+	if len(r.steps) != 0 {
+		step += int(r.steps[r.i%len(r.steps)]) * int(r.steps[(r.i+1)%len(r.steps)])
+		r.i++
+	}
+	n := copy(p[:min(len(p), step)], r.in)
+	r.in = r.in[n:]
+	return n, nil
+}
+
+func FuzzMaskAcrossChunks(f *testing.F) {
+	f.Add("abcdefgh", "12345678", []byte("xxabcdefgh12345678yy"), []byte{3, 7})
+	f.Add("ab/cd+ef?", "cd+ef?gh", []byte("ab%2Fcd%2bef%3Fgh YWIvY2QrZWY/"), []byte{1})
+	f.Add("12345678", "678abcde", []byte(":12345678abcde:"), []byte{0})
+	f.Fuzz(func(t *testing.T, one, two string, body, steps []byte) {
+		if len(one) > 128 || len(two) > 128 || len(body) > 1<<15 ||
+			strings.ContainsAny(one, "=\x00") || strings.ContainsAny(two, "=\x00") {
+			t.Skip()
+		}
+		forms := maskForms([]string{"ONE=" + one, "TWO=" + two}, []string{"ONE", "TWO"})
+		var input []byte
+		for i, b := range body {
+			input = append(input, b)
+			if len(forms) != 0 && b%5 == 0 {
+				input = append(input, forms[i%len(forms)].value...)
+			}
+		}
+		want := referenceMask(input, forms)
+		var got bytes.Buffer
+		if err := maskOutput(&got, &maskStepReader{in: input, steps: steps}, forms); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got.Bytes(), want) {
+			t.Fatalf("streamed %q\nreference %q", got.Bytes(), want)
 		}
 	})
 }
