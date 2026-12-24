@@ -28,14 +28,11 @@ var routeCacheControls = map[string]string{
 	"GET /api/v2/request-keys/{key}/received": "private, no-store",
 }
 
-var routesWithTheirOwnValidator = map[string]bool{
-	"GET /api/v2/artifacts/{id}/comments": true,
-	"GET /api/v2/comments/{id}/body":      true,
-	"GET /api/v2/issues/{key}/comments":   true,
-	"GET /api/v2/issues/{key}/events":     true,
-	"GET /api/v2/issues/{key}/references": true,
-	"GET /api/v2/me/inbox":                true,
-	"GET /api/v2/reference-targets":       true,
+var routesWithTheirOwnValidator = map[string]bool{}
+
+// AddRoutesWithTheirOwnValidator adds entries to routesWithTheirOwnValidator, each from the module file of its route (addToMap).
+func AddRoutesWithTheirOwnValidator(entries map[string]bool) struct{} {
+	return addToMap("routesWithTheirOwnValidator", routesWithTheirOwnValidator, entries, servedAsKeyed)
 }
 
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder

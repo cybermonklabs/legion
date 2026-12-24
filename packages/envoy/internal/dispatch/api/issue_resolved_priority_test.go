@@ -915,59 +915,11 @@ func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 	})
 }
 
-var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
-	"POST /api/v1/issues": func(t *testing.T, rig *legionStatusRig) {
-		t.Helper()
-		seed := rig.freshSeed(t)
-		title, response := rig.fileChild(t, rig.credential(t, legionSharedToken).send, brokerTestProject, seed.a, holdsNoRole, nil)
-		requireP0Refusal(t, response)
-		requireNoIssueTitled(t, rig.brokerTokenRig, title)
-	},
-	"PATCH /api/v1/issues/{key}": func(t *testing.T, rig *legionStatusRig) {
-		t.Helper()
-		shared := rig.credential(t, legionSharedToken)
-		t.Run("a move of an issue with no priority under A", func(t *testing.T) {
-			seed := rig.freshSeed(t)
-			y, yc := rig.inheritingPair(t, seed, "Y", "")
-			before := rig.readResolvedStates(t, y, yc)
-			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+y, map[string]any{"parent": seed.a}))
-			rig.requireResolvedStatesKept(t, seed.issueNames, before)
-		})
-		t.Run("a clear of M2's own priority", func(t *testing.T) {
-			seed := rig.freshSeed(t)
-			before := rig.readResolvedStates(t, seed.m2, seed.m2c)
-			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m2, map[string]any{"priority": nil}))
-			rig.requireResolvedStatesKept(t, seed.issueNames, before)
-		})
-	},
-	"POST /api/v2/issues": func(t *testing.T, rig *legionStatusRig) {
-		t.Helper()
-		seed := rig.freshSeed(t)
-		title := rig.title()
-		response := rig.credential(t, legionSharedToken).send(t, http.MethodPost, "/api/v2/issues", map[string]any{
-			"project": brokerTestProject, "title": title, "parent": seed.a, "force": true,
-			"actor": map[string]any{"kind": "session", "id": holdsNoRole},
-		})
-		requireP0Refusal(t, response)
-		requireNoIssueTitled(t, rig.brokerTokenRig, title)
-	},
-	"PATCH /api/v2/issues/{key}": func(t *testing.T, rig *legionStatusRig) {
-		t.Helper()
-		shared := rig.credential(t, legionSharedToken)
-		t.Run("a move of an issue with no priority under A", func(t *testing.T) {
-			seed := rig.freshSeed(t)
-			y, yc := rig.inheritingPair(t, seed, "Y", "")
-			before := rig.readResolvedStates(t, y, yc)
-			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v2/issues/"+y, map[string]any{"parent": seed.a}))
-			rig.requireResolvedStatesKept(t, seed.issueNames, before)
-		})
-		t.Run("a clear of M2's own priority", func(t *testing.T) {
-			seed := rig.freshSeed(t)
-			before := rig.readResolvedStates(t, seed.m2, seed.m2c)
-			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v2/issues/"+seed.m2, map[string]any{"priority": nil}))
-			rig.requireResolvedStatesKept(t, seed.issueNames, before)
-		})
-	},
+var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){}
+
+// AddResolvedP0Requests adds entries to resolvedP0Requests, each from the module file of its route (addToMap).
+func AddResolvedP0Requests(entries map[string]func(t *testing.T, rig *legionStatusRig)) struct{} {
+	return addToMap("resolvedP0Requests", resolvedP0Requests, entries, servedAsKeyed)
 }
 
 // TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows (R10): under the shared token, on a

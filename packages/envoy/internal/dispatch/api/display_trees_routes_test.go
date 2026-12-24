@@ -401,58 +401,20 @@ var relatedAsked = map[string]any{
 	"text":  "Which ledger posts each row, and which ledger does the page draw its rows from?",
 }
 
-var storedTextReads = map[string]storedTextRead{
-	relatedRead: {
-		target: "/api/v1/projects/$project/related",
-		body:   relatedAsked,
-		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
-	},
-	relatedSearchesRead: {
-		target: "/api/v2/projects/$project/related-searches",
-		body:   relatedAsked,
-		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
-	},
-	"GET /api/v1/projects/{key}/related": {
-		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
-			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
-		why: "the drive reads the related check of a project with no work at all, which offers no item",
-	},
-	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply"},
-		why: "the drive names a thread root, which answers no reply_block"},
-	"GET /api/v2/comments/{id}": {also: []string{
-		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
-		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
-	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
-	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
-		why: "the drive names a thread root, which answers no reply_block"},
-	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks", "/api/v1/comments/$pieceComment/blocks"},
-		why: "the drive names a comment whose body holds no HTML and no U+FEFF, which reads alike in both modes and as a whole text or a piece"},
-	"GET /api/v1/comments/{id}/history": {also: []string{"/api/v1/comments/$footerComment/history"},
-		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
-	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
-		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
-	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
-	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
-	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
-		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
-	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
-		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
-	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
-	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
-		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
-	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
-		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
-	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
-		why: "the drive names an issue and a document, whose names carry no tree"},
-	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
-		why: "the drive names an issue and a document, whose names carry no tree"},
+var storedTextReads = map[string]storedTextRead{}
+
+// AddStoredTextReads adds entries to storedTextReads, each from the module file of its route (addToMap).
+func AddStoredTextReads(entries map[string]storedTextRead) struct{} {
+	return addToMap("storedTextReads", storedTextReads, entries, servedAsKeyed)
 }
 
 var variantKeys = []string{"include", "order", "thread", "blocks"}
 
-var shapeVariants = map[string][]readVariant{
-	"GET /api/v1/issues": {{name: "limit=50", query: "limit=50"}},
+var shapeVariants = map[string][]readVariant{}
+
+// AddShapeVariants adds entries to shapeVariants, each from the module file of its route (addToMap).
+func AddShapeVariants(entries map[string][]readVariant) struct{} {
+	return addToMap("shapeVariants", shapeVariants, entries, servedAsKeyed)
 }
 
 type readVariant struct {
@@ -684,123 +646,11 @@ const (
 		"shapeSessionAnswers, as each item of the full read this walk reads is"
 )
 
-var noTextAtPath = map[string]map[string]string{
-	"GET /api/v1/agents/{session_id}/artifacts":        {"[].approval.reason": noDocumentInAConversation},
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {"approval.reason": noDocumentInAConversation},
-	"GET /api/v2/agents/{session_id}/artifacts": {
-		"items.[].approval.reason":  noDocumentInAConversation,
-		"items.[].markdown":         noDocumentInAConversation,
-		"items.[].asks.[].answer":   noDocumentInAConversation,
-		"items.[].asks.[].selected": noDocumentInAConversation,
-	},
-	"GET /api/v1/agents/{session_id}/answers": {
-		"changed.[].ask.question": noAfterInTheWalk,
-		"changed.[].selected":     noAfterInTheWalk,
-		"changed.[].text":         noAfterInTheWalk,
-	},
-	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
-	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/issues/{key}/messages": {
-		"[].message.reply_block.text":         noBlockAboveARoot,
-		"threads.[].message.reply_block.text": noBlockAboveARoot,
-	},
-	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v1/inbox": {
-		"[].answer.selected":            noAnswerOnAnOpenAsk,
-		"[].answer.text":                noAnswerOnAnOpenAsk,
-		"[].resolution.reason":          noAnswerOnAnOpenAsk,
-		"[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/me/inbox": {
-		"items.[].ask.answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].ask.answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].ask.resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].ask.thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].ask.thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/asks": {
-		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v1/issues/{key}": {
-		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
-		"open_asks.[].answer.text":       noAnswerOnAnOpenAsk,
-		"open_asks.[].resolution.reason": noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/issues/{key}": {
-		"open_asks.[].answer.selected":                                 noAnswerOnAnOpenAsk,
-		"open_asks.[].answer.text":                                     noAnswerOnAnOpenAsk,
-		"open_asks.[].resolution.reason":                               noAnswerOnAnOpenAsk,
-		"open_asks.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
-		"open_asks.[].thread.answers.[].text":                          noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
-		"open_asks.[].thread.replies.[].body":                          noThreadOnTheseAsks,
-		"open_asks.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
-		"artifacts.[].markdown":                                        noTextOnTheIssuesDocuments,
-		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
-		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
-	},
-	"GET /api/v1/issues/{key}/decisions": {
-		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
-		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
-		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
-		"open_questions.[].rewrite.original.body":                           noRewriteOnTheseAsks,
-		"open_questions.[].rewrite.original.options.[].description":         noRewriteOnTheseAsks,
-		"open_questions.[].rewrite.original.options.[].label":               noRewriteOnTheseAsks,
-		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
-		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
-	},
-	"GET /api/v2/issues/{key}/decisions": {
-		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
-		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
-		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
-		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
-		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
-	},
-	"GET /api/v1/issues/{key}/references": {"members.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v2/issues/{key}/references": {
-		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
-		"items.[].artifact.markdown":         noTextOnACitedDocument,
-		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
-		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
-	},
-	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v2/artifacts/{id}/references": {
-		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
-		"items.[].artifact.markdown":         noTextOnACitedDocument,
-		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
-		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
-	},
-	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
-	relatedRead: {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
-	relatedSearchesRead: {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
+var noTextAtPath = map[string]map[string]string{}
+
+// AddNoTextAtPath adds entries to noTextAtPath, each from the module file of its route (addToMap).
+func AddNoTextAtPath(entries map[string]map[string]string) struct{} {
+	return addToMap("noTextAtPath", noTextAtPath, entries, servedAsKeyed)
 }
 
 var snippetFields = map[reflect.Type]string{

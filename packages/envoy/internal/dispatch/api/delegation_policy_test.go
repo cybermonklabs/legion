@@ -11,34 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var delegationOperationRows = map[string]bool{
-	"POST /api/v1/issues/{key}/comments":   true,
-	"POST /api/v2/issues/{key}/comments":   true,
-	"POST /api/v1/artifacts/{id}/comments": true,
-	"POST /api/v2/artifacts/{id}/comments": true,
-	"POST /api/v1/comments/{id}/reply":     true,
-	"POST /api/v2/comments/{id}/replies":   true,
-	"POST /api/v1/issues/{key}/messages":   true,
-	"POST /api/v2/issues/{key}/messages":   true,
-	"POST /api/v1/messages/{id}/reply":     true,
-	"POST /api/v2/messages/{id}/replies":   true,
-	"POST /api/v1/comments/{id}/resolve":   true,
-	"PUT /api/v2/comments/{id}/state":      true,
+var delegationOperationRows = map[string]bool{}
+
+// AddDelegationOperationRows adds entries to delegationOperationRows, each from the module file of its route (addToMap).
+func AddDelegationOperationRows(entries map[string]bool) struct{} {
+	return addToMap("delegationOperationRows", delegationOperationRows, entries, servedAsKeyed)
 }
 
-var delegationComputationRows = map[string]bool{
-	"POST /api/v1/markdown/round-trip":             true,
-	"POST /api/v2/markdown-round-trips":            true,
-	"POST /api/v1/markdown/file-round-trip":        true,
-	"POST /api/v2/markdown-file-round-trips":       true,
-	"POST /api/v1/projects/{key}/related":          true,
-	"POST /api/v2/projects/{key}/related-searches": true,
-	"POST /api/v1/projects/{key}/delivery-rank":    true,
-	"POST /api/v2/projects/{key}/delivery-rank":    true,
-	"POST /api/v1/issues/{key}/results/dry-run":    true,
-	"POST /api/v2/issues/{key}/results/dry-run":    true,
-	"POST /api/v1/delivery-rank":                   true,
-	"POST /api/v2/delivery-rank":                   true,
+var delegationComputationRows = map[string]bool{}
+
+// AddDelegationComputationRows adds entries to delegationComputationRows, each from the module file of its route (addToMap).
+func AddDelegationComputationRows(entries map[string]bool) struct{} {
+	return addToMap("delegationComputationRows", delegationComputationRows, entries, servedAsKeyed)
 }
 
 func delegationInventoryRead(route apiRoute) bool {

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Each route's entries in the route inventory lists of Dispatch's `internal/dispatch/api` tests live
+  in its module's own test file, `module_<module>_test.go`, which claims the module's routes and
+  adds the entries through each list's add function; `TestEachEntryIsInItsModulesFile` holds every
+  served route to one module file and every entry to the file that claims its route. The lists hold
+  the same entries as before. No answer, OpenAPI document or route index changes.
+time: 2026-12-24T21:30:00Z
+custom:
+    Issue: INFRA-7486

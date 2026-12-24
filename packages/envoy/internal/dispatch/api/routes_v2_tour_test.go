@@ -75,11 +75,18 @@ func tourBearer(token string) tourCaller { return tourCaller{Token: token} }
 
 var tourGroups = map[string]func() []tourStep{}
 
-func addTourSteps(group string, steps func() []tourStep) {
+// AddTourSteps adds a group's steps to the tour, recording the route of each step and the file that
+// adds them. A group added twice is a mistake in the files that name it, and panics naming it.
+func AddTourSteps(group string, steps func() []tourStep) struct{} {
+	file := callerFile(2)
 	if _, added := tourGroups[group]; added {
 		panic("the route tour's group " + group + " is added twice")
 	}
 	tourGroups[group] = steps
+	for _, step := range steps() {
+		addedEntries = append(addedEntries, addedEntry{list: "tourGroups", entry: step.name(), file: file, routes: []string{step.route()}})
+	}
+	return struct{}{}
 }
 
 func (step tourStep) route() string {

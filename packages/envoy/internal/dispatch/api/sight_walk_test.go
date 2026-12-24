@@ -242,52 +242,18 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+var sightKnownLeaks = map[string][]string{}
+
+// AddSightKnownLeaks adds entries to sightKnownLeaks, each from the module file of its route (addToMap).
+func AddSightKnownLeaks(entries map[string][]string) struct{} {
+	return addToMap("sightKnownLeaks", sightKnownLeaks, entries, servedAsKeyed)
 }
 
-var sightBlindExempt = map[string]string{
-	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
-	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
-	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
-		"403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
-		"403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
-		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
-	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
-	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
-		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
-		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v1/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
-		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
-		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
-		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
-		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+var sightBlindExempt = map[string]string{}
+
+// AddSightBlindExempt adds entries to sightBlindExempt, each from the module file of its route (addToMap).
+func AddSightBlindExempt(entries map[string]string) struct{} {
+	return addToMap("sightBlindExempt", sightBlindExempt, entries, servedAsKeyed)
 }
 
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {

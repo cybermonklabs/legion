@@ -221,11 +221,11 @@ func p0Patch(prefix string) p0IssueWrite {
 	}}
 }
 
-var p0IssueWrites = map[string]p0IssueWrite{
-	"POST /api/v1/issues":        p0Create("/api/v1"),
-	"PATCH /api/v1/issues/{key}": p0Patch("/api/v1"),
-	"POST /api/v2/issues":        p0Create("/api/v2"),
-	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),
+var p0IssueWrites = map[string]p0IssueWrite{}
+
+// AddP0IssueWrites adds entries to p0IssueWrites, each from the module file of its route (addToMap).
+func AddP0IssueWrites(entries map[string]p0IssueWrite) struct{} {
+	return addToMap("p0IssueWrites", p0IssueWrites, entries, servedAsKeyed)
 }
 
 func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {

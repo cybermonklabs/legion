@@ -10,13 +10,6 @@ import (
 	"time"
 )
 
-func init() {
-	readRowDrives["GET /api/v2/merge-window/decisions"] = rowDrive{
-		target:    "/api/v2/merge-window/decisions?repo=" + driveWindowRepo + "&day=2026-12-07",
-		statement: statementOf(`\bfrom\s+merge_window_events\b`),
-	}
-}
-
 var mergeWindowDecisionEventFields = map[string]string{
 	"number": "number", "head": "string", "kind": "string", "source": "string", "source_id": "string",
 	"event_at": "string", "decided_at": "string", "verdict": "string", "changed": "bool",

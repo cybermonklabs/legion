@@ -8,13 +8,6 @@ import (
 	"time"
 )
 
-func init() {
-	readRowDrives["GET /api/v2/merge-window/labels"] = rowDrive{
-		target:    "/api/v2/merge-window/labels?repo=" + driveWindowRepo + "&day=2026-12-07",
-		statement: statementOf(`\bfrom\s+merge_window_label_writes\b`),
-	}
-}
-
 func TestMergeWindowLabelsRouteAnswersTheRepositorysWritesOfTheDayOldestFirst(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

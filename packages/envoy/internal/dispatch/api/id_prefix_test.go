@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -955,27 +954,11 @@ type unknownIDRouteProbe struct {
 	bearer bool
 }
 
-var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
-	"PATCH /api/v1/asks/{id}":         {body: map[string]any{"question": "Which way?"}},
-	"PUT /api/v1/asks/{id}/asked-of":  {body: map[string]any{"asked_of": "alice"}},
-	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
-	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database queryer) any {
-		return map[string]any{"snoozed_until": databaseNow(t, database).Add(pastTheRun).UTC().Format(time.RFC3339)}
-	}},
-	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
-	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
-	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
-	"PATCH /api/v1/messages/{id}":                            {body: map[string]any{"body": "A corrected message."}},
-	"POST /api/v1/messages/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {bearer: true},
-	"POST /api/v1/messages/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
-	"POST /api/v1/artifacts/{id}/rebuild":                    {body: map[string]any{}},
-	"PATCH /api/v1/artifacts/{id}":                           {body: map[string]any{"name": "Launch notes"}},
-	"POST /api/v1/artifacts/{id}/versions":                   {body: map[string]any{"summary": "A named version"}},
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":     {body: map[string]any{"text_sha256": strings.Repeat("0", 64)}},
-	"PUT /api/v1/me/documents/{id}/read":                     {body: map[string]any{"version": 1}},
-	"POST /api/v1/artifacts/{id}/_test/delete-mark":          {body: map[string]any{"action": "mark"}},
+var unknownIDRouteProbes = map[string]unknownIDRouteProbe{}
+
+// AddUnknownIDRouteProbes adds entries to unknownIDRouteProbes, each from the module file of its route (addToMap).
+func AddUnknownIDRouteProbes(entries map[string]unknownIDRouteProbe) struct{} {
+	return addToMap("unknownIDRouteProbes", unknownIDRouteProbes, entries, servedAsKeyed)
 }
 
 func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {

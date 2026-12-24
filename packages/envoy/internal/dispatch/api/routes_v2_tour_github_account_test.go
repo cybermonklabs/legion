@@ -2,13 +2,10 @@ package api
 
 import (
 	"net/http"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
-
-func init() { addTourSteps("github-account", githubAccountTourSteps) }
 
 const tourPrincipalLogin = "verified-alice"
 
@@ -34,17 +31,3 @@ func (i *onePrincipalIdentity) Principal(_ *http.Request, email string) (auth.Pr
 }
 
 var _ identity.PrincipalIdentity = (*onePrincipalIdentity)(nil)
-
-func githubAccountTourSteps() []tourStep {
-	return []tourStep{{
-		Method: http.MethodGet, Pattern: "/me/github-account", Status: http.StatusOK,
-		Setup: func(*testing.T, *routeTour) tourRequest {
-			return tourRequest{As: tourVerifiedPerson()}
-		},
-	}, {
-		Method: http.MethodDelete, Pattern: "/me/github-account", Status: http.StatusOK,
-		Setup: func(*testing.T, *routeTour) tourRequest {
-			return tourRequest{As: tourVerifiedPerson()}
-		},
-	}}
-}

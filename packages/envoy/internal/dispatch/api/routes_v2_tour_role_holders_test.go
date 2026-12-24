@@ -6,68 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
-
-func roleHoldersTourSteps() []tourStep {
-	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
-	return []tourStep{
-		{
-			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-set", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
-			},
-			Missing: issueMissing,
-		},
-		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return roleHolderPublication(tour.issue(t), tourHolders)
-			},
-			Missing: issueMissing,
-		},
-		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Name: "the set it holds, in another order",
-			Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
-				tour.publishRoleHolders(t, issue, tourHolders)
-				return roleHolderPublication(issue, reversedTour(tourHolders))
-			},
-			Missing: issueMissing,
-		},
-		{
-			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
-			},
-			Missing: issueMissing,
-		},
-		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
-				return roleHolderPublication(issue, tourSessionHolders(issue))
-			},
-			Missing: issueMissing,
-		},
-		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Name: "the set it holds, in another order",
-			Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
-				holders := tourSessionHolders(issue)
-				tour.publishRoleHolderSessionSet(t, issue, holders)
-				return roleHolderPublication(issue, reversedTour(holders))
-			},
-			Missing: issueMissing,
-		},
-	}
-}
 
 var tourHolders = []issueRoleHolder{
 	{Role: "implementer", Session: "ses-tour-implementer"},
