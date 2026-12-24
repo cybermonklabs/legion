@@ -360,7 +360,7 @@ theorem refusalRecordsCurrentArchitectDuty {s t : State} {p : Part} {id : Nat}
     (step : Step s p (.base (.terminal (.answer id))) t)
     (sent : s.fleet.finalRequests id = some req) (refused : t.fleet.finalReplies id = some .refused)
     (current : t.fleet.engine.world.dispatch.issues req.key.issue = some row) :
-    t.refusalDuties (.terminal id) = some ⟨row.key req.key.issue⟩ := by
+    t.refusalDuties (.terminal id) = some ⟨row.key req.key.issue, s.now⟩ := by
   have terminal := Fleet.stepProjectsTerminal (projectsFleet step)
   have routed := r9B_refusedTerminalRequestLeavesArchitect terminal sent refused
   cases step

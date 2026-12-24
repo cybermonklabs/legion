@@ -18,7 +18,7 @@ abbrev Address := IssueId × Nat × Duty
 
 def source (f : TimedFleet.State) : Duty → Option Debt
   | .work id => ((world f).dispatch.obligations id).map fun d => ⟨d.key, d.since, d.deadline⟩
-  | .refusal id => (f.refusalDuties id).map fun d => ⟨d.key, 0, none⟩
+  | .refusal id => (f.refusalDuties id).map fun d => ⟨d.key, d.since, none⟩
   | .parent id => (f.fleet.engine.owed id).map fun d => ⟨id.parent, d.owedSince, none⟩
 
 noncomputable def eligible (f : TimedFleet.State) (issue : IssueId) (duty : Duty) : Option Debt := by
@@ -249,5 +249,24 @@ theorem State.carriedClock {s : State} {f issue old epoch duty record}
 #print axioms State.resolveCancelled
 #print axioms State.resolveWithoutProposal
 #print axioms State.concludesTypedDuty
+
+/-- R55 and EngineModelAudit finding 8: a refused request's duty enters the
+drain with the owed time recorded at the reply, not a synthetic zero, and a
+carried disposition of it keeps exactly that time and no deadline. -/
+theorem refusalCarryKeepsOwedTime {s : State} {f : TimedFleet.State} {issue epoch : Nat} {old : Mode}
+    {id : TimedFleet.RefusalAddress} {d : TimedFleet.RefusalDuty} {record : Disposition}
+    (stored : f.refusalDuties id = some d)
+    (valid : CanRecord s f issue old epoch (.refusal id) record) (carry : record.conclusion = .carry) :
+    record.debt = ⟨d.key, d.since, none⟩ := by
+  cases valid with
+  | handled _ _ _ => cases carry
+  | cancelled _ _ _ => cases carry
+  | carry _ current _ openNow _ =>
+    have found := (eligibleSource openNow).1
+    simp [source, stored] at found
+    subst found
+    rfl
+
+#print axioms refusalCarryKeepsOwedTime
 
 end Engine.V7.NativeDutyDrain

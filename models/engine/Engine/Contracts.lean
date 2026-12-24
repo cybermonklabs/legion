@@ -646,7 +646,7 @@ def RegisteredWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : 
 def DutyClock (s : RuleRunner.State) : DutyId → Option (Nat × Option Nat)
   | .work id => ((world s).dispatch.obligations id).map fun d => (d.since, d.deadline)
   | .parent id => ((fleet s).engine.owed id).map fun d => (d.owedSince, none)
-  | .refusal id => ((timed s).refusalDuties id).map fun _ => (0, none)
+  | .refusal id => ((timed s).refusalDuties id).map fun d => (d.since, none)
 
 def IssueDrainPhase (s : RuleRunner.State) (issue : IssueId)
     (owner target : OpaqueModeDrain.Mode) : Prop :=
