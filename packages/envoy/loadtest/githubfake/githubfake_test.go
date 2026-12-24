@@ -322,7 +322,16 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}},
 		{name: "a head's check suites", class: "GET /repos/{owner}/{repo}/commits/{sha}/check-suites", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/check-suites?per_page=100&page=1", token: "installation", status: 200,
-			check: hasList("check_suites")},
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				page := decode[struct {
+					TotalCount  int         `json:"total_count"`
+					CheckSuites []fakeSuite `json:"check_suites"`
+				}](t, body)
+				if page.TotalCount != 1 || len(page.CheckSuites) != 1 || page.CheckSuites[0].App.ID != 15368 ||
+					page.CheckSuites[0].Status != "completed" || page.CheckSuites[0].LatestCheckRunsCount != 5 || page.CheckSuites[0].CreatedAt.IsZero() {
+					t.Errorf("the head's suites are %s; want GitHub Actions' one completed suite of the 5 runs the sample gives, with its created_at", body)
+				}
+			}},
 		{name: "a head's commit statuses", class: "GET /repos/{owner}/{repo}/commits/{sha}/status", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/status?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("statuses")},
@@ -532,7 +541,16 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			path: "/repos/acme/widgets/actions/workflows/ci.yaml/runs?created=2026-12-01T00:00:00Z..2026-12-02T00:00:00Z&per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("workflow_runs")},
 		{name: "a commit's workflow runs", class: "GET /repos/{owner}/{repo}/actions/runs", method: "GET", path: "/repos/acme/widgets/actions/runs?head_sha=" + headSHA, token: "installation", status: 200,
-			check: hasList("workflow_runs")},
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				page := decode[struct {
+					TotalCount   int               `json:"total_count"`
+					WorkflowRuns []fakeWorkflowRun `json:"workflow_runs"`
+				}](t, body)
+				if page.TotalCount != 1 || len(page.WorkflowRuns) != 1 || page.WorkflowRuns[0].HeadSHA != headSHA ||
+					page.WorkflowRuns[0].CheckSuiteID <= 0 || page.WorkflowRuns[0].RunAttempt != 1 || page.WorkflowRuns[0].RunStartedAt.IsZero() {
+					t.Errorf("the head's workflow runs are %s; want its suite's one attempt, with its start", body)
+				}
+			}},
 		{name: "a workflow run", class: "GET /repos/{owner}/{repo}/actions/runs/{run}", method: "GET", path: "/repos/acme/widgets/actions/runs/77", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				run := decode[struct {
