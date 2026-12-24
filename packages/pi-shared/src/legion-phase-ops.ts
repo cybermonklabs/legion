@@ -103,7 +103,7 @@ export async function reportA2Work(
         pull_requests: report.evidence.pull_requests ?? [],
       },
     }),
-    crypto.randomUUID()
+    Bun.randomUUIDv5(JSON.stringify([request, attempt]), "url")
   );
 }
 

@@ -2267,12 +2267,12 @@ test("read_record hands on what a reviewing issue's round waits on from GitHub",
   expect(stuck.record.mergeWait).toEqual(issues["LEGION-219"].mergeWait);
   expect(stuck.record.mergeWait).toEqual({
     waitsOn: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-    mergeState: "behind",
+    mergeState: "draft",
     stateReadAt: "2126-09-22T09:16:12Z",
     headUpdatedAt: "2126-09-20T14:05:33Z",
     checkRuns: 2,
     toldHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-    toldState: "behind",
+    toldState: "draft",
   });
   const first = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-218" })) as {
     record: Record<string, unknown>;
@@ -3077,7 +3077,7 @@ test("declare_wait sends an A2 wait's id and the event types that end it", async
   ]);
 });
 
-test("an A2 report writes one handoff with its session, request, attempt, outcome, evidence and a key of its own", async () => {
+test("an A2 report writes one handoff with its session, request, attempt, outcome, evidence and one key per request and attempt", async () => {
   const sent: { issue: string; body: unknown; key: string }[] = [];
   const client: WorkReportWriter = {
     writeWorkReport: async (issue, body, key) => {
@@ -3086,7 +3086,7 @@ test("an A2 report writes one handoff with its session, request, attempt, outcom
     },
   };
   const head = "a".repeat(40);
-  const report = () =>
+  const report = (attempt: string) =>
     reportA2Work(
       async () => client,
       "LEGION-208",
@@ -3094,7 +3094,7 @@ test("an A2 report writes one handoff with its session, request, attempt, outcom
       "ses-implementer",
       {
         LEGION_SESSION_REQUEST_ID: "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
-        LEGION_SESSION_ATTEMPT: "legion-x:1",
+        LEGION_SESSION_ATTEMPT: attempt,
       },
       {
         op: "report",
@@ -3103,8 +3103,8 @@ test("an A2 report writes one handoff with its session, request, attempt, outcom
         evidence: { end_commit: head, pull_requests: [{ repo: "acme/widgets", number: 12, head }] },
       }
     );
-  await expect(report()).resolves.toEqual({ credit: "credited" });
-  await report();
+  await expect(report("legion-x:1")).resolves.toEqual({ credit: "credited" });
+  await report("legion-x:1");
   expect(sent.map(({ issue, body }) => ({ issue, body }))).toEqual(
     Array(2).fill({
       issue: "LEGION-208",
@@ -3124,8 +3124,11 @@ test("an A2 report writes one handoff with its session, request, attempt, outcom
       },
     })
   );
-  expect(sent[0]?.key).toMatch(/^[0-9a-f-]{36}$/);
-  expect(sent[1]?.key).not.toBe(sent[0]?.key);
+  expect(sent[0]?.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(sent[1]?.key).toBe(sent[0]?.key);
+  await report("legion-x:2");
+  expect(sent[2]?.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(sent[2]?.key).not.toBe(sent[0]?.key);
 });
 
 test("an A2 report needs the request and attempt of its launch and sends nothing without them", async () => {
