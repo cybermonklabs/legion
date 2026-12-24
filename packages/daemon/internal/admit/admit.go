@@ -2031,7 +2031,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
-			if heldKeys(issue.Key) {
+			if heldKeys(issue.Key) || (candidate.Kind == record.LineMemberRestart && heldKeys(issue.Tree)) {
 				moves.pass(candidate, place, record.PassedHeldKey)
 				waits.stop(line[at:])
 				stopped = true
