@@ -7,6 +7,9 @@
       "number": 2,
       "title": "Issue started with its epic",
       "status": "in_progress",
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 1,
       "priority": null,
       "resolved_priority": null,
       "priority_from": null,
@@ -58,6 +61,9 @@
           "number": 3,
           "title": "Child unlinked from the issue",
           "status": "backlog",
+          "run_epoch": 2,
+          "mode": "a1",
+          "mode_epoch": 1,
           "priority": null,
           "resolved_priority": null,
           "priority_from": null,
@@ -109,6 +115,9 @@
           "number": 2,
           "title": "Issue started with its epic",
           "status": "in_progress",
+          "run_epoch": 2,
+          "mode": "a1",
+          "mode_epoch": 1,
           "priority": null,
           "resolved_priority": null,
           "priority_from": null,
@@ -154,12 +163,12 @@
       "known": false,
       "items": [],
       "event_ids": [
-        10,
-        11,
-        12,
         13,
-        14,
-        15
+        15,
+        16,
+        17,
+        19,
+        20
       ]
     }
   }

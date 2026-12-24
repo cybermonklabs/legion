@@ -30,7 +30,7 @@ func TestTheRuleHoldsOnlyInTheProjectsItLists(t *testing.T) {
 			closing = writer.write(unlistedParent, "done")
 			requireTakenByTheRule(t, closing, rig.send(t, closing))
 			rig.requireIssue(t, unlistedParent, "done", "")
-			rig.requireIssue(t, unlistedChild, "todo", unlistedParent)
+			rig.requireIssue(t, unlistedChild, "backlog", unlistedParent)
 		})
 	}
 }
@@ -241,7 +241,7 @@ func TestAnUnlistedParentCanCloseOverAnOpenListedChild(t *testing.T) {
 	closing := patchOf(parent, map[string]any{"status": "done"})
 	requireTakenByTheRule(t, closing, rig.send(t, closing))
 	rig.requireIssue(t, parent, "done", "")
-	rig.requireIssue(t, child, "todo", parent)
+	rig.requireIssue(t, child, "backlog", parent)
 }
 
 func TestAListedChildsReopenLeavesItsUnlistedParentClosed(t *testing.T) {

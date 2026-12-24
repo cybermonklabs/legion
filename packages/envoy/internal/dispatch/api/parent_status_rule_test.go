@@ -435,10 +435,10 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 			})
 		}
 	}
-	t.Run("the status-change route: a parent to done over a child in todo with no option", func(t *testing.T) {
+	t.Run("status change without the rule stops an open child", func(t *testing.T) {
 		t.Parallel()
 		parent := rig.file(t, "Parent closed through the route", "in_progress", "")
-		child := rig.file(t, "Child left in todo", "todo", parent)
+		child := rig.file(t, "Open child", "todo", parent)
 		write := statusChangeOf(parent, map[string]any{"status": "done"})
 		if response := rig.send(t, write); response.Code != http.StatusOK {
 			t.Fatalf("%s with the rule off: status=%d body=%s, want 200", write, response.Code, response.Body.String())
@@ -446,8 +446,8 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 		if status, _ := rig.issue(t, parent); status != "done" {
 			t.Errorf("the call left %s %s, want done", parent, status)
 		}
-		if status, parentOf := rig.issue(t, child); status != "todo" || parentOf == nil || *parentOf != parent {
-			t.Errorf("the call left %s %s under %v, want todo under %s", child, status, parentOf, parent)
+		if status, parentOf := rig.issue(t, child); status != "backlog" || parentOf == nil || *parentOf != parent {
+			t.Errorf("the call left %s %s under %v, want backlog under %s", child, status, parentOf, parent)
 		}
 	})
 }
@@ -660,7 +660,9 @@ type ruleStatusEvent struct {
 func ruleStatusEvents(t *testing.T, database *store.Store, key string, seq int) []ruleStatusEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select coalesce(payload ->> 'status', ''), coalesce(payload -> 'changed' = '["status", "closed_at"]'::jsonb, false), xmin::text
+		select coalesce(payload ->> 'status', ''), coalesce(payload -> 'changed' = case
+			when payload ->> 'status' = 'backlog' then '["status", "run_epoch", "closed_at"]'::jsonb
+			else '["status", "closed_at"]'::jsonb end, false), xmin::text
 		from events where issue_key = $1 and seq > $2 and type = 'issue.updated' order by seq
 	`, key, seq)
 	if err != nil {
@@ -677,10 +679,7 @@ func ruleStatusEvents(t *testing.T, database *store.Store, key string, seq int) 
 	return events
 }
 
-// TestAHoldOfAParentIsTakenAndChangesNoChild: with the rule on, a parent's move to a hold - backlog,
-// icebox or triage - over children in work is taken, and changes no child: each child keeps its
-// status and its parent. Each writer of a status alone takes it.
-func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
+func TestAHoldOfAParentStopsEachOpenChild(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
 	for _, hold := range []string{"backlog", "icebox", model.IssueStatusTriage} {
@@ -689,17 +688,29 @@ func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
 			t.Run(label, func(t *testing.T) {
 				t.Parallel()
 				parent := rig.file(t, label+": the parent", "in_progress", "")
-				children := map[string]string{}
-				for _, status := range []string{"todo", "in_progress", "testing", "backlog"} {
-					children[rig.file(t, label+": a child in "+status, status, parent)] = status
+				childEpochs := map[string]int64{}
+				epoch := func(issue string) int64 {
+					t.Helper()
+					var run int64
+					if err := rig.database.Pool.QueryRow(t.Context(), `select run_epoch from issues where key=$1`, issue).Scan(&run); err != nil {
+						t.Fatal(err)
+					}
+					return run
+				}
+				for _, status := range []string{"todo", "in_progress", "testing", "backlog", "icebox", "triage"} {
+					child := rig.file(t, label+": a child in "+status, status, parent)
+					childEpochs[child] = epoch(child)
 				}
 				write := writer.write(parent, hold)
 				if response := rig.send(t, write); response.Code != http.StatusOK {
 					t.Fatalf("%s to %s over children in work: status=%d body=%.400s, want it taken", write, hold, response.Code, response.Body.String())
 				}
 				rig.requireIssue(t, parent, hold, "")
-				for child, status := range children {
-					rig.requireIssue(t, child, status, parent)
+				for child, before := range childEpochs {
+					rig.requireIssue(t, child, "backlog", parent)
+					if got := epoch(child); got != before+1 {
+						t.Errorf("%s epoch = %d after %s, want %d", child, got, hold, before+1)
+					}
 				}
 			})
 		}
