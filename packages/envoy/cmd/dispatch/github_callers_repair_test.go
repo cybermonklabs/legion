@@ -65,6 +65,11 @@ func seedCIRepairReceipts(t *testing.T, client *bus.Client, pool *store.Pool, sh
 	if err != nil || stream.LastSeq < 5 {
 		t.Fatalf("read repair census stream: %+v, %v", stream, err)
 	}
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions
+		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, 0, $3, $3)`, bus.DispatchCIDurable, stream.Epoch, stream.Now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery
 		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
 		values ($1,1,5,$2,$3,$3,'ready')`, stream.Epoch, int64(stream.LastSeq), stream.Now); err != nil {

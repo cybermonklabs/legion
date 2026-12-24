@@ -193,6 +193,6 @@ type startupWakes struct {
 	searchItemsEvents                                 <-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
-	privateProjects                                   <-chan struct{}
+	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

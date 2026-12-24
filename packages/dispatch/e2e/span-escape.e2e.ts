@@ -1,30 +1,4 @@
-/**
- * `**Zed**` that a person types into the spec editor carries the authorship mark the editor puts
- * on typed text. The browser editor writes that mark as a span, and it writes each star inside
- * the span escaped (`<span data-proof="authored" ...>\*\*Zed\*\*</span>`). So both readers read
- * the stars back as text under the mark and not as bold `Zed`: the editor's own markdown import
- * and Go's parse, which is what the server stores.
- *
- * The editor's input rules would take the stars first: the strong rule turns a typed `**Zed**`
- * into bold `Zed` before a writer sees it. So the row takes every input rules plugin off the live
- * editor before it types. Milkdown's one such plugin is keyed `MILKDOWN_CUSTOM_INPUTRULES$`
- * (`customInputRules`, `@milkdown/prose` 7.22.1), and its spec says what it is with
- * `isInputRules`, the flag that prosemirror-inputrules' own `undoInputRule` reads. The row removes
- * each plugin that has this flag.
- *
- * How the row reaches the live editor: the server serves a Vite build, so no hook of this suite is
- * inside it. As `e2e/parse-counting.ts` does, the row rewrites every JavaScript asset the browser
- * asks for as it is served (`rewriteScripts`, `e2e/rewrite-scripts.ts`). The rewrite stores the
- * receiver of each `setBlockMarks` call on the window before the call runs:
- *
- *   handle.setBlockMarks(marks)  ->  (globalThis.__spanEscapeHandle=handle).setBlockMarks(marks)
- *
- * The call itself runs unchanged. `ProofDocument.tsx` makes this call on the editor's handle each
- * time it binds a live editor, so the handle stored is the live spec editor's. The row asserts
- * that the rewrite replaced at least one call and that the stored handle draws the page's document
- * editor, so a build that renames the call fails the row and cannot pass it vacuously.
- *
- * @stack real the spec is the Go server's document, opened over its live socket in the build the
+/** @stack real the spec is the Go server's document, opened over its live socket in the build the
  * server serves, and Go's markdown round-trip route answers what the server would store of the
  * text the browser editor wrote
  */

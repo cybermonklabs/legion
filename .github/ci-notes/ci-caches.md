@@ -119,9 +119,6 @@ A pull request's ordinary run passes `--test_timeout_filters=short,moderate --te
 So no test on a pull request reads the module cache.
 The Go build-tag and test-name checks use the declared Go SDK in the sandbox. They do not require the job's module cache.
 
-The x86-64 leg sets up its Buildx builder only when a selected target needs to build an image or a selected target reads the listener image.
-Its step took 10 s at the median and 13 s at p90 of the 15 test-x86_64 pull request legs below.
-
 What a skipped restore changes is speed alone, never a key or a result.
 The tests see the caches through `GOCACHE` and `GOMODCACHE` (`.bazelrc`'s `test:ci --test_env` lines), whose values setup-bazel's `export-go-env` reads from `go env` (with `GOROOT`) and which name the same paths with or without a restore; `GOPATH` is a bare `--test_env` that the job leaves unset.
 Cached tests that invoke `go` or `gofmt` declare the tool in their Bazel target.
@@ -375,7 +372,6 @@ The test legs read this fill's package objects and modules through the targets t
 In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)):
 
 - docs/site's build
-- pack_envoy_binaries
 - smoke_test
 - the builds of the pi-legion suite
 - the two-build wrappers
@@ -387,6 +383,7 @@ A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools
 - the envoy module's gofmt targets
 - the envoy module's tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`)
 - the envoy module's textcheck targets
+- the listener archive's license discovery (`pack_envoy_binaries` uses Bazel-built binaries)
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages the database skip counter's harness ran then (internal/cipher/api, cmd/cipherd, internal/dispatch/api, internal/fold and internal/holdrecord; that harness is gone), was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).

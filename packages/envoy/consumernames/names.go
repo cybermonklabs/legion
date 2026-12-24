@@ -122,6 +122,7 @@ type Selection struct {
 	Info     *jetstream.ConsumerInfo
 	Missing  bool
 	Created  bool
+	Deleted  *Deletion
 }
 
 func (s Selection) with(record Record, revision uint64) Selection {
@@ -195,8 +196,10 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 	}
 	var waitingSince time.Time
 	var waitingFor string
+	var settled *Deletion
 	for conflicts := 0; ; {
 		sel, err := n.read(ctx, logical)
+		sel.Deleted = settled
 		if err != nil {
 			return sel, err
 		}
@@ -207,6 +210,10 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 				}
 				return n.cfg.Now().Sub(waitingSince) >= n.cfg.SettleAge
 			})
+			if next.Deleted != nil {
+				settled = next.Deleted
+			}
+			next.Deleted = settled
 			switch {
 			case errors.Is(err, errSettleLater):
 				if err := sleep(ctx, n.cfg.Poll); err != nil {
@@ -215,7 +222,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 				continue
 			case errors.Is(err, ErrConflict):
 				if conflicts++; conflicts > MaxConflicts {
-					return sel, err
+					return next, err
 				}
 				continue
 			case err != nil:
@@ -245,6 +252,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			return sel, err
 		}
 		created, err := n.reserve(ctx, sel, start, create, OperationMissingCurrent)
+		created.Deleted = settled
 		if errors.Is(err, ErrConflict) {
 			if conflicts++; conflicts > MaxConflicts {
 				return created, err
@@ -602,7 +610,7 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 		_, err := n.info(ctx, logical, name)
 		switch {
 		case err == nil && deleteHeld:
-			err := n.cfg.Server.Delete(ctx, name)
+			_, err := n.cfg.Server.Delete(ctx, name)
 			n.observeErr(OperationCleanup, err)
 			if err == nil {
 				record, _ = record.DropRetired(name, true, now)
@@ -614,59 +622,86 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 	return record
 }
 
-func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (uint64, error) {
+// Deletion is what Delete did to a logical name's current.
+type Deletion struct {
+	Floor   uint64
+	Deleted bool
+	Info    *jetstream.ConsumerInfo
+}
+
+// Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
+// (from listed when that is the current's info), records it (Config.RecordFloor) and writes the
+// start after it, deletes the consumer, and clears the current. The record and its start stay.
+// A floor that cannot be read stops the call, and is never taken as 0. It answers the floor it
+// recorded, whether the server deleted the current, and the current's info the floor was read
+// from (Deletion). An earlier call's open delete that this call's Step 0 finishes (settleDelete)
+// is answered as this call's own: the floor that delete recorded, the server's delete Step 0 sent,
+// and the info Step 0 read before it. A round the record's conflict sends back after the server
+// deleted the current finds no current to delete, so the call answers the round that deleted it.
+func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (Deletion, error) {
+	var deleted Deletion
 	for conflicts := 0; ; {
-		floor, err := n.deleteOnce(ctx, logical, listed)
+		round, err := n.deleteOnce(ctx, logical, listed)
+		if round.Deleted {
+			deleted = round
+		}
 		if errors.Is(err, ErrConflict) {
 			if conflicts++; conflicts <= MaxConflicts {
 				continue
 			}
 		}
 		n.observeErr(OperationDelete, err)
-		return floor, err
+		if deleted.Deleted {
+			return deleted, err
+		}
+		return round, err
 	}
 }
 
-func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (uint64, error) {
+func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (Deletion, error) {
 	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
+	var settled Deletion
+	if sel.Deleted != nil {
+		settled = *sel.Deleted
+	}
 	if err != nil {
-		return 0, err
+		return settled, err
 	}
 	current := sel.Record.Current
 	if current == "" {
-		return 0, nil
+		return settled, nil
 	}
 	if listed != nil && listed.Name == current {
 		if err := n.Owns(logical, listed); err != nil {
-			return 0, err
+			return Deletion{}, err
 		}
 	} else if _, err := n.info(ctx, logical, current); err != nil && !errors.Is(err, ErrNotFound) {
-		return 0, err
+		return Deletion{}, err
 	}
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpDelete, Owner: n.cfg.Owner, Old: current, ReservedAt: n.cfg.Now()}
 	if sel, err = n.write(ctx, sel, record); err != nil {
-		return 0, err
+		return Deletion{}, err
 	}
 	var info *jetstream.ConsumerInfo
 	if listed != nil && listed.Name == current {
 		info = listed
 	}
 	before := sel.Record.Start
-	if sel, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
-		return 0, err
+	var deletion Deletion
+	if sel, deletion.Info, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
+		return Deletion{}, err
 	}
-	var floor uint64
-	if sel.Record.Start != before || info != nil {
-		floor = sel.Record.Start - 1
+	if sel.Record.Start != before || deletion.Info != nil {
+		deletion.Floor = sel.Record.Start - 1
 	}
-	if err := n.cfg.Server.Delete(ctx, current); err != nil {
-		return floor, stepError(logical, OperationDelete, current, err)
+	if deletion.Deleted, err = n.cfg.Server.Delete(ctx, current); err != nil {
+		return deletion, stepError(logical, OperationDelete, current, err)
 	}
 	if _, err := n.clearDeleted(ctx, sel); err != nil {
-		return floor, err
+		return deletion, err
 	}
-	return floor, nil
+	return deletion, nil
 }
 
 func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor uint64, streamID string) error {
@@ -713,7 +748,7 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 		var gone bool
 		switch {
 		case err == nil:
-			if err := n.cfg.Server.Delete(ctx, name); err != nil {
+			if _, err := n.cfg.Server.Delete(ctx, name); err != nil {
 				n.observe(OperationCleanup, OutcomeError)
 				continue
 			}

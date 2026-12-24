@@ -29,6 +29,7 @@ WEB_READS = WEB_WIDE_READS | {
         _PMDOC + "task-form-paste.json",
     ],
     "web/src/__tests__/setup.ts": _STYLES,
+    "web/src/features/agent-view/AgentConversationPage.test.tsx": ["../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"],
     "web/src/features/credentials/logic/signins.test.ts": ["../contracts/fixtures/short-thumbprint.json"],
     "web/src/features/dashboard/tiles.test.ts": ["web/src/features/dashboard/fixtures/"],
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],
