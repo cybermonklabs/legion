@@ -19,10 +19,11 @@ import (
 //
 // With four cache marks (the history's end on message 6, its last question on 4 and the message
 // before it on 3, the newest on 7) the adapter keeps every one, and the cold cache encodes each of
-// the four role runs before the newest itself, marks included. A fifth mark, on message 5, is one
-// more than the adapter keeps: it drops the newest message's, the fifth it counts. Had the runs
-// before the newest been spliced in with their three marks, the SDK would have counted the newest
-// message's mark as its second and kept it, so the SDK encodes that request whole.
+// the four role runs before the newest itself, marks included, and splices in the newest run's two
+// long texts, a tool result's and a user text's. A fifth mark, on message 5, is one more than the
+// adapter keeps: it drops the newest message's, the fifth it counts. Had the runs before the newest
+// been spliced in with their three marks, the SDK would have counted the newest message's mark as
+// its second and kept it, so the SDK encodes that request whole.
 func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 	t.Parallel()
 	odd := "quote \" backslash \\ <tag> & amp \u2028 \u2029 ctl \x01\x1f\x7f tab\t nl\n cr\r bs\b ff\f é 🚀 bad \xff\xfe end"
@@ -44,15 +45,15 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 		}},
 		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "late input"}}},
 		{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: "answer"}, {Kind: ToolCallBlock, ToolCallID: "call_c", Name: "read", Input: json.RawMessage(`{"path":"a&b"}`)}}},
-		{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_c", Name: "read", Text: "contents"}}},
+		{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_c", Name: "read", Text: "contents " + strings.Repeat(odd, 64)}}},
 	}
 	cases := []struct {
-		name    string
-		extra   func([]provider.Message)
-		encoded int
+		name             string
+		extra            func([]provider.Message)
+		encoded, spliced int
 	}{
-		{name: "four marks", encoded: 4},
-		{name: "five marks", extra: func(m []provider.Message) { markCache(m, 5) }, encoded: 0},
+		{name: "four marks", encoded: 4, spliced: 2},
+		{name: "five marks", extra: func(m []provider.Message) { markCache(m, 5) }},
 	}
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
 		for _, c := range cases {
@@ -60,7 +61,7 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 				t.Parallel()
 				s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
 				req := callRequest(t, s, kind)
-				req.History, req.Input = history, []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "newest " + odd}}}}
+				req.History, req.Input = history, []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "newest " + strings.Repeat(odd, 64)}}}}
 				req.extraMarks = c.extra
 				var cache RequestPrefix
 				for _, prefix := range []*RequestPrefix{nil, &cache} {
@@ -74,8 +75,8 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 					t.Fatalf("recorded %d requests, want 2", len(got))
 				}
 				sameRequest(t, got[1].body, got[0].body)
-				if cache.encoded != c.encoded {
-					t.Fatalf("%d role runs were encoded here, want %d", cache.encoded, c.encoded)
+				if cache.encoded != c.encoded || cache.spliced != c.spliced {
+					t.Fatalf("%d role runs were encoded and %d texts spliced here, want %d and %d", cache.encoded, cache.spliced, c.encoded, c.spliced)
 				}
 				if n := bytes.Count(got[0].body, []byte(`"cache_control"`)); n != maxCacheMarks {
 					t.Fatalf("the SDK's request holds %d cache marks, want %d", n, maxCacheMarks)
@@ -85,13 +86,14 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 	}
 }
 
-// The A40 load test's window, encoded here on its second call: thirteen user messages of 64 KiB,
-// the model's reply with thinking, prose and a tool call, and the tool's result. Its first call
-// sends the thirteen messages alone, all of them the newest role run, so nothing is encoded. Its
-// second holds four cache marks and none on the system prompt or the tools, so both role runs
-// before the tool's result are encoded here, the opening run of thirteen messages with its marks,
-// whether the history ends before the reply, as the driver splits a window (reqctx.request), or
-// after it. Each request is the SDK's byte for byte.
+// The A40 load test's window, encoded here: thirteen user messages of 64 KiB, the model's reply
+// with thinking, prose and a tool call, and the tool's result. Its first call sends the thirteen
+// messages alone, all of them the newest role run, so no run is encoded, and each of the thirteen
+// texts is spliced in. Its second holds four cache marks and none on the system prompt or the
+// tools, so both role runs before the tool's result are encoded here, the opening run of thirteen
+// messages with its marks, and the tool's result is spliced in, whether the history ends before
+// the reply, as the driver splits a window (reqctx.request), or after it. Each request is the
+// SDK's byte for byte.
 func TestAnthropicHistoryEncodesTheA40Window(t *testing.T) {
 	t.Parallel()
 	users := make([]Message, 13)
@@ -115,7 +117,7 @@ func TestAnthropicHistoryEncodesTheA40Window(t *testing.T) {
 			s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
 			req := callRequest(t, s, AnthropicMessages)
 			var cache RequestPrefix
-			var encoded []int
+			var encoded, spliced []int
 			for _, prefix := range []*RequestPrefix{nil, &cache} {
 				req.Prefix = prefix
 				for _, call := range [][2][]Message{{nil, users}, {window[:history:history], window[history:]}} {
@@ -124,7 +126,7 @@ func TestAnthropicHistoryEncodesTheA40Window(t *testing.T) {
 						t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
 					}
 					if prefix != nil {
-						encoded = append(encoded, cache.encoded)
+						encoded, spliced = append(encoded, cache.encoded), append(spliced, cache.spliced)
 					}
 				}
 			}
@@ -134,13 +136,43 @@ func TestAnthropicHistoryEncodesTheA40Window(t *testing.T) {
 			}
 			sameRequest(t, got[2].body, got[0].body)
 			sameRequest(t, got[3].body, got[1].body)
-			if fmt.Sprint(encoded) != "[0 2]" {
-				t.Fatalf("role runs encoded here after each call: %v, want [0 2]", encoded)
+			if fmt.Sprint(encoded, spliced) != "[0 2] [13 14]" {
+				t.Fatalf("role runs encoded and texts spliced here after each call: %v %v, want [0 2] [13 14]", encoded, spliced)
 			}
 			if n := bytes.Count(got[1].body, []byte(`"cache_control"`)); n != maxCacheMarks {
 				t.Fatalf("the second request holds %d cache marks, want %d", n, maxCacheMarks)
 			}
 		})
+	}
+}
+
+// The A40 window's soft compaction: the whole conversation as the one text of one new message,
+// sent with a request prefix of its own, as reqctx's summary call sends it. No role run comes
+// before it, so none is encoded; the text is spliced in, and the request is the SDK's byte for byte.
+func TestAnthropicSpliceCarriesASummaryInput(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	for b.Len() < 832<<10 {
+		fmt.Fprintf(&b, "item at %d: <output> & \"quoted\" \u2028 tab\t\n", b.Len())
+	}
+	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+	req := callRequest(t, s, AnthropicMessages)
+	req.System = "You write the summary that replaces the earlier part of the conversation."
+	req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: b.String()}}}}
+	var cache RequestPrefix
+	for _, prefix := range []*RequestPrefix{nil, &cache} {
+		req.Prefix = prefix
+		if r, err := Call(context.Background(), req); err != nil || r.Fault != "" {
+			t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
+		}
+	}
+	got := s.requests()
+	if len(got) != 2 {
+		t.Fatalf("recorded %d requests, want 2", len(got))
+	}
+	sameRequest(t, got[1].body, got[0].body)
+	if cache.encoded != 0 || cache.spliced != 1 {
+		t.Fatalf("%d role runs were encoded and %d texts spliced here, want 0 and 1", cache.encoded, cache.spliced)
 	}
 }
 
