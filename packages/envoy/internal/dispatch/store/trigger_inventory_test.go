@@ -193,6 +193,7 @@ func dispatchTriggers() []triggerListing {
 	for _, table := range []string{"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "delivery_session_groups", "delivery_settings"} {
 		add(table, table+"_changed", table+"_changed", "delivery")
 	}
+	add("delivery_pull_requests", "delivery_forget_title_only_keys", "delivery_forget_title_only_keys", "delivery")
 	add("embeddings", "meaning_vectors_insert", "meaning_vectors_embedding_insert", "meaning vectors")
 	add("embeddings", "meaning_vectors_update", "meaning_vectors_embedding_update", "meaning vectors")
 	add("embeddings", "meaning_vectors_relabel", "meaning_vectors_embedding_update", "meaning vectors")
