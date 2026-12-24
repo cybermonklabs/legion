@@ -3,6 +3,7 @@ package toolwrap
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -40,11 +41,18 @@ func TestOpenToolDirectoryRejectsSwappedSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(old, "child"), leaf); err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{clean, leaf, "relative", root + "/moved/../moved"} {
-		fd, err := openToolDirectory(dir)
+	for _, tc := range []struct{ dir, want string }{
+		{clean, "parent is a symbolic link"},
+		{leaf, "leaf is a symbolic link"},
+		{"relative", "not an absolute, clean path"},
+		{root + "/moved/../moved", "not an absolute, clean path"},
+	} {
+		fd, err := openToolDirectory(tc.dir)
 		if err == nil {
-			_ = os.NewFile(uintptr(fd), dir).Close()
-			t.Errorf("openToolDirectory(%q) opened a symlink or noncanonical path", dir)
+			_ = os.NewFile(uintptr(fd), tc.dir).Close()
+			t.Errorf("openToolDirectory(%q) opened a symlink or noncanonical path", tc.dir)
+		} else if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("openToolDirectory(%q) = %v; want an error saying %q", tc.dir, err, tc.want)
 		}
 	}
 }
