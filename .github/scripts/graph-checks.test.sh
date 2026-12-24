@@ -5,8 +5,18 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/graph-checks.XXXXXXXXXX")
+export TMPDIR=$work
+cleanup() {
+  if [ "$FAIL" -ne 0 ]; then
+    for output in "$work"/*.out; do
+      printf '\n--- %s ---\n' "${output##*/}"
+      cat "$output"
+    done
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 tree=$work/tree
 mkdir -p "$tree/.github/scripts" "$tree/bazel"

@@ -403,7 +403,7 @@ def shell_lines(text):
         current += line
         escaped = (len(current) - len(current.rstrip("\\"))) % 2
         if escaped and not in_comment(current[:-1]):
-            current = current[:-1] + " "
+            current = current[:-1]
             continue
         lines.append(current)
         current = ""
@@ -412,7 +412,7 @@ def shell_lines(text):
 
 def in_comment(text):
     try:
-        return shlex.split(text, comments=True) != shlex.split(text)
+        return shlex.split(text, comments=True) == shlex.split(text + " ''", comments=True)
     except ValueError:
         return False
 
@@ -437,6 +437,12 @@ def image_test_timeouts(path):
             raise ValueError(
                 f"{path}: cannot read the words of {line.strip()!r}: {error}"
             ) from error
+        if not any("test_timeout" in word for word in words) and "test_timeout" in re.sub(
+            r"[\"'\\]", "", " ".join(words)
+        ):
+            raise ValueError(
+                f"{path}: {line.strip()!r} spells --test_timeout in a form this check does not read"
+            )
         values = []
         for index, word in enumerate(words):
             for flag in TIMEOUT_FLAG.finditer(word):

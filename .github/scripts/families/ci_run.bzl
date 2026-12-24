@@ -380,13 +380,14 @@ def ci_run_targets():
         ],
     )
 
-    harness_test(
+    tool_harness_test(
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
         data = [
             "graph-checks.sh",
             "test-lib.sh",
         ],
+        tools = ["tar"],
     )
 
     harness_test(

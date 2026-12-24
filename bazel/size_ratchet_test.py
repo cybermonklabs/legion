@@ -391,6 +391,7 @@ class SizeRatchetTest(unittest.TestCase):
         filters = "fast=(--test_timeout_filters=short,moderate)\n"
         base_leg.write_text(targets + smoke + held + filters)
         unread = "comparison UNKNOWN: .github/scripts/ci-leg.sh: "
+        mangled = "x --test_time\\\\out"
         for text, diagnostics in (
             (smoke + held + filters, ()),
             (smoke.replace("1200", "900") + held, ()),
@@ -430,6 +431,18 @@ class SizeRatchetTest(unittest.TestCase):
             (
                 smoke + "# a note that ends in a backslash \\\n" + smoke.replace("1200", "3600") + held,
                 (unread + "//p:smoke has more than one --test_timeout",),
+            ),
+            (
+                smoke + "# an unmatched ' in a comment ending in a backslash \\\n" + smoke.replace("1200", "3600") + held,
+                (unread + "//p:smoke has more than one --test_timeout",),
+            ),
+            (
+                smoke + smoke.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held,
+                (unread + "//p:smoke has more than one --test_timeout",),
+            ),
+            (
+                smoke + held + mangled + "\n",
+                (unread + f"{mangled!r} spells --test_timeout in a form this check does not read",),
             ),
         ):
             with self.subTest(text=text):
