@@ -255,6 +255,35 @@ test("the schema exposed to Oh My Pi includes the phase operation fields", () =>
   for (const field of Object.keys(phaseOpParameters(z))) expect(fields).toContain(field);
 });
 
+test("an A2 worker's legion tool offers report and declare_wait, and an A2 architect's offers no report", () => {
+  const a2Tool = (role: string) =>
+    createLegionTool({
+      pi,
+      daemon: recordingDaemon({}).daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      env: { LEGION_ISSUE_MODE: "a2", LEGION_ROLE: role },
+      session: () => claimSession(role === "architect" ? "architect" : "implementer"),
+    });
+  const operations = (role: string) => {
+    const schema = z.toJSONSchema(a2Tool(role).parameters as z.ZodType) as {
+      properties: { op: { enum: string[] } } & Record<string, unknown>;
+    };
+    return { ops: schema.properties.op.enum, fields: Object.keys(schema.properties) };
+  };
+  const worker = operations("implementer");
+  expect(worker.ops).toEqual(["report", "declare_wait", "read_build"]);
+  expect(worker.fields).toEqual(
+    expect.arrayContaining(["outcome", "body", "evidence", "waitId", "endsOn"])
+  );
+  const architect = operations("architect");
+  expect(architect.ops).toEqual(["declare_wait", "read_build"]);
+  expect(architect.fields).not.toContain("outcome");
+});
+
 test("pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form", async () => {
   const parameters = toolFor(claimSession("architect")).parameters as z.ZodType;
   const head = "51de000000000000000000000000000000000042";

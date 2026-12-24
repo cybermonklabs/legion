@@ -23,6 +23,7 @@ import {
   legionPlanReasonRules,
   legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,
@@ -31,6 +32,82 @@ import {
   retryWhileDaemonRestarts,
 } from "./daemon-client";
 import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
+
+const commitId = z.string().regex(COMMIT_ID_PATTERN, `a commit is ${COMMIT_ID_RULE_WORDS}`);
+
+export const A2ReportArguments = z.object({
+  outcome: z.enum(["pass", "fail", "done"]),
+  body: z.string().refine((value) => value.trim() !== "", { error: "report requires body" }),
+  evidence: z
+    .object({
+      start_commit: commitId.optional(),
+      end_commit: commitId.optional(),
+      link: z.string().min(1).optional(),
+      pull_requests: z
+        .array(
+          z.object({ repo: z.string().min(1), number: z.number().int().positive(), head: commitId })
+        )
+        .optional(),
+    })
+    .strict(),
+});
+
+export function a2ReportParameters(host: unknown) {
+  const api = zodSchemaApi(host);
+  const { outcome, body, evidence } = A2ReportArguments.shape;
+  return {
+    outcome: hostField(api, "outcome", outcome).optional(),
+    body: hostField(api, "body", body).optional(),
+    evidence: hostField(api, "evidence", evidence).optional(),
+  };
+}
+
+export const A2_REPORT_DESCRIPTION =
+  "report (outcome, body, evidence) records your session's one report in Dispatch when your work ends: outcome is pass, " +
+  "fail or done, body what the next reader must act on, and evidence the start_commit, end_commit, link and " +
+  "pull_requests ({repo, number, head}) it rests on. The answer says whether Dispatch credited it to your attempt. ";
+
+export async function reportA2Work(
+  connect: () => Promise<DispatchClient | undefined>,
+  issue: string,
+  role: string,
+  env: NodeJS.ProcessEnv,
+  parameters: Record<string, unknown>
+): Promise<unknown> {
+  const report = A2ReportArguments.parse(parameters);
+  const { LEGION_SESSION_REQUEST_ID: request, LEGION_SESSION_ATTEMPT: attempt } = env;
+  if (!request || !attempt) {
+    throw new Error(
+      "report needs the session request and attempt that Legion sets when it launches a requested session"
+    );
+  }
+  const dispatch = await connect();
+  if (dispatch === undefined) throw new Error("This session has no Dispatch connection");
+  const answer = await dispatch.sendRoute(
+    "POST",
+    `/api/v2/issues/${encodeURIComponent(issue)}/handoffs`,
+    JSON.stringify({
+      phase: role,
+      body: JSON.stringify({ summary: report.body }),
+      session_request_id: request,
+      attempt,
+      outcome: report.outcome,
+      evidence: {
+        start_commit: report.evidence.start_commit ?? null,
+        end_commit: report.evidence.end_commit ?? null,
+        link: report.evidence.link ?? null,
+        pull_requests: report.evidence.pull_requests ?? [],
+      },
+    })
+  );
+  const payload = "payload" in answer ? answer.payload : undefined;
+  if (answer.status >= 300) {
+    throw new Error(
+      `Dispatch refused the report (HTTP ${answer.status}): ${JSON.stringify(payload)}`
+    );
+  }
+  return payload;
+}
 
 export interface ClaimCapability {
   readonly sessionID: string;
@@ -209,6 +286,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
         "wake_at",
         "declare_wait's wake_at must be an RFC 3339 time with seconds"
       ),
+      waitId: z.string().min(1).optional(),
+      endsOn: z.array(requiredString("declare_wait", "endsOn entry")).optional(),
     }),
     operation("handoff_complete", {
       summary: requiredString("handoff_complete", "summary"),
@@ -663,6 +742,8 @@ export async function executePhaseOp(
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
+        ...(args.waitId === undefined ? {} : { waitId: args.waitId }),
+        ...(args.endsOn === undefined ? {} : { endsOn: args.endsOn }),
       });
       await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;

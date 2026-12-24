@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
@@ -14,6 +15,7 @@ import {
   PhaseOpArguments,
   type PhaseOpRuntime,
   phaseOpParameters,
+  reportA2Work,
 } from "./legion-phase-ops";
 
 const CONTRACT = 60;
@@ -3032,6 +3034,115 @@ test("declare_wait posts its own claim and session, then tells the host the retu
     },
   ]);
   expect(declared).toEqual([wait.id]);
+});
+
+test("declare_wait sends an A2 wait's id and the event types that end it", async () => {
+  const { ops } = runtime();
+  const posted: unknown[] = [];
+  const wait = {
+    id: "6f1d1a6e-58f5-4c3e-9d58-0d7a7b1c2e3f",
+    issue: "LEGION-208",
+    claim: implementer.claimToken,
+    waitingOn: "an owed item",
+    declaredAt: "2026-12-09T12:00:00Z",
+    wakeAt: "2026-12-09T13:00:00Z",
+    endsOn: ["work.obligation_opened"],
+  };
+  const daemon = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: (async (_input, init) => {
+      posted.push(JSON.parse(String(init?.body)));
+      return Response.json({ wait });
+    }) as typeof fetch,
+  });
+  await executePhaseOp(
+    { ...ops, daemon },
+    {
+      op: "declare_wait",
+      waiting_on: "an owed item",
+      wake_at: wait.wakeAt,
+      waitId: wait.id,
+      endsOn: ["work.obligation_opened"],
+    }
+  );
+  expect(posted).toEqual([
+    {
+      claimToken: implementer.claimToken,
+      sessionId: implementer.sessionID,
+      secret: implementer.secret,
+      waitingOn: "an owed item",
+      wakeAt: wait.wakeAt,
+      waitId: wait.id,
+      endsOn: ["work.obligation_opened"],
+    },
+  ]);
+});
+
+test("an A2 report posts one handoff with its request, attempt, outcome and evidence", async () => {
+  const sent: { method: string; path: string; body: unknown }[] = [];
+  const client = {
+    sendRoute: async (method: string, path: string, body?: string) => {
+      sent.push({ method, path, body: JSON.parse(body ?? "null") });
+      return { status: 201, payload: { credit: "credited" } };
+    },
+  } as unknown as DispatchClient;
+  const head = "a".repeat(40);
+  await expect(
+    reportA2Work(
+      async () => client,
+      "LEGION-208",
+      "implementer",
+      {
+        LEGION_SESSION_REQUEST_ID: "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
+        LEGION_SESSION_ATTEMPT: "legion-x:1",
+      },
+      {
+        op: "report",
+        outcome: "pass",
+        body: "opened the pull request",
+        evidence: { end_commit: head, pull_requests: [{ repo: "acme/widgets", number: 12, head }] },
+      }
+    )
+  ).resolves.toEqual({ credit: "credited" });
+  expect(sent).toEqual([
+    {
+      method: "POST",
+      path: "/api/v2/issues/LEGION-208/handoffs",
+      body: {
+        phase: "implementer",
+        body: JSON.stringify({ summary: "opened the pull request" }),
+        session_request_id: "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
+        attempt: "legion-x:1",
+        outcome: "pass",
+        evidence: {
+          start_commit: null,
+          end_commit: head,
+          link: null,
+          pull_requests: [{ repo: "acme/widgets", number: 12, head }],
+        },
+      },
+    },
+  ]);
+});
+
+test("an A2 report needs the request and attempt of its launch and sends nothing without them", async () => {
+  let sent = 0;
+  const client = {
+    sendRoute: async () => {
+      sent += 1;
+      return { status: 201, payload: {} };
+    },
+  } as unknown as DispatchClient;
+  await expect(
+    reportA2Work(
+      async () => client,
+      "LEGION-208",
+      "implementer",
+      {},
+      { op: "report", outcome: "done", body: "done", evidence: {} }
+    )
+  ).rejects.toThrow("session request and attempt");
+  expect(sent).toBe(0);
 });
 
 test("declare_wait rejects missing fields before a request or a host declaration", async () => {

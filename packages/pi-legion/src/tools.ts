@@ -34,6 +34,8 @@ import {
   type StateReader,
 } from "@legion/pi-shared/daemon-client";
 import {
+  A2_REPORT_DESCRIPTION,
+  a2ReportParameters,
   type ClaimCapability,
   executePhaseOp,
   isPhaseOp,
@@ -44,6 +46,7 @@ import {
   phaseOpParameters,
   pluginBuildOf,
   readBuild,
+  reportA2Work,
   unknownFieldsRefusal,
 } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
@@ -522,6 +525,8 @@ function toolSchema(pi: PiApi): unknown {
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
     waiting_on: phaseOp.waiting_on,
+    waitId: phaseOp.waitId,
+    endsOn: phaseOp.endsOn,
     check_opened_at: phaseOp.check_opened_at,
     look_id: phaseOp.look_id,
     plan_rating: phaseOp.plan_rating,
@@ -775,6 +780,67 @@ const OPEN_BLOCKS_UNDER_A_BASIS = {
     " and write their decision into the text with dispatch doc-edit. Then register the new version.",
 } as const;
 
+const A2_WORKER_OPS = ["report", "declare_wait", "read_build"] as const;
+const A2_ARCHITECT_OPS = ["declare_wait", "read_build"] as const;
+
+function a2LegionTool(
+  deps: Parameters<typeof createLegionTool>[0],
+  env: NodeJS.ProcessEnv
+): RegisteredTool {
+  const z = deps.pi.zod;
+  const reporting = env.LEGION_ROLE !== "architect";
+  const operations: readonly string[] = reporting ? A2_WORKER_OPS : A2_ARCHITECT_OPS;
+  const phase = phaseOpParameters(z);
+  return {
+    name: "legion",
+    label: "legion",
+    defaultInactive: true,
+    description:
+      (reporting ? A2_REPORT_DESCRIPTION : "") +
+      "declare_wait (waiting_on, wake_at, waitId, endsOn) records a wait on your claim: give a new waitId from uuidgen and endsOn, " +
+      "the event types that end it, then end your turn; send the same arguments again only to retry a lost answer. " +
+      PHASE_OP_SENTENCES.readBuild,
+    parameters: z.object({
+      op: z.enum(operations as [string, ...string[]]),
+      waiting_on: phase.waiting_on,
+      wake_at: phase.wake_at,
+      waitId: phase.waitId,
+      endsOn: phase.endsOn,
+      ...(reporting ? a2ReportParameters(z) : {}),
+    }),
+    execute: async (_id, parameters, _signal, _onUpdate, context) => {
+      try {
+        const active = deps.session(context);
+        const operation = requiredString(parameters, "legion", "op");
+        if (active.kind === "controller" || !operations.includes(operation)) {
+          throw new Error(`${operation} is not available to this A2 session`);
+        }
+        if (operation === "report") {
+          return jsonSuccess({
+            report: await reportA2Work(deps.dispatch, active.issue, active.role, env, parameters),
+          });
+        }
+        return jsonSuccess(
+          await executePhaseOp(
+            {
+              daemon: deps.daemon(),
+              claim: active,
+              build: BUILD,
+              handoffReport: deps.handoffReport,
+              branchHead: deps.branchHead,
+              onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
+              env,
+            },
+            parameters
+          )
+        );
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  };
+}
+
 export function createLegionTool(deps: {
   readonly pi: PiApi;
   readonly daemon: () => LegionDaemonClient;
@@ -800,6 +866,10 @@ export function createLegionTool(deps: {
     dispatch,
     restartClock,
   } = deps;
+  const env = deps.env ?? process.env;
+  if (env.LEGION_ISSUE_MODE === "a2" && env.LEGION_ROLE !== "controller") {
+    return a2LegionTool(deps, env);
+  }
   return {
     name: "legion",
     label: "legion",
