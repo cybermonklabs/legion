@@ -31,23 +31,23 @@ func TestTheDaemonSendsNoClaimStateAnEntryTookOutAndStillRecordsEach(t *testing.
 	}
 }
 
-func TestClaimSuspensionRemovedContractServesTheStrandedStandInBelowItsEntry(t *testing.T) {
-	entry := entryNumber(claimSuspensionRemovedContract)
+func TestNoSupportedContractIsServedStrandedClaims(t *testing.T) {
+	contracts := SupportedContracts()
+	if len(contracts) == 0 {
+		t.Fatal("the registry supports no contract: this proves nothing")
+	}
+	if oldest := contracts[0]; oldest < shapedAnswersContract {
+		t.Errorf("the oldest supported contract is %d, want %d or above: a plugin below %d parses strandedClaims as required, and no contract is served the key",
+			oldest, shapedAnswersContract, shapedAnswersContract)
+	}
 	handler := stateServer(t, State{}, nil)
-	for _, tc := range []struct {
-		contract int
-		want     string
-	}{
-		{contract: entry - 1, want: `[]`},
-		{contract: entry},
-		{contract: DaemonAPIVersion()},
-	} {
+	for _, contract := range append([]int{ServingFloor - 1}, contracts...) {
 		var served map[string]json.RawMessage
-		if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:41000", tc.contract), &served); err != nil {
+		if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:41000", contract), &served); err != nil {
 			t.Fatal(err)
 		}
-		if got := string(served["strandedClaims"]); got != tc.want {
-			t.Errorf("contract %d was served strandedClaims %q, want %q", tc.contract, got, tc.want)
+		if stranded, carried := served["strandedClaims"]; carried {
+			t.Errorf("contract %d was served strandedClaims %s, want no such key", contract, stranded)
 		}
 	}
 }
