@@ -17,13 +17,16 @@ import (
 )
 
 // The check states decide a tester's report at an event after the report's own, so the failure of
-// an input already on main ends the step and records its defect at that later event.
+// an input already on main ends the step and records its defect at that later event. Task b, still
+// running, holds c's merge gate, so c waits for its attestation at its tester's step through a
+// reload.
 func TestATestingFailOfAnInputOnMainStandsAfterAReload(t *testing.T) {
 	t.Parallel()
 	headA, headC := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: []string{"implementer"}},
+			contractTask{id: "b", roles: []string{"implementer"}},
 			contractTask{id: "c", needs: []string{"a"}, roles: []string{"tester"}}); err != nil {
 			return err
 		}
@@ -61,6 +64,9 @@ func TestATestingFailOfAnInputOnMainStandsAfterAReload(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set join_attempt = 1 where issue = $1 and generation = 7 and task = 'c'`, issueKey); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "b", contractStep(1), record.TaskRunning); err != nil {
 			return err
 		}
 		return standTask(ctx, tx, "c", contractStep(1), record.TaskRunning)
@@ -153,8 +159,14 @@ func TestATestingFailOfAnInputOnMainStandsAfterAReload(t *testing.T) {
 		again := workflowEffects(r.apply(next.key, next.event).Effects)
 		if slices.ContainsFunc(again, func(e workflow.Effect) bool {
 			switch e.Kind {
-			case workflow.EffectRecordDefect, workflow.EffectEndStep, workflow.EffectOweTask, workflow.EffectStartCarriedTask:
+			case workflow.EffectRecordDefect:
 				return true
+			case workflow.EffectEndStep:
+				return e.Step.Task != "b"
+			case workflow.EffectOweTask:
+				return e.Owe.Task != "b"
+			case workflow.EffectStartCarriedTask:
+				return e.CarriedTask != "b"
 			}
 			return false
 		}) {

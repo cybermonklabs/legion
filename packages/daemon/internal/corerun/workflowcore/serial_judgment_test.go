@@ -411,6 +411,7 @@ var refusalForwarders = map[string]string{
 	"report code":               "each return of attestationOf",
 	"attestationOf code":        "each return of attestationReport",
 	"restartOut r.refusal.Code": "each call of restartRefusal, a retry's or a lost worker's refusal, which no completion is",
+	"signOff code":              "each return of signOffJudged, a sign-off's refusal, which no completion is",
 }
 
 func coreRefusals(t *testing.T) (codes, forwarded map[string][]string) {
