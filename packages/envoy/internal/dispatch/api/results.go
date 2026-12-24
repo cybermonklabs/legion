@@ -741,7 +741,8 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 			}
 		}
 	}
-	var counted, standing, atBasis, named *displaymodel.CheckResult
+	var counted, standing, named *displaymodel.CheckResult
+	atBasis := map[string]*displaymodel.CheckResult{}
 	pick := func(slot **displaymodel.CheckResult, result *displaymodel.CheckResult) {
 		if *slot == nil || result.CreatedAt.After((*slot).CreatedAt) {
 			*slot = result
@@ -761,17 +762,22 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 			continue
 		}
 		if result.CommitStands != nil && result.CommitStands.Answer == model.CommitAtBasis {
-			pick(&atBasis, result)
+			newest := atBasis[result.CommitSHA]
+			pick(&newest, result)
+			atBasis[result.CommitSHA] = newest
 		}
 		if result.CommitSHA != "" {
 			pick(&named, result)
 		}
 	}
 	keep[check.Results[0].ID] = struct{}{}
-	for _, result := range [...]*displaymodel.CheckResult{counted, standing, atBasis, named} {
+	for _, result := range [...]*displaymodel.CheckResult{counted, standing, named} {
 		if result != nil {
 			keep[result.ID] = struct{}{}
 		}
+	}
+	for _, result := range atBasis {
+		keep[result.ID] = struct{}{}
 	}
 	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		_, held := keep[result.ID]
