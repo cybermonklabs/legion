@@ -33,3 +33,15 @@ func registerGoingState(s *server, routes []apiRoute) {
 		}
 	}
 }
+
+func registerGoingAgentReads(s *server) *http.ServeMux {
+	agentReads := http.NewServeMux()
+	s.agentReads = agentReads
+	return agentReads
+}
+
+func registerGoingAgentRead(agentReads *http.ServeMux, route apiRoute, handler http.HandlerFunc) {
+	if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
+		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+	}
+}

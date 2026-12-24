@@ -572,6 +572,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
 		checksDeps:               checksDeps(input.ChecksDepsInput),
+		projectsDeps:             projectsDeps(input.ProjectsDepsInput),
 		issuesDeps:               issues,
 		documentsDeps:            documents,
 		Origins:                  origins,
@@ -594,7 +595,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		identityDeps:             identityPart,
 		agentsDeps:               agentsDeps(input.AgentsDepsInput),
 		postsDeps:                postsDeps(input.PostsDepsInput),
-		projectsDeps:             projectsDeps(input.ProjectsDepsInput),
 		Files:                    input.Files,
 		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
@@ -655,6 +655,7 @@ type server struct {
 	serverReadWorkersState
 	serverSourceMapsState
 	serverDeliveryState
+	serverDeliveryCommitState
 	serverCommentsState
 	serverEventState
 	serverLiveState
@@ -1151,14 +1152,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
-	agentReads := http.NewServeMux()
-	s.agentReads = agentReads
+	agentReads := registerGoingAgentReads(s)
 	for _, route := range routes {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
-		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
-			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-		}
+		registerGoingAgentRead(agentReads, route, handler)
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
 		// The chain that admits a document socket, a sign-in or a broker-issued token, is

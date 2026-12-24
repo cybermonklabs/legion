@@ -7,6 +7,11 @@ type redeliverBootConfig struct {
 	RedeliveryInterval time.Duration
 }
 
+func collectBootRedeliverInterval(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_REDELIVERY_INTERVAL", testHookDuration(env, "DISPATCH_TEST_REDELIVERY_INTERVAL", boot.TestHooksEnabled, &boot.RedeliveryInterval))
+	return boot
+}
+
 func collectBootRedeliverFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
 	boot.RedeliveryHook, err = redeliveryHook(env)

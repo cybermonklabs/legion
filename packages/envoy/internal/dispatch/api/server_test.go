@@ -166,6 +166,8 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	}
 }
 
+// testServerOptions configure the server an API test drives. A module's new option goes in its
+// part, in testserver_<module>_test.go.
 type testServerOptions struct {
 	testHooks              bool
 	servedOrigins          []string
@@ -333,9 +335,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	if options.ciRecord != nil {
-		options.ciRecord.attach(database.Pool)
-	}
+	checksTestCIRecord(options.checksTestOptions, database)
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
@@ -351,7 +351,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: docsTestHooks(options.docsTestOptions),
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {

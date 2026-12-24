@@ -61,6 +61,13 @@ func collectBootIdentitySigningKey(env settingValues, boot bootConfig, problems 
 	return boot
 }
 
+func collectBootIdentityOIDCDiscoveryRetry(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", testHookDuration(env, "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", boot.TestHooksEnabled, &boot.OIDCDiscoveryRetry))
+	return boot
+}
+
+const oidcDiscoveryRetryBound = time.Second
+
 func collectBootIdentityTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.OIDCDiscoveryRetry > oidcDiscoveryRetryBound {
 		problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",

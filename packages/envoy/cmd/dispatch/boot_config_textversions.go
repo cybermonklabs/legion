@@ -24,6 +24,22 @@ func collectBootTextversionsCore(env settingValues, boot bootConfig, problems *s
 	return boot
 }
 
+func collectBootTextversionsFillTimeouts(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", testHookDuration(env, "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", boot.TestHooksEnabled, &boot.SearchFillLockTimeout))
+	problems.invalid("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", testHookDuration(env, "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", boot.TestHooksEnabled, &boot.SearchFillReadTimeout))
+	return boot
+}
+
+func collectBootTextversionsFillStandbyRetry(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", testHookDuration(env, "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", boot.TestHooksEnabled, &boot.SearchFillStandbyRetry))
+	return boot
+}
+
+func collectBootTextversionsFillReleaseTimeout(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", testHookDuration(env, "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", boot.TestHooksEnabled, &boot.SearchFillReleaseTimeout))
+	return boot
+}
+
 func collectBootTextversionsTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",

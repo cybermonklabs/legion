@@ -13,3 +13,8 @@ func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *sett
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	return boot
 }
+
+func collectBootDocumentsCreateStaged(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_CREATE_STAGED", testHookBool(env, "DISPATCH_TEST_CREATE_STAGED", boot.TestHooksEnabled, &boot.CreateStaged))
+	return boot
+}

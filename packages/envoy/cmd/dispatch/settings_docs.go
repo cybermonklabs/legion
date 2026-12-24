@@ -52,6 +52,8 @@ var _ = declareSettingGroup(settingGroup{
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_EDIT_NOTICE_QUIET", Default: "`30s`", Required: "no",
 			Description: "How long a document stays quiet after a person's last settled version before its `artifact.human_edited` notice goes, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: blockIndexWakeSetting, Required: "no",
+			Description: "Set to `1` to let a test wake the real block-index pass when it releases a held worker lease. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},
 })
 

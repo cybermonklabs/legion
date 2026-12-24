@@ -71,23 +71,16 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootChecksFeatures(env, boot, problems)
 	boot = collectBootRedeliverFeatures(env, boot, problems)
 	boot = collectBootDeliveryFeatures(env, boot, problems)
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
-		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
-	} {
-		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
-	}
+	problems.invalid("DISPATCH_TEST_ROSTER_UNCACHED", testHookBool(env, "DISPATCH_TEST_ROSTER_UNCACHED", boot.TestHooksEnabled, &boot.ListenerRosterUncached))
+	boot = collectBootEmbedqueueEmbedderOff(env, boot, problems)
+	boot = collectBootDocumentsCreateStaged(env, boot, problems)
+	boot = collectBootDeliveryReconcileAtStart(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_MIGRATE_WAIT_ONCE", testHookBool(env, "DISPATCH_TEST_MIGRATE_WAIT_ONCE", boot.TestHooksEnabled, &boot.MigrateWaitOnce))
+	// kept for one release: decisions-step
+	boot = collectBootDocsHoldDecisionsStep(env, boot, problems)
+	boot = collectBootArchitectureImportAtStart(env, boot, problems)
+	boot = collectBootChecksReconcileAtStart(env, boot, problems)
+	boot = collectBootDeliveryMergeBotFast(env, boot, problems)
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
 		case "off":

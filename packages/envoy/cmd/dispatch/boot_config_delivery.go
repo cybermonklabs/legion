@@ -34,6 +34,16 @@ type deliveryBootConfig struct {
 	MergeBotFast                  bool
 }
 
+func collectBootDeliveryReconcileInterval(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", testHookDuration(env, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", boot.TestHooksEnabled, &boot.DeliveryReconcileInterval))
+	return boot
+}
+
+func collectBootDeliveryParentPullRequestReadEvery(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", testHookDuration(env, "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", boot.TestHooksEnabled, &boot.ParentPullRequestReadEvery))
+	return boot
+}
+
 func collectBootDeliveryTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.DeliveryReconcilePassDeadline))
 	return boot
@@ -103,5 +113,15 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 			boot.ClosePullRequests = true
 		}
 	}
+	return boot
+}
+
+func collectBootDeliveryReconcileAtStart(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_RECONCILE_AT_START", testHookBool(env, "DISPATCH_TEST_RECONCILE_AT_START", boot.TestHooksEnabled, &boot.ReconcileAtStart))
+	return boot
+}
+
+func collectBootDeliveryMergeBotFast(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_MERGE_BOT_FAST", testHookBool(env, "DISPATCH_TEST_MERGE_BOT_FAST", boot.TestHooksEnabled, &boot.MergeBotFast))
 	return boot
 }

@@ -17,56 +17,41 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
-
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
 	}
-	for _, setting := range []struct {
-		name   string
-		target *time.Duration
-	}{
-		{"DISPATCH_TEST_SETTLE_DELAY", &boot.SettleDelay},
-		{"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD", &boot.SettlementResumePeriod},
-		{"DISPATCH_TEST_STREAM_KEEP_PERIOD", &boot.StreamKeepPeriod},
-		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
-		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
-		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
-		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
-		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
-		{"DISPATCH_TEST_DEFINE_BOUND", &boot.DefineBound},
-		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
-		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
-		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
-		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
-		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
-		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
-		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
-		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
-		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
-		{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL", &boot.HNSWFreezeInterval},
-		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
-		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
-		{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", &boot.CoverageFillBackoff},
-		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
-		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
-		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
-		{"DISPATCH_TEST_BOOT_REPAIR_RETRY", &boot.BootRepairRetry},
-		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
-		{"DISPATCH_TEST_SEARCH_INDEX_RETRY", &boot.SearchIndexRetry},
-		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
-		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
-		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
-		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
-		{"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", &boot.GitHubRatePublishPeriod},
-		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
-		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
-	} {
-		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
-	}
+	boot = collectBootDocsSettleDurations(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_STREAM_KEEP_PERIOD", testHookDuration(env, "DISPATCH_TEST_STREAM_KEEP_PERIOD", boot.TestHooksEnabled, &boot.StreamKeepPeriod))
+	boot = collectBootDocsMarkDurations(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_ROUTE_ROSTER_TTL", testHookDuration(env, "DISPATCH_TEST_ROUTE_ROSTER_TTL", boot.TestHooksEnabled, &boot.RouteRosterTTL))
+	problems.invalid("DISPATCH_TEST_CREDENTIAL_CHECK", testHookDuration(env, "DISPATCH_TEST_CREDENTIAL_CHECK", boot.TestHooksEnabled, &boot.CredentialCheck))
+	problems.invalid("DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", testHookDuration(env, "DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", boot.TestHooksEnabled, &boot.ListenerTakeoverWindow))
+	boot = collectBootAPIDefineBound(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_HORIZON_STALL_AFTER", testHookDuration(env, "DISPATCH_TEST_HORIZON_STALL_AFTER", boot.TestHooksEnabled, &boot.HorizonStallAfter))
+	problems.invalid("DISPATCH_TEST_HORIZON_WARN_EVERY", testHookDuration(env, "DISPATCH_TEST_HORIZON_WARN_EVERY", boot.TestHooksEnabled, &boot.HorizonWarnEvery))
+	boot = collectBootDocsEditNoticeQuiet(env, boot, problems)
+	boot = collectBootStoreMigrateRetryBudget(env, boot, problems)
+	// kept for one release: decisions-step
+	boot = collectBootDocsDecisionsStepInterval(env, boot, problems)
+	boot = collectBootRedeliverInterval(env, boot, problems)
+	boot = collectBootDeliveryReconcileInterval(env, boot, problems)
+	boot = collectBootChecksReconcileInterval(env, boot, problems)
+	boot = collectBootDeliveryParentPullRequestReadEvery(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", testHookDuration(env, "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", boot.TestHooksEnabled, &boot.MaintenanceSweepInterval))
+	boot = collectBootHNSWFreezeInterval(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_PROCESS_HEARTBEAT", testHookDuration(env, "DISPATCH_TEST_PROCESS_HEARTBEAT", boot.TestHooksEnabled, &boot.ProcessHeartbeat))
+	boot = collectBootEmbedqueueCoverageDurations(env, boot, problems)
+	boot = collectBootTextversionsFillTimeouts(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_BOOT_REPAIR_RETRY", testHookDuration(env, "DISPATCH_TEST_BOOT_REPAIR_RETRY", boot.TestHooksEnabled, &boot.BootRepairRetry))
+	boot = collectBootTextversionsFillStandbyRetry(env, boot, problems)
+	boot = collectBootSearchIndexRetry(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_HTTP_DRAIN", testHookDuration(env, "DISPATCH_TEST_HTTP_DRAIN", boot.TestHooksEnabled, &boot.HTTPDrain))
+	problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", testHookDuration(env, "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", boot.TestHooksEnabled, &boot.ShutdownProbe))
+	boot = collectBootTextversionsFillReleaseTimeout(env, boot, problems)
+	boot = collectBootGitHubRatePeriods(env, boot, problems)
+	boot = collectBootIdentityOIDCDiscoveryRetry(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_POOL_IDLE", testHookDuration(env, "DISPATCH_TEST_POOL_IDLE", boot.TestHooksEnabled, &boot.PoolIdle))
 	boot = collectBootHNSWFreezeTestSettings(env, boot, problems)
 	boot = collectBootDeliveryTestSettings(env, boot, problems)
 	boot = collectBootChecksTestSettings(env, boot, problems)
@@ -78,8 +63,8 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, boot.TestHooksEnabled, &boot.DeliveryCommit))
 	boot = collectBootTextversionsTestSettings(env, boot, problems)
 	boot = collectBootSearchTestSettings(env, boot, problems)
-	problems.invalid(blockIndexWakeSetting, testHookBool(env, blockIndexWakeSetting, boot.TestHooksEnabled, &boot.BlockIndexTestWake))
-	problems.invalid(cursorFillBatchSetting, testHookCount(env, cursorFillBatchSetting, boot.TestHooksEnabled, &boot.CursorFillBatchSize))
+	boot = collectBootDocsBlockIndexWake(env, boot, problems)
+	boot = collectBootStoreCursorFillBatch(env, boot, problems)
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
@@ -111,8 +96,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot = collectBootGoingTestSettings(env, boot, problems)
 	return boot
 }
-
-const oidcDiscoveryRetryBound = time.Second
 
 func testHookDuration(env settingValues, name string, testHooksEnabled bool, target *time.Duration) error {
 	raw := strings.TrimSpace(env.get(name))

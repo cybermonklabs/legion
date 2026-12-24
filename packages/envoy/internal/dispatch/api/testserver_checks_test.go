@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type checksTestOptions struct {
@@ -16,6 +17,12 @@ type checksTestOptions struct {
 	ciEvidence                   cievents.Reader
 	dispatchChecks               cievents.DispatchChecks
 	stagedCI                     bool
+}
+
+func checksTestCIRecord(options checksTestOptions, database *store.Store) {
+	if options.ciRecord != nil {
+		options.ciRecord.attach(database.Pool)
+	}
 }
 
 func checksTestInput(options checksTestOptions) ChecksDepsInput {

@@ -13,7 +13,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 131,
+	Order: 132,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_RECONCILE_AT_START", Required: "no",
 			Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},

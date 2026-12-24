@@ -65,14 +65,6 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 125,
-	Settings: []setting{
-		{Name: "DISPATCH_TEST_GOING_FROZEN_SEARCH", Required: "no",
-			Description: "Path of a file of frozen answers of production's search, one JSON line a question (`project`, `words` and `reads`, each read's `answer` the whole JSON `GET /api/v1/search/results` answered), for the card harness (`packages/envoy/scripts/card-questions.sh`) alone and never a real deployment. A card's seeding search, its first search with the question's own words, of a question the file holds takes the question's next read in turn, the n-th such search taking read ((n - 1) mod the question's reads) + 1, answers only after that read's `took_ms`, and logs which read it served the run; a seeding search of a question it does not hold fails the run, and every other search, a later one with the same words included, is the local one. A line with no words or no read, a degraded read, a read whose `took_ms` is below zero and a question named twice are refused at boot. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	},
-})
-
-var _ = declareSettingGroup(settingGroup{
 	Order: 126,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_HORIZON_STALL_AFTER", Default: "`5s`", Required: "no",
@@ -83,21 +75,15 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 128,
+	Order: 129,
 	Settings: []setting{
-		{Name: blockIndexWakeSetting, Required: "no",
-			Description: "Set to `1` to let a test wake the real block-index pass when it releases a held worker lease. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		{Name: migrateTestRetryBudgetSetting, Required: "no",
-			Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		{Name: cursorFillBatchSetting, Required: "no",
-			Description: "Set the cursor-fill batch size for a fixture that must span several batches. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
 			Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 132,
+	Order: 133,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_MIGRATE_WAIT_ONCE", Required: "no",
 			Description: "Set to `1` to make `migrate wait` report the result of its first database check without applying `--timeout`. The test that starts the command must bound the process. Set only with `DISPATCH_TEST_HOOKS=1`."},

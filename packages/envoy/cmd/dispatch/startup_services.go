@@ -243,7 +243,7 @@ type bootClock interface {
 }
 
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
-	built.Decider = newDecider(boot.Decision)
+	fillGoingDepsInput(boot, &built.GoingDepsInput)
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
 	built.NewIssueLabel = boot.NewIssueLabel
@@ -279,7 +279,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
-	fillGoingDepsInput(boot, &built.GoingDepsInput)
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached

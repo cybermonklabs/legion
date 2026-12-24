@@ -25,15 +25,12 @@ type bootConfig struct {
 	NATSReplicas             int
 	TestHooksEnabled         bool
 	TestCutoverHoldDirectory string
-	BlockIndexTestWake       bool
-	CursorFillBatchSize      int
 	StreamKeepPeriod         time.Duration
 	RouteRosterTTL           time.Duration
 	CredentialCheck          time.Duration
 	ListenerTakeoverWindow   time.Duration
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
-	MigrateTestRetryBudget   time.Duration
 	IntakeTakeDeadline       clock.Deadline
 	SafeDeleteHooks          *safedeletehooks.Switches
 	MaintenanceSweepInterval time.Duration
@@ -83,6 +80,7 @@ type bootConfig struct {
 	goingBootConfig
 	telemetryBootConfig
 	agentsBootConfig
+	storeBootConfig
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

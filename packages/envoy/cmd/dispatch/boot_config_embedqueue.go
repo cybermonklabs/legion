@@ -19,12 +19,24 @@ type embedqueueBootConfig struct {
 	Embedder                 embedderConfig
 }
 
+func collectBootEmbedqueueCoverageDurations(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", testHookDuration(env, "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", boot.TestHooksEnabled, &boot.CoverageFillTimeout))
+	problems.invalid("DISPATCH_TEST_COVERAGE_FILL_BACKOFF", testHookDuration(env, "DISPATCH_TEST_COVERAGE_FILL_BACKOFF", boot.TestHooksEnabled, &boot.CoverageFillBackoff))
+	problems.invalid("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", testHookDuration(env, "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", boot.TestHooksEnabled, &boot.CoverageStatementTimeout))
+	return boot
+}
+
 func collectBootEmbedqueueTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
 		problems.invalid("DISPATCH_TEST_COVERAGE_FILL_BACKOFF", fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff))
 	}
 	problems.invalid("DISPATCH_TEST_COVERAGE_FILL_FAILURES", testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures))
+	return boot
+}
+
+func collectBootEmbedqueueEmbedderOff(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_EMBEDDER_OFF", testHookBool(env, "DISPATCH_TEST_EMBEDDER_OFF", boot.TestHooksEnabled, &boot.EmbedderOff))
 	return boot
 }
 

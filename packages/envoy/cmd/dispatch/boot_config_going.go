@@ -31,6 +31,7 @@ func collectBootGoingFeatures(env settingValues, boot bootConfig, problems *sett
 }
 
 func fillGoingDepsInput(boot bootConfig, input *api.GoingDepsInput) {
+	input.Decider = newDecider(boot.Decision)
 	input.GoingFrozenSearch = boot.GoingFrozenSearch
 	input.GoingRunEvents = api.NewGoingRunEventSignal()
 }

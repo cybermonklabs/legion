@@ -23,6 +23,11 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	return boot
 }
 
+func collectBootSearchIndexRetry(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", testHookDuration(env, "DISPATCH_TEST_SEARCH_INDEX_RETRY", boot.TestHooksEnabled, &boot.SearchIndexRetry))
+	return boot
+}
+
 func collectBootSearchTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.SearchIndexRetry > api.SearchIndexBuildRetry {
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",

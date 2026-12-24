@@ -253,6 +253,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
 	},
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "example/widgets"}, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
+	},
+	"DISPATCH_GITHUB_READ_REPOSITORY": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ"}, "DISPATCH_GITHUB_READ_REPOSITORY")
+	},
+	"DISPATCH_GITHUB_READ_BROKER_SERVICE": func(t *testing.T) {
+		refusedWith(t, map[string]string{
+			"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ",
+			"DISPATCH_GITHUB_READ_REPOSITORY":     "example/widgets",
+		}, "DISPATCH_GITHUB_READ_BROKER_SERVICE")
+	},
 })
 
 func loadApp(t *testing.T, values map[string]string) (string, string, error) {

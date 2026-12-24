@@ -12,6 +12,11 @@ type hnswFreezeBootConfig struct {
 	HNSWFreezeInterval  time.Duration
 }
 
+func collectBootHNSWFreezeInterval(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", testHookDuration(env, "DISPATCH_TEST_HNSW_FREEZE_INTERVAL", boot.TestHooksEnabled, &boot.HNSWFreezeInterval))
+	return boot
+}
+
 func collectBootHNSWFreezeTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
