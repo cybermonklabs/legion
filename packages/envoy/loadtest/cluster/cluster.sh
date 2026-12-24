@@ -811,7 +811,15 @@
 #       until public.meaning_vectors_fill is done, read in the SQL pod every 30 s for at most
 #       --graph-build-timeout (default 20h, the most a fill or a meaning-graph build at ten times may
 #       take; it is also each seed-finish's -timeout below, its job bounded by it and 30 min more),
-#       then dispatch-fill stopped and deleted (fill), where a fill paused for a backup stops
+#       then, read every 30 s for at most --graph-build-timeout more, until no search index build
+#       runs on dispatch: no session holds the build's advisory lock (store.SearchIndexLockKey), no
+#       index of search_items builds (pg_stat_progress_create_index), and dispatch-fill's log
+#       (logs/dispatch-fill.log) holds no line that starts its background build ('... in the
+#       background') without the line that ends it after it ('dispatch: built the search indexes in
+#       the background ...' or 'dispatch: another process built the search indexes ...'), since a
+#       build left running keeps a session on dispatch, whose copy as a template the ranking needs;
+#       a build still running at that bound stops prepare, naming it, before anything past the
+#       fill. Then dispatch-fill stopped and deleted (fill), where a fill paused for a backup stops
 #       prepare before that server starts; every meaning graph its pass built, each index named
 #       <partition>_hnsw on a partition of meaning_vectors, dropped, the list, its query and each
 #       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); the tool's clone of the
@@ -842,8 +850,10 @@
 #       without the GitHub fake's settings (the App's and the merge window's), with the run's
 #       --dispatch-env and DISPATCH_NATS_DISABLED=1 set on it and ENVOY_ACCOUNT_TOKEN_FILE taken off:
 #       it fills and builds the graphs, and opens no NATS connection, publishes nothing and resends
-#       nothing through the copy's listener. The instance's databases, pg_database's names, read in
-#       the SQL pod (databases; prepare.json's databases_before_neighbours). With
+#       nothing through the copy's listener. The instance's databases, pg_database's names, and
+#       dispatch's search_items_search as pg_get_indexdef writes it, read in the SQL pod (databases;
+#       prepare.json's databases_before_neighbours, and search_items_search, null where dispatch
+#       holds no such index, which prepare also prints). With
 #       --neighbour-profile FILE (loadgen neighbour-profile's) and --neighbour-schema FILE (loadgen
 #       neighbour-schema's; each needs the other), loadgen neighbour-seed -profile -schema then makes
 #       the test-owned databases loadtest_neighbour_* the shared shape runs' neighbour load runs on,
@@ -1894,6 +1904,10 @@ RESTORE_POD_SECONDS=900
 SQL_POD_SERVICE_ACCOUNT=default
 SQL_POD_PSQL_SECONDS=86400
 PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' else 'filling' end from public.meaning_vectors_fill where singleton"
+PREPARE_SEARCH_BUILD_SQL="select (select count(*) from pg_locks l where l.locktype = 'advisory' and l.database = d.oid and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = x'5352434849445842'::bigint), (select count(*) from pg_stat_progress_create_index p where p.datid = d.oid and p.relid = to_regclass('public.search_items')) from pg_database d where d.datname = current_database()"
+PREPARE_SEARCH_BUILD_START_RE='msg="dispatch: [^"]*(builds|building) (them|the search indexes) in the background'
+PREPARE_SEARCH_BUILD_END_RE='msg="dispatch: (built the search indexes in the background|another process built the search indexes)'
+PREPARE_SEARCH_INDEX_SQL="select pg_get_indexdef(to_regclass('public.search_items_search'))"
 PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_HOURS=12
 PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 PREPARE_GRAPH_BUILD_TIMEOUT=""
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
@@ -9538,6 +9552,7 @@ prepare_fill() {
       die "prepare: dispatch's meaning_vectors fill was paused while dispatch-fill filled it (public.meaning_vectors_fill), so it would never be done"
     }
   done
+  prepare_search_build_wait "$log"
   restore_delete
   prepare_natsfree_delete "${P}dispatch-fill"
   scratch_step fill "$started"
@@ -9553,6 +9568,42 @@ prepare_fill_read() {
       die "prepare: reading public.meaning_vectors_fill on dispatch ended with $rc ('$PREPARE_FILL_STATE'); $1 says why"
       ;;
   esac
+}
+
+prepare_search_build_wait() {
+  local sql_log=$1 log=$RUN_DIR/logs/dispatch-fill.log deadline reading held building start end why waited="" rc
+  deadline=$(($(now) + PREPARE_FILL_SECONDS))
+  while :; do
+    rc=0
+    reading=$(sql_pod_psql 600 dispatch -c "$PREPARE_SEARCH_BUILD_SQL" 2>>"$sql_log") || rc=$?
+    IFS='|' read -r held building <<<"$reading"
+    [[ $rc == 0 && $held =~ ^[0-9]+$ && $building =~ ^[0-9]+$ ]] || {
+      restore_delete
+      die "prepare: reading whether a search index build runs on dispatch (pg_locks and pg_stat_progress_create_index) ended with $rc ('$reading'); $sql_log says why"
+    }
+    kube_read logs "deployment/${P}dispatch-fill" -c envoy-dispatch >"$log" 2>&1 || {
+      restore_delete
+      die "prepare: reading dispatch-fill's log for its search index build failed; $log holds what kubectl said"
+    }
+    read -r start end < <(awk -v s="$PREPARE_SEARCH_BUILD_START_RE" -v e="$PREPARE_SEARCH_BUILD_END_RE" '$0 ~ s { a = NR } $0 ~ e { b = NR } END { print a + 0, b + 0 }' "$log")
+    why=""
+    ((held == 0)) || why+="sessions holding the search index build's advisory lock on dispatch: $held; "
+    ((building == 0)) || why+="index builds of search_items running on dispatch: $building; "
+    ((start <= end)) || why+="dispatch-fill's log starts the background build at line $start of $log and holds no end line after it; "
+    [ -n "$why" ] || break
+    (($(now) < deadline)) || {
+      restore_delete
+      die "prepare: dispatch-fill's search index build was not done within $PREPARE_FILL_SECONDS s (--graph-build-timeout) of the fill's end: ${why%; }; nothing past the fill was made"
+    }
+    [ -n "$waited" ] || note "prepare: waiting for dispatch-fill's search index build to end before dispatch-fill stops: ${why%; }"
+    waited=1
+    sleep "$PREPARE_FILL_POLL_SECONDS"
+  done
+  if ((end > 0)); then
+    note "prepare: dispatch-fill's search index build has ended (line $end of $log) and none runs on dispatch, so dispatch-fill stops"
+  else
+    note "prepare: dispatch-fill logs no search index build and none runs on dispatch, so dispatch-fill stops"
+  fi
 }
 
 prepare_m1_clone() {
@@ -9824,9 +9875,16 @@ prepare_databases() {
   local log=$RUN_DIR/logs/prepare-databases.log names started rc=0
   started=$(utc_ms)
   sql_pod_up "prepare: the instance's databases"
-  names=$(sql_pod_psql 600 dispatch -c "select datname from pg_database order by 1" 2>>"$log") || rc=$?
+  names=$(sql_pod_psql 600 dispatch -c "select datname from pg_database order by 1" 2>>"$log") &&
+    PREPARE_SEARCH_INDEX=$(sql_pod_psql 600 dispatch -c "$PREPARE_SEARCH_INDEX_SQL" 2>>"$log") || rc=$?
   restore_delete
-  ((rc == 0)) && [ -n "$names" ] || die "prepare: listing the instance's databases (pg_database) ended with $rc; $log says why"
+  ((rc == 0)) && [ -n "$names" ] ||
+    die "prepare: listing the instance's databases (pg_database) and reading dispatch's search_items_search (pg_get_indexdef) ended with $rc; $log says why"
+  if [ -n "$PREPARE_SEARCH_INDEX" ]; then
+    note "prepare: database dispatch's search_items_search before the freeze: $PREPARE_SEARCH_INDEX"
+  else
+    note "prepare: database dispatch holds no index search_items_search before the freeze"
+  fi
   # shellcheck disable=SC2086
   PREPARE_DATABASES=$(jq -cn '$ARGS.positional' --args $names) || die "prepare: recording the instance's databases failed"
   scratch_step databases "$started"
@@ -9914,13 +9972,13 @@ prepare_ship() {
     --argjson fx "${PREPARE_SEED_FIXTURE:-null}" \
     --argjson g "$PREPARE_GRAPH_DROP" --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --arg r "$(state .restore.build_started_at)" --arg t "$PREPARE_GRAPH_BUILD_TIMEOUT" \
     --argjson disk "$PREPARE_DISK" --argjson before "$PREPARE_BEFORE_WRITES" --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" \
-    --argjson lg "$PREPARE_LARGEST_GRAPH" --arg lgn "$PREPARE_LARGEST_GRAPH_NOTE" --argjson dbs "$PREPARE_DATABASES" --arg fz "$SCRATCH_FROZEN_AT" \
+    --argjson lg "$PREPARE_LARGEST_GRAPH" --arg lgn "$PREPARE_LARGEST_GRAPH_NOTE" --argjson dbs "$PREPARE_DATABASES" --arg si "$PREPARE_SEARCH_INDEX" --arg fz "$SCRATCH_FROZEN_AT" \
     --argjson mark "$PREPARE_MARK" --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" \
     '{instance: $i[0], snapshot: (if $seed == null then $s else null end), seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
       steps: $steps, frozen_at: $fz, mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
       database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: $e, build_started_at: $r, graph_build_timeout: $t,
       disk: $disk, before_multiply: $before, settings: $set, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
-      databases_before_neighbours: $dbs}' >"$RUN_DIR/prepare.json" ||
+      databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end)}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"

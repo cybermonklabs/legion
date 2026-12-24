@@ -50,6 +50,9 @@ body: |-
   shapes-report` decides the shared and alone cases with their ladders, the late-run and
   24-hour rules and the recall check's outcomes, posts what the named shape is worked out from,
   and names the shape production takes; `loadgen campaign-plan` plans each dump's places.
+  `prepare` waits for a head's background search index build on dispatch to end before it stops
+  the fill's server, and records `search_items_search` as `pg_get_indexdef` writes it before the
+  freeze.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

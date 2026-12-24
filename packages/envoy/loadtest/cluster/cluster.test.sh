@@ -2093,6 +2093,21 @@ case $verb in
           'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
           'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"'
         ;;
+      *" deployment/dispatch-fill -c envoy-dispatch ")
+        n=$(($(cat -- "$FAKE_DIR/search-build-reads" 2>/dev/null || echo 0) + 1))
+        echo "$n" >"$FAKE_DIR/search-build-reads"
+        case ${FAKE_SEARCH_BUILD:-} in
+          runs) ;;
+          never) n=2 ;;
+          *) n=1 ;;
+        esac
+        stages=('time=2026-12-22T09:00:00Z level=INFO msg="http: GET /readyz 200"'
+          'time=2026-12-22T09:00:01Z level=INFO msg="dispatch: the search indexes are missing; this process builds them in the background now that it is ready"'$'\n''time=2026-12-22T09:00:01Z level=INFO msg="dispatch: building a search index" index=search_items_search_next leftover=false'
+          'time=2026-12-22T09:01:40Z level=INFO msg="dispatch: built a search index" index=search_items_search_next took=1m38.6s'$'\n''time=2026-12-22T09:01:41Z level=INFO msg="dispatch: meaning graph builds are running; the search index build waits for them" built="[{search_items_search built}]" retry=1m0s'
+          'time=2026-12-22T09:02:41Z level=INFO msg="dispatch: building a search index" index=search_items_project_kind_author leftover=false'
+          'time=2026-12-22T09:02:45Z level=INFO msg="dispatch: built a search index" index=search_items_project_kind_author took=4.2s'$'\n''time=2026-12-22T09:02:46Z level=INFO msg="dispatch: built the search indexes in the background; a search of the present now reads them" built=4 took=2m45s')
+        printf '%s\n' "${stages[@]:0:n}"
+        ;;
       # A Dispatch pod's whole log, which prepare reads for its meaning graphs' build lines: one for
       # each of meaning_vectors_p0_hnsw and meaning_vectors_p1_hnsw, or none with
       # FAKE_GRAPH_BUILT_NONE, among its other lines.
@@ -2846,6 +2861,19 @@ case $sql in
       echo filling
     fi
     ;;
+  "select (select count(*) from pg_locks "*)
+    case ${FAKE_SEARCH_BUILD:-}:$(cat -- "$FAKE_DIR/search-build-reads" 2>/dev/null || echo 0) in
+      never:* | runs:[013]) echo '1|1' ;;
+      *) echo '0|0' ;;
+    esac
+    ;;
+  "select pg_get_indexdef(to_regclass('public.search_items_search'))")
+    case ${FAKE_SEARCH_INDEX:-}:${FAKE_SEARCH_BUILD:-} in
+      none:*) echo ;;
+      *:runs) echo 'CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)' ;;
+      *) echo 'CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)' ;;
+    esac
+    ;;
   # The related checks of a measured window as psql's one JSON document: of five rows, one in the
   # warm-up before the fake step's window (meta.json's 2026-10-28T10:00:00Z to 10:01:00Z), two in
   # it, one at its end and one in a later step, those the statement's created_at bounds hold (at or
@@ -3018,7 +3046,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
-  FAKE_NEIGHBOUR_DBS FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE \
+  FAKE_NEIGHBOUR_DBS FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL
@@ -3134,7 +3162,7 @@ reset_fake() {
     "$fake/run-objects.json" "$fake/events.json" \
     "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/psql-runs" "$fake/pod-calls" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" \
-    "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
+    "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
     "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker" \
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
@@ -8026,7 +8054,7 @@ local verbs clone_at m1_delete_at run_dir m1 m10 steps prep_json settle at i ct
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "dispatch-migrate.yaml 1800
 migrate-probe.yaml 900
@@ -8054,6 +8082,7 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "fill-read=$(kline 'from public.meaning_vectors_fill where singleton')" \
   "fill-nats-off=$(kline 'set env deployment/dispatch-fill DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE-')" \
   "fill-up=$(kline 'scale deployment dispatch-fill --replicas 1')" "fill-done=$(kline 'from public.meaning_vectors_fill where singleton' last)" \
+  "search-build-read=$(kline 'pg_stat_progress_create_index' last)" "search-build-log=$(kline 'logs deployment/dispatch-fill -c envoy-dispatch' last)" \
   "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')" "fill-deleted=$(kline 'delete deployment/dispatch-fill')" \
   "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" \
   "rank-make=$(kline 'copy-rank-make')" "rank-drop=$(kline 'copy-rank-drop')" "multiply=$(kline 'copy-multiply')" \
@@ -8068,6 +8097,9 @@ grep -A12 -- '^copy-multiply ' "$fake/runner-starts" | grep -qE -- ' -max-multip
   fail "the multiply does not take the largest multiple the instance's disk holds as -max-multiple: $(grep -A12 -- '^copy-multiply ' "$fake/runner-starts")"
 [ "$(grep -c "^psql dispatch select case when done then 'done'" "$fake/pod-calls")" = 2 ] ||
   fail "prepare did not read the fill's row before dispatch-fill and again until it was done: $(grep meaning_vectors_fill "$fake/pod-calls")"
+[ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 5 ] &&
+  [ "$(grep -c -- ' logs deployment/dispatch-fill -c envoy-dispatch$' "$fake/kubectl.log")" = 5 ] ||
+  fail "prepare did not read the search index build on dispatch and then dispatch-fill's log each poll until the log's end line, through a build the database held before the log named it and the gap between two builds that the log alone held: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
 in_order "clone=$clone_at" "m1-guard=$(kline "DSN_INSTANCE=$m1inst")" \
   "m1-nats-off=$(kline 'set env deployment/dispatch-m1 DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE-')" \
   "m1-up=$(kline 'scale deployment dispatch-m1 --replicas 1')" "m1-seed-finish=$(kline '-only meaning_vectors')" \
@@ -8142,6 +8174,11 @@ jq -e '.disk == {restored_bytes: 10737418240, data_disk_size_gb: 7000, holds_mul
   and .settings == {show_all_sha256: "'"$(printf '%s\n' effective_cache_size=45GB max_connections=1000 shared_buffers=20480MB track_io_timing=on work_mem=4MB | sha256sum | cut -d' ' -f1)"'",
     show_all_settings: 5, track_io_timing: "on", extensions: [{name: "pg_stat_statements", version: "1.11"}, {name: "vector", version: "0.8.1"}]}' "$prep_json" >/dev/null ||
   fail "prepare.json does not record the disk, whether each file before the multiply blocks writes, the largest meaning graph's build, the databases or the settings: $(jq -c '{disk, before_multiply, largest_graph, largest_graph_note, databases_before_neighbours, settings}' "$prep_json")"
+in_order "databases=$(kline 'select datname from pg_database order by 1')" "search-index=$(kline "pg_get_indexdef(to_regclass('public.search_items_search'))")" \
+  "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
+jq -e '.search_items_search == "CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)"' "$prep_json" >/dev/null &&
+  grep -qF "prepare: database dispatch's search_items_search before the freeze: CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)" "$tmp/out" ||
+  fail "prepare.json and prepare's output do not give dispatch's search_items_search as pg_get_indexdef writes it before the freeze: $(jq -c .search_items_search "$prep_json")"
 for settle in "graph-build-sized|waiting for Dispatch's meaning_vectors:" "search-items-rebuild|waiting for Dispatch's search_items_fill:" \
   "word-counts|waiting for Dispatch's term statistics refresh"; do
   at=$(awk -v l="${settle#*|}" 'found { print $1 " " $2; exit } index($0, l) { found = 1 }' "$run_dir/logs/copy-seed-finish.log" | sed -E 's#^([0-9]{4})/([0-9]{2})/([0-9]{2}) ([0-9:]{8}\.[0-9]{3}).*#\1-\2-\3T\4Z#')
@@ -8172,7 +8209,7 @@ jq -e --arg i "$inst" --arg ms "$(sha256sum <"$mark" | cut -d' ' -f1)" --arg gs 
   | .mark == {sha256: $ms, at: .mark.at, instance: $i} and .mark.at >= $t.mark.started_at and .mark.at <= $t.mark.ended_at
   and .guard_sha256 == $gs and .guard_before == "refused" and .guard_after == "passed"' "$prep_json" >/dev/null ||
   fail "prepare.json does not record the mark's sha256, time and instance, the guard's sha256, and the guard refused before the mark and passed after it: $(jq -c '{mark, guard_sha256, guard_before, guard_after}' "$prep_json")"
-pass "prepare runs the tool's create from PART, up on the name and login Secret of its instance line (opening nothing there) with --dispatch-env set on every Dispatch it starts before it serves, the restore's guarded steps, the restored size held to the instance's disk (the largest multiple it holds the multiply's -max-multiple), the mark after the target guard and before anything else connects (the guard, given both prefixes, refused before it and passed after it; prepare.json's mark, guard_sha256, guard_before and guard_after), the head's migrate Job on dispatch, each --before-multiply-sql in the order given with whether it blocks writes, the database's settings and extensions, the meaning_vectors fill by dispatch-fill (a Dispatch with no NATS) until its row reads done, the drop of each meaning graph (in prepare.json), the 1x clone; then, at once, on the clone its guard, dispatch-m1 with no NATS and seed-finish -only meaning_vectors, the 1x HNSW count and the clone's delete, and on the instance copy with its ranking, multiply and probe and its seed-finish timed as fills-after-multiply and by its parts, joined before the 10x count with -compare; the largest meaning graph's build time from the pods' log, the instance's databases, loadgen neighbour-seed with the profile and the schemas, VACUUM (FREEZE, ANALYZE) and CHECKPOINT, then the copy server's now() as frozen_at, which copy.json's ready_at takes once (its ranking leaving it unwritten), job-files of instance.json, copy.json, the counts, prepare.json and neighbour-seed.json, then down, keeping the instance; the restore and copy take --run-start as their run start, and prepare refuses --maintenance-work-mem, --graph-wait-estimate, --graph-wait-measured, --graph-start-bound, either neighbour file without the other and a missing --mark-sql, --guard-sql or --neighbour-prefix"
+pass "prepare runs the tool's create from PART, up on the name and login Secret of its instance line (opening nothing there) with --dispatch-env set on every Dispatch it starts before it serves, the restore's guarded steps, the restored size held to the instance's disk (the largest multiple it holds the multiply's -max-multiple), the mark after the target guard and before anything else connects (the guard, given both prefixes, refused before it and passed after it; prepare.json's mark, guard_sha256, guard_before and guard_after), the head's migrate Job on dispatch, each --before-multiply-sql in the order given with whether it blocks writes, the database's settings and extensions, the meaning_vectors fill by dispatch-fill (a Dispatch with no NATS) until its row reads done and then until no search index build runs on dispatch (none in the database and the background build's end line in dispatch-fill's log after its start, through a gap between two builds), the drop of each meaning graph (in prepare.json), the 1x clone; then, at once, on the clone its guard, dispatch-m1 with no NATS and seed-finish -only meaning_vectors, the 1x HNSW count and the clone's delete, and on the instance copy with its ranking, multiply and probe and its seed-finish timed as fills-after-multiply and by its parts, joined before the 10x count with -compare; the largest meaning graph's build time from the pods' log, the instance's databases and dispatch's search_items_search (prepare.json's and the output's), loadgen neighbour-seed with the profile and the schemas, VACUUM (FREEZE, ANALYZE) and CHECKPOINT, then the copy server's now() as frozen_at, which copy.json's ready_at takes once (its ranking leaving it unwritten), job-files of instance.json, copy.json, the counts, prepare.json and neighbour-seed.json, then down, keeping the instance; the restore and copy take --run-start as their run start, and prepare refuses --maintenance-work-mem, --graph-wait-estimate, --graph-wait-measured, --graph-start-bound, either neighbour file without the other and a missing --mark-sql, --guard-sql or --neighbour-prefix"
 }
 
 prepare_stop_setup() {
@@ -8209,7 +8246,26 @@ grep -qF "meaning_vectors fill is paused" "$tmp/out" || fail "prepare's stop doe
 ! grep -qF 'dispatch-fill' "$fake/kubectl.log" || fail "prepare started dispatch-fill on a paused fill"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = create ] || fail "prepare on a paused fill cloned or deleted an instance: $(scratch_verbs)"
 grep -qF -- "delete $inst" "$tmp/out" || fail "prepare on a paused fill does not name the instance's delete command: $(cat "$tmp/out")"
-pass "a paused fill stops prepare before any server, and leaves the instance with its delete command"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-search-build-never
+printf '%s\n' "$EPOCHSECONDS" >"$fake/clock"
+set +e
+FAKE_SEARCH_BUILD=never bash "$tmp/cluster-fake-clock.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" --prod-address "$cloudsql_prod_addr" \
+  --graph-build-timeout 2m >"$tmp/out" 2>&1
+RC=$?
+set -e
+((RC == 1)) || fail "prepare whose search index build never ends exited $RC, not 1: $(cat "$tmp/out")"
+grep -qF "prepare: dispatch-fill's search index build was not done within 120 s (--graph-build-timeout) of the fill's end" "$tmp/out" ||
+  fail "prepare's stop does not name the search index build and its bound: $(cat "$tmp/out")"
+[ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 5 ] &&
+  [ "$(grep -c -- ' logs deployment/dispatch-fill -c envoy-dispatch$' "$fake/kubectl.log")" = 5 ] ||
+  fail "prepare did not read the search index build every 30 s from the fill's end to its bound, 120 s on: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = create ] && ! grep -qF 'drop index public."meaning_vectors_' "$fake/pod-calls" &&
+  ! grep -qF 'copy-rank-make' "$fake/kubectl.log" && ! grep -qF 'scale deployment dispatch-fill --replicas 0' "$fake/kubectl.log" ||
+  fail "prepare made something past the search index build's bound, or stopped dispatch-fill itself: $(scratch_verbs) $(grep -E 'scale deployment dispatch-fill|drop index|copy-rank-make' "$fake/kubectl.log")"
+grep -qF -- "delete $inst" "$tmp/out" || fail "prepare whose search index build never ends does not name the instance's delete command: $(cat "$tmp/out")"
+pass "a paused fill stops prepare before any server, and leaves the instance with its delete command; a search index build on dispatch that never ends stops prepare at --graph-build-timeout from the fill's end, naming it, with nothing made past the fill, and leaves the instance with its delete command"
 }
 
 part_prepare_m1_failed() {
@@ -8303,7 +8359,7 @@ pass "track_io_timing off stops prepare naming it before the fill, and leaves th
 part_prepare_no_build() {
 
 prepare_stop_setup "$tmp/root-prepare-no-build"
-FAKE_SCRATCH_TRACK_IO=off FAKE_GRAPH_BUILT_NONE=1 FAKE_BEFORE_LOCK_ERROR=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+FAKE_SCRATCH_TRACK_IO=off FAKE_GRAPH_BUILT_NONE=1 FAKE_BEFORE_LOCK_ERROR=1 FAKE_SEARCH_INDEX=none run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 0)) || fail "prepare whose pods logged no graph build exited $RC: $(cat "$tmp/out")"
 jq -e '.largest_graph == null and (.largest_graph_note | test("names index=meaning_vectors_p1_hnsw, the largest meaning graph at the multiple"))
   and [.before_multiply[] | [.blocks_writes, .lock_error]] == [[null, "ERROR:  permission denied for table embeddings"], [false, null], [null, "ERROR:  permission denied for table embeddings"]]
@@ -8312,7 +8368,15 @@ jq -e '.largest_graph == null and (.largest_graph_note | test("names index=meani
   fail "prepare.json does not record a null largest graph with its note, a failed lock as not known, or the track_io_timing flag read off and set on: $(jq -c '{largest_graph, largest_graph_note, before_multiply, track_io_flag}' "$fake/runner/work/copy/prepare.json" 2>/dev/null)"
 [ "$(scratch_verbs | sed -n 2p)" = "set $inst --flag track_io_timing=on" ] && [ "$(scratch_verbs | cut -d' ' -f1 | sed -n 3p)" = clone ] ||
   fail "prepare did not set the instance's track_io_timing flag on through the tool after its create and before up: $(scratch_verbs)"
-pass "prepare sets the instance's track_io_timing flag the tool answers off on through the tool after its create and before up; a build line missing leaves largest_graph null with its note, and a lock the SQL before the multiply could not take is recorded as not known"
+[ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 1 ] &&
+  [ "$(grep -c -- ' logs deployment/dispatch-fill -c envoy-dispatch$' "$fake/kubectl.log")" = 1 ] ||
+  fail "prepare on a build whose dispatch-fill logs no search index build and holds none in the database did not stop dispatch-fill at its first reading: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
+in_order "fill-done=$(kline 'from public.meaning_vectors_fill where singleton' last)" "search-build-read=$(kline 'pg_stat_progress_create_index')" \
+  "search-build-log=$(kline 'logs deployment/dispatch-fill -c envoy-dispatch')" "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')"
+jq -e 'has("search_items_search") and .search_items_search == null' "$fake/runner/work/copy/prepare.json" >/dev/null &&
+  grep -qF "prepare: database dispatch holds no index search_items_search before the freeze" "$tmp/out" ||
+  fail "prepare.json and prepare's output do not say dispatch holds no search_items_search: $(jq -c .search_items_search "$fake/runner/work/copy/prepare.json" 2>/dev/null)"
+pass "prepare sets the instance's track_io_timing flag the tool answers off on through the tool after its create and before up; a build line missing leaves largest_graph null with its note, and a lock the SQL before the multiply could not take is recorded as not known; a dispatch-fill with no search index build, as main's or a head's that found its indexes built, stops at the wait's first reading, and a dispatch with no search_items_search records it null"
 }
 
 seed_test_parts() {
