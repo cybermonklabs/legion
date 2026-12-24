@@ -94,7 +94,7 @@ func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
 	id := searchIDOf(t, "the search of "+query.Get("q"), response)
 	var search fallbackSearch
 	for _, statement := range searchStatementsSince(w.recorder, mark) {
-		if strings.Contains(statement, searchBM25ReadMark) {
+		if strings.Contains(statement, searchBM25ReadMark) || statement == searchKindMergeSQL {
 			search.reads++
 		} else if search.reads == 1 {
 			search.between = append(search.between, statement)

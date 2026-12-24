@@ -213,7 +213,7 @@ func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, m
 	testwait.Until(t, "the search's BM25 read to wait on search_items", func() (string, bool) {
 		events := trace.recorded()[mark:]
 		at := slices.IndexFunc(events, func(event statementTraceEvent) bool {
-			return !event.ended && isBM25ReadSQL(event.sql)
+			return !event.ended && (isBM25ReadSQL(event.sql) || strings.Contains(event.sql, "bm25_get_current_score()"))
 		})
 		if at < 0 {
 			return "it has not begun", false
@@ -270,7 +270,8 @@ func (h heldBM25Read) endRead(t *testing.T) {
 	}
 	testwait.Until(t, "the cancelled read to end", func() (string, bool) {
 		ended := slices.ContainsFunc(h.trace.recorded()[h.mark:], func(event statementTraceEvent) bool {
-			return event.ended && event.err != nil && event.pid == h.pid && isBM25ReadSQL(event.sql)
+			return event.ended && event.err != nil && event.pid == h.pid &&
+				(isBM25ReadSQL(event.sql) || strings.Contains(event.sql, "bm25_get_current_score()"))
 		})
 		return fmt.Sprintf("the read on backend %d has ended with an error: %t", h.pid, ended), ended
 	})

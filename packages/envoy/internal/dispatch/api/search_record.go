@@ -297,6 +297,16 @@ func (t *searchTrace) startBM25() searchStepClock {
 	return t.start(searchStepBM25Read)
 }
 
+// startBM25After starts the candidate read inside the open statement step, counting took, the time
+// the read's plan already spent (planBM25), as the step's own: the plan reads the query's reading
+// and the path, which the read made itself before a search planned its split, so the step spans
+// the same work on either path.
+func (t *searchTrace) startBM25After(took time.Duration) searchStepClock {
+	clock := t.startBM25()
+	clock.started = clock.started.Add(-took)
+	return clock
+}
+
 func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
 	if c.trace == nil {
 		return

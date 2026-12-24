@@ -63,6 +63,7 @@ type serverSearchState struct {
 	searchCutKeywordBudget      time.Duration
 	cutStatementBound           time.Duration
 	meaningStatementBound       time.Duration
+	searchKindScansInline       bool
 	readWorkers                 *duty.Work
 	relatedRecordRetrying       atomic.Int32
 	meaningVectorsFill          fillRecordRead

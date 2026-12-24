@@ -131,28 +131,87 @@ func searchBM25KindFilter(kinds searchKinds) string {
 func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.viewer+1) }
 
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
-	titles := searchBM25ReadsTitles(missing)
+	s := searchBM25ReadScans(projects, window, kinds, missing, path, depths)
+	var scans []string
+	for _, kindScans := range s.perKind {
+		scans = append(scans, kindScans...)
+	}
+	if s.fewTitles != "" {
+		scans = append(scans, s.fewTitles)
+	}
+	var lists, ctes []string
+	if len(scans) > 0 {
+		lists = append(lists, searchBM25ListSQL(scans, s.titles, s.nameQuery, s.scored, missing))
+		if s.probe != "" {
+			ctes = append(ctes, s.probe)
+		}
+	}
+	if s.projected != "" {
+		lists = append(lists, s.projected)
+	}
+	if s.newest != "" {
+		lists = append(lists, s.newest)
+	}
+	if len(lists) == 0 {
+		return "", false
+	}
+	ctes = append(ctes, s.conditions...)
+	with := ""
+	if len(ctes) > 0 {
+		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
+	}
+	return with + `select list, kind, id, written_at
+  from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
+ ` + searchBM25ReadOrder, s.titles && len(scans) > 0
+}
+
+// searchBM25Scans is every scan a bm25 read of a project scope, window and kinds runs: perKind[i]
+// is the i-th read kind's body scan, then its ranked-title scan; fewTitles the scan of the few best
+// titles over the named kinds, "" where none is named; projected the list of the status comments
+// the viewer reads as projected text, "" where comments are not read or their index is missing;
+// newest the newest-first list, "" where its index is missing; probe the CTE of the query's term
+// statistics that a list's score reads, "" while the index over every kind is missing; conditions
+// the read's WITH entries of the condition's rows (searchBM25ConditionFirst), none where no kind
+// reads them first. scored names the kinds a body scan scored, for the score the read takes while
+// the index over every kind is missing (searchBM25ListSQL). titles is whether the name indexes are
+// built, and nameQuery the read's name-query expression. searchBM25ReadSQL joins these into one
+// statement and buildSearchWideKindParts runs each kind on its own connection, so which kinds a
+// search reads, and which scans each runs, is decided here alone
+// (TestSearchParallelReadAnswersTheSingleStatementRows holds the two assemblies' rows equal).
+type searchBM25Scans struct {
+	perKind    [][]string
+	fewTitles  string
+	projected  string
+	newest     string
+	probe      string
+	conditions []string
+	scored     []string
+	titles     bool
+	nameQuery  string
+}
+
+func searchBM25ReadScans(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) searchBM25Scans {
 	p := searchBM25ReadParams(window)
+	s := searchBM25Scans{titles: searchBM25ReadsTitles(missing), nameQuery: searchBM25NameQuery(p)}
 	viewer := searchParam(p.viewer)
 	rawComment := " and not " + searchBM25StatusComment(viewer)
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
 	label := searchBM25Label(projects)
 	anyWord := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
-	nameQuery := searchBM25NameQuery(p)
-	few, ranked := searchBM25TitleTests(nameQuery)
-	allKindMissing := missing.Has(searchBM25Index)
-	var scans, named, scored, conditions []string
+	few, ranked := searchBM25TitleTests(s.nameQuery)
+	var named, conditions []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
+		var scans []string
 		bodyFilters, conditionFilters := filters, unkinded
 		if kind == "comment" {
 			bodyFilters += rawComment
 			conditionFilters += rawComment
 		}
 		if body, ok := searchBM25BodyScan(kind, anyWord, bodyFilters, path, missing, depths.rescore); ok {
-			scored = append(scored, kind)
+			s.scored = append(s.scored, kind)
 			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
 				var condition string
 				condition, body = searchBM25ConditionFirst(kind, anyWord, conditionFilters, searchParam(p.must), body, depths)
@@ -160,31 +219,53 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 			}
 			scans = append(scans, body)
 		}
-		if titles && searchBM25Named(kind) {
+		if s.titles && searchBM25Named(kind) {
 			named = append(named, kind)
-			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
+			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, s.nameQuery, ranked))
+		}
+		if len(scans) > 0 {
+			s.perKind = append(s.perKind, scans)
 		}
 	}
 	if len(named) > 0 {
-		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
+		s.fewTitles = searchBM25FewTitlesScan(named, anyWord, unkinded, s.nameQuery, few)
 	}
-	var lists, ctes []string
-	if len(scans) > 0 {
-		score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
-		if allKindMissing {
-			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
-		} else {
-			ctes = append(ctes, searchBM25Probe())
+	if kinds&(1<<searchCommentKind) == 0 {
+		index := searchBM25Index
+		if missing.Has(searchBM25Index) {
+			index = searchBM25KindIndex("comment")
 		}
-		title := ""
-		if titles {
-			title = fmt.Sprintf(`
+		if !missing.Has(index) {
+			s.projected = searchBM25RankProjectedComments(projects, p, index)
+		}
+	}
+	if !missing.Has(searchBM25NewestIndex) {
+		s.newest = searchBM25NewestSQL(kinds, label, filters,
+			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer)))
+	}
+	if !missing.Has(searchBM25Index) {
+		s.probe = searchBM25Probe()
+	}
+	if len(conditions) > 0 {
+		s.conditions = append([]string{searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)}, conditions...)
+	}
+	return s
+}
+
+func searchBM25ListSQL(scans []string, titles bool, nameQuery string, scored []string, missing store.SearchIndexSet) string {
+	score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
+	if missing.Has(searchBM25Index) {
+		score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
+	}
+	title := ""
+	if titles {
+		title = fmt.Sprintf(`
                              union all
                              select %[1]s, bm25_text_bm25query_score(c.name, to_bm25query(%[2]s, %[3]s)), cs.score
                               where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', %[2]s)`,
-				store.QuoteLiteral(searchListTitle), nameQuery, store.QuoteLiteral(searchBM25NameIndex))
-		}
-		lists = append(lists, fmt.Sprintf(`select v.list, c.kind, c.id, c.written_at, v.first, v.second
+			store.QuoteLiteral(searchListTitle), nameQuery, store.QuoteLiteral(searchBM25NameIndex))
+	}
+	return fmt.Sprintf(`select v.list, c.kind, c.id, c.written_at, v.first, v.second
           from (select kind, id, any_value(written_at) as written_at, any_value(name) as name, bool_or(body) as body,
                        any_value(item) as item, min(score) as score
                   from (%[1]s) candidates
@@ -192,34 +273,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
          cross join lateral (select %[2]s as score offset 0) cs
          cross join lateral (select %[3]s as list, cs.score as first, null::float8 as second
                               where c.body%[4]s) v`,
-			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title))
-	}
-	if kinds&(1<<searchCommentKind) == 0 {
-		index := searchBM25Index
-		if allKindMissing {
-			index = searchBM25KindIndex("comment")
-		}
-		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, index))
-		}
-	}
-	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, label, filters,
-			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))))
-	}
-	if len(lists) == 0 {
-		return "", false
-	}
-	if len(conditions) > 0 {
-		ctes = append(append(ctes, searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)), conditions...)
-	}
-	with := ""
-	if len(ctes) > 0 {
-		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
-	}
-	return with + `select list, kind, id, written_at
-  from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- ` + searchBM25ReadOrder, titles && len(scans) > 0
+		strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title)
 }
 
 const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
@@ -884,26 +938,29 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
 }
 
-// readBM25By is readBM25 under the search's deadline, a moment of parameters.boundClock(), fixed
-// before the search's transaction began, so every connection of a search's meaning queue and its
-// page end by one deadline (runMeaningSearch).
 func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
-	boundClock := parameters.boundClock()
-	var engine searchEngine
-	if parameters.engine != nil {
-		engine = *parameters.engine
-	} else {
-		read, err := readSearchEngine(ctx, tx, parameters.text)
-		if err != nil {
-			return searchBM25Read{}, err
-		}
-		engine = read
+	plan := planBM25(ctx, tx, parameters, nil, nil)
+	return readBM25Planned(ctx, tx, parameters, deadline.Sub(plan.started), plan)
+}
+
+// readBM25Planned is readBM25 on plan: the split read where the plan reserved its kind scans
+// (searchKindRead.run), else the one statement, and then the broadened read where readBM25 makes
+// one. Its bound counts from the plan's start on either path, so the read and the statements after
+// it run within one deadline whichever path it took. A plan that failed reserved nothing
+// (searchBM25Plan.decide releases before it answers an error), so the read gives back nothing of
+// its own; the search's deferred searchKindRead.close releases what a split the read never ran
+// still holds.
+func readBM25Planned(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration, plan searchBM25Plan) (searchBM25Read, error) {
+	if plan.err != nil {
+		return searchBM25Read{path: plan.name()}, plan.err
 	}
-	read, ran, err := readBM25As(ctx, tx, parameters, engine)
+	boundClock := parameters.boundClock()
+	deadline := plan.started.Add(bound)
+	read, ran, err := plan.read(ctx, tx, parameters, deadline)
 	if err != nil {
 		return read, err
 	}
-	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
+	if broadened, ok := plan.engine.broadened(); ok && ran && len(read.ids) == 0 {
 		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, deadline.Sub(boundClock.Now())/2); err != nil {
 			return read, err
 		}
@@ -950,16 +1007,29 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, eng
 	if err != nil {
 		return searchBM25Read{}, false, err
 	}
-	read = searchBM25Read{engine: engine, path: path.String()}
-	statement, names := parameters.bm25Read(path)
+	return searchBM25Plan{engine: engine, path: path, chosen: true}.read(ctx, tx, parameters, time.Time{})
+}
+
+// read runs the bm25 read plan chose: the split read where the plan reserved its kind scans
+// (searchKindRead.run), whose parts deadline bounds, else the one statement of its path, which
+// reads no deadline. It answers the candidates with the path's name, the name alone where the read
+// fails, and whether a statement ran: a path the built indexes answer nothing of runs none.
+func (plan searchBM25Plan) read(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (read searchBM25Read, ran bool, err error) {
+	read = searchBM25Read{engine: plan.engine, path: plan.name()}
+	statement, names := parameters.bm25Read(plan.path)
 	if statement == "" {
 		return read, false, nil
 	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
-	if err != nil {
-		return searchBM25Read{path: read.path}, true, err
+	var answered searchBM25Read
+	if plan.split != nil {
+		answered, err = plan.split.run(ctx, tx, plan.snapshot, parameters, plan.engine, deadline)
+	} else {
+		var rows pgx.Rows
+		rows, err = tx.Query(ctx, statement, searchBM25ReadArguments(parameters, plan.engine, names)...)
+		if err == nil {
+			answered, err = scanBM25Read(rows, plan.engine)
+		}
 	}
-	answered, err := scanBM25Read(rows, engine)
 	if err != nil {
 		return searchBM25Read{path: read.path}, true, err
 	}

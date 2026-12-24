@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The BM25 read of a wide search, keyword or meaning, can run its kind scans in parallel on the
+  shared database pool. The scans import the search transaction's snapshot, and one SQL statement
+  merges and orders their candidates. A process holds at most 16 extra connections for these scans;
+  a search that cannot acquire all of its connections promptly uses the existing single-statement
+  read instead. If a kind scan panics, its sibling scans stop and return their connections before
+  the panic reaches the search's caller. On a restored copy of 1,083,000 items at production's
+  arrival rate, the wide searches' p95 fell from 668 ms to 458 ms (keyword) and from 569 ms to
+  331 ms (meaning, with a stand-in embedding model). Each scan scores with the index statistics of
+  its own start, so under concurrent writes two items of different kinds with the same text can
+  swap places: at production's write rate, in about 1 search in 400.
+time: 2026-12-19T23:31:16Z
+custom:
+  Issue: INFRA-8556

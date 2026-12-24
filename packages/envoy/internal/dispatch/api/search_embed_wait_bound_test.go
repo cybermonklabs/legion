@@ -78,7 +78,7 @@ func pageAfterTheCount(t *testing.T, seen []backendStatement) (countAt, pageAt, 
 		t.Fatalf("the search ran no page statement after its capped count")
 	}
 	for _, statement := range seen {
-		if strings.HasPrefix(statement.sql, bm25ReadSQLStart) {
+		if strings.HasPrefix(statement.sql, bm25ReadSQLStart) || statement.sql == searchKindMergeSQL {
 			reads++
 		}
 	}
