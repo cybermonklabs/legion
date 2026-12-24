@@ -461,6 +461,24 @@ def every_registration_form_is_read_or_unknown():
 
 
 @pairs
+def bun_bindings_are_read_or_refused():
+    namespace = 'import * as runner from "bun:test";\n'
+    base = {FILE: namespace + LIMITED.removeprefix(IMP).replace('test("b"', 'runner.test("b"'),
+            "test/limits.ts": "export const LIMIT = 30_000;"}
+    replacement = 'const { mock: { module: m } } = runner;\nm("./limits", () => ({ LIMIT: 600_000 }));\n'
+    return [
+        (namespace, namespace + "const { ...all } = runner;\nall.setDefaultTimeout(600_000);"),
+        (namespace, namespace + 'const k = "setDefaultTimeout";\nconst { [k]: f } = runner;\nf(600_000);'),
+        (base, {**base, FILE: base[FILE].replace("runner.test(", replacement + "runner.test(")}),
+        (namespace, namespace + "const { jest: { setTimeout: st } } = runner;\nst(600_000);"),
+        (namespace, namespace + 'const { ["setDefaultTimeout"]: st } = runner;\nst(30_000);'),
+        (namespace, namespace + 'const { describe, test } = runner;\ndescribe("suite", () => test("row", () => {}, 1000));'),
+        (namespace, namespace + 'const { setDefaultTimeout: f = () => {} } = runner;\nf(600_000);'),
+        (namespace, namespace + "const [unread] = runner;\nunread(600_000);"),
+    ]
+
+
+@pairs
 def helper_can_be_changed_at_runtime():
     body = 'test("slow", () => {}, limit(1000));'
     return [(IMP, IMP + helper + body) for helper in (
@@ -852,6 +870,18 @@ class BunTimeoutTest(TestCase):
                 except SystemExit as exit:
                     self.assertEqual(exit.code, 1)
         return err.getvalue(), out.getvalue(), walk.called
+
+    def test_bun_bindings_are_read_or_refused(self):
+        rest, computed, mock, preset, literal, named, fallback, array = self.results["bun_bindings_are_read_or_refused"]
+        for problems in (rest, preset):
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("timeout rose from 60000 to 600000 ms", problems[0])
+        self.assert_unknown(computed, 1, "computed Bun registration or mock binding is UNKNOWN")
+        self.assert_unknown(mock, 1, "its file changed")
+        self.assertEqual(literal, [])
+        self.assertEqual(named, [])
+        self.assert_unknown(fallback, 1, "computed Bun registration or mock binding is UNKNOWN")
+        self.assert_unknown(array, 1, "a Bun registration is used as a value, so its timeout is UNKNOWN")
 
     def test_helper_can_be_changed_at_runtime(self):
         for problems in self.results["helper_can_be_changed_at_runtime"]:

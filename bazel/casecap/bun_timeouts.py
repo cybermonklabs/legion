@@ -25,6 +25,7 @@ SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
 MOCK_SYNTAX = re.compile(r"\b(?:mock|jest|vi)\b|\\u")
+BINDING_PATTERN = re.compile(r"\b(?:const|let|var)\s*[\[{]")
 IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
 REGISTRATION = re.compile(
     r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
@@ -376,7 +377,7 @@ def command_mock_inputs(trees, commands):
         runs = {target: paths for (at, target), paths in roots.items() if at == rev}
         reachable = tree.closure(set().union(*runs.values()))
         mockers = {path for path, text in tree.texts({p for p in reachable if SOURCE.search(p)}).items()
-                   if MOCK_SYNTAX.search(text)}
+                   if MOCK_SYNTAX.search(text) or ("bun:test" in text and BINDING_PATTERN.search(text))}
         result.update({(rev, target): tree.closure(paths) & mockers for target, paths in runs.items()})
     return result
 
