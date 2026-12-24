@@ -367,7 +367,7 @@ var ghSlotKinds = map[string]ghArgKind{
 	"files":                  {many: true}, "sources": {many: true},
 	"alias": {}, "asset-name": {}, "branch": {}, "cache-id": {}, "cache-key": {}, "comment-id": {},
 	"commit-sha": {}, "commit-SHA": {}, "dest": {}, "directory": {}, "expansion": {}, "file-path": {},
-	"filename": {}, "flag": {}, "gist": {}, "id": {}, "image-uri": {}, "key": {}, "key-file": {},
+	"filename": {}, "flag": {}, "gist": {}, "id": {}, "image-uri": {}, "key": {}, "key-file": {kind: "file"},
 	"key-id": {}, "keyPrefix": {}, "license-key": {}, "local-port": {}, "name": {}, "new-filename": {},
 	"newFilename": {}, "new-name": {}, "old-filename": {}, "oldFilename": {}, "path": {}, "pattern": {},
 	"pr-branch": {}, "prompt": {}, "remote-port": {}, "ruleset-id": {}, "run-id": {}, "secret-name": {},
