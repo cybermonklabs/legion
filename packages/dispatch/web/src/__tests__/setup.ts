@@ -103,6 +103,23 @@ Object.defineProperty(Node.prototype, Bun.inspect.custom, {
   writable: true,
 });
 
+// happy-dom 20.14 hands a label's control every click that bubbles through the label, so a
+// checkbox drawn as a button beside a hidden input in its label (Base UI's) clicks itself until
+// the stack overflows. A browser's label does nothing for a click on interactive content inside it
+// (https://html.spec.whatwg.org/multipage/forms.html#the-label-element,
+// https://github.com/capricorn86/happy-dom/issues/2487).
+const INTERACTIVE_CONTENT =
+  'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type="hidden"]), label, select, textarea, video[controls]';
+const activatingDispatch = HTMLLabelElement.prototype.dispatchEvent;
+const plainDispatch: typeof activatingDispatch = Object.getPrototypeOf(
+  HTMLLabelElement.prototype
+).dispatchEvent;
+HTMLLabelElement.prototype.dispatchEvent = function (this: HTMLLabelElement, event: Event) {
+  const inner = event.target instanceof Element ? event.target.closest(INTERACTIVE_CONTENT) : null;
+  const ownContent = inner !== null && inner !== this && this.contains(inner);
+  return (ownContent ? plainDispatch : activatingDispatch).call(this, event);
+};
+
 notifyManager.setScheduler((callback) => callback());
 
 afterEach(resetReplyDrafts);

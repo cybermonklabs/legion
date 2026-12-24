@@ -17,7 +17,7 @@ export function Checkbox({ label, id, onKeyDown, ...props }: CheckboxProps) {
     <label className={CHOICE} htmlFor={controlId}>
       <BaseCheckbox.Root
         {...props}
-        className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary data-[checked]:border-primary data-[checked]:bg-primary"
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary"
         data-design-focus=""
         id={controlId}
         nativeButton

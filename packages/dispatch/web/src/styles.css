@@ -837,6 +837,15 @@ html[data-issue-page-drawn] {
   label:has(input[type="radio"]) {
     min-height: 44px;
   }
+
+  /* A checkbox drawn as a button, such as `@legion/design/ui`'s `Checkbox`, keeps its own box as a
+     native checkbox does, where its label is the 44 px target: the rule above holds such a label,
+     since the button's hidden form input sits in it beside the button. Outside such a label the
+     button keeps the floor. */
+  label:has(input[type="checkbox"]) button[role="checkbox"] {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
 }
 
 /* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,

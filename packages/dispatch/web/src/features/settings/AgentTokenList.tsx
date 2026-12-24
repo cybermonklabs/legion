@@ -1,7 +1,8 @@
+import { Button, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentToken } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import {
   TableBody,
   TableCell,
@@ -11,15 +12,10 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
-import { TruncatedText } from "../../components/TruncatedText";
-import { dangerHoverText, inlineWarningText, textPrimaryOnSurface } from "../../theme/classes";
+import { inlineWarningText } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  dangerText,
-  disclosureButtonText,
-  linkHoverText,
-  linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -123,19 +119,6 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
   );
 }
 
-function DisclosureTriangle({ open }: { open: boolean }): ReactNode {
-  return (
-    <svg
-      aria-hidden="true"
-      className={`size-2.5 shrink-0 ${open ? "rotate-90" : ""} ${disclosureButtonText}`}
-      fill="currentColor"
-      viewBox="0 0 10 10"
-    >
-      <path d="M2 1l6 4-6 4z" />
-    </svg>
-  );
-}
-
 function EndedToggle({
   count,
   onToggle,
@@ -146,15 +129,9 @@ function EndedToggle({
   open: boolean;
 }): ReactNode {
   return (
-    <button
-      aria-expanded={open}
-      className={`flex min-h-11 items-center gap-2 text-sm ${textMutedOnSurface}`}
-      onClick={onToggle}
-      type="button"
-    >
-      <DisclosureTriangle open={open} />
-      Ended tokens ({count})
-    </button>
+    <Button aria-expanded={open} onClick={onToggle} variant="ghost">
+      {`Ended tokens (${count})`}
+    </Button>
   );
 }
 
@@ -164,19 +141,13 @@ export interface TokenActions {
   readonly revoking: boolean;
 }
 
-const editButton = `text-sm font-medium ${linkText} ${linkHoverText}`;
-
-const revokeButton = `text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`;
-
 function TokenButtons({
   actions,
   live,
-  size,
   token,
 }: {
   actions: TokenActions | null;
   live: boolean;
-  size: string;
   token: AgentToken;
 }): ReactNode {
   if (!live) {
@@ -186,25 +157,28 @@ function TokenButtons({
   }
   return (
     <>
-      <button
+      <Button
         aria-label={`Edit ${token.name}`}
-        className={`${size} ${editButton}`}
-        disabled={actions === null}
         onClick={actions === null ? undefined : () => actions.edit(token)}
-        type="button"
+        variant="secondary-compact"
       >
         Edit
-      </button>
-      <button
+      </Button>
+      <Button
         aria-label={`Revoke ${token.name}`}
-        className={`${size} ${revokeButton}`}
-        {...(actions === null
-          ? { disabled: true }
-          : heldPress(actions.revoking, () => actions.revoke(token)))}
-        type="button"
+        onClick={
+          actions === null
+            ? undefined
+            : (event) => {
+                armHeldClick(event);
+                actions.revoke(token);
+              }
+        }
+        pending={actions?.revoking}
+        variant="secondary-compact"
       >
         Revoke
-      </button>
+      </Button>
     </>
   );
 }
@@ -252,8 +226,8 @@ function TokenRow({
       </TableCell>
       <TableCell align="right" wrap="nowrap">
         {}
-        <div className="flex items-center justify-end">
-          <TokenButtons actions={actions} live={live} size="min-h-11 px-1" token={token} />
+        <div className="flex items-center justify-end gap-1">
+          <TokenButtons actions={actions} live={live} token={token} />
         </div>
       </TableCell>
     </TableRow>
@@ -277,17 +251,14 @@ function TokenCard({
   return (
     <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
       <div className="flex items-center gap-1">
-        <button
-          className={`flex min-w-0 flex-1 items-center text-left text-sm font-medium ${live ? textPrimaryOnSurface : textMutedOnSurface}`}
+        <TextButton
           onClick={() => actions.edit(token)}
-          type="button"
+          title={`${token.name} · ${tokenPrefix(token)}`}
+          tone={live ? "default" : "muted"}
         >
-          {}
-          <TruncatedText title={`${token.name} · ${tokenPrefix(token)}`}>
-            {token.name}
-          </TruncatedText>
-        </button>
-        <TokenButtons actions={actions} live={live} size="px-1" token={token} />
+          {token.name}
+        </TextButton>
+        <TokenButtons actions={actions} live={live} token={token} />
       </div>
       <div
         className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
@@ -468,9 +439,9 @@ export function TokenList({
           </TableBody>
         </TableShell>
       ) : (
-        <div className={`@container/token-cards rounded-xl border ${card}`}>
+        <div className={`@container/token-cards rounded-lg border ${card}`}>
           {tokens.length === 0 ? (
-            <p className={`px-3 py-5 text-sm ${textMutedOnSurface}`}>No agent tokens yet.</p>
+            <p className={`px-3 py-4 text-sm ${textMutedOnSurface}`}>No agent tokens yet.</p>
           ) : (
             <>
               {live.length === 0 ? null : (
