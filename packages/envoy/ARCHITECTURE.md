@@ -1,12 +1,12 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds four of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server, the secrets broker and the catch-up service of native delivery.
+The Go module `github.com/sjawhar/envoy` holds five of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server, the secrets broker, and the catch-up and fan-out services of native delivery.
 Agent sessions reach the first two through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
 `AGENTS.md` says how to work here, `docs/architecture.md` describes the transport and the listener's API, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The four share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
+The five share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -31,6 +31,12 @@ The four share one module, which pins their dependency versions, and one image; 
   The program serves nothing until Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on and fan-out's readiness, read through `fanoutready`, shows its partitions owned: it reads both at its start and again every 5 seconds until both hold, never after, and its readiness does not wait for them.
   Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
+
+- `cmd/fanout` with `internal/fanout/service`: `envoy-fanout`, the fan-out service of native delivery, in two or more replicas, which copies each source of `ENVOY_NOTIFICATIONS` into the mailbox of each session context it reaches.
+  A replica contends for each partition (`native.FanoutPartition`) that no live owner holds and runs each it acquires, each owner reading every source through its partition's durable on `ENVOY_NOTIFICATIONS`, with the pure `internal/fanout/protocol` core and `internal/fanout/store`.
+  It reads `ENVOY_NOTIFICATIONS`, its own state in `envoy_fanout`, the contexts' records in `envoy_context_records`, the presence and position buckets through a reader durable of each partition, each project's repositories from Cipher and each project's visibility from Dispatch.
+  It writes its copies and markers into `ENVOY_MAILBOXES` under both fences of their partition, `notifications.envoy.fanout.owner.<partition>` in `ENVOY_NOTIFICATIONS` and `notifications.envoy.mailbox.fence.<partition>` in `ENVOY_MAILBOXES`; its retirement requests and partition 0's authority and pass records into `ENVOY_NOTIFICATIONS` under the first; and partition 0's leading copy of each pass into `ENVOY_CONTROL`, under partition 0's fence there.
+  It creates no stream, bucket or durable: it reads each store it uses at its start and reports a missing one unhealthy, naming it.
 
 - `cmd/fanoutproto` runs either of the two native fan-out benchmark layouts: a notification scan per partition, or one read-once router with partition owners.
   Both use the pure `internal/fanout/protocol` core and `internal/fanout/store` for ownership, destination fences, atomic state checkpoints and recovery.
@@ -144,7 +150,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
 - A session of a cohort that has not moved to the native path reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
-  A session of a moved cohort reads only through the native path: its mailbox copies in `ENVOY_MAILBOXES`, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
+  A session of a moved cohort reads only through the native path: its mailbox copies in `ENVOY_MAILBOXES`, which fan-out (`cmd/fanout`) copies there from `ENVOY_NOTIFICATIONS` under the owner fences of the session's partition, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps these messages to that age.
@@ -156,6 +162,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
+
+- Fan-out's control path keeps its leading records in `ENVOY_CONTROL`, apart from `ENVOY_NOTIFICATIONS`, the store that the message load fills: partition 0's leading copy of each authority pass and partition 0's second fence live there.
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
@@ -272,6 +280,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - `cmd/dispatch/main.go` and `internal/dispatch/api/routes_table.go`.
 
 - `cmd/catchup/main.go`, then `internal/catchup/service.go`.
+
+- `cmd/fanout/main.go`, then `internal/fanout/service/service.go`.
 
 - `infra/README.md`.
 

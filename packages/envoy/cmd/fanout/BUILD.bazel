@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "fanout_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/fanout",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/serviceboot",
+    ],
+)
+
+go_binary(
+    name = "fanout",
+    embed = [":fanout_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "fanout_test",
+    srcs = [
+        "fault_live_test.go",
+        "main_live_test.go",
+        "settings_live_test.go",
+    ],
+    deadline = 600,  # keep
+    embed = [":fanout_lib"],
+    # Every test file of the package is //go:build natslive, so the target is the natslive build of
+    # them (go_test's tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
+    # Its tests run the program's start, which binds loopback ports, and build the program with the
+    # host go in the checkout (testcheckout, cmdtest.Build), with the runner's module cache, to read
+    # its symbols with go tool nm and to run it as a process against fanouttest's three servers in
+    # the test's process, which ENVOY_FANOUT_TEST_CLUSTER left unset gives.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)

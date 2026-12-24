@@ -127,6 +127,7 @@ go_test_part(
     ],
     data = [
         ":manifest_source_paths",
+        "//packages/envoy/cmd/fanout:all_files",
         "//packages/envoy/internal/ciphertoken:all_files",
         "//packages/envoy/internal/fanout:tree",
         "//packages/envoy/internal/fold:all_files",

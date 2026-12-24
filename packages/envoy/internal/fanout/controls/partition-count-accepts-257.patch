@@ -1,0 +1,19 @@
+Control partition-count-accepts-257: the settings' validation takes a partition count of 257, one above
+listenerwire.FanoutMaxPartitions, so a deployment could run a count that a reader of fan-out's readiness
+body cannot hold, instead of the start stopping and naming the setting.
+It must fail the 257 rows of the startup and settings tests:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestStartupRefusesEachMalformedSettingByName$/^ENVOY_FANOUT_PARTITIONS=257$' ./cmd/fanout/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEverySettingRefusesAMalformedValueByName$/^ENVOY_FANOUT_PARTITIONS=257$' ./cmd/fanout/
+
+--- a/packages/envoy/internal/fanout/service/settings.go
++++ b/packages/envoy/internal/fanout/service/settings.go
+@@ -185,7 +185,8 @@
+ 		return Values{}, err
+ 	}
+ 	partitions, err := readWhole(raw)
+-	if err != nil || partitions < 1 || partitions > listenerwire.FanoutMaxPartitions {
++	// Control partition-count-accepts-257: the bound takes one partition more than fan-out runs.
++	if err != nil || partitions < 1 || partitions > listenerwire.FanoutMaxPartitions+1 {
+ 		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from 1 to %d", PartitionsSetting, raw, listenerwire.FanoutMaxPartitions)
+ 	}
+ 	v.Partitions = uint32(partitions)

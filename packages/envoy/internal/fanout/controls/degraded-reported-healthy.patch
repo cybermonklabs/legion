@@ -1,0 +1,31 @@
+Control degraded-reported-healthy: the service reports the run's own health whether it drains or its
+connections to NATS are cut, so a draining or disconnected replica answers healthy and /readyz 200,
+and a rollout that waits for readiness would count it serving.
+It must fail TestADrainingOrDisconnectedReplicaReportsDegraded:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestADrainingOrDisconnectedReplicaReportsDegraded$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/service.go
++++ b/packages/envoy/internal/fanout/service/service.go
+@@ -324,19 +324,10 @@
+ // active: the arm runs a partition only once its owner has activated.
+ func (s *Service) Health() listenerwire.Health {
+ 	s.mu.Lock()
+-	health, draining := s.health, s.draining
++	health := s.health
+ 	s.mu.Unlock()
+-	switch {
+-	case draining:
+-		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the fan-out service is draining"}
+-	case health.Status != listenerwire.HealthHealthy:
+-		return health
+-	case s.conn.Status() != nats.CONNECTED:
+-		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the storage connection to NATS is not connected"}
+-	}
+-	if client := s.pinned.Client(); client == nil || !client.Connected() {
+-		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the pinned connection to NATS is not connected"}
+-	}
++	// Control degraded-reported-healthy: a draining or disconnected replica reports the run's own
++	// health, healthy while its arm runs.
+ 	return health
+ }
+ 

@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `envoy-fanout` (`cmd/fanout`, `internal/fanout/service`) is Envoy's production fan-out: one
+  replica runs the scan arm's partition owners for `ENVOY_FANOUT_PARTITIONS`, at most
+  `listenerwire.FanoutMaxPartitions` (256), on one storage connection and one pinned connection as
+  fan-out's storage user. It reads every setting through one table (`service.Settings`) and stops
+  at start naming a setting whose value its row refuses: `ENVOY_FANOUT_BATCH` and
+  `ENVOY_FANOUT_CONTEXT_CAP` (2 to 64, catch-up's range) are required with no default,
+  `ENVOY_FANOUT_MARKS` takes `off` alone, and `ENVOY_FANOUT_PROJECTS` holds at most the projects
+  one session's wake key holds. It reads each store it uses at its start and creates none,
+  reporting a missing one unhealthy by name; it serves `listenerwire.Health` on `/healthz` and
+  `/readyz`, degraded while a connection to NATS is down or the replica drains, and its metrics
+  on `/metrics`, all on `ENVOY_FANOUT_HTTP_PORT` (8090). On SIGINT or SIGTERM it drains within
+  `ENVOY_FANOUT_DRAIN_LIMIT` (30s): partition 0's authority pass under way ends first, then each
+  owner commits and takes its liveness key out. The Envoy image ships it as
+  `/usr/local/bin/envoy-fanout`.
+time: 2026-12-24T09:00:00Z
+custom:
+  Issue: INFRA-8633
