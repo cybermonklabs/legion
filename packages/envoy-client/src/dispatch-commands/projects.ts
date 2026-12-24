@@ -65,7 +65,6 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
   );
 }
 
-/** Runs `dispatch project-update`: it sets the workflow mode of the project's new issues. */
 export async function projectUpdateCommand(
   args: ToolArguments,
   client: DispatchClient

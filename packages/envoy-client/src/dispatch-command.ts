@@ -40,7 +40,6 @@ export interface CommandOutsideTheSpecs {
   readonly help: () => string;
 }
 
-/** The tool name of `dispatch project-update`, an operator command that no tool offers. */
 export const PROJECT_UPDATE_COMMAND = "dispatch_project_update";
 const PROJECT_UPDATE_SENTENCE = "Set the workflow mode a project's new issues take.";
 const projectUpdateSpec: DispatchToolSpec = {
@@ -71,7 +70,6 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   },
 ];
 
-/** The commands whose file field names a JSON body that the dispatch command reads; - reads stdin. */
 export const BODY_FILE_TOOLS: Readonly<Record<string, true>> = {
   dispatch_work_decide: true,
   dispatch_work_delivery_set: true,
