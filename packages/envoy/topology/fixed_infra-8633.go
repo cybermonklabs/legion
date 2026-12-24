@@ -176,9 +176,10 @@ const (
 	// FanoutPerConfirmedRegistration is R_reg: one registration marker for each confirmed
 	// registration.
 	FanoutPerConfirmedRegistration FanoutCount = "R_reg: confirmed registrations over 72 hours"
-	// FanoutPerNewContext is R_ctx: one context_unknown marker before each new context's first
-	// commit.
-	FanoutPerNewContext FanoutCount = "R_ctx: new contexts over 72 hours"
+	// FanoutPerUnknownContext is R_ctx: one context_unknown marker in each mailbox of a context's
+	// session for each loss of that context's resolution, every one of which follows a restore of
+	// ENVOY_NOTIFICATIONS or envoy_context_records.
+	FanoutPerUnknownContext FanoutCount = "R_ctx: context_unknown markers stored over 72 hours"
 	// FanoutPerRebuiltMailbox is R_rebuild: one rebuild_complete marker in each mailbox subject
 	// written after each restore.
 	FanoutPerRebuiltMailbox FanoutCount = "R_rebuild: mailbox subjects written after restores over 72 hours"
@@ -321,14 +322,14 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			StoredMaxBytes: fanoutMailboxMarkerStoredMaxBytes,
 			Counts: map[string]FanoutCount{
 				native.MarkerRegistration:        FanoutPerConfirmedRegistration,
-				native.GapKindContextUnknown:     FanoutPerNewContext,
+				native.GapKindContextUnknown:     FanoutPerUnknownContext,
 				native.MarkerRebuildComplete:     FanoutPerRebuiltMailbox,
 				native.MarkerTerm:                FanoutPerOwnerTermMailbox,
 				native.GapKindRepositoryWithheld: FanoutPerGapMarker,
 				native.GapKindRetention:          FanoutPerGapMarker,
 				native.GapKindStreamReplaced:     FanoutPerGapMarker,
 			},
-			Unresolved: "R_reg (confirmed registrations accumulated over 72 hours): the registration census count is unmeasured; R_ctx (new contexts accumulated over 72 hours, one context_unknown before each first commit): the new-context census count is unmeasured; R_rebuild (mailbox subjects written after each restore accumulated over 72 hours): restores and the mailboxes each writes are unmeasured; R_term (mailbox subjects written in each owner term accumulated over 72 hours, plus each in-place recovery that changes the mailbox identity): the deciding run's takeovers and deployment rollouts/failovers are unmeasured; R_gap (repository_withheld, retention and stream_replaced markers stored per mailbox accumulated over 72 hours): restores, retention passes and withheld sources, with the registered mailboxes each reaches, are unmeasured",
+			Unresolved: "R_reg (confirmed registrations accumulated over 72 hours): the registration census count is unmeasured; R_ctx (context_unknown markers stored over 72 hours: at most the restores of ENVOY_NOTIFICATIONS and envoy_context_records in 72 hours, 3 (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9), times the contexts registered at one times, times the mailboxes of each session): the registered contexts and the mailboxes of each session at one times are unmeasured; R_rebuild (mailbox subjects written after each restore accumulated over 72 hours: at most 3 restores in 72 hours (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9), times the mailboxes each restore rebuilds): the mailboxes each restore rebuilds are unmeasured; R_term (mailbox subjects written in each owner term accumulated over 72 hours, plus each in-place recovery that changes the mailbox identity): the deciding run's takeovers and deployment rollouts/failovers are unmeasured; R_gap (repository_withheld, retention and stream_replaced markers stored per mailbox accumulated over 72 hours, the stream_replaced markers from at most 3 restores in 72 hours (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9)): retention passes and withheld sources, with the registered mailboxes each reaches, and the registered mailboxes each restore reaches, are unmeasured",
 			Source:     "every listenerwire.FanoutMarkerKinds kind, encoded by native.BuildFanoutMarkerHeader, has no body and a header bounded by native.CopyHeaderMaxBytes(cap); StoredRecordBytes of the maximum session mailbox subject (2,006 bytes) and that header, 22 + 2,006 + 4 + native.CopyHeaderMaxBytes(cap) + 8 = 6,843 + 65 * cap complete stored bytes, measured against the server by TestTheStoredSizeMatchesTheBytesTheServerStores; native.FanoutCopyTTL keeps each marker 72 hours; the marker part is 10 * (R_reg + R_ctx + R_rebuild + R_term + R_gap) * (6,843 + 65 * cap) bytes; R_gap counts every gap marker per mailbox with no session copy subtracted, since store's recoverCheckpoint and storeInRegistered store each recovery gap in every registered mailbox",
 		},
 		{

@@ -127,7 +127,7 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 	}
 	wantCounts := map[string]topology.FanoutCount{
 		native.MarkerRegistration:        topology.FanoutPerConfirmedRegistration,
-		native.GapKindContextUnknown:     topology.FanoutPerNewContext,
+		native.GapKindContextUnknown:     topology.FanoutPerUnknownContext,
 		native.MarkerRebuildComplete:     topology.FanoutPerRebuiltMailbox,
 		native.MarkerTerm:                topology.FanoutPerOwnerTermMailbox,
 		native.GapKindRepositoryWithheld: topology.FanoutPerGapMarker,
