@@ -1079,7 +1079,7 @@ const (
 	keptCopyRefusedClaimed
 )
 
-func (c keptCopyClaim) terminalReason() (rolenotice.Reason, bool) {
+func (c keptCopyClaim) endsWithoutForward() (rolenotice.Reason, bool) {
 	switch c.kind {
 	case keptCopyKeyConflictClaimed:
 		return rolenotice.KeyConflict, true
@@ -1163,7 +1163,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 				slog.Uint64("sequence", stored.Sequence))
 		}}
 	}
-	if reason, terminal := claim.terminalReason(); terminal {
+	if reason, ends := claim.endsWithoutForward(); ends {
 		return keptTerminalVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed(), reason)
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
