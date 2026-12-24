@@ -107,7 +107,7 @@ type failedFence struct {
 	err error
 }
 
-func (d *failedFence) PostMessage(context.Context, string, string, string) error { return d.err }
+func (d *failedFence) PostComment(context.Context, string, string, string) error { return d.err }
 
 func loggedAcceptanceHarness(t *testing.T, over func(*statusRecorder) dispatch.Client) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
