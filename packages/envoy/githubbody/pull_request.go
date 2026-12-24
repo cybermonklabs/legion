@@ -49,6 +49,7 @@ type PullRequest struct {
 		Ref, SHA string
 		Repo     *struct {
 			FullName string `json:"full_name"`
+			ID       int64
 		}
 	}
 	Base struct {

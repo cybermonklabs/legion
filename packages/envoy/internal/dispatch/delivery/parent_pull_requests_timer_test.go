@@ -727,7 +727,7 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 		t.Fatalf("clear the marks: %v", err)
 	}
 	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
-	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}); err != nil || !moved {
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}, false, pullRequestPayload{}); err != nil || !moved {
 		t.Fatalf("move (%s, 93) onto (%s, 93) = %v, %v; want a move", forkRepo, parentRepo, moved, err)
 	}
 	marks := func(issue string) int {

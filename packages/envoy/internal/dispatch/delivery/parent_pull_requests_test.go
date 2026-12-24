@@ -647,7 +647,7 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	readAt := time.Now().Add(-48 * time.Hour)
 	storeForkKeyedRow(t, ctx, pool, 90, "https://github.com/acme/widgets/pull/90", "open", issue, readAt)
 	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
-	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 90, urlRepo: parentRepo}); err != nil || moved {
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 90, urlRepo: parentRepo}, false, pullRequestPayload{}); err != nil || moved {
 		t.Fatalf("move (%s, 90) = %v, %v; want no move and no error", forkRepo, moved, err)
 	}
 	if _, held := readParentRow(t, ctx, pool, parentRepo, 90); held {

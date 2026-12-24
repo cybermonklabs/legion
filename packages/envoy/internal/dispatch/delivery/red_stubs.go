@@ -1,64 +1,11 @@
 package delivery
 
-// Red stubs (INFRA-3663 PR B, Task 1 red Job): the smallest names the tests compile against, with
-// today's behaviour. Tasks 3 and 4 replace this file.
+// Red stubs (INFRA-3663 PR B, Task 1 red Job): the reader names the tests compile against, with
+// today's behaviour. Task 4 replaces this file.
 
 import (
 	"strings"
 )
-
-type storedHead struct {
-	name, readVia, own string
-	id                 int64
-	issueKey           string
-}
-
-type identitySource int
-
-const (
-	identityEvent identitySource = iota
-	identityGitHubRead
-	identityStoredPass
-)
-
-type identityAnswer int
-
-const (
-	identitySame identityAnswer = iota
-	identityOther
-	identityUnknown
-)
-
-type identityIn struct {
-	rowKey, pullRepo, headName string
-	headID                     int64
-	stored                     storedHead
-	source                     identitySource
-}
-
-type identityOut struct {
-	answer              identityAnswer
-	fork                bool
-	heldName, keptIssue string
-	writeName           string
-	writeID             int64
-}
-
-func headIdentity(identityIn) identityOut { return identityOut{} }
-
-func storedPassIdentity(string, *string, storedHead) (identityIn, bool) { return identityIn{}, false }
-
-type recheckOutcome int
-
-const (
-	recheckSameRow recheckOutcome = iota
-	recheckAgrees
-	recheckOvertaken
-)
-
-func identityRecheck(identityOut, identityOut, storedHead, storedHead, bool, func(string, string) bool) recheckOutcome {
-	return recheckSameRow
-}
 
 func (head AttributedHead) Names(repo string) bool { return strings.EqualFold(head.Repo, repo) }
 
