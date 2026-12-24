@@ -37,6 +37,7 @@ type phaseDrain struct {
 	beginPeriod    string
 	readDocuments  bool
 	last           bool
+	legacyCI       bool
 	mark           string
 	marked, since  string
 	drained, apart string
@@ -68,6 +69,7 @@ type backgroundDrained struct {
 	SetApart         []setApartRead `json:"set_apart,omitempty"`
 	Mark             *int64         `json:"mark,omitempty"`
 	WrittenDuring    *int64         `json:"written_during,omitempty"`
+	Skipped          string         `json:"skipped,omitempty"`
 }
 
 type setApartRead struct {
@@ -99,6 +101,7 @@ type backgroundDebt struct {
 	BoundSeconds      float64        `json:"bound_seconds"`
 	WaitedSeconds     float64        `json:"waited_seconds"`
 	Left              int64          `json:"left"`
+	Skipped           string         `json:"skipped,omitempty"`
 }
 
 func runBackgroundDrain(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, multiple float64, dispatch, token string) (backgroundFile, error) {
@@ -275,6 +278,40 @@ func lastLoops(defs []backgroundLoopDef) []phaseLoop {
 	return loops
 }
 
+const ciLaneServingSkip = "the CI lane serves event evidence (ci_lane_serving true), so the server runs no CI verify loop (CI serving mode watch) and nothing answers its requests"
+
+func ciLaneServes(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var held, serving bool
+	if err := conn.QueryRow(ctx, `select to_regclass('public.ci_lane_serving') is not null`).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the copy holds ci_lane_serving: %w", err)
+	}
+	if !held {
+		return false, nil
+	}
+	if err := conn.QueryRow(ctx, `select serving from ci_lane_serving`).Scan(&serving); err != nil {
+		return false, fmt.Errorf("read ci_lane_serving: %w", err)
+	}
+	return serving, nil
+}
+
+func servedLoops(ctx context.Context, conn *pgx.Conn, loops []phaseLoop) (kept, skipped []phaseLoop, err error) {
+	if !slices.ContainsFunc(loops, func(l phaseLoop) bool { return l.drain.legacyCI }) {
+		return loops, nil, nil
+	}
+	serving, err := ciLaneServes(ctx, conn)
+	if err != nil || !serving {
+		return loops, nil, err
+	}
+	for _, l := range loops {
+		if l.drain.legacyCI {
+			skipped = append(skipped, l)
+		} else {
+			kept = append(kept, l)
+		}
+	}
+	return kept, skipped, nil
+}
+
 func (l phaseLoop) startMark(ctx context.Context, conn *pgx.Conn) (*int64, error) {
 	if l.drain.mark == "" {
 		return nil, nil
@@ -347,6 +384,10 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		done        bool
 	}
 	phase, err := drainedLoops(defs, "step 1")
+	if err != nil {
+		return nil, err
+	}
+	phase, skipped, err := servedLoops(ctx, conn, phase)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +525,10 @@ polling:
 		}
 	}
 	after := lastLoops(defs)
-	out := make([]backgroundDrained, 0, len(loops)+len(after))
+	out := make([]backgroundDrained, 0, len(skipped)+len(loops)+len(after))
+	for _, l := range skipped {
+		out = append(out, backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds(), Skipped: ciLaneServingSkip})
+	}
 	var left []string
 	for _, w := range loops {
 		w.result.FinalUnconfirmed = !w.done
@@ -608,6 +652,10 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if err != nil {
 		return nil, err
 	}
+	loops, skipped, err := servedLoops(ctx, conn, loops)
+	if err != nil {
+		return nil, err
+	}
 	type owing struct {
 		phaseLoop
 		debt      *backgroundDebt
@@ -618,6 +666,9 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		apart     []string
 	}
 	var debts []*owing
+	for _, l := range skipped {
+		debts = append(debts, &owing{phaseLoop: l, done: true, debt: &backgroundDebt{Loop: l.def.name, Unit: l.def.unit, Skipped: ciLaneServingSkip}})
+	}
 	for _, l := range loops {
 		mark, err := l.startMark(ctx, conn)
 		if err != nil {
@@ -643,7 +694,7 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		}
 		return out
 	}
-	if len(debts) == 0 {
+	if !slices.ContainsFunc(debts, func(o *owing) bool { return !o.done }) {
 		return answer(), nil
 	}
 	start := now()
@@ -821,11 +872,17 @@ func unreadDocuments(unread int) string {
 }
 
 func (d backgroundDebt) logLine(apiPods int) string {
+	if d.Skipped != "" {
+		return fmt.Sprintf("setup wait: %s: not drained: %s", d.Loop, d.Skipped)
+	}
 	return fmt.Sprintf("setup wait: %s: %d %s owed at the start, %d read (%d refused), %d left after the first minute (%.2f a second on %d api pods), 0 after %.0f s of its %.0f s bound%s",
 		d.Loop, d.OwedAtStart, d.Unit, d.Read, d.ReadFailed, d.AfterMinute, d.RatePerSecond, apiPods, d.WaitedSeconds, d.BoundSeconds, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))
 }
 
 func (d backgroundDrained) logLine() string {
+	if d.Skipped != "" {
+		return fmt.Sprintf("%s: not drained: %s", d.Loop, d.Skipped)
+	}
 	if d.FinalUnconfirmed {
 		return fmt.Sprintf("%s: %d owed at the drain's start, final count unconfirmed: step 1's total bound left no final read; last read %d at %.3f s of its %.0f s bound (%s)%s",
 			d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))

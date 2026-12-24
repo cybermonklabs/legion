@@ -28,10 +28,11 @@ const (
 	partStandIns      = "stand_ins"
 	partAttribution   = "attribution"
 	partBusStream     = "bus_stream"
+	partCILane        = "ci_lane"
 )
 
 var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers,
-	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream}
+	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane}
 
 const (
 	podsWindowStartFile = "pods-window-start.json"
@@ -43,6 +44,10 @@ const hubStoreFile = "hub-store.json"
 const busStreamFile = "bus-stream.json"
 
 const measureBusStream = "bus.stream"
+
+const ciLaneFile = "ci-lane.json"
+
+const measureCILaneMode = "ci_lane.mode"
 
 var stepPartFiles = map[string][]string{
 	partProbe:         {probeFile},
@@ -61,6 +66,7 @@ var stepPartFiles = map[string][]string{
 	partStandIns:      {standInsFileName},
 	partAttribution:   {attributionPassesFile},
 	partBusStream:     {busStreamFile},
+	partCILane:        {ciLaneFile},
 }
 
 const measurePartFormat = "part.%s"
@@ -158,6 +164,8 @@ func unwrittenPartLines(part, reason string) []measure {
 			{ID: measureAttributionCommitToAck, Unit: unitSeconds, State: measureUnmeasured, Reason: reason}}
 	case partBusStream:
 		return []measure{{ID: measureBusStream, State: measureUnmeasured, Reason: reason}}
+	case partCILane:
+		return []measure{{ID: measureCILaneMode, State: measureUnmeasured, Reason: reason}}
 	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns:
 		return []measure{{ID: fmt.Sprintf(measurePartFormat, part), Gated: true, State: measureUnmeasured, Reason: reason}}
 	}
@@ -215,6 +223,92 @@ func busStreamMeasure(r busStreamReading) measure {
 	return measure{ID: measureBusStream, State: measurePass,
 		Reason: fmt.Sprintf("the bus stream %s as the copy's NATS gave it once the copy was up: allow_batched %s, %s; allow_atomic %s; %s %s",
 			r.Name, flag(r.AllowBatched), how, flag(r.AllowAtomic), busStreamGenerationKey, generation)}
+}
+
+type ciLaneRecord struct {
+	Unread    string          `json:"unread,omitempty"`
+	Copied    *ciLaneControl  `json:"copied"`
+	Switched  bool            `json:"switched"`
+	Why       string          `json:"why,omitempty"`
+	Suspended *int64          `json:"suspended,omitempty"`
+	Activated *int64          `json:"activated,omitempty"`
+	Backfill  *ciLaneBackfill `json:"backfill,omitempty"`
+	Window    *ciLaneWindow   `json:"window,omitempty"`
+}
+
+type ciLaneControl struct {
+	Generation int64  `json:"generation"`
+	Op         string `json:"op"`
+	Serving    bool   `json:"serving"`
+}
+
+type ciLaneBackfill struct {
+	StartedAt          time.Time `json:"started_at"`
+	EndedAt            time.Time `json:"ended_at"`
+	HeadsListed        int64     `json:"heads_listed"`
+	HeadsWritten       int64     `json:"heads_written"`
+	ObjectsPublished   int64     `json:"objects_published"`
+	LastLine           string    `json:"last_line,omitempty"`
+	Spacing            string    `json:"spacing"`
+	FakeCoreLimit      int64     `json:"fake_core_limit"`
+	FakeCoreLimitAfter int64     `json:"fake_core_limit_after"`
+}
+
+type ciLaneWindow struct {
+	At        time.Time `json:"at"`
+	Mode      string    `json:"mode"`
+	CheckRuns *bool     `json:"check_runs"`
+}
+
+func readStepCILane(step string) (*ciLaneRecord, error) {
+	r, found, err := readStepFile[ciLaneRecord](filepath.Join(step, ciLaneFile), "CI lane record", "a CI lane record", true)
+	if err != nil || !found {
+		return nil, err
+	}
+	if r.Unread != "" {
+		return &r, nil
+	}
+	switch {
+	case r.Window == nil || r.Window.At.IsZero():
+		return nil, fmt.Errorf("%s holds no read of the lane as the window opened", ciLaneFile)
+	case r.Window.Mode != "legacy" && r.Window.Mode != "serving":
+		return nil, fmt.Errorf("%s gives the lane's mode at the window as %q, neither legacy nor serving", ciLaneFile, r.Window.Mode)
+	case r.Switched && (r.Why == "" || r.Activated == nil || r.Backfill == nil || r.Backfill.StartedAt.IsZero() || r.Backfill.EndedAt.IsZero()):
+		return nil, fmt.Errorf("%s says the run switched the lane and holds no reason, activation or backfill with its start and end", ciLaneFile)
+	case r.Switched && (r.Backfill.Spacing == "" || r.Backfill.FakeCoreLimit <= 0 || r.Backfill.FakeCoreLimitAfter <= 0):
+		return nil, fmt.Errorf("%s says the run switched the lane and holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it", ciLaneFile)
+	}
+	return &r, nil
+}
+
+func ciLaneMeasure(r ciLaneRecord) measure {
+	if r.Unread != "" {
+		return measure{ID: measureCILaneMode, State: measureUnmeasured, Reason: "the run did not read the copy's CI lane: " + r.Unread}
+	}
+	m := measure{ID: measureCILaneMode, State: measurePass}
+	mode := fmt.Sprintf("%s at the window (%s)", r.Window.Mode, r.Window.At.UTC().Format(time.RFC3339))
+	switch {
+	case r.Switched:
+		b := r.Backfill
+		suspended := ""
+		if r.Suspended != nil {
+			suspended = fmt.Sprintf("suspended the copy's activation at generation %d, ", *r.Suspended)
+		}
+		written := float64(b.HeadsWritten)
+		m.Value, m.Unit = &written, unitCount
+		m.Reason = fmt.Sprintf("%s; the run switched it (%s): %sactivated generation %d, ran the full backfill from %s to %s (%s, counted in %s), "+
+			"each installation's calls at least %s apart against the GitHub fake's core rate limit of %d (%d again after it), "+
+			"which wrote %d heads of the %d it listed (%d objects published), and served it",
+			mode, r.Why, suspended, *r.Activated, b.StartedAt.UTC().Format(time.RFC3339), b.EndedAt.UTC().Format(time.RFC3339),
+			b.EndedAt.Sub(b.StartedAt), measureRunReadyToStart, b.Spacing, b.FakeCoreLimit, b.FakeCoreLimitAfter,
+			b.HeadsWritten, b.HeadsListed, b.ObjectsPublished)
+	case r.Copied == nil:
+		m.Reason = mode + "; the run did not switch it: the build holds no CI lane (no ci_lane_serving), so its results routes read GitHub"
+	default:
+		m.Reason = fmt.Sprintf("%s; the run did not switch it: the copy's latest control as restored is generation %d (%s), serving %t",
+			mode, r.Copied.Generation, r.Copied.Op, r.Copied.Serving)
+	}
+	return m
 }
 
 var hubStorePods = []string{"nats-0", "nats-1", "nats-2"}

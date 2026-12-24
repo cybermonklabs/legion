@@ -716,6 +716,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_BLOCK_INDEX_WAKE":                   {"", whyTest},
 	"DISPATCH_TEST_BOOT_REPAIR_RETRY":                  {"", whyTest},
 	"DISPATCH_TEST_BROKER_IAM_URL":                     {"", whyTest},
+	"DISPATCH_TEST_CI_BACKFILL_SPACING":                {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START":              {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":              {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":         {"", whyTest},

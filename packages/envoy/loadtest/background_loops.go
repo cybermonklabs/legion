@@ -247,8 +247,8 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classPhase, why: "step 1 waits for every verify and read request to be answered; step 3's CI deliveries from the " +
 			"webhook sender (loadgen webhooks) make the listener write requests (internal/cistore's verify and read requests), " +
 			"and an answered request is deleted",
-		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/cireconcile.VerifyInterval",
-			how: "the verify loop answers each request every 5 s (cireconcile.VerifyInterval)"},
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/cireconcile.VerifyInterval", legacyCI: true,
+			how: "the verify loop, which runs while the CI lane serves no event evidence (CI serving mode watch), answers each request every 5 s (cireconcile.VerifyInterval); while the lane serves, steps 0 and 1 skip this drain"},
 	},
 	{
 		name: "merge-state reader", unit: "records",
@@ -300,28 +300,34 @@ var backgroundOutLoops = []backgroundOut{
 	{"GitHub snippet evictions", "drops this process's hot copies of a repository's snippets when its invalidation generation moves (internal/dispatch/api/server.go:955-959); per-process memory"},
 	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_service_tokens.go:17-21)"},
 	{"service token discovery", "a boot pass with retries that reads the service token issuers (cmd/dispatch/startup_service_tokens.go:22-25)"},
-	{"ClickHouse migrations", "applies the event store's ClickHouse migrations once, where ClickHouse is configured, retrying until they apply (cmd/dispatch/startup_late_background.go:89-97)"},
+	{"ClickHouse event store", "applies the event store's ClickHouse migrations, retrying until they apply, and then keeps the store's copy of each project's visibility and repositories current at each project change and every minute " +
+		"(cmd/dispatch/startup_late_background.go:47-53, cmd/dispatch/startup_event_store.go:92-107), only where ClickHouse is configured: production's stack has no event store, and the copy has none either"},
 	{"search index build", "builds the search indexes the boot did not build and stops once every one is built (cmd/dispatch/startup_store_loops.go:108-112)"},
 	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go:113-119, internal/dispatch/api/index_retirement.go:20-33): only a release that retires an index owes it work"},
 	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go:13-34): only a new project owes it a build"},
 	{"embedding project-key fill", "a boot fill that stops once its progress row says done; both embedding writes set the key from then on (cmd/dispatch/startup_store_loops.go:53-78)"},
 	{"meaning vectors fill", "a boot fill that stops once its progress row says done (cmd/dispatch/startup_store_loops.go:79-82)"},
-	{"search items fill", "a boot fill of the items stored before the triggers, which stops once its record says done (cmd/dispatch/startup_store_loops.go:100-107); the worker drains what writes queue"},
+	{"search items fill", "a boot fill of the items stored before the triggers, which stops once its record says done, and after it, on its goroutine, the BM25 counts fill of the long items with no counts " +
+		"or with counts of another fingerprint, which starts once the process serves and stops once its own record says done " +
+		"(cmd/dispatch/startup_store_loops.go:53-56, internal/dispatch/api/search_items.go:126-178); the worker drains what writes queue, and the triggers on search_items write the counts of each item a write stores"},
 	{"priority members fill", "a boot fill of the rows written before the triggers, which stops once priority_members_fill.done reads true (cmd/dispatch/startup_store_loops.go:120-127)"},
 	{"issue_resolved fill", "a boot fill of the issues stored before the triggers (cmd/dispatch/startup_store_loops.go:128-134)"},
 	{"priority members fields fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:135-141)"},
 	{"priority members order fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:142-147)"},
 	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go:269-277); a write of this build stores its tree"},
-	{"block index reconciliation", "indexes what no block-aware write indexed: migration 0121's documents, an older build's versions and rebuild-refs' marks (cmd/dispatch/startup_store_loops.go:225-230); this build's version write indexes in its own transaction (migration 0122)"},
+	{"block index reconciliation", "indexes what no block-aware write indexed: migration 0121's documents, an older build's versions and rebuild-refs' marks (cmd/dispatch/startup_store_loops.go:80-84, " +
+		"which a test's DISPATCH_TEST_BLOCK_INDEX_WAKE also wakes); this build's version write indexes in its own transaction (migration 0122)"},
 	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go:242-250); this build's writes owe it nothing"},
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go:83-86,97-102)"},
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go:25-63); no write owes it an item"},
 	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go:21-25,185-191): a row is owed only that long after its write, past any window"},
 	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go:270-292); no owed work is stored"},
-	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads (cmd/dispatch/startup_github_loops.go:93-98); no owed work stands between passes, and the copy's heads set each pass's work"},
+	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go:57-82); no owed work stands between passes, and the copy's heads set each pass's work"},
+	{"CI serving mode watch", "reads whether the CI lane serves event evidence (cievents.Serving) at its start and at each change of that selection, and runs the CI reconcile and CI verify while it serves none, " +
+		"stopping both once it does (cmd/dispatch/startup_ci_polling.go:16-107); its work is one read of an operator's selection, per process, which no write of the load owes"},
 	{"webhook redelivery sweep", "asks GitHub to redeliver the App webhook's failed deliveries each interval (cmd/dispatch/startup_github_loops.go:60-73); GitHub's list of failures owes it work, not the data or the load"},
 	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go:208-213); no owed work stands between passes"},
 	{"delivery reconcile", "a leased pass every 5 minutes over GitHub's pull requests (cmd/dispatch/startup_delivery.go:35-49); no owed work stands between passes"},
 	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go:215-224), a fixed count of reads"},
-	{"GitHub rate messages", "publishes one github_rate message for each scope of this process's GitHub API use every minute on the notification stream (cmd/dispatch/startup_github_loops.go:264-280); per-process state, which no write owes work"},
+	{"GitHub rate messages", "publishes one github_rate message for each scope of this process's GitHub API use every minute on the notification stream (cmd/dispatch/startup_github_loops.go:196-214); per-process state, which no write owes work"},
 }

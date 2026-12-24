@@ -2,9 +2,77 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-days stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
-  replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods disturbed-pods
-  apply-render-refusals hub-store hub-claims bus-allow-batched render)
+readonly -a cluster_test_parts=(
+  refusals
+  path
+  typing
+  open-docs
+  units
+  daemons
+  waits
+  rollout
+  runner-job
+  cloudsql-up
+  github-fake-up
+  cloudsql-broker
+  cloudsql-no-dispatch
+  copy
+  copy-broker
+  copy-resumes
+  restore
+  copy-pod
+  replay-mix
+  replay-mix-pod
+  replay-mix-fault-delay
+  replay-mix-fault-plant
+  replay-mix-kill
+  replay-mix-kill-outbox-holder
+  replay-mix-rollout
+  replay-mix-fleet
+  replay-mix-rollback-after-ddl
+  replay-mix-creds
+  run-job
+  incluster-up
+  incluster-replay-mix-fleet
+  reuse
+  reuse-foreign
+  tenfold
+  tenfold-reuse
+  tenfold-github-fake
+  github-fake-heads
+  tenfold-seed
+  migrate-order
+  migrate-failed
+  migrate-absent
+  start-sites
+  layout-split
+  layout-samples
+  layout-json
+  stand-ins
+  stand-ins-days
+  stand-ins-refusals
+  stand-ins-legion-file-store
+  sign-in
+  background
+  prewindow
+  rollout-split
+  merge-group-cancel
+  replay-prepare-migrate
+  copy-rank-migrate
+  rolling-updates
+  errexit-gaps
+  render-refusals
+  all-flags
+  run-job-files-sum
+  replay-mix-window-pods
+  disturbed-pods
+  apply-render-refusals
+  hub-store
+  hub-claims
+  bus-allow-batched
+  render
+  ci-lane
+)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   # harness.sh gives a shard's parts one proof deadline, 30 s short of the shard's own, and a wait
@@ -367,6 +435,10 @@ case $verb in
         ;;
       # replay_listing's read of Service dispatch's EndpointSlices: one slice of the fake's api pods.
       # FAKE_SLICES_FORBIDDEN: the Role refuses the read, as one without the EndpointSlices rule does.
+      *" get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=listener -o json")
+        jq -c '{items: [{endpoints: [.items[] | select(.metadata.labels["dispatch-loadtest/role"] == "listener")
+          | {targetRef: {name: .metadata.name}, conditions: {ready: true, terminating: false}}]}]}' "$FAKE_DIR/pods.json"
+        ;;
       *" get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=dispatch "*)
         if [ -n "${FAKE_SLICES_FORBIDDEN:-}" ]; then
           echo 'Error from server (Forbidden): endpointslices.discovery.k8s.io is forbidden' >&2
@@ -637,6 +709,72 @@ case $verb in
       exit 0
     fi
     case $c in
+      "/usr/local/bin/envoy-dispatch ci-lane "*)
+        [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
+        IFS='|' read -r _ lane_gen lane_op lane_runs <"$FAKE_DIR/ci-lane"
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${cmd[*]:1}" >>"$FAKE_DIR/ci-lane-calls"
+        [ "${cmd[2]}" != activate ] || cat >"$FAKE_DIR/ci-lane-evidence"
+        if [ "${cmd[2]}" = "${FAKE_CI_LANE_FAIL:-}" ]; then
+          echo "ci-lane: ${cmd[2]} generation ${cmd[4]} id \"${cmd[6]:-}\" digest 0a1b: the CI intake parked it (reason lane_control): fake refusal" >&2
+          exit 3
+        fi
+        case ${cmd[2]} in
+          suspend | activate)
+            printf 'f|%s|%s|%s\n' "${cmd[4]}" "${cmd[2]}" "$lane_runs" >"$FAKE_DIR/ci-lane"
+            echo "ci-lane: ${cmd[2]} generation ${cmd[4]} id \"${cmd[6]}\" digest 0a1b: applied"
+            ;;
+          serve)
+            printf '%s|%s|%s|%s\n' "${FAKE_CI_LANE_SERVE_READS:-t}" "$lane_gen" "$lane_op" "$lane_runs" >"$FAKE_DIR/ci-lane"
+            echo "ci-lane: serving stored CI evidence from activation ${cmd[4]}"
+            ;;
+        esac
+        ;;
+      'sh -c b=$1; shift; '*)
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${cmd[*]:4}" >>"$FAKE_DIR/ci-backfill-runs"
+        sed -i "s/|[tf]\$/|${FAKE_CI_LANE_BACKFILL_RUNS:-t}/" "$FAKE_DIR/ci-lane"
+        ;;
+      'sh -c cat "$1.rc" '*)
+        if [ -f "$FAKE_DIR/ci-backfill-polled" ]; then
+          echo "${FAKE_CI_BACKFILL_RC:-0} 2026-12-24T10:02:30Z"
+        else
+          : >"$FAKE_DIR/ci-backfill-polled"
+          echo running
+        fi
+        ;;
+      # The backfill's log: the spacing line envoy-dispatch ci-backfill prints where its command
+      # carried DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING (as ci-backfill-runs
+      # recorded it), then its lines.
+      "cat /home/envoy/ci-backfill-"*.log)
+        backfill_run=$(tail -n 1 "$FAKE_DIR/ci-backfill-runs")
+        backfill_spacing=$(grep -o 'DISPATCH_TEST_CI_BACKFILL_SPACING=[^ ]*' <<<"$backfill_run" || true)
+        if [[ " $backfill_run " == *" DISPATCH_TEST_HOOKS=1 "* ]] && [ -n "$backfill_spacing" ]; then
+          echo "ci-backfill: DISPATCH_TEST_CI_BACKFILL_SPACING: each installation's calls go at least ${backfill_spacing#*=} apart, in place of 1s"
+        fi
+        echo 'ci-backfill: head whole before read: acme/widgets 1111111111111111111111111111111111111111'
+        echo 'ci-backfill: started 2026-12-24T09:12:00Z, last call 2026-12-24T10:02:00Z, 1300 heads listed, 1234 heads read, 1 heads whole before read, 0 heads covered after the activation, 0 open heads still held, 5678 objects published, 4321 GitHub calls, 0 heads still not whole, 3 heads whose only gaps are suites running now, 12 heads GitHub holds no CI for, 0 status contexts the list did not reach, 0 heads whose status list stopped at 10 pages; window every hour; acme: reading 0, limit 15000, allowance 6000'
+        ;;
+      # The GitHub fake's own routes, sent from a Dispatch pod (github-fake-admin records each with
+      # the kubectl.log line it came on): POST /_githubfake/ci-made answers the moment it stamps
+      # the heads' CI as made; PUT /_githubfake/limits answers the core limit its body asks for,
+      # refused (curl's 22) under FAKE_GITHUB_FAKE_LIMITS_FAIL; DELETE answers production's.
+      *"curl -fsS --max-time 30 -X "*" http://github-fake.$FAKE_NS.svc:9022/_githubfake/"*)
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${cmd[*]:5}" >>"$FAKE_DIR/github-fake-admin"
+        case "${cmd[5]} ${cmd[-1]##*:9022}" in
+          "POST /_githubfake/ci-made") echo '{"made_at":"2026-12-24T09:11:00Z"}' ;;
+          "PUT /_githubfake/limits")
+            if [ -n "${FAKE_GITHUB_FAKE_LIMITS_FAIL:-}" ]; then
+              echo 'curl: (22) The requested URL returned error: 400' >&2
+              exit 22
+            fi
+            jq -c '{core, graphql: 12500}' <<<"${cmd[-2]}"
+            ;;
+          "DELETE /_githubfake/limits") echo '{"core":15000,"graphql":12500}' ;;
+          *)
+            echo 'curl: (22) The requested URL returned error: 405' >&2
+            exit 22
+            ;;
+        esac
+        ;;
       # What each stand-in served (stand_in_served, STAND_IN_SERVED_ROUTE), read from a Dispatch
       # pod: each key the stand-in at that host serves, 10 answers more at each read of that host
       # (FAKE_DIR/served-<host> counts them), and, more at each read, FAKE_SERVED_REFUSED refusals
@@ -900,6 +1038,7 @@ case $verb in
         batched=""
         [ ! -f "$FAKE_DIR/allow-batched" ] || batched=",\"allow_batched\":${FAKE_ALLOW_BATCHED_READBACK:-true}"
         printf '{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_atomic":true%s,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":0}}\n' "$batched"
+        [ -z "${FAKE_CI_LANE_EMPTY_BY_WINDOW:-}" ] || [ ! -f "$FAKE_DIR/ci-lane" ] || sed -i 's/|t$/|f/' "$FAKE_DIR/ci-lane"
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream edit ENVOY_NOTIFICATIONS --allow-fast --force") : >"$FAKE_DIR/allow-batched" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
@@ -912,6 +1051,14 @@ case $verb in
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream rm ENVOY_TEST_FIXTURE -f") rm -f "$FAKE_DIR/fixture-marker" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
+      *"to_regclass('public.ci_lane_serving')"*) echo "${FAKE_CI_LANE_VIEW:-t}" ;;
+      *"from ci_lane_serving s left join lateral"*)
+        [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$(cat "$FAKE_DIR/ci-lane")" >>"$FAKE_DIR/ci-lane-reads"
+        cat "$FAKE_DIR/ci-lane"
+        ;;
+      *"from pull_request_heads where state in ('open', 'merged')"*) echo "${FAKE_CI_LANE_OWNERS-acme cybermonklabs}" ;;
+      *"interval '10 minutes'"*) echo 30 ;;
       # A restored seed with no older id map to move.
       *"to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"*) echo f
         ;;
@@ -1167,6 +1314,9 @@ case $verb in
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
         [ ! -f "$FAKE_DIR/podlog.$pod" ] || cat -- "$FAKE_DIR/podlog.$pod"
         ;;
+      *" -c envoy-listener --limit-bytes="*)
+        [ ! -f "$FAKE_DIR/listener-copies" ] || echo 'level=INFO msg="ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub'"'"'s lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"'
+        ;;
       *) echo 'fake log line' ;;
     esac
     ;;
@@ -1205,7 +1355,8 @@ case $verb in
       printf 'deployment.apps/%s\nREVISION  CHANGE-CAUSE\n1         <none>\n2         <none>\n' "${args##*deployment/}"
     fi
     ;;
-  scale | set | wait | patch) ;;
+  set) [[ " $* " != *" set env deployment/listener ENVOY_GITHUB_CI_COPIES=on "* ]] || : >"$FAKE_DIR/listener-copies" ;;
+  scale | wait | patch) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
     exit 1
@@ -1706,7 +1857,9 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
-  FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL
+  FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
+  FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
+  FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -1816,7 +1969,9 @@ reset_fake() {
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
-    "$fake/run-objects.json" "$fake/events.json"
+    "$fake/run-objects.json" "$fake/events.json" \
+    "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
+    "$fake/github-fake-admin" "$fake/listener-copies"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -1831,6 +1986,7 @@ run_cluster() {
 }
 
 readonly clock_start=1800000000
+readonly replay_fast_sleep='70 30'
 cat >"$tmp/cluster-fake-clock.sh" <<EOF
 source "$cluster"
 now() { printf %s "\$(<"\$FAKE_DIR/clock")"; }
@@ -3835,7 +3991,7 @@ pass "copy on the copy's Postgres pod reads the restored dump's snapshot and bui
 replay_mix_setup() {
   reset_fake
   # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
-  export FAKE_FAST_SLEEP='70 30'
+  export FAKE_FAST_SLEEP=$replay_fast_sleep
   export LOADTEST_CLUSTER_ROOT=$1
   export "${dsn_sentinel_env[@]}"
   run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${@:2}"
@@ -4030,7 +4186,7 @@ pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-s
 part_replay_mix_pod() {
 
 pod_up "$tmp/root-replay-mix-pod"
-export FAKE_FAST_SLEEP='70 30'
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 base=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-mix --namespace "$ns" podcpu --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m
@@ -4573,7 +4729,7 @@ part_tenfold() {
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold
-export FAKE_FAST_SLEEP='70 30'
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
 local mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
 local fimg fake_args dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects "ACME,BETA")
@@ -4683,7 +4839,7 @@ fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64}
 change='move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake
-export FAKE_FAST_SLEEP='70 30'
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${dsn_sentinel_env[@]}"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
@@ -4808,7 +4964,7 @@ local fake_image list
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-heads
-export FAKE_FAST_SLEEP='70 30'
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${dsn_sentinel_env[@]}"
 FAKE_SEEDED_HEADS_LARGE=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
@@ -4830,7 +4986,7 @@ local fake_image dispatch run_dir cc app_pem cancel_pem
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-merge-group-cancel
-export FAKE_FAST_SLEEP='70 30'
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${dsn_sentinel_env[@]}"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
@@ -4907,7 +5063,7 @@ part_tenfold_reuse() {
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-reuse
-export FAKE_FAST_SLEEP='70 30'
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 local reuse_file=$tmp/tenfold-reuse-copy.json
 local fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
   --merge-window-no-record "the test's merge window worker has no record of the day"
@@ -5556,7 +5712,7 @@ done
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed
-export FAKE_FAST_SLEEP='70 30'
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
 rm -f "$fake/gh.log"
 export FAKE_COPY_SOURCE=seed
@@ -6322,7 +6478,7 @@ part_bus_allow_batched() {
 local listener_at edit_at dispatch_at sdir
 reset_fake
 # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
-export LOADTEST_CLUSTER_ROOT=$tmp/root-bus-allow-batched FAKE_FAST_SLEEP='70 30'
+export LOADTEST_CLUSTER_ROOT=$tmp/root-bus-allow-batched FAKE_FAST_SLEEP=$replay_fast_sleep
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --bus-allow-batched
 ((RC == 0)) || fail "up --bus-allow-batched exited $RC: $(tail -n 5 "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
@@ -6358,6 +6514,126 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
   fail "up --database cloudsql --bus-allow-batched was not refused naming why (exit $RC): $(tail -n 5 "$tmp/out")"
 ! grep -q -- ' apply ' "$fake/kubectl.log" 2>/dev/null || fail "up --database cloudsql --bus-allow-batched applied something before it refused"
 pass "up --bus-allow-batched edits ENVOY_NOTIFICATIONS with --allow-fast after the listener makes it and before Dispatch starts, reads allow_batched true back, records it in state.json, and replay-mix's bus-stream.json says the run's setup set it; a read-back of false stops the run before Dispatch starts; --database cloudsql refuses the flag"
+}
+
+part_ci_lane() {
+
+local fimg lane_args lane activate backfill serve read_at run_at hooked made_at up_at back_at polled
+fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-ci-lane-refused
+run_cluster replay-mix --namespace "$ns" refused "${lane_args[@]}" --ci-lane always
+{ ((RC != 0)) && grep -qF "replay-mix: --ci-lane 'always' is not serve" "$tmp/out" && [ ! -s "$fake/kubectl.log" ]; } ||
+  fail "replay-mix took --ci-lane always, or called kubectl before refusing it: exit $RC: $(tail -n 3 "$tmp/out")"
+export "${dsn_sentinel_env[@]}"
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${lane_args[@]}" \
+  --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day" \
+  --webhook-no-record "the test's day holds no delivery" --ci-lane serve
+{ ((RC != 0)) && grep -qF "tenfold: --ci-lane serve reads the copy's CI lane in its Postgres pod, and --database cloudsql is a database outside the pod" "$tmp/out" && no_create; } ||
+  fail "tenfold --database cloudsql took --ci-lane serve, or created something before refusing it: exit $RC: $(tail -n 3 "$tmp/out")"
+
+pod_up "$tmp/root-ci-lane" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
+export FAKE_FAST_SLEEP=$replay_fast_sleep
+base=$(wc -l <"$fake/kubectl.log")
+FAKE_CI_LANE='f|2|suspend|f' run_cluster replay-mix --namespace "$ns" lane1 "${lane_args[@]}" --ci-lane serve
+((RC == 0)) || fail "replay-mix --ci-lane serve exited $RC: $(tail -n 5 "$tmp/out")"
+[ "$(cut -d' ' -f2- "$fake/ci-lane-calls")" = "$(printf '%s\n' "ci-lane activate --generation 3 --id loadtest-$run-lane1-activate --evidence -" "ci-lane serve --generation 3")" ] ||
+  fail "run 1's switch of a lane whose latest control is a suspension is not ci-lane activate and ci-lane serve at generation 3: $(cat "$fake/ci-lane-calls")"
+[ "$(cut -d' ' -f2- "$fake/ci-backfill-runs")" = "/home/envoy/ci-backfill-lane1 env DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CI_BACKFILL_SPACING=50ms /usr/local/bin/envoy-dispatch ci-backfill --steady-hour acme=0 --steady-hour cybermonklabs=0" ] ||
+  fail "the switch's backfill is not one envoy-dispatch ci-backfill under DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING=50ms with a reading for each owner of the copy's heads: $(cat "$fake/ci-backfill-runs")"
+hooked=$(awk -v b="$base" 'NR > b && /DISPATCH_TEST_/' "$fake/kubectl.log")
+{ [ "$(wc -l <<<"$hooked")" = 1 ] && [[ $hooked == *" env DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CI_BACKFILL_SPACING=50ms /usr/local/bin/envoy-dispatch ci-backfill "* ]] &&
+  ! grep -qF DISPATCH_TEST_ "$fake/applied.yaml"; } ||
+  fail "a call other than envoy-dispatch ci-backfill, or a manifest, carries a DISPATCH_TEST_ setting: $hooked"
+[ "$(cut -d' ' -f2- "$fake/github-fake-admin" 2>/dev/null)" = "$(printf '%s\n' "POST http://github-fake.$ns.svc:9022/_githubfake/ci-made" \
+  "PUT -H Content-Type: application/json --data {\"core\":250000} http://github-fake.$ns.svc:9022/_githubfake/limits" \
+  "DELETE http://github-fake.$ns.svc:9022/_githubfake/limits")" ] ||
+  fail "run 1's switch did not stamp the fake's CI as made, raise the fake's core limit to 250000 and lower it back, once each: $(cat "$fake/github-fake-admin" 2>/dev/null)"
+grep -qF -- "exec dispatch-5d9c -c envoy-dispatch -- curl -fsS --max-time 30 -X PUT " "$fake/kubectl.log" ||
+  fail "the fake's core limit was not raised from the copy's Dispatch pod: $(grep -F '_githubfake' "$fake/kubectl.log")"
+grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- /usr/local/bin/envoy-dispatch ci-lane activate --generation 3 --id loadtest-$run-lane1-activate --evidence -" "$fake/kubectl.log" ||
+  fail "ci-lane activate did not run in the copy's Dispatch pod: $(grep -F 'ci-lane activate' "$fake/kubectl.log")"
+activate=$(awk '$3 == "activate" { print $1; exit }' "$fake/ci-lane-calls")
+serve=$(awk '$3 == "serve" { print $1; exit }' "$fake/ci-lane-calls")
+backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs")
+made_at=$(awk '$2 == "POST" { print $1; exit }' "$fake/github-fake-admin")
+up_at=$(awk '$2 == "PUT" { print $1; exit }' "$fake/github-fake-admin")
+back_at=$(awk '$2 == "DELETE" { print $1; exit }' "$fake/github-fake-admin")
+polled=$(awk -v b="$base" 'NR > b && index($0, ".rc\" 2>/dev/null") { n = NR } END { print n }' "$fake/kubectl.log")
+read_at=$(awk -v s="$serve" '$1 > s && $2 == "t|3|activate|t" { print $1; exit }' "$fake/ci-lane-reads")
+run_at=$(rline 'run -source mix')
+{ [ -n "$activate" ] && [ -n "$backfill" ] && [ -n "$serve" ] && [ -n "$read_at" ] && [ -n "$run_at" ] &&
+  ((activate < backfill && backfill < serve && serve < read_at && read_at < run_at)); } ||
+  fail "run 1 did not activate, backfill, serve and read ci_lane_serving true, in that order, before its load (kubectl.log lines ${activate:-none}, ${backfill:-none}, ${serve:-none}, ${read_at:-none}, run ${run_at:-none})"
+grep -qF "replay-mix lane1: the CI lane: waiting 30 s, until the database's clock is 10 minutes past activation 3" "$tmp/out" ||
+  fail "the switch did not wait for the database's clock to pass the activation by 10 minutes before the backfill"
+jq -e '.receivers == [{name: "Service listener of the load test'"'"'s own copy, run '"$run"'", platform: "namespace loadtest-test", endpoints: ["listener-6b8f"],
+  replicas: [{id: "listener-6b8f", copies: true, terminating: false}]}] and (.observed_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' \
+  "$fake/ci-lane-evidence" >/dev/null || fail "ci-lane activate's evidence record is not the listener's own replicas, each copying: $(cat "$fake/ci-lane-evidence")"
+copies_at=$(rline 'set env deployment/listener ENVOY_GITHUB_CI_COPIES=on') verify_at=$(rline 'set env deployment/listener ENVOY_CI_VERIFY=off')
+{ [ -n "$copies_at" ] && [ -n "$verify_at" ] && ((copies_at < activate && backfill < verify_at && verify_at < serve)); } ||
+  fail "the listener did not roll to ENVOY_GITHUB_CI_COPIES=on before the activation and to ENVOY_CI_VERIFY=off between the backfill and the serve (kubectl.log lines ${copies_at:-none}, ${verify_at:-none}; activate $activate, backfill $backfill, serve $serve)"
+{ [ -n "$made_at" ] && [ -n "$up_at" ] && [ -n "$polled" ] && [ -n "$back_at" ] &&
+  ((activate < made_at && made_at < up_at && up_at < backfill && backfill < polled && polled < back_at && back_at < verify_at)); } ||
+  fail "run 1 did not stamp the fake's CI and raise its core limit after the activation and before the backfill, and lower it back after the backfill ended and before the listener's ENVOY_CI_VERIFY=off (kubectl.log lines: activate $activate, made ${made_at:-none}, up ${up_at:-none}, backfill $backfill, last poll ${polled:-none}, back ${back_at:-none}, verify $verify_at)"
+lane=$run_dir/steps/lane1/ci-lane.json
+jq -e '.copied == {generation: 2, op: "suspend", serving: false} and .switched == true and .why == "--ci-lane serve" and (has("suspended") | not) and .activated == 3
+  and (.backfill | .started_at == "2026-12-24T09:12:00Z" and .ended_at == "2026-12-24T10:02:30Z" and .heads_listed == 1300 and .heads_written == 1234
+    and .objects_published == 5678 and (.last_line | startswith("ci-backfill: started 2026-12-24T09:12:00Z, "))
+    and .spacing == "50ms" and .fake_core_limit == 250000 and .fake_core_limit_after == 15000 and .fake_ci_made_at == "2026-12-24T09:11:00Z")
+  and .evidence.receivers[0].replicas == [{id: "listener-6b8f", copies: true, terminating: false}] and .listener == {ENVOY_GITHUB_CI_COPIES: "on", ENVOY_CI_VERIFY: "off"}
+  and .window.mode == "serving" and .window.check_runs == true' "$lane" >/dev/null ||
+  fail "ci-lane.json does not hold the lane as restored, the switch, the backfill's start, end, heads written, spacing and the fake's core limits, and the mode at the window: $(cat "$lane" 2>/dev/null)"
+cmp -s "$lane" "$fake/runner/work/steps/lane1/ci-lane.json" || fail "replay-mix did not put ci-lane.json into the runner's step directory"
+grep -qE 'job-files .*ci-lane.json' "$fake/kubectl.log" || fail "job-files did not ship ci-lane.json"
+grep '^replay-mix-lane1 ' "$fake/runner-starts" | grep -qE -- ' -step-parts [^ ]*,ci_lane(,| )' ||
+  fail "replay-mix's run does not declare the ci_lane part: $(grep '^replay-mix-lane1 ' "$fake/runner-starts")"
+grep -qF 'ci-backfill: started 2026-12-24T09:12:00Z' "$run_dir/steps/lane1/ci-backfill.log" || fail "the step keeps no log of the switch's backfill"
+
+rm -f -- "$fake/ci-lane" "$fake/ci-lane-calls" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled"
+FAKE_CI_LANE='f|0|none|f' FAKE_CI_LANE_SERVE_READS=f run_cluster replay-mix --namespace "$ns" lane2 "${lane_args[@]}" --ci-lane serve
+{ ((RC != 0)) && grep -qF "replay-mix lane2: the CI lane's step stopped the run before load: ci_lane_serving reads 'f' after envoy-dispatch ci-lane serve --generation 1" "$tmp/out"; } ||
+  fail "replay-mix went on past ci_lane_serving reading false after the switch: exit $RC: $(tail -n 3 "$tmp/out")"
+[ "$(cut -d' ' -f3 "$fake/ci-lane-calls" | tr '\n' ' ')" = "activate serve " ] || fail "the stopped run's switch is not activate and serve: $(cat "$fake/ci-lane-calls")"
+! grep -qE '^[^ ]+-lane2 ' "$fake/runner-starts" || fail "replay-mix started a runner job after ci_lane_serving read false: $(grep -E '^[^ ]+-lane2 ' "$fake/runner-starts")"
+
+rm -f -- "$fake/ci-lane" "$fake/ci-lane-calls" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled"
+FAKE_CI_LANE='t|3|activate|f' FAKE_CI_LANE_EMPTY_BY_WINDOW=1 run_cluster replay-mix --namespace "$ns" lane3 "${lane_args[@]}"
+{ ((RC != 0)) && grep -qF "replay-mix lane3: the copy serves the CI lane (ci_lane_serving true) and ci_check_runs holds no row as its window would open, so its results routes would read an empty CI record; the run stops before load" "$tmp/out"; } ||
+  fail "replay-mix went on with a copy that serves the lane and an empty ci_check_runs as its window would open: exit $RC: $(tail -n 3 "$tmp/out")"
+grep -qF "replay-mix lane3: the CI lane: the copy serves the CI lane as restored, from its latest control, generation 3" "$tmp/out" ||
+  fail "replay-mix did not say the copy serves the lane as restored"
+[ "$(cut -d' ' -f2- "$fake/ci-lane-calls")" = "$(printf '%s\n' "ci-lane suspend --generation 4 --id loadtest-$run-lane3-suspend" "ci-lane activate --generation 5 --id loadtest-$run-lane3-activate --evidence -" "ci-lane serve --generation 5")" ] ||
+  fail "a copy that serves the lane as restored did not take the switch's path, a suspension first: $(cat "$fake/ci-lane-calls")"
+activate=$(awk '$3 == "activate" { print $1; exit }' "$fake/ci-lane-calls")
+serve=$(awk '$3 == "serve" { print $1; exit }' "$fake/ci-lane-calls")
+backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs")
+{ [ -n "$backfill" ] && ((activate < backfill && backfill < serve)); } || fail "the served copy's backfill did not come between its activation and its serve"
+! grep -q '^replay-mix-lane3 ' "$fake/runner-starts" || fail "replay-mix started its replay with an empty ci_check_runs as its window opened"
+
+rm -f -- "$fake/ci-lane" "$fake/ci-lane-calls" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" "$fake/github-fake-admin"
+base=$(wc -l <"$fake/kubectl.log")
+FAKE_CI_LANE='f|2|suspend|f' FAKE_CI_BACKFILL_RC=1 run_cluster replay-mix --namespace "$ns" lane4 "${lane_args[@]}" --ci-lane serve
+{ ((RC != 0)) && grep -qF "replay-mix lane4: the CI lane's step stopped the run before load: envoy-dispatch ci-backfill exited 1" "$tmp/out"; } ||
+  fail "replay-mix went on past a backfill that exited 1: exit $RC: $(tail -n 3 "$tmp/out")"
+backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs")
+back_at=$(awk '$2 == "DELETE" { print $1; exit }' "$fake/github-fake-admin")
+polled=$(awk -v b="$base" 'NR > b && index($0, ".rc\" 2>/dev/null") { n = NR } END { print n }' "$fake/kubectl.log")
+{ [ "$(cut -d' ' -f2 "$fake/github-fake-admin" | tr '\n' ' ')" = "POST PUT DELETE " ] && [ -n "$backfill" ] && [ -n "$polled" ] &&
+  ((backfill < polled && polled < back_at)); } ||
+  fail "the fake's core limit was not lowered back once a backfill that failed ended (backfill ${backfill:-none}, last poll ${polled:-none}): $(cat "$fake/github-fake-admin" 2>/dev/null)"
+! grep -q '^replay-mix-lane4 ' "$fake/runner-starts" || fail "replay-mix started its replay after a backfill that exited 1"
+
+rm -f -- "$fake/ci-lane" "$fake/ci-lane-calls" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" "$fake/github-fake-admin"
+FAKE_CI_LANE='f|2|suspend|f' FAKE_GITHUB_FAKE_LIMITS_FAIL=1 run_cluster replay-mix --namespace "$ns" lane5 "${lane_args[@]}" --ci-lane serve
+{ ((RC != 0)) && grep -qF "replay-mix lane5: the CI lane's step stopped the run before load: PUT /_githubfake/limits of the GitHub fake, sent from dispatch-5d9c, failed" "$tmp/out"; } ||
+  fail "replay-mix went on past the fake refusing the backfill's core limit: exit $RC: $(tail -n 3 "$tmp/out")"
+[ ! -s "$fake/ci-backfill-runs" ] || fail "replay-mix started the backfill with the fake answering production's core limit: $(cat "$fake/ci-backfill-runs")"
+! grep -q '^replay-mix-lane5 ' "$fake/runner-starts" || fail "replay-mix started its replay after the fake refused the backfill's core limit"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the CI lane's runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --ci-lane serve refuses another value before any kubectl call, and tenfold refuses it on a database outside the pod before creating anything; run 1's switch runs ci-lane activate, envoy-dispatch ci-backfill and ci-lane serve in the copy's Dispatch pod, in that order, waits for the database's clock to pass the activation by 10 minutes, reads ci_lane_serving true before its load, and records the lane as restored, the switch, the backfill's start, end and heads written, and the mode at the window in ci-lane.json, which job-files ships; the backfill alone runs under DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING=50ms, after the fake stamps its CI as made and answers a core limit of 250000, which it lowers back to production's once the backfill ends, failed or not, and ci-lane.json records the spacing the backfill's log names and both limits; a fake that refuses the limit stops the run before the backfill; a false read stops the run before load; a copy that serves the lane as restored takes the same path, a suspension first; and a serving copy whose ci_check_runs is empty as its window would open stops before load, naming that gap"
 }
 
 # shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh disable=SC1091 # followed under shellcheck -x
