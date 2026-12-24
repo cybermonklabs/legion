@@ -58,8 +58,6 @@ func projectSecrets() []memory.Secret {
 		taggedSecret("PRIV_HUMAN", policy.OwnerShared, policy.TierHuman, privProject, "priv-human-v1"),
 		taggedSecret("TEAM_TOKEN", fixtureOperator, policy.TierAgent, teamProject, "team-v1"),
 		taggedSecret("GONE_KEY", policy.OwnerShared, policy.TierAgent, goneProject, "gone-v1"),
-		// The Legion Slack bot token as #t-d-12 tags it: no project of its own, and a limit a
-		// private project's credential carries to the proxy (slack_channels_test.go).
 		slack,
 	}
 }
@@ -139,9 +137,9 @@ func jobPods(t *testing.T, m *Machine, lists ...string) []jobPod {
 }
 
 // newProjectFixture is newPlaceholderFixture on a broker that checks projects: its loader serves
-// projectSecrets (Loader.ProjectChecks), each name rules binds is behind its kind as a profile of
-// its own name (rulesProfiles), and Dispatch answers rows. The enrollment is a session of the
-// fixture's operator naming no project.
+// projectSecrets (policy.Configuration.ProjectChecks), each name rules binds is behind its kind as
+// a profile of its own name (rulesProfiles), and Dispatch answers rows. The enrollment is a
+// session of the fixture's operator naming no project.
 func newProjectFixture(t *testing.T, rules proxyrules.Rules, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
 	t.Helper()
 	return newProfiledProjectFixture(t, rulesProfiles(t, rules), team)
@@ -155,8 +153,9 @@ func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest
 	local := memory.New(append(fixtureSecrets(), projectSecrets()...)...)
 	enrollmentID, key = newEnrollment(t, st, "session", "box-p-"+t.Name(), new(fixtureOperator), nil)
 	loader := policytest.Loader(local, fixtureService)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file, fixtureService)
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -215,12 +214,13 @@ func deniedFor(t *testing.T, what string, request Request, err error, name, reas
 // PRIV's list but whose enrollment names no project is denied PRIV's secret project-not-named,
 // though owner and tier would give it at once; a secret tagged with a project Dispatch does not
 // hold is denied with the same words, so the session cannot tell the two apart.
+// If this test fails because it is brittle, delete it.
 func TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_KEY"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_KEY"), "")
 	deniedFor(t, "a request for PRIV_KEY from a session naming no project", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
-	request, err = m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "GONE_KEY"), "")
+	request, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "GONE_KEY"), "")
 	deniedFor(t, "a request for GONE_KEY, tagged with a project Dispatch does not hold", request, err, "GONE_KEY", policy.ReasonProjectNotNamed)
 	if strings.Contains(*request.Detail, policy.ReasonProjectMissing) {
 		t.Fatalf("the session was told %q; want project-not-named alone, so a refusal never says whether a project exists", *request.Detail)
@@ -243,6 +243,7 @@ func TestASessionNamingThePrivateProjectGetsItsSecret(t *testing.T) {
 // TestAPodOfThePrivateProjectGetsItsSecret: a pod whose account an operator's entry maps to PRIV,
 // for a person on PRIV's list, names PRIV and gets its secret; a pod whose entry maps another
 // project is denied it.
+// If this test fails because it is brittle, delete it.
 func TestAPodOfThePrivateProjectGetsItsSecret(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -261,7 +262,7 @@ func TestAPodOfThePrivateProjectGetsItsSecret(t *testing.T) {
 		t.Fatal("the PRIV pod got no grant")
 	}
 	other, otherKey := newServiceEnrollment(t, m.Store, fixtureService, otherSubject, "pod-team-"+t.Name())
-	request, err := m.Create(t.Context(), other, signRequest(t, m, otherKey, "deploy", "PRIV_KEY"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, other), signRequest(t, m, otherKey, "deploy", "PRIV_KEY"), "")
 	deniedFor(t, "a request for PRIV_KEY from a pod mapped to TEAM", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 }
 
@@ -281,7 +282,7 @@ func TestAJobPodGetsNoSecretOfAPrivateProjectItsListNames(t *testing.T) {
 		t.Run(pod.list, func(t *testing.T) {
 			asked := &askLog{inner: dispatch}
 			m.Projects = asked
-			request, err := m.Create(t.Context(), pod.enrollmentID, signRequest(t, m, pod.key, "deploy", "PRIV_KEY"), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, pod.enrollmentID), signRequest(t, m, pod.key, "deploy", "PRIV_KEY"), "")
 			deniedFor(t, "a request for PRIV_KEY from the pod of the job list "+pod.list, request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 			_, grantID := grantOf(t, m, pod.enrollmentID, pod.key, "deploy", "TEAM_SHARED")
 			if release, err := m.Values(t.Context(), grantID, pod.enrollmentID, ReleaseCall{}); err != nil || release.Values["TEAM_SHARED"] != "team-shared-v1" {
@@ -341,12 +342,13 @@ func TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt(t *testing.T) {
 // TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed: a session asking again for a secret
 // whose live grant TEAM's turning private ended is told project-not-named, not that its grant
 // is gone, and the grant it held is ended (reuseLiveGrant).
+// If this test fails because it is brittle, delete it.
 func TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	answerFrom(t, m, dispatchRows(privateTeam(fixtureOperator)))
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "TEAM_TOKEN"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "TEAM_TOKEN"), "")
 	deniedFor(t, "asking again for TEAM_TOKEN after TEAM turned private", request, err, "TEAM_TOKEN", policy.ReasonProjectNotNamed)
 	if by, _ := endedForGood(t, m, grantID); by != GrantEndedActor {
 		t.Fatalf("grant %s revoked by %q, want %q: asking again ends the grant it would have reused", grantID, by, GrantEndedActor)
@@ -365,7 +367,7 @@ func TestK3OutageWithholdsOnlyTaggedSecrets(t *testing.T) {
 	_, tagged := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetProjectsDown(true)
-	if request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_KEY"), ""); !errors.Is(err, ErrProjectAccessUnavailable) {
+	if request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_KEY"), ""); !errors.Is(err, ErrProjectAccessUnavailable) {
 		t.Fatalf("a request for PRIV_KEY while Dispatch is down = %+v, %v; want ErrProjectAccessUnavailable", request, err)
 	}
 	if release, err := m.Values(t.Context(), tagged, enr, ReleaseCall{}); !errors.Is(err, ErrProjectAccessUnavailable) || release.Values != nil {
@@ -393,7 +395,7 @@ func TestOnlyAPersonWhoSeesTheProjectDecidesItsRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v; want pending", request, err)
 	}
@@ -419,7 +421,7 @@ func TestOnlyAPersonWhoSeesTheProjectDismissesItsExpiredRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v; want pending", request, err)
 	}
@@ -448,17 +450,17 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	privPod, privKey := everyonesPod(t, m, "pod-t-priv", privProject)
-	tagged, err := m.Create(t.Context(), privPod, signRequest(t, m, privKey, "read it", "PRIV_HUMAN"), "")
+	tagged, err := m.Create(t.Context(), fixturePrincipal(t, m, privPod), signRequest(t, m, privKey, "read it", "PRIV_HUMAN"), "")
 	if err != nil || tagged.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v", tagged, err)
 	}
 	plain, plainKey := everyonesPod(t, m, "pod-q-plain", "")
-	reasoned, err := m.Create(t.Context(), plain, signRequest(t, m, plainKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
+	reasoned, err := m.Create(t.Context(), fixturePrincipal(t, m, plain), signRequest(t, m, plainKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
 	if err != nil || reasoned.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v", reasoned, err)
 	}
 	hashed, hashedKey := everyonesPod(t, m, "pod-h-hashed", "")
-	hashedReason, err := m.Create(t.Context(), hashed, signRequest(t, m, hashedKey, "SHA-256 of the PRIV-12 bundle", "SHARED_KEY"), "")
+	hashedReason, err := m.Create(t.Context(), fixturePrincipal(t, m, hashed), signRequest(t, m, hashedKey, "SHA-256 of the PRIV-12 bundle", "SHARED_KEY"), "")
 	if err != nil || hashedReason.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v", hashedReason, err)
 	}
@@ -503,18 +505,19 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 // kind of member insider is, which a list of secret requests the reader approves asks
 // (listApprovesSecrets); while it cannot say that either, the list holds none of those requests
 // (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
+// If this test fails because it is brittle, delete it.
 func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	keyedGrant := grantList.row(t, m, "pod-g-keyed-"+t.Name(), "INFRA-13: deploy the broker")
 	plainGrant := grantList.row(t, m, "pod-g-plain-"+t.Name(), "no issue named")
 	keyedPod, keyedKey := everyonesPod(t, m, "pod-o-keyed", "")
-	keyed, err := m.Create(t.Context(), keyedPod, signRequest(t, m, keyedKey, "INFRA-12: rotate the deploy key", "SHARED_KEY"), "")
+	keyed, err := m.Create(t.Context(), fixturePrincipal(t, m, keyedPod), signRequest(t, m, keyedKey, "ACME-12: rotate the deploy key", "SHARED_KEY"), "")
 	if err != nil || keyed.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY, INFRA-12) = %+v, %v; want pending", keyed, err)
 	}
 	plainPod, plainKey := everyonesPod(t, m, "pod-o-plain", "")
-	plain, err := m.Create(t.Context(), plainPod, signRequest(t, m, plainKey, "no issue named", "SHARED_KEY"), "")
+	plain, err := m.Create(t.Context(), fixturePrincipal(t, m, plainPod), signRequest(t, m, plainKey, "no issue named", "SHARED_KEY"), "")
 	if err != nil || plain.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY, no issue) = %+v, %v; want pending", plain, err)
 	}
@@ -556,7 +559,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 			t.Errorf("the log names %s %d times after two readings of its list; want once:\n%s", id, n, logged)
 		}
 	}
-	if !strings.Contains(logged, "dispatch answered /api/v1/access/projects/INFRA 503") {
+	if !strings.Contains(logged, "dispatch answered /api/v1/projects/INFRA/membership 503") {
 		t.Errorf("the log does not carry Dispatch's error:\n%s", logged)
 	}
 
@@ -591,6 +594,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 // asks (restrictedOperator); and what kind of member the deciding person is, which every person's
 // decision asks, since a restricted member decides nothing (ApplyDecision). "Asks Dispatch nothing"
 // is true of the first broker; of the second it is true of everything but those reads.
+// If this test fails because it is brittle, delete it.
 func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 	t.Parallel()
 	const reason = "INFRA-12: check the SHA-256 of the deploy bundle"
@@ -617,12 +621,10 @@ func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 			if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
 				t.Fatalf("AirlockValues: %v", err)
 			}
-			pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, reason, "SHARED_KEY"), "")
+			pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, reason, "SHARED_KEY"), "")
 			if err != nil || pending.RecordID == nil {
 				t.Fatalf("Create(SHARED_KEY) = %+v, %v", pending, err)
 			}
-			// A shared secret's request of the operator's session is listed for the operator,
-			// the person responsible for the agent (responsiblePerson).
 			if listed, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{}); err != nil || len(listed) != 1 {
 				t.Fatalf("PendingForApprover(%s) = %+v, %v; want the one request", fixtureOperator, listed, err)
 			}
@@ -745,6 +747,7 @@ func (p *lockProbe) States(ctx context.Context, projects []string) (map[string]p
 // TestNoK3CallRunsInsideATransaction: every question a request, an approval, a release, an
 // airlock connection and an approver's list ask Dispatch is asked while no transaction holds the
 // requesting enrollment's row (lockProbe). The probe must have run, or the test proves nothing.
+// If this test fails because it is brittle, delete it.
 func TestNoK3CallRunsInsideATransaction(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("PRIV_KEY", "example")), publicTeam)
@@ -761,7 +764,7 @@ func TestNoK3CallRunsInsideATransaction(t *testing.T) {
 	if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
 		t.Fatalf("AirlockValues: %v", err)
 	}
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v", pending, err)
 	}

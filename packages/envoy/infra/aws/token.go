@@ -6,18 +6,12 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// apiTokenLength is the length of the API token a component makes: 64 letters and digits.
 const apiTokenLength = 64
 
-// apiToken is a secret holding an API token: its ARN, and its version's id, which orders a task
-// after the value exists.
 type apiToken struct {
 	secretArn, versionId pulumi.StringOutput
 }
 
-// newAPIToken registers <name>-api-token-value, a random token of apiTokenLength letters and
-// digits, the secret <name>-api-token, and its version <name>-api-token-version holding the token.
-// The token passes through Pulumi state as a secret, and the container reads it from the secret.
 func newAPIToken(ctx *pulumi.Context, name string, tags pulumi.StringMap, child []pulumi.ResourceOption) (apiToken, error) {
 	value, err := random.NewRandomPassword(ctx, name+"-api-token-value", &random.RandomPasswordArgs{
 		Length:  pulumi.Int(apiTokenLength),

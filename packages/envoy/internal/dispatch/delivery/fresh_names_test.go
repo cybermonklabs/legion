@@ -1427,15 +1427,20 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 		c.Metadata[generationKey] = strconv.Itoa(consumerConfigGeneration + 1)
 	}
 	for i, kind := range durableKinds {
-		other := durableKinds[(i+1)%len(durableKinds)].config(tuningFor(t)).FilterSubject
+		other := durableKinds[(i+1)%len(durableKinds)].config(tuningFor(t))
 		for name, row := range map[string]struct {
 			change  func(*natsgo.ConsumerConfig)
 			adopted bool
 		}{
 			"another ack policy": {func(c *natsgo.ConsumerConfig) { c.AckPolicy = natsgo.AckAllPolicy }, false},
-			"another filter":     {func(c *natsgo.ConsumerConfig) { c.FilterSubject = other }, true},
+			"another filter": {func(c *natsgo.ConsumerConfig) {
+				c.FilterSubject, c.FilterSubjects = other.FilterSubject, slices.Clone(other.FilterSubjects)
+			}, true},
 			"another ack policy, stamped by a newer build": {func(c *natsgo.ConsumerConfig) { newer(c); c.AckPolicy = natsgo.AckAllPolicy }, false},
-			"another filter, stamped by a newer build":     {func(c *natsgo.ConsumerConfig) { newer(c); c.FilterSubject = other }, true},
+			"another filter, stamped by a newer build": {func(c *natsgo.ConsumerConfig) {
+				newer(c)
+				c.FilterSubject, c.FilterSubjects = other.FilterSubject, slices.Clone(other.FilterSubjects)
+			}, true},
 		} {
 			t.Run(kind.logical+"/"+name, func(t *testing.T) {
 				records := captureIntakeLogs(t)
@@ -1501,8 +1506,10 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the adopted candidate: %v", err)
 				}
-				if want := kind.config(tuningFor(t)).FilterSubject; info.Config.FilterSubject != want {
-					t.Fatalf("the adopted candidate filters %s, want its durable's own %s", info.Config.FilterSubject, want)
+				want := kind.config(tuningFor(t))
+				if info.Config.FilterSubject != want.FilterSubject || !slices.Equal(info.Config.FilterSubjects, want.FilterSubjects) {
+					t.Fatalf("the adopted candidate filters %q and %q, want %q and %q",
+						info.Config.FilterSubject, info.Config.FilterSubjects, want.FilterSubject, want.FilterSubjects)
 				}
 				awaitHandled(t, sent, next)
 			})

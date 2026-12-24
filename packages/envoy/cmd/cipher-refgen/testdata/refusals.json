@@ -6,7 +6,8 @@
       "403 NOT_ENROLLING_CREDENTIAL",
       "403 OPERATOR_MISMATCH",
       "500 INTERNAL",
-      "503 DATABASE_UNAVAILABLE"
+      "503 DATABASE_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "DELETE /v1/nats-hold/records": [
       "400 bad_request",
@@ -26,6 +27,7 @@
     "GET /healthz": [
       "503 DATABASE_UNAVAILABLE",
       "503 NO_INTERMEDIATE",
+      "503 POLICY_STALE",
       "503 SHUTTING_DOWN"
     ],
     "GET /signin/callback": [],
@@ -38,7 +40,8 @@
       "403 MEMBERSHIP_HELD",
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE"
+      "503 HOLD_UNCHECKABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "GET /v1/grant-log": [
       "400 PAGE_INVALID",
@@ -108,14 +111,16 @@
       "403 PERSON_POD_LOGIN",
       "403 SERVICE_CREDENTIAL",
       "500 INTERNAL",
-      "503 DATABASE_UNAVAILABLE"
+      "503 DATABASE_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "GET /v1/operator/machines": [
       "401 LAUNCHER_INVALID",
       "403 PERSON_POD_LOGIN",
       "403 SERVICE_CREDENTIAL",
       "500 INTERNAL",
-      "503 DATABASE_UNAVAILABLE"
+      "503 DATABASE_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "GET /v1/pending": [
       "400 APPROVER_IS_GROUP",
@@ -167,7 +172,8 @@
       "503 DATABASE_UNAVAILABLE",
       "503 HOLD_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE",
-      "503 REQUEST_ENDED"
+      "503 REQUEST_ENDED",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "GET /v1/settings": [],
     "POST /approve": [],
@@ -204,6 +210,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE"
@@ -240,6 +247,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE"
@@ -273,14 +281,19 @@
       "400 INVALID_SLOT",
       "400 PROJECTS_INVALID",
       "400 PROJECTS_NEED_A_PERSON",
+      "400 SESSION_INVALID",
+      "400 SESSION_RESERVED",
       "401 LAUNCHER_INVALID",
       "403 MEMBERSHIP_HELD",
       "403 OPERATOR_MISMATCH",
+      "403 PERSON_NOT_ENTITLED",
+      "403 POD_GONE",
       "403 POD_IDENTITY_MISMATCH",
       "403 POD_NOT_LAUNCHED",
       "403 POD_SELF_ENROLL_NO_SESSION",
       "403 POD_SELF_ENROLL_ONLY",
       "403 POD_TOKEN_EXPIRED",
+      "403 POD_UNOWNED",
       "403 PROJECTS_REQUIRED",
       "403 PROJECT_NOT_VISIBLE",
       "403 RESTRICTED_MEMBER_ENROLLS_NOTHING",
@@ -288,11 +301,13 @@
       "409 ALREADY_ENROLLED",
       "413 REQUEST_TOO_LARGE",
       "500 INTERNAL",
+      "503 CLUSTER_UNAVAILABLE",
       "503 DATABASE_UNAVAILABLE",
       "503 HOLD_UNCHECKABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
-      "503 PROJECTS_UNCHECKED"
+      "503 PROJECTS_UNCHECKED",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/enrollments/carried": [
       "400 INVALID_SESSION_IDS",
@@ -302,7 +317,8 @@
       "413 REQUEST_TOO_LARGE",
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE"
+      "503 HOLD_UNCHECKABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/enrollments/{id}/renew": [
       "400 ENROLLMENT_ID_INPUT",
@@ -310,13 +326,18 @@
       "401 ENROLLMENT_NOT_LIVE",
       "401 PROOF_INVALID",
       "403 NOT_YOURS",
+      "403 PERSON_NOT_ENTITLED",
+      "403 POD_GONE",
       "403 POD_IDENTITY_MISMATCH",
       "403 POD_TOKEN_EXPIRED",
       "403 POD_TOKEN_REQUIRED",
+      "403 POD_UNOWNED",
       "413 REQUEST_TOO_LARGE",
       "500 INTERNAL",
+      "503 CLUSTER_UNAVAILABLE",
       "503 DATABASE_UNAVAILABLE",
-      "503 ISSUER_UNAVAILABLE"
+      "503 ISSUER_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/github/app-operations": [
       "400 APP_OPERATION_INVALID",
@@ -345,12 +366,16 @@
     ],
     "POST /v1/grants/{id}/revoke": [
       "400 GRANT_ID_INPUT",
+      "400 INVALID_REQUEST",
+      "400 SESSION_ID_INPUT",
       "401 PROOF_INVALID",
       "403 NOT_YOURS",
       "404 NOT_FOUND",
+      "413 REQUEST_TOO_LARGE",
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
-      "503 PROJECT_ACCESS_UNAVAILABLE"
+      "503 PROJECT_ACCESS_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/grants/{id}/revoke-by-approver": [
       "400 APPROVER_IS_GROUP",
@@ -394,8 +419,10 @@
       "503 DATABASE_UNAVAILABLE",
       "503 HOLD_UNCHECKABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
+      "503 POLICY_STALE",
       "503 PROJECT_ACCESS_UNAVAILABLE",
-      "503 REQUEST_ENDED"
+      "503 REQUEST_ENDED",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/launcher-credentials/token": [
       "400 INVALID_REQUEST",
@@ -404,13 +431,19 @@
       "401 TOKEN_INVALID",
       "401 TOKEN_TOO_LONG_LIVED",
       "403 ACCOUNT_NOT_LISTED",
+      "403 PERSON_NOT_ENTITLED",
+      "403 POD_GONE",
+      "403 POD_IDENTITY_MISMATCH",
+      "403 POD_UNOWNED",
       "404 TOKEN_LOGIN_OFF",
       "409 KEY_BINDS_READ_TOKEN",
       "409 KEY_HOLDS_LIVE_CREDENTIAL",
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
-      "503 ISSUER_UNAVAILABLE"
+      "503 CLUSTER_UNAVAILABLE",
+      "503 ISSUER_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/launcher-credentials/{id}/revoke-by-approver": [
       "400 APPROVER_IS_GROUP",
@@ -463,6 +496,29 @@
       "503 issuer_unavailable"
     ],
     "POST /v1/oauth/device_authorization": [],
+    "POST /v1/oauth/exchange/pane-sessions": [
+      "400 INVALID_REQUEST",
+      "400 SESSION_INVALID",
+      "401 MACHINE_TOKEN_EXPIRED",
+      "401 MACHINE_TOKEN_INVALID",
+      "403 MACHINE_REFUSED",
+      "403 PANE_REGISTRAR_NOT_LISTED",
+      "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
+    "POST /v1/oauth/exchange/pane-sessions/release": [
+      "400 INVALID_REQUEST",
+      "401 MACHINE_TOKEN_EXPIRED",
+      "401 MACHINE_TOKEN_INVALID",
+      "403 MACHINE_REFUSED",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
     "POST /v1/oauth/exchange/pod-sessions": [
       "400 GENERATION_INVALID",
       "400 INVALID_REQUEST",
@@ -516,6 +572,18 @@
       "503 HOLD_UNCHECKABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
+    "POST /v1/oauth/introspect/batch": [
+      "400 INVALID_REQUEST",
+      "401 ACCOUNT_TOKENS_OFF",
+      "401 ACCOUNT_TOKEN_EXPIRED",
+      "401 ACCOUNT_TOKEN_INVALID",
+      "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
+      "403 ACCOUNT_LACKS_POWER",
+      "403 ACCOUNT_NOT_LISTED",
+      "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
+      "503 ISSUER_UNAVAILABLE"
+    ],
     "POST /v1/oauth/revoke": [
       "401 ACCOUNT_TOKENS_OFF",
       "401 ACCOUNT_TOKEN_EXPIRED",
@@ -539,14 +607,16 @@
       "503 DATABASE_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE",
-      "503 REQUEST_ENDED"
+      "503 REQUEST_ENDED",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/operator/machines/{id}/retire": [
       "400 CREDENTIAL_ID_INPUT",
       "401 LAUNCHER_INVALID",
       "403 NOT_CALLING_CREDENTIAL",
       "500 INTERNAL",
-      "503 DATABASE_UNAVAILABLE"
+      "503 DATABASE_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/operator/machines/{id}/revoke": [
       "400 CREDENTIAL_ID_INPUT",
@@ -556,7 +626,8 @@
       "403 SERVICE_CREDENTIAL",
       "404 NOT_FOUND",
       "500 INTERNAL",
-      "503 DATABASE_UNAVAILABLE"
+      "503 DATABASE_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/person-signins/{id}/revoke": [
       "400 INVALID_REVOKE",
@@ -611,6 +682,7 @@
       "403 PROFILE_REFUSED",
       "403 SERVED_ONLY_AS_PROFILES",
       "404 NOT_FOUND",
+      "409 PENDING_REQUEST_LIMIT",
       "409 REQUEST_PENDING",
       "409 SUCCESSOR_NOT_LATER",
       "413 REQUEST_TOO_LARGE",
@@ -619,17 +691,23 @@
       "503 DATABASE_UNAVAILABLE",
       "503 HOLD_UNCHECKABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
-      "503 PROJECT_ACCESS_UNAVAILABLE"
+      "503 POLICY_STALE",
+      "503 PROJECT_ACCESS_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/requests/{id}/cancel": [
+      "400 INVALID_REQUEST",
       "400 REQUEST_ID_INPUT",
+      "400 SESSION_ID_INPUT",
       "401 PROOF_INVALID",
       "403 NOT_YOURS",
       "404 NOT_FOUND",
       "409 REQUEST_TERMINAL",
+      "413 REQUEST_TOO_LARGE",
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
-      "503 PROJECT_ACCESS_UNAVAILABLE"
+      "503 PROJECT_ACCESS_UNAVAILABLE",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/secrets/{name}/reread": [
       "400 SECRET_NAME_INVALID",
@@ -639,7 +717,9 @@
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
       "503 HOLD_UNCHECKABLE",
-      "503 REQUEST_ENDED"
+      "503 POLICY_STALE",
+      "503 REQUEST_ENDED",
+      "503 ROSTER_UNAVAILABLE"
     ],
     "PUT /v1/nats-hold": [
       "400 bad_request",
@@ -698,7 +778,8 @@
       "500 INTERNAL",
       "502 STORE_WRITE_FAILED",
       "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE"
+      "503 HOLD_UNCHECKABLE",
+      "503 ROSTER_UNAVAILABLE"
     ]
   },
   "bodies": {
@@ -711,6 +792,15 @@
       "code",
       "error",
       "max_lifetime_seconds"
+    ],
+    "REQUEST_PENDING": [
+      "code",
+      "error",
+      "reason",
+      "request_id",
+      "session_id",
+      "session_title",
+      "this_session"
     ],
     "SUCCESSOR_NOT_LATER": [
       "code",

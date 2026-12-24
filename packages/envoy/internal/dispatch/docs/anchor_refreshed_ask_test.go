@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// anchorDocument is the document aa resolves to in an ask read, read straight from artifacts, so a
-// test compares the fields the read resolves against the row it resolves them from.
 func anchorDocument(t *testing.T, service *Service, artifactID string) model.AskAnchorArtifact {
 	t.Helper()
 	var document model.AskAnchorArtifact
@@ -21,13 +19,6 @@ func anchorDocument(t *testing.T, service *Service, artifactID string) model.Ask
 	return document
 }
 
-// An ask an earlier release could store holds an anchor artifact_id that is not a uuid beside a
-// block_artifact_id: asks_anchor_artifact (migration 0032) casts the anchor only where
-// block_artifact_id is null, so an ask carrying both columns holds an artifact_id no index has
-// ever cast. loadAnchorRefreshedAsks guards its cast with store.CastableUUID, so the refresh event
-// such a row would need is built - with no anchor document, which is what its anchor names -
-// instead of the read answering SQLSTATE 22P02; the ask anchored canonically beside it keeps the
-// anchor document the read resolved before.
 func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -78,8 +69,6 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	if ask.BlockArtifact == nil || ask.BlockArtifact.ID != blockDocument {
 		t.Fatalf("uncastable anchor ask's block document = %#v, want %q", ask.BlockArtifact, blockDocument)
 	}
-	// Its scope is its block's document, which the scope reads first, and the anchor that names no
-	// document is never cast.
 	if scopes[uncastable] != blockDocument {
 		t.Fatalf("uncastable anchor ask's scope = %q, want its block's document %q", scopes[uncastable], blockDocument)
 	}

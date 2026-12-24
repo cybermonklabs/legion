@@ -126,16 +126,17 @@ jobs:
         if: steps.list.outputs.count != '0'
         run: |
           renderer=packages/envoy/cmd/dispatch-grant
+          legacy_renderer=833b82937579ddb2be4218c4403be12f17b61639
           tree="$RUNNER_TEMP/release"
           while IFS= read -r tag; do
             commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
             echo "::group::$tag, commit $commit"
             git worktree add --quiet --detach "$tree" "$commit"
-            # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
+            # Tags before the renderer was added still use the one-argument Dispatch grant.
             if [ ! -f "$tree/$renderer/main.go" ]; then
               mkdir -p "$tree/$renderer"
-              cp "$renderer/main.go" "$tree/$renderer/main.go"
-              echo "$tag holds no renderer: rendering with main's"
+              git show "$legacy_renderer:$renderer/main.go" > "$tree/$renderer/main.go"
+              echo "$tag holds no renderer: rendering with $legacy_renderer"
             fi
             mkdir -p "$RUNNER_TEMP/grants/$tag"
             (cd "$tree/packages/envoy" && go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")

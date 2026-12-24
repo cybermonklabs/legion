@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child handed over when its root closes carries its open pull request into its new
-// generation. The head's CI settlement the record holds is the listener's, with the listener's
-// generation, and a settlement of that head from before it, delivered late or replayed from a
-// message the intake gave up on, is as stale after the carry as it was before: the record keeps
-// the newer settlement's generation and snapshot, and the later status of its commit.
 func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -31,7 +26,7 @@ func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child, head = "LEGION-208", "LEGION-209", "head-42"
-	until := fixedNow.Add(time.Hour)
+	until := fixedNow.Add(-time.Minute)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()

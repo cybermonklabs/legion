@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// owedRoundKeepsPod gives a real daemon a no-process pod with one unanswered
-// owed role before its update bound. The other role already answered the round.
 func owedRoundKeepsPod(t *testing.T, earlierHold bool) {
 	t.Helper()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {

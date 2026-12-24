@@ -32,14 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// webhookTestSecret signs every delivery these tests send, on every route.
 const webhookTestSecret = "webhook-test-secret"
 
-// serveWebhookRoutes serves every webhook route the listener takes (webhook.Providers) on the
-// listener's HTTP server, behind an open webhook gate (openWebhooks), and returns its address,
-// publisher and refusal counters. It hands webhookRoutes the parsed configuration itself, so the
-// tests need not set the process environment and run beside each other; a provider the table
-// adds and this helper does not configure fails the helper, so no route goes unserved here.
 func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerOption) (string, *slowBodyPublisher, *metrics.Registry) {
 	t.Helper()
 	for _, provider := range webhook.Providers() {
@@ -66,21 +60,19 @@ func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerO
 		mux.Handle(hook.path, gate)
 	}
 	publisher := &slowBodyPublisher{}
-	openWebhooks(gate, hooks, publisher, nil, nil)
+	openWebhooks(gate, hooks, publisher, nil, nil, nil)
 	server := newHTTPServer(mux, 10*time.Second)
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return ln.Addr().String(), publisher, refusals
 }
 
-// webhookAnswer is what a route answered one delivery.
 type webhookAnswer struct {
 	status     int
 	retryAfter string
 	body       string
 }
 
-// postWebhook sends body to path with headers and returns the answer.
 func postWebhook(t *testing.T, ctx context.Context, addr, path string, headers map[string]string, body []byte) webhookAnswer {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+path, bytes.NewReader(body))
@@ -111,7 +103,6 @@ func hmacHex(secret string, parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// slackHeaders are the headers Slack sends with body, signed with secret at timestamp.
 func slackHeaders(secret string, timestamp time.Time, body []byte) map[string]string {
 	ts := strconv.FormatInt(timestamp.Unix(), 10)
 	return map[string]string{
@@ -121,7 +112,6 @@ func slackHeaders(secret string, timestamp time.Time, body []byte) map[string]st
 	}
 }
 
-// githubHeaders are the headers GitHub sends with a push delivery whose body secret signed.
 func githubHeaders(secret, delivery string, body []byte) map[string]string {
 	return map[string]string{
 		"X-GitHub-Delivery":   delivery,
@@ -130,10 +120,6 @@ func githubHeaders(secret, delivery string, body []byte) map[string]string {
 	}
 }
 
-// Every route that takes a body from outside the listener checks its sender's signature on the
-// bytes before it parses them, so a body that is not JSON and is not signed is a 401, never the
-// 400 its JSON decode would answer. The signed rows are the control: the same body signed reaches
-// the decode and is refused there as invalid JSON, so a 401 says the signature check came first.
 func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 	t.Parallel()
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
@@ -172,11 +158,6 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 	}
 }
 
-// Slack signs its url_verification handshake as it signs every request, and its documentation
-// says to verify the request before answering the challenge
-// (https://docs.slack.dev/reference/events/url_verification). So the route answers the challenge
-// only to a handshake whose signature checks, and anyone else who sends one gets a 401 that does
-// not carry the challenge.
 func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) {
 	t.Parallel()
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
@@ -217,9 +198,6 @@ func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) 
 	}
 }
 
-// holdGitHubBody opens a GitHub delivery to addr that declares a body of 1 MiB, sends sent bytes
-// of it and then sends nothing more, as a sender that stalls does, and returns its connection. The
-// test closes the connection to end the delivery.
 func holdGitHubBody(t *testing.T, addr string, sent int) net.Conn {
 	t.Helper()
 	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
@@ -231,12 +209,6 @@ func holdGitHubBody(t *testing.T, addr string, sent int) net.Conn {
 	return conn
 }
 
-// The listener reads every webhook route's bodies against one budget
-// (ENVOY_WEBHOOK_BODY_BUDGET). Here a GitHub sender has sent four times a 16 KiB budget of a body
-// and stalled, holding the budget past its limit, so a signed Slack event waits its route's room
-// wait for room and is answered 503 with Retry-After, and publishes nothing. Once the GitHub
-// sender goes away its delivery ends and gives its room back, and the same Slack event is
-// published.
 func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 16 << 10
@@ -246,8 +218,6 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 		webhook.WithSlackRoomWait(roomWait), webhook.WithSlackClock(slackClock))
 	holder := holdGitHubBody(t, addr, 4*budget)
 
-	// The sender's bytes reach the budget a moment after they are written, so a signed Slack
-	// request that publishes nothing (an app_rate_limited notice) is sent until one is refused.
 	notice := []byte(`{"type":"app_rate_limited","team_id":"T01234567","minute_rate_limited":1518467820}`)
 	ctx := testwait.Context(t)
 	probe := testwait.Until(t, "a Slack probe to be refused while a GitHub delivery holds the shared body budget", func() (webhookAnswer, bool) {
@@ -284,7 +254,6 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	}
 }
 
-// This response identifies bodybudget.ErrNoRoom, not a failed publish or an interrupted body read.
 func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer) {
 	t.Helper()
 	if answer.status != http.StatusServiceUnavailable || answer.retryAfter == "" || answer.body != "webhook body budget full\n" {
@@ -293,11 +262,6 @@ func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer)
 	}
 }
 
-// The listener states its webhook body budget at its start, the setting's value or the default,
-// and refuses to start on a value that is not a positive whole number of bytes, naming the
-// variable. Each start names a NATS server that is not there, and the budget line comes before
-// the listener dials it, so the rows start the listener as is (startListenerProcessAsIs): there
-// is no server to provision.
 func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -326,11 +290,6 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 	})
 }
 
-// With every webhook provider the listener takes enabled (webhook.Providers, the table
-// ENVOY_WEBHOOKS reads), /webhook/ghostwispr answers 404 and publishes nothing. A ghostwispr
-// provider listed in that table, with its route, answers that path itself and fails this test.
-// The GitHub and Slack routes are the control: they are served and open, and answer an unsigned
-// body 401, so the 404 is the path's own answer.
 func TestWithEveryWebhookProviderEnabledGhostWisprAnswers404(t *testing.T) {
 	t.Parallel()
 	addr, publisher, _ := serveWebhookRoutes(t, bodybudget.DefaultBodyBudget)
@@ -362,10 +321,6 @@ func TestWithEveryWebhookProviderEnabledGhostWisprAnswers404(t *testing.T) {
 	}
 }
 
-// ENVOY_WEBHOOKS names the webhook routes the listener serves, and ghostwispr is none of them. A
-// listener started with ENVOY_WEBHOOKS=github,slack,ghostwispr, with every secret the GitHub and
-// Slack routes read set beside it, refuses its start with a line that names ghostwispr, and serves
-// nothing. The control is the same start without ghostwispr, which serves.
 func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -395,11 +350,6 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 	})
 }
 
-// The recorder publishes each event through the listener's publish route, as source ghostwispr on
-// notifications.ghostwispr.<session>.<kind>, under an idempotency key named by the event. The
-// built listener answers the publish 200, and the resend under the same key 200 with duplicate
-// true; the stream holds one copy, on the event's own subject, as source ghostwispr, under the
-// dedupe key the listener mints from the idempotency key.
 func TestTheRecordersGhostWisprPublishIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "ghostwispr-publish")

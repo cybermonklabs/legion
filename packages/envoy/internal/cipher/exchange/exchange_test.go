@@ -16,52 +16,33 @@ import (
 )
 
 const (
-	workerAccount = "system:serviceaccount:example-ns:example-worker"
-	daemonAccount = "system:serviceaccount:example-ns:example-daemon"
-	// readerAccount is the account the read entry lists, readerService the service its token
-	// names and readerSession the session it fixes.
-	readerAccount = "system:serviceaccount:example-ns:example-reader"
-	readerService = "example-reader"
-	readerSession = "example-reader-session"
-	repository    = "example-org/example-repo"
-	workflow      = ".github/workflows/release.yaml"
-	nightly       = ".github/workflows/nightly.yaml"
-	ref           = "refs/heads/main"
-	project       = "ACME"
-	person        = "ada@example.com"
-	// fixedSession is the session name the daemon account's entry fixes, nightlySession the one
-	// the nightly workflow's entry fixes, and machineSession the one the fixed fleet's entry
-	// fixes: one name belongs to one principal, so two entries never fix the same one.
-	fixedSession   = "legion-daemon:ACME"
-	nightlySession = "ci-nightly"
-	machineSession = "example-fleet-1"
-	podUID         = "11111111-2222-3333-4444-555555555555"
-	credentialID   = "66666666-7777-8888-9999-aaaaaaaaaaaa"
-	// The three Google accounts the set lists, each a placeholder: pinnedAccount is held to one
-	// Compute Engine project and one instance-name pattern and writes for a person, poolAccount
-	// is pinned to nothing and names no person, so its machines are its service and nothing
-	// else, and fixedAccount is pinned to nothing and fixes the session its machines write
-	// under. strangerAccount is listed nowhere.
-	pinnedAccount   = "example-fleet@example-project.iam.gserviceaccount.com"
-	poolAccount     = "example-pool@example-project.iam.gserviceaccount.com"
-	fixedAccount    = "example-fixed@example-project.iam.gserviceaccount.com"
-	strangerAccount = "example-stranger@example-project.iam.gserviceaccount.com"
-	cloudProject    = "example-project"
-	instanceGlob    = "example-vm-*"
-	instanceName    = "example-vm-7"
-	pinnedService   = "example-fleet"
-	poolService     = "example-pool"
-	// signInDomain is the Google Workspace domain BROKER_SIGNIN_DOMAIN names in these tests, the
-	// one a person signing in on a machine must belong to, and stranger a person of another one.
-	signInDomain = "example.com"
-	stranger     = "mallory@other.example"
-	// The job entries the set lists, each naming its identity and a job list and no person.
-	// jobAccount's pods name their sessions and write ACME, publicJobAccount's name theirs and
-	// reach every public project and the private projects publicJobs names, and
-	// fixedJobAccount's write ACME under the session the entry fixes. jobWorkflow is public and
-	// names its sessions, and fixedJobWorkflow writes ACME under the session its entry fixes;
-	// the same goes for the two Google accounts of the service jobService, the fixed one pinned
-	// as pinnedAccount is.
+	workerAccount          = "system:serviceaccount:example-ns:example-worker"
+	daemonAccount          = "system:serviceaccount:example-ns:example-daemon"
+	readerAccount          = "system:serviceaccount:example-ns:example-reader"
+	readerService          = "example-reader"
+	readerSession          = "example-reader-session"
+	repository             = "example-org/example-repo"
+	workflow               = ".github/workflows/release.yaml"
+	nightly                = ".github/workflows/nightly.yaml"
+	ref                    = "refs/heads/main"
+	project                = "ACME"
+	person                 = "ada@example.com"
+	fixedSession           = "legion-daemon:ACME"
+	nightlySession         = "ci-nightly"
+	machineSession         = "example-fleet-1"
+	podUID                 = "11111111-2222-3333-4444-555555555555"
+	credentialID           = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+	pinnedAccount          = "example-fleet@example-project.iam.gserviceaccount.com"
+	poolAccount            = "example-pool@example-project.iam.gserviceaccount.com"
+	fixedAccount           = "example-fixed@example-project.iam.gserviceaccount.com"
+	strangerAccount        = "example-stranger@example-project.iam.gserviceaccount.com"
+	cloudProject           = "example-project"
+	instanceGlob           = "example-vm-*"
+	instanceName           = "example-vm-7"
+	pinnedService          = "example-fleet"
+	poolService            = "example-pool"
+	signInDomain           = "example.com"
+	stranger               = "mallory@other.example"
 	jobAccount             = "system:serviceaccount:example-ns:example-job"
 	publicJobAccount       = "system:serviceaccount:example-ns:example-public-job"
 	fixedJobAccount        = "system:serviceaccount:example-ns:example-fixed-job"
@@ -73,14 +54,11 @@ const (
 	jobPodSession          = "example-job-pod"
 	jobRunSession          = "example-job-run"
 	jobMachineSession      = "example-job-machine"
-	// publicJobs is the public entries' job list as a setting may spell it, its keys unsorted,
-	// and privA and privB are the private projects it names.
-	publicJobs = "public,PRIVB,PRIVA"
-	privA      = "PRIVA"
-	privB      = "PRIVB"
+	publicJobs             = "public,PRIVB,PRIVA"
+	privA                  = "PRIVA"
+	privB                  = "PRIVB"
 )
 
-// The principals the listed entries' session names belong to, as the exchange spells them.
 const (
 	workerPrincipal  = "account:" + workerAccount
 	daemonPrincipal  = "account:" + daemonAccount
@@ -101,15 +79,11 @@ const (
 	fixedJobMachinePrincipal  = "google:" + fixedJobMachineAccount
 )
 
-// listedSet is the set every provider's entries compose, with the registry it was composed by, so
-// a test reads a decision and the set it was listed in side by side.
 type listedSet struct {
 	*exchange.Set
 	registry *identity.Registry
 }
 
-// decide is the claims the provider of the trade's token type answers, the registry naming the
-// provider from the type, so no per-kind method of the set survives here.
 func (l listedSet) decide(trade identity.Trade) (exchange.Claims, error) {
 	_, provider, ok := l.registry.TokenType(trade.TokenType)
 	if !ok {
@@ -118,7 +92,6 @@ func (l listedSet) decide(trade identity.Trade) (exchange.Claims, error) {
 	return provider.Decide(trade)
 }
 
-// build composes the providers of the entries given into one set, as the identity registry does.
 func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, workflows []github.WorkflowEntry, machines []google.GoogleEntry) (listedSet, error) {
 	pods, err := kubernetes.New(kubernetes.Config{Accounts: accounts, Reads: reads})
 	if err != nil {
@@ -132,8 +105,6 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, wor
 	if err != nil {
 		return listedSet{}, err
 	}
-	// The providers in the order given (listingRank), the order the broker builds them in: a
-	// pod's entries, then a workflow's, then a machine's.
 	registry, err := identity.NewRegistry([]identity.Provider{pods, runs, fleets}, nil)
 	if err != nil {
 		return listedSet{}, err
@@ -141,12 +112,6 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, wor
 	return listedSet{Set: registry.Policy(), registry: registry}, nil
 }
 
-// listed is the set every decision test asks: one account whose sessions name themselves, one
-// account whose session the entry fixes, one read entry, the same pair for one workflow of one
-// repository on one ref, three Google accounts — one pinned to a project and an
-// instance-name pattern that writes for a person, one pinned to nothing that names no person,
-// and one that fixes the session its machines write under — and the job entries: three
-// accounts, two workflows and two Google accounts that name a job list and no person.
 func listed(t *testing.T) listedSet {
 	t.Helper()
 	set, err := build(
@@ -178,8 +143,6 @@ func listed(t *testing.T) listedSet {
 	return set
 }
 
-// podToken is a projected service-account token's claims as the exchange is handed them, bound to
-// podUID unless uid is empty.
 func podToken(account, uid string) map[string]any {
 	token := map[string]any{"sub": account}
 	if uid != "" {
@@ -188,8 +151,6 @@ func podToken(account, uid string) map[string]any {
 	return token
 }
 
-// workflowToken is a GitHub workflow run's token claims. jobRef is the workflow the job itself is
-// written in, which differs from workflowRef only for a run that called a reusable workflow.
 func workflowToken(repo, workflowRef, jobRef, gitRef string) map[string]any {
 	return map[string]any{
 		"repository":       repo,
@@ -200,13 +161,8 @@ func workflowToken(repo, workflowRef, jobRef, gitRef string) map[string]any {
 	}
 }
 
-// runRef is the workflow_ref a run of path in repository on ref carries.
 func runRef(path string) string { return repository + "/" + path + "@" + ref }
 
-// TestNewSetRefusesAnEntryItCannotServe holds what the set refuses across providers, each
-// provider having refused its own entries already (internal/cipher/identity/<kind>): a session
-// name entries of two providers fix, and an identity two listings name. It holds too, through
-// the providers, an account subject with text around it and every job entry a provider refuses.
 func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	account := kubernetes.AccountEntry{Account: workerAccount, Project: project, Person: person, Session: fixedSession}
 	flow := github.WorkflowEntry{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person, Session: fixedSession}
@@ -248,9 +204,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 			accounts: []kubernetes.AccountEntry{account}, workflows: []github.WorkflowEntry{flow}, names: workerAccount},
 		{name: "a session name a machine and an account fix",
 			accounts: []kubernetes.AccountEntry{account}, machines: []google.GoogleEntry{machine}, names: pinnedAccount},
-		// An entry names a person and its project, or a job list, and never both; a workflow entry
-		// that names neither mints a token answerable to nobody. An account entry that names
-		// neither acts as the account itself (TestAnAccountEntryMayNameNoPerson).
 		{name: "a job account that names a person too",
 			accounts: []kubernetes.AccountEntry{with(func(e *kubernetes.AccountEntry) { e.Project, e.Job = "", jobList(t, project) })}, names: workerAccount},
 		{name: "a job account that names a project too",
@@ -303,14 +256,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	})
 }
 
-// TestAnAccountEntryMayNameNoPerson: an account entry may name neither a person nor a project
-// (<service account>==), an account whose tokens act as the account itself. The set boots with
-// it, and its pods' tokens are named, name no person and no project, and carry the
-// account as their service, which is what Dispatch records their writes under, beside the account
-// as the principal their session names belong to. An entry that fixes a session answers that
-// session and no pod uid, and its session is reserved for the account as any fixed one is. A
-// request naming a project is refused as under any entry naming none, and MappedProjects and
-// ProjectsForAccount answer neither a person nor a project.
 func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	set, err := build([]kubernetes.AccountEntry{
 		{Account: workerAccount},
@@ -343,12 +288,6 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	}
 }
 
-// TestAPersonlessEntryNamesNoProject: of the entries that name no job list, only an account entry
-// that names no project may name no person: an account entry that names a project names its
-// person, so no account entry's token that names a project is personless. An account entry naming a
-// project and no person is refused, naming the entry and that rule; a person that is blank without
-// being empty is refused whatever the project; and a workflow entry still needs a person, whether
-// or not it names a project.
 func TestAPersonlessEntryNamesNoProject(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -383,8 +322,6 @@ func TestAPersonlessEntryNamesNoProject(t *testing.T) {
 	}
 }
 
-// TestListedAnswersEachEntrysListing: a reader holding no token reads what an operator's entry
-// says of an identity, a machine's service among it, and nothing of an identity no entry lists.
 func TestListedAnswersEachEntrysListing(t *testing.T) {
 	set := listed(t)
 	if got, ok := set.Listed(pinnedPrincipal); !ok || got.Service != pinnedService || got.Person != person || got.Project != project {
@@ -398,14 +335,8 @@ func TestListedAnswersEachEntrysListing(t *testing.T) {
 	}
 }
 
-// TestTheReservationsAreTheNamesTheEntriesFix: every session name an entry fixes is reserved for
-// that entry's principal, in the order the entries were listed, and a name no entry fixes is not
-// reserved at all. A job entry of each kind that fixes a session reserves it as every other entry
-// does. The answer is the caller's own copy, so the set stays as it was built.
 func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
 	set := listed(t)
-	// The listings in the order the broker composes them — a pod's entries, then a workflow's,
-	// then a machine's — and each provider's entries in its own order.
 	want := []exchange.Reservation{
 		{Session: fixedSession, Principal: daemonPrincipal},
 		{Session: jobPodSession, Principal: fixedJobPrincipal},
@@ -425,13 +356,6 @@ func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
 	}
 }
 
-// TestPodGivesLegionStatusToTheDaemonsEntryAlone: a pod's trade is given LegionStatus only under
-// a Legion daemon's own account entry, an account of a project that fixes the session
-// legion-daemon:<that project> (kubernetes's isLegionDaemon), whether or not the request names
-// that session. An entry of another project fixing it; an entry naming no project; an entry fixing
-// a role's session; an entry spelling the session in another case; a job entry and a read entry
-// are each given none. An entry that fixes no session is refused a request that names it
-// (TestADaemonSessionIsOnlyAnEntrysFixedOne), so it is given no token at all.
 func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 	const (
 		crossAccount     = "system:serviceaccount:example-ns:example-cross"
@@ -456,9 +380,8 @@ func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 		t.Fatalf("NewSet: %v", err)
 	}
 	for _, c := range []struct {
-		name    string
-		account string
-		// session is the session the request names, and claimed the one the decision answers.
+		name             string
+		account          string
 		session, claimed string
 		want             bool
 	}{
@@ -496,24 +419,12 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 	if !reflect.DeepEqual(claims, want) {
 		t.Fatalf("Machine = %+v, want %+v: a machine credential that asked for no project names none and says which absence that is", claims, want)
 	}
-	// Another machine of the same person is the same principal: the name belongs to the person.
 	other, err := set.Machine("77777777-8888-9999-aaaa-bbbbbbbbbbbb", person, "ada-devbox", nil, exchange.ApproverUnrestricted, nil)
 	if err != nil || !reflect.DeepEqual(other, want) {
 		t.Fatalf("Machine(another credential of %s) = %+v, %v; want %+v", person, other, err, want)
 	}
 }
 
-// TestEveryDecisionCarriesItsProjects: the zero ProjectScope is what a Claims nobody built
-// carries, so no constructor may answer it; a named scope carries its entry's one project and a
-// person scope the list its trade asked for, so a later reader never has to guess which a list
-// is. A read entry's decision says that it writes nothing, carries no project, and reads apart
-// from the zero value in a refusal or a log line too. A job entry's decision carries its entry's
-// scope and whole list, the public scope included, which reads apart from every other in a
-// refusal or a log line. A person's own credential (Set.Machine of a member not restricted, and a
-// sign-in's trade here) is never named: a restricted member's machine login is the one person's
-// credential decided named (TestARestrictedMembersMachineLoginIsNamedToItsOneProject), and
-// Dispatch holds such a token to its account as it holds the person scope's, telling it from an
-// operator entry's by the credential its trade recorded.
 func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
 	pod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "implementer-g1", Projects: nil})
@@ -617,6 +528,7 @@ func TestMachineRefusesWhatItCannotDecide(t *testing.T) {
 		{name: "a request naming the wildcard session *", credential: credentialID, approver: person, session: "*", want: exchange.ErrSessionInvalid, names: person},
 		{name: "a request naming the wildcard session >", credential: credentialID, approver: person, session: ">", want: exchange.ErrSessionInvalid, names: person},
 		{name: "a request naming a session holding a wildcard", credential: credentialID, approver: person, session: "ada-*", want: exchange.ErrSessionInvalid, names: person},
+		{name: "a request naming a session holding U+202E, a format character", credential: credentialID, approver: person, session: "ada\u202edevbox", want: exchange.ErrSessionInvalid, names: person},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := set.Machine(c.credential, c.approver, c.session, nil, exchange.ApproverUnrestricted, nil)
@@ -630,11 +542,6 @@ func TestMachineRefusesWhatItCannotDecide(t *testing.T) {
 	}
 }
 
-// TestASessionNameHoldsNoWildcard: ValidSession takes every shape of session name a deployment
-// trades under, now that it refuses a name holding a NATS wildcard ('*' or '>', whose rows are
-// TestMachineRefusesWhatItCannotDecide's): an Envoy session id, the Legion daemon's fixed session,
-// a run pod's fixed session holding a slash, the read entry's, and a person's sign-in
-// (cipherclient.SessionFor), which holds the person's address and so a '.'.
 func TestASessionNameHoldsNoWildcard(t *testing.T) {
 	for _, name := range []string{"01930000-0000-7000-8000-000000000001", "ses_agent", fixedSession, "run-holds/example-run", readerSession, "signin-ada@example.com-abcdefghijkl"} {
 		if !exchange.ValidSession(name) {
@@ -643,10 +550,6 @@ func TestASessionNameHoldsNoWildcard(t *testing.T) {
 	}
 }
 
-// googleToken is a Google identity token's claims as the exchange is handed them: the account it
-// was minted for, whether Google holds the address verified, and the Compute Engine instance it
-// was minted on — none when instance is empty, which is what a token minted through a workload
-// identity pool and a pod's own metadata token carry.
 func googleToken(account string, verified any, cloud, instance string) map[string]any {
 	token := map[string]any{"email": account, "email_verified": verified}
 	if instance != "" {
@@ -660,9 +563,6 @@ func googleToken(account string, verified any, cloud, instance string) map[strin
 	return token
 }
 
-// personToken is a person's own Google identity token's claims as the exchange is handed them:
-// the subject Google gives the account, the address it was minted for, whether Google holds that
-// address verified, and the Workspace domain in `hd`.
 func personToken(login string, verified any, domain string) map[string]any {
 	token := map[string]any{"sub": "109" + login, "email": login, "email_verified": verified}
 	if domain != "" {

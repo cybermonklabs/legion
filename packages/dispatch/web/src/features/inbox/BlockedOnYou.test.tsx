@@ -16,10 +16,6 @@ function request(record_id: string, requested_at: string): CredentialPendingRow 
   };
 }
 
-/** One open ask. The person it waits on is resolved as the server resolves it
- *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`, through `withWaitingOnPerson`), so
- *  an override that moves the issue's assignee, or hands the ask to somebody, moves that person
- *  with it. */
 function ask(id: string, overrides: Partial<InboxRow> = {}): InboxRow {
   const row: InboxRow = {
     anchor: null,
@@ -79,8 +75,6 @@ test("the control shows 1h when the oldest blocking ask opened ninety minutes ag
   }
 });
 
-// The broker's `requested_at` reaches the SPA verbatim, and the count this rule gives also drives
-// the shell's Inbox badges, outside every page's error boundary.
 test("a request whose time cannot be read still counts, and the control's age comes from the rest", () => {
   const unreadable = request("record-1", "yesterday");
   const threeHoursAgo = request(
@@ -94,9 +88,6 @@ test("a request whose time cannot be read still counts, and the control's age co
   expect(blockedOnYouText(needsYou([], [unreadable], "alice"))).toBe("Blocked on you: 1 item");
 });
 
-// INFRA-3921: an expired credential request stays listed until somebody dismisses it, but nobody
-// can decide it any more, so nothing waits on the reader there: it is neither counted nor the
-// oldest, even when it was asked long before everything else.
 test("an expired credential request is neither counted nor the oldest", () => {
   const pending = {
     ...request("record-1", new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()),
@@ -111,25 +102,18 @@ test("an expired credential request is neither counted nor the oldest", () => {
   expect(blockedOnYouText(needsYou([], [pending, expired], "alice"))).toBe(
     "Blocked on you: 1 item, oldest 3h"
   );
-  // The Inbox draws no Blocked on you control while this count is 0.
   expect(needsYou([], [expired], "alice").count).toBe(0);
 });
 
-// One meaning for every count of what waits on the reader: whose turn it is AND whose issue it
-// is, whatever the list on screen is filtered to. A credential request is nobody's issue and
-// anyone signed in may decide one, so it is counted whether or not the login has resolved.
 test("the count is the reader's own questions, and no question before the login resolves", () => {
   const asks = [
     ask("ask-mine"),
     ask("ask-bob", { issue: { assignee: "bob", key: "CORE-2", title: "Bob's" } }),
     ask("ask-nobody", { issue: { assignee: null, key: "CORE-3", title: "Nobody's" } }),
-    // A document question belongs to no issue, so it is nobody's.
     ask("ask-doc", { issue: undefined, issue_key: null }),
-    // Waiting on the agent, on the reader's own issue: not the reader's move.
     ask("ask-agent", { waiting_on: "agent" }),
   ];
 
-  // No question is the reader's yet; the credential request waiting on them still counts.
   expect(needsYou(asks, [request("record-1", "yesterday")], undefined).count).toBe(1);
   expect(needsYou(asks, [], "alice").count).toBe(1);
 });

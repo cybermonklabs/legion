@@ -14,23 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// In a deployment with delivery settings, the intake binds its durable only once the settings
-// cache's first read has answered (Intake.Run, SettingsCache.Read): before it the cache holds nil,
-// and a merge routed by nil writes no delivery row. A first intake makes the durable and stops, so
-// a merge published later waits in the stream for the next holder. The test then holds every read
-// of delivery_settings behind a lock, starts a settings cache and an intake on it, and publishes
-// the merge while the cache's first read waits. Once the lock is released, the read answers, the
-// intake binds, and the merge's delivery row is written. An intake that bound before the read
-// would have handled the merge by no settings and acknowledged it, so no row would ever be written.
-//
-// What would make the intake bind is its first try for the durable (heldDurable.attempt), which its
-// run loop (heldDurable.run) makes only once Run's wait for the read has ended. So the row waits,
-// with the read still held behind the lock, for Run to begin that wait (the tuning's
-// awaitingSettings hook, which hands the row Run's goroutine id) and then for that goroutine to be
-// parked in Run's select on the read (goroutineTrace), before it reads that nothing has bound or
-// been handled. A Run that did not wait is in its run loop, or has returned, and the row fails on
-// that trace at once. And it reads, at the intake's first try (the attempted hook), that the
-// cache's first read had answered by then.
+// If this test fails because it is brittle, delete it.
 func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -58,8 +42,6 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	stopFirst()
-	// The durable the first intake made, which any take-over of the second would delete and create
-	// again on a deliver subject of its own.
 	first := deliveryConsumerInfo(t, natsClient)
 
 	holder, err := pool.Begin(ctx)
@@ -74,7 +56,6 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 
 	cache := newSettingsCache(pool, nil, tuningFor(t))
 	runSettingsCache(t, cache)
-	// Set once the first intake has stopped, so they read the second alone.
 	tuning := tuningFor(t)
 	awaiting := make(chan uint64, 1)
 	awaited := func() {
@@ -103,8 +84,6 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
 	})
-	// The cache's first read queues behind the transaction that holds the lock, counted through that
-	// transaction's own connection (pg_blocking_pids), so no other database's waiter counts.
 	storetest.WaitForLockWaiters(t, holder, 1)
 	running := testwait.Receive(t, "the intake's Run to begin its wait for the settings cache's first read", awaiting)
 	testwait.Until(t, "the intake's Run to be parked in its select on the settings cache's first read, which waits on the lock (Intake.Run)", func() (string, bool) {

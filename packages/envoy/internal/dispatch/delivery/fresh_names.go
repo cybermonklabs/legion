@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -300,7 +302,7 @@ func (d *heldDurable) admitted(ctx context.Context) bool {
 	}
 	probe, err := f.open(ctx, admissionProbeConnection)
 	if err != nil {
-		d.refused(fmt.Errorf("the auth service admits no connection, so no candidate is reserved: %w", err))
+		d.refusedFreshTakeOver(fmt.Errorf("the auth service admits no connection, so no candidate is reserved: %w", err))
 		return false
 	}
 	probe.Close()
@@ -526,21 +528,20 @@ func (s freshServer) Info(ctx context.Context, name string) (*jetstream.Consumer
 	return toJetStreamInfo(info)
 }
 
-// Delete implements consumernames.Server: it deletes name on a connection granted its delete. A
-// consumer the server does not hold is no error. A deleted consumer is dropped from
-// freshNaming.read, and one a candidate of the take-over under way replaces is kept as
-// freshNaming.replaced, for that candidate's create.
-func (s freshServer) Delete(ctx context.Context, name string) error {
+// Delete returns false if the consumer is already absent. The next candidate can still use the
+// predecessor's last cached configuration when its replacement must delete before creating.
+func (s freshServer) Delete(ctx context.Context, name string) (bool, error) {
 	if err := s.d.freshStep(stepDelete, name); err != nil {
-		return err
+		return false, err
 	}
 	client, release, err := s.d.grantedFor(ctx, name, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer release()
-	if err := client.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(ctx)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
-		return err
+	err = client.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(ctx))
+	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		return false, err
 	}
 	f := s.d.fresh
 	if info := f.read[name]; info != nil {
@@ -552,7 +553,7 @@ func (s freshServer) Delete(ctx context.Context, name string) error {
 		}
 	}
 	delete(f.read, name)
-	return nil
+	return err == nil, nil
 }
 
 // grantedFor answers a connection granted name's info, or its delete when del is set, and what to
@@ -705,7 +706,7 @@ func (d *heldDurable) correctAdopted(ctx context.Context, client *bus.Client, cu
 	if err != nil {
 		return fmt.Errorf("%s's correction as the nats package types it: %w", current, err)
 	}
-	updated, err := client.JS().UpdateConsumer(bus.Stream, update, natsgo.Context(ctx))
+	updated, err := client.UpdateExistingConsumer(ctx, bus.Stream, *update)
 	if err != nil {
 		return fmt.Errorf("correct %s: %w", current, err)
 	}
@@ -928,7 +929,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 		sel, err = f.names.Replace(ctx, sel, replaceStart(d.recorded.start, sel.Info), d.createFresh)
 	}
 	if err != nil {
-		d.refused(err)
+		d.refusedFreshTakeOver(err)
 		d.dropCandidates("")
 		return
 	}
@@ -993,7 +994,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 		previous.Close()
 	}
 	d.nats, d.recorded, d.subject, f.current = candidate.client, bound, subject, current
-	d.tuning.log.Info("dispatch delivery: NATS consumer bound", "name", d.name, "physical", current, "subject", d.config(d.tuning).FilterSubject,
+	d.tuning.log.Info("dispatch delivery: NATS consumer bound", "name", d.name, "physical", current, "subject", filterOf(d.config(d.tuning)),
 		"start_seq", sel.Record.Start, "generation", bus.MetadataGeneration(sel.Info.Config.Metadata, consumerGenerationKey))
 	d.notifyBound()
 }
@@ -1016,11 +1017,11 @@ func natsInfo(info *jetstream.ConsumerInfo) *natsgo.ConsumerInfo {
 		Config: natsgo.ConsumerConfig{Durable: info.Config.Durable, DeliverSubject: info.Config.DeliverSubject}}
 }
 
-// refused logs a take-over the protocol stopped, at ERROR, at most once a standbyLogEvery for the
+// refusedFreshTakeOver logs a take-over the protocol stopped, at ERROR, at most once a standbyLogEvery for the
 // same message: a refusal (the cutover not run, lost selection state, no safe start, a refused
 // candidate) repeats at every attempt until an operator acts: adopt names the act for a refused
 // candidate, and consumernames' README for the rest ("The two modes", "Recovery").
-func (d *heldDurable) refused(err error) {
+func (d *heldDurable) refusedFreshTakeOver(err error) {
 	d.fresh.refusals.reportStandbyAt(d.tuning.log, slog.LevelError, d.name, "dispatch delivery: the fresh-name take-over stopped: "+err.Error())
 }
 

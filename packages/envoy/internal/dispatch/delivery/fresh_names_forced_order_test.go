@@ -428,7 +428,11 @@ func sameNameRecreationLoses(t *testing.T, hub *freshHub, hooks *testnats.Hooks,
 	t.Helper()
 	conn, js := hub.admin(t)
 	name := "control-" + kind.logical
-	config := natsgo.ConsumerConfig{Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubject: kind.config(tuningFor(t)).FilterSubject, AckPolicy: natsgo.AckExplicitPolicy}
+	wanted := kind.config(tuningFor(t))
+	config := natsgo.ConsumerConfig{
+		Durable: name, DeliverSubject: natsgo.NewInbox(), AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: wanted.FilterSubject, FilterSubjects: wanted.FilterSubjects,
+	}
 	sub, err := conn.SubscribeSync(config.DeliverSubject)
 	if err != nil {
 		t.Fatalf("subscribe the control's deliver subject: %v", err)

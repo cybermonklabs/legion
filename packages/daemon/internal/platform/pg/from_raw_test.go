@@ -72,9 +72,6 @@ func TestFromRawRefusesAnUnrecognizedTransactionBeforeSending(t *testing.T) {
 	}
 }
 
-// An old opener's read-only body that runs inside another read-only body gets a savepoint of the
-// open transaction, which keeps its read-only mode, so FromRaw over it refuses a Write before it is
-// sent.
 func TestFromRawOverAJoinedReadOnlyTransactionRefusesAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := Track(context.Background(), ClassFacts)

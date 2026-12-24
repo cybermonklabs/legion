@@ -83,10 +83,14 @@ func (d *durableConns) subscribed(conn *bus.Client) {
 // subscriberOK reports whether the connection the durable is bound on still holds that
 // subscription (bus.Client.SubOK); false before the first bind.
 func (d *durableConns) subscriberOK() bool {
-	d.mu.Lock()
-	subscriber := d.subscriber
-	d.mu.Unlock()
+	subscriber := d.subscriptionClient()
 	return subscriber != nil && subscriber.SubOK()
+}
+
+func (d *durableConns) subscriptionClient() *bus.Client {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.subscriber
 }
 
 // drainAll drains every intake connection of every durable of client by deadline, so a delivery

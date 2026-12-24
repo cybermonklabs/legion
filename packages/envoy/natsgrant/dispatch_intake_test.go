@@ -135,14 +135,17 @@ func anIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T, logical, 
 	grant := natsgrant.Dispatch(exampleMachine, natsgrant.ParseDispatchConnection(natsgrant.DispatchIntakeConnection(logical, ownGen, oldGen)))
 	for subject, want := range map[string]bool{
 		consumerCreate(own):                                       true,
+		consumerCall("CREATE", own):                              logical == bus.DispatchDeliveryDurable,
 		consumerCall("INFO", own):                                 true,
 		consumerAck(own):                                          true,
 		consumerCall("INFO", old):                                 true,
 		consumerCall("DELETE", old):                               true,
 		consumerCall("DELETE", own):                               false,
 		consumerCreate(old):                                       false,
+		consumerCall("CREATE", old):                              false,
 		consumerAck(old):                                          false,
 		consumerCreate(other):                                     false,
+		consumerCall("CREATE", other):                            false,
 		consumerCall("INFO", other):                               false,
 		consumerCall("DELETE", other):                             false,
 		consumerAck(other):                                        false,
@@ -158,6 +161,7 @@ func anIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T, logical, 
 		consumerCall("CREATE", bus.ListenerDurable(exampleMachine)) + ".notifications.>": false,
 		consumerCall("CREATE", bus.ListenerDurable(exampleMachine)):                      true,
 		consumerCreate(another + "~" + ownGen):                                           false,
+		consumerCall("CREATE", another+"~"+ownGen):                                       false,
 		consumerCreate(logical):                                                          true,
 		consumerCall("DELETE", logical):                                                  true,
 	} {
@@ -165,7 +169,7 @@ func anIntakeConnectionIsGrantedItsOwnGenerationsExactly(t *testing.T, logical, 
 	}
 	// Control: the same rows under Dispatch's fixed grant, with no intake, refuse every fresh name.
 	fixed := natsgrant.Dispatch(exampleMachine, natsgrant.DispatchIntake{})
-	for _, subject := range []string{consumerCreate(own), consumerCall("INFO", own), consumerAck(own), consumerCall("DELETE", old)} {
+	for _, subject := range []string{consumerCall("CREATE", own), consumerCreate(own), consumerCall("INFO", own), consumerAck(own), consumerCall("DELETE", old)} {
 		require.False(t, allows(fixed, subject), "the fixed grant admits %s", subject)
 	}
 	require.Equal(t, fixed.Publish, grant.Publish[:len(fixed.Publish)], "an intake's grant is the fixed grant followed by its own entries")
@@ -191,6 +195,7 @@ func aCleanupConnectionReadsAndDeletesItsOneGeneration(t *testing.T, logical, an
 		consumerCall("INFO", gone):                 true,
 		consumerCall("DELETE", gone):               true,
 		consumerCreate(gone):                       false,
+		consumerCall("CREATE", gone):              false,
 		consumerAck(gone):                          false,
 		consumerCall("INFO", other):                false,
 		consumerCall("DELETE", other):              false,

@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/relogin_refused_linux_test.go
 //go:build linux
 
 package main
@@ -10,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
 
-// TestADeniedReLoginSaysDeniedWhenTheOldCredentialIsRefusedMeanwhile: an approved machine login,
-// then a re-login that is still waiting for approval when the broker refuses the first login's
-// credential, then the operator denies the re-login. The person who ran `machine login` must be
-// told it was denied: the refusal is about the earlier credential, and this login's own outcome is
-// the denial. Only its message is at stake (it exits 1 either way); "expired" would send them
-// looking for a timeout that never happened.
 func TestADeniedReLoginSaysDeniedWhenTheOldCredentialIsRefusedMeanwhile(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

@@ -14,9 +14,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// fixtureConns are the connections a test fixture marked as its own (CreateCopiedBucketsOn), each
-// held by a weak pointer, so a connection a test is done with is collected with all it references,
-// and its entry removed then, rather than kept for the rest of the test process.
 var fixtureConns sync.Map
 
 // CreateCopiedBucketsOn marks conn as a test fixture's connection to a server of its own: an open
@@ -41,6 +38,22 @@ var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets 
 // case this call's earlier create may have made it. The open leaves the bucket as it is.
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
+// BucketExistsReply is an ErrBucketExists with the server's successful reply to an
+// identical STREAM.CREATE. It carries the existing stream's configuration from the
+// member that has applied the stream, even if no stream leader can answer STREAM.INFO.
+type BucketExistsReply struct {
+	data []byte
+}
+
+func (*BucketExistsReply) Error() string { return ErrBucketExists.Error() }
+
+func (*BucketExistsReply) Unwrap() error { return ErrBucketExists }
+
+// StreamConfig decodes the configuration with the same checks as ServedStreamConfig.
+func (r *BucketExistsReply) StreamConfig() (jetstream.StreamConfig, error) {
+	return servedStreamConfig(r.data)
+}
+
 // CreateCopiedBucket creates bucket, one a listener copies, with its configuration at replicas
 // copies (CopiedBucketConfig), or opens it as it is when it exists: a test fixture's
 // (internal/bus/bustest), on a server of its own. Its waits end with ctx, the caller's, or at the
@@ -51,11 +64,12 @@ func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 
 // CreateMissingCopiedBucket creates bucket, one a listener copies, with its configuration at
 // replicas copies (CopiedBucketConfig). If the lookup or create answer finds the stream already
-// there, the call returns ErrBucketExists and does not open, raise or update the bucket. A
-// cluster's answer without did_create shows the stream was already there. Another client made it
-// unless the error carries ErrStreamCreateSent. In that case, this call may have made it before
-// losing an answer. On success, the handle reports whether the server confirms this client's
-// creation (KeyValue.CreateConfirmedByServer). The call sends no STREAM.UPDATE on any server.
+// there, the call returns an error matching ErrBucketExists and does not open, raise or
+// update the bucket. A cluster's successful answer without did_create is a BucketExistsReply.
+// Another client made it unless the error also matches ErrStreamCreateSent, in which case
+// this call may have made it before losing an answer. On success, the handle reports
+// whether the server confirms this client's creation (KeyValue.CreateConfirmedByServer).
+// The call sends no STREAM.UPDATE on any server.
 // Like CreateCopiedBucket, it sends a lookup or create again when the server leaves it
 // unanswered, waits for the member to apply the create, and opens the handle it returns.
 // Its waits end with ctx, and it sends no request once ctx has ended (addBucketStream).
@@ -63,10 +77,6 @@ func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.Jet
 	return openCopiedBucket(ctx, conn, js, bucket, replicas, createOnly)
 }
 
-// openCopiedBucket opens bucket, one a listener copies, with its configuration at replicas copies
-// (CopiedBucketConfig), as mode says: CreateCopiedBucket's and CreateMissingCopiedBucket's one body.
-// Its lines go where EnsureKeyValue's do: where the client that owns conn writes, and where
-// slog.Default() points at each line when no client owns it (loggerOwning).
 func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
@@ -85,8 +95,6 @@ func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string)
 	if !ok {
 		return nats.StreamConfig{}, false
 	}
-	// bucketStreamConfig refuses only a history above nats.KeyValueMaxHistory, which no copied
-	// bucket's configuration holds (TestEveryCopiedBucketHasAStreamConfig).
 	stream, err := bucketStreamConfig(&config, serverVersion)
 	if err != nil {
 		return nats.StreamConfig{}, false
@@ -123,9 +131,6 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 	})
 }
 
-// servedStreamConfig is the configuration a STREAM.INFO answer holds, every field of it
-// (ServedStreamConfig), or the server's refusal: nats.ErrStreamNotFound for a stream it does not
-// hold, as nats.go's StreamInfo names it, and its *nats.APIError otherwise.
 func servedStreamConfig(answer []byte) (jetstream.StreamConfig, error) {
 	var reply struct {
 		Error  *nats.APIError  `json:"error"`

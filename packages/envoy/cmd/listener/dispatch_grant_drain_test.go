@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A fresh-mode listener's stop gives a delivery still in its handler the deliveries' whole share of
@@ -36,14 +37,19 @@ func TestAFreshListenersStopLetsAHandlerEightSecondsInAcknowledge(t *testing.T) 
 	t.Cleanup(client.Close)
 	durable := bus.ListenerDurable(hub.machine)
 
-	started, stopBegan := make(chan struct{}, 1), make(chan time.Time, 1)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
 	acked := make(chan error, 1)
 	sub, err := startListenerSubscription(t.Context(), client, durable, func(msg *natsgo.Msg) {
 		started <- struct{}{}
-		began := <-stopBegan
-		time.Sleep(time.Until(began.Add(8 * time.Second)))
+		<-release
 		acked <- msg.AckSync()
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}
@@ -66,8 +72,15 @@ func TestAFreshListenersStopLetsAHandlerEightSecondsInAcknowledge(t *testing.T) 
 	}
 
 	began := time.Now()
-	stopBegan <- began
-	drainListenerClients(logging.NewWithWriter("test", io.Discard), client, began)
+	drained := make(chan struct{})
+	go func() {
+		drainListenerClients(logging.NewWithWriter("test", io.Discard), client, began)
+		close(drained)
+	}()
+	testwait.Quiet(t, "drain completion", drained, 8*time.Second, "the handler remains blocked to check the generation connection's actual drain allowance")
+	close(release)
+	released = true
+	testwait.Receive(t, "the listener to drain after releasing the handler", drained)
 	select {
 	case err := <-acked:
 		if err != nil {

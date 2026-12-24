@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A fresh-mode listener beside Dispatch, on exactly Dispatch's grant, keeps its durable through a
@@ -77,7 +78,7 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 		}
 	}
 	logger := logging.NewWithWriter("test", io.Discard)
-	if _, err := bindListenerDurable(ctx, clock.Real(), client, durable, handler, logger, 100*time.Millisecond, 30*time.Second); err != nil {
+	if _, err := bindListenerDurable(ctx, clock.Real(), client, durable, handler, logger, 100*time.Millisecond, 30*time.Second, nil); err != nil {
 		t.Fatalf("the bind loop did not bind the durable on Dispatch's grant: %v", err)
 	}
 	monitor := startUnboundDurableMonitor(t, client, durable, logger, handler)
@@ -137,16 +138,13 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 	awaitFollows := func(when string) {
 		t.Helper()
 		deadline := time.Now().Add(20 * time.Second)
-		for {
+		testwait.Until(t, when+": the listener to follow the bound connection", func() (string, bool) {
 			ok, why := followsTheBoundConnection()
-			if ok {
-				return
-			}
-			if time.Now().After(deadline) {
+			if !ok && time.Now().After(deadline) {
 				t.Fatalf("%s: %s", when, why)
 			}
-			time.Sleep(100 * time.Millisecond)
-		}
+			return why, ok
+		})
 	}
 	publisher, err := hub.admin.JetStream()
 	if err != nil {
@@ -167,7 +165,7 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 	awaitHandled := func(when string, within time.Duration) {
 		t.Helper()
 		deadline := time.Now().Add(within)
-		for {
+		testwait.Until(t, when+": the listener to handle every message", func() ([]uint64, bool) {
 			mu.Lock()
 			var missing []uint64
 			for _, seq := range sent {
@@ -176,14 +174,11 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 				}
 			}
 			mu.Unlock()
-			if len(missing) == 0 {
-				return
-			}
-			if time.Now().After(deadline) {
+			if len(missing) != 0 && time.Now().After(deadline) {
 				t.Fatalf("%s: messages %v were never delivered", when, missing)
 			}
-			time.Sleep(50 * time.Millisecond)
-		}
+			return missing, len(missing) == 0
+		})
 	}
 
 	awaitFollows("before the drop")
@@ -201,29 +196,29 @@ func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnectio
 	}
 	publish(5)
 	deadline := time.Now().Add(20 * time.Second)
-	for held.Conn.Stats().Reconnects == reconnects {
-		if time.Now().After(deadline) {
+	testwait.Until(t, "the durable connection to reconnect after the drop", func() (uint64, bool) {
+		count := held.Conn.Stats().Reconnects
+		if count == reconnects && time.Now().After(deadline) {
 			t.Fatal("the durable's connection never reconnected after the drop")
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return count, count != reconnects
+	})
 	awaitFollows("after the drop")
 	publish(5)
 	awaitHandled("after the drop", consumerAckWait+30*time.Second)
 
 	// None lost: the durable's ack floor reaches the last message, so every one was acknowledged.
 	deadline = time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, "the durable acknowledgement floor to reach the last sent message", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := publisher.ConsumerInfo(bus.Stream, record.Current)
-		if err == nil && info.AckFloor.Stream >= sent[len(sent)-1] {
-			break
-		}
-		if time.Now().After(deadline) {
+		ok := err == nil && info.AckFloor.Stream >= sent[len(sent)-1]
+		if !ok && time.Now().After(deadline) {
 			mu.Lock()
+			defer mu.Unlock()
 			t.Fatalf("the durable's ack floor never reached %d (%v, %v); acknowledgements that failed: %q", sent[len(sent)-1], info, err, ackErrs)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return info, ok
+	})
 	if current := connsOf(client, durable).held(record.Current); current != held {
 		t.Fatalf("the durable moved off the connection that reconnected: %p, want %p", current, held)
 	}

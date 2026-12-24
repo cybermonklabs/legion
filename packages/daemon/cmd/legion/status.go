@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// newIssueStatusCommand is `legion issue status <issue> <status> --sequence <n>`, the operator's:
-// Dispatch moves the issue to one of the three statuses a controller sets, through the daemon's
-// issue status route, which takes a controller grant. --sequence, required and at least 1, is the
-// last_seq of the operator's newest reading of the issue, sent as the request's expectedSequence:
-// the sequence the status was decided on. --operator-token-file, required, presents the operator's
-// bearer to the grants route's operator form for that grant; the bearer is read and sent as every
-// operator command reads and sends it (operatorCall). The daemon is found as `legion state` finds
-// it.
 func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status <issue> todo|backlog|icebox --sequence <last_seq> --operator-token-file <file>",
@@ -60,12 +52,10 @@ func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string, 
 	}); code != 0 {
 		return code
 	}
-	// The grant authenticates the status request; the bearer has done its one job.
 	return c.send(ctx, operator{base: op.base}, http.MethodPost, "/legion/v1/issues/status",
 		api.IssueStatusRequest{GrantID: grant, Issue: issue, Status: status, ExpectedSequence: sequence}, writeLine)
 }
 
-// writeLine writes a 2xx answer as the daemon served it, ending in a newline.
 func writeLine(w io.Writer, answer []byte) error {
 	if len(answer) == 0 {
 		return nil

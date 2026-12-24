@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "chips_test",
+    size = "small",
     srcs = [
         "bare_test.go",
         "chips_test.go",

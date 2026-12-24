@@ -28,11 +28,12 @@ const (
 	// plantedDir is the package directory the control's planted source is read as: no directory
 	// of the module has that name.
 	plantedDir = "<planted>"
+	// runnerDurable is independently granted and never deleted by Dispatch.
+	runnerDurable = "merge-bot-runner-events"
 )
 
-// plantedDurableSource is the control's source, read beside Dispatch's own: a reader that binds
-// dispatch-ci-revisions by cievidence's constant and pulls from it, as a fixed-mode reader of a
-// durable another program made does, and a create of a durable named by a literal.
+// The control binds the old CI revisions name through an imported constant, binds the merge bot's
+// fixed name from the wrong owner, and creates an unknown name by literal.
 const plantedDurableSource = `package planted
 
 import (
@@ -43,6 +44,11 @@ import (
 
 func bind(js natsgo.JetStreamContext) error {
 	_, err := js.PullSubscribe("ci.revisions", cievidence.DispatchDurable, natsgo.Bind("ENVOY_CI_REVISIONS", cievidence.DispatchDurable))
+	return err
+}
+
+func bindRunner(js natsgo.JetStreamContext) error {
+	_, err := js.PullSubscribe("runner.events", "merge-bot-runner-events", natsgo.Bind("ENVOY_NOTIFICATIONS", "merge-bot-runner-events"))
 	return err
 }
 
@@ -63,40 +69,56 @@ func (s durableSite) String() string { return fmt.Sprintf("%s at %s", s.name, s.
 
 // TestEveryDurableDispatchMakesOrBindsIsOfTheDispatchFamily reads the source of Dispatch's code,
 // this command and every package under internal/dispatch but test helpers and other commands, and
-// fails on each durable that code makes or binds by a constant name that is no key of
-// consumernames' dispatch family (consumernames.FamilyNaming), naming the durable and where. A
+// fails on each durable that code makes or binds by a constant name outside the Dispatch family
+// unless it is the merge bot runner durable in its owner. It reports the durable and the site. A
 // make is a ConsumerConfig literal's Durable or Name; a bind is nats.go's Durable or Bind option,
 // PullSubscribe, ConsumerInfo or jetstream's Consumer. So a reader that only binds a durable
 // another program made is read as well as a creator. A name the code computes, such as a fresh
 // generation or the name a held durable took from its config, is no constant: it comes from one of
-// the sites the test reads. The control runs first: a source planted beside Dispatch's own, which
-// binds cievidence's dispatch-ci-revisions and creates a durable named by a literal, fails the
-// judgment naming both.
+// the sites the test reads. The control runs first and exercises both bind and create detection.
 func TestEveryDurableDispatchMakesOrBindsIsOfTheDispatchFamily(t *testing.T) {
 	t.Parallel()
 	t.Run("control: a planted bind and create outside the family are named", func(t *testing.T) {
 		outside := outsideDispatchFamily(dispatchDurables(t, plantedDurableSource))
-		for _, want := range []string{"dispatch-ci-revisions", "planted-durable"} {
-			if !slices.ContainsFunc(outside, func(site durableSite) bool { return site.name == want }) {
+		for _, want := range []string{"dispatch-ci-revisions", "merge-bot-runner-events", "planted-durable"} {
+			if !slices.ContainsFunc(outside, func(site durableSite) bool { return site.name == want && site.pos.Filename == "planted.go" }) {
 				t.Errorf("the planted durable %q is not among the durables found outside the family: %v", want, outside)
 			}
+		}
+	})
+	t.Run("only the exact runner durable in its owner is exempt", func(t *testing.T) {
+		pos := token.Position{Filename: "../../internal/dispatch/mergebot/consumer.go", Line: 1}
+		exempt := durableSite{name: "merge-bot-runner-events", pos: pos}
+		outside := durableSite{name: "merge-bot-runner-events-new", pos: pos}
+		if got := outsideDispatchFamily([]durableSite{exempt, outside}); !slices.Equal(got, []durableSite{outside}) {
+			t.Errorf("out-of-family sites = %v, want only %v", got, outside)
 		}
 	})
 	sites := dispatchDurables(t, "")
 	if len(sites) == 0 {
 		t.Fatal("no durable made or bound by a constant name was found in Dispatch's source, so the read found none of its code")
 	}
+	for _, want := range []string{"delivery-events", "delivery-jobs", "legion-state-events"} {
+		if !slices.ContainsFunc(sites, func(site durableSite) bool { return site.name == want }) {
+			t.Errorf("the scan did not find a create or bind of the held durable %q", want)
+		}
+	}
 	t.Logf("durables Dispatch's source makes or binds by a constant name: %v", sites)
 	for _, site := range outsideDispatchFamily(sites) {
-		t.Errorf("%s: Dispatch makes or binds the durable %q, which is no key of consumernames' %q family",
+		t.Errorf("%s: Dispatch makes or binds the durable %q outside consumernames' %q family and the fixed runner exception",
 			site.pos, site.name, consumernames.DispatchFamily)
 	}
 }
 
-// outsideDispatchFamily is the sites whose durable is no key of the dispatch family.
+// The permanently fixed merge bot runner is granted separately with no delete permission. The
+// CI intake's other permanent durable, dispatch-ci, is also granted without delete permission
+// but its constant config lives in internal/bus, outside this scan, so it needs no exemption.
 func outsideDispatchFamily(sites []durableSite) []durableSite {
 	var outside []durableSite
 	for _, site := range sites {
+		if site.name == runnerDurable && site.pos.Filename == filepath.Join(durableModuleRoot, "internal", "dispatch", "mergebot", "consumer.go") {
+			continue
+		}
 		if _, err := consumernames.FamilyNaming(consumernames.DispatchFamily, site.name); err != nil {
 			outside = append(outside, site)
 		}

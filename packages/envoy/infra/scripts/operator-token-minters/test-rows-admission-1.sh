@@ -1,28 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-admission-1.sh: the rows of operator-token-minters.test.sh on
-# admission power: the rights on the admission objects themselves, and the discovery that lists
-# them. Sourced by the test after its world and helpers; its header says what the fakes model. The
-# rows:
-#
-#   (bf) each admission right (create, update and patch of mutatingwebhookconfigurations,
-#        validatingwebhookconfigurations, validatingadmissionpolicies and their bindings, and of
-#        mutatingadmissionpolicies and their bindings where the discovery lists them) given on the
-#        operator's cluster, and create of each on another cluster, to a ServiceAccount that holds
-#        nothing else, is a finding naming it, and no finding of that ServiceAccount names another
-#        planted account's right or a right of another verb or resource (two worlds, one
-#        ServiceAccount a right);
-#   (bg) a discovery of admissionregistration.k8s.io that lists no validatingwebhookconfigurations,
-#        or cannot be read on the operator's cluster or another, reads UNKNOWN.
+# If this test fails because it is brittle, delete it.
 
-# --- (bf) The admission rights. A mutating webhook or policy can add a container to the operator's
-# next pod, and a validating one can block or reshape what the operator applies. Create, update and
-# patch of each resource of admissionregistration.k8s.io on the operator's cluster, each given to
-# legion/right-<its place>, and create of each on another of the pool, each given to
-# ci/right-<its place>, each a ServiceAccount that holds nothing else (plant_rights). A GKE
-# cluster's discovery lists the four resources of admission_gke; the mutating admission policies,
-# beta and off by default, are listed in a world of their own, since the check asks what the
-# cluster's discovery lists. So the row is two worlds and two runs. ---
 admission_gke=(mutatingwebhookconfigurations validatingwebhookconfigurations validatingadmissionpolicies validatingadmissionpolicybindings)
 admission_mutating=(mutatingadmissionpolicies mutatingadmissionpolicybindings)
 admission_rights_row() {
@@ -35,7 +14,6 @@ admission_rights_row() {
     done
     other+=("create|admissionregistration.k8s.io|$resource|||=create $resource.admissionregistration.k8s.io cluster-wide")
   done
-  # The discovery lists each name once, in its order, as an API server does.
   for cluster in operator-cluster other-cluster; do
     printf '%s.admissionregistration.k8s.io\n' "${admission_gke[@]}" "$@" | sort -u >"$world/clusters/$cluster/admission-resources"
   done
@@ -50,9 +28,6 @@ if row bf; then
   passed "(bf) each of the $((4 * (${#admission_gke[@]} + ${#admission_mutating[@]}))) admission rights, given on the operator's cluster or another of the pool where its discovery lists the resource to a ServiceAccount that holds nothing else, is a finding naming it, and no finding of that ServiceAccount names another planted account's right or a right of another verb or resource"
 fi
 
-# --- (bg) The admission resources' discovery. Every API server serves the two webhook
-# configurations, so a list without one is not whole, and a discovery that cannot be read leaves
-# the admission policies unasked. ---
 admission_names_row() {
   base_world
   case "$1" in

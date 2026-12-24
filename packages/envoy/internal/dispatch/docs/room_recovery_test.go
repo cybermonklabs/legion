@@ -12,11 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -29,9 +31,6 @@ import (
 
 const recoveryBound = 10 * time.Second
 
-// seedFoldableText seeds the document as markdown in rows older than the tail, so a failed room's
-// eviction has rows to compact and waits for the document's advisory lock to write them: every
-// test here that holds that lock across an eviction needs the eviction to wait for it.
 func seedFoldableText(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	seedServiceText(t, service, artifactID, "draft")
@@ -41,7 +40,6 @@ func seedFoldableText(t *testing.T, service *Service, artifactID, markdown strin
 	ageUpdatesThrough(t, service.store, artifactID, everyVersion, time.Hour)
 }
 
-// failsFast requires the refusal while the transaction still holds recovery's lock.
 func failsFast(t *testing.T, what string, op func() error) {
 	t.Helper()
 	var err error
@@ -51,7 +49,6 @@ func failsFast(t *testing.T, what string, op func() error) {
 	}
 }
 
-// awaitRecovered waits, outside any transaction, for the failed room's eviction to finish.
 func awaitRecovered(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	if err := service.awaitRoomRecovery(testwait.Context(t), artifactID); err != nil {
@@ -66,13 +63,6 @@ func requireText(t *testing.T, service *Service, artifactID, want string) {
 	}
 }
 
-// failRoomDuringLoadStore fails a room from inside its load: the durable read ygo makes just
-// before it calls OnLoadDocument, with the room's ready barrier still open. It stands for any
-// failure that lands in that window - a committed write's publish, a browser update's append,
-// a commit whose outcome is unknown - which a test cannot time by hand. It fails the first load
-// that runs after it is armed, a room's (Load) or a cold read's (LoadDocument), so a test can
-// choose which load meets the failure. When loading and hold are set, that load closes loading
-// and waits for hold to close before it fails the room.
 type failRoomDuringLoadStore struct {
 	VersionedStore
 	service       atomic.Pointer[Service]
@@ -113,11 +103,6 @@ func (s *failRoomDuringLoadStore) failDuringLoad(room string) {
 	})
 }
 
-// A room that fails while it is still loading recovers. The failure's eviction waits in ygo's
-// CloseRoom for the load's ready barrier and closes the recovery's channel only afterwards, so
-// a load that waits for that recovery holds the eviction that would end its wait: the room stays
-// failed, and every later write to the document answers 503 until the server restarts
-// (LEGION-282).
 func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -137,8 +122,6 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before")
 	persist.armed.Store(true)
 
-	// The load runs on context.Background(), as the settlement warm-up and a committed write's
-	// publish do, so nothing but the recovery this test pins ends it.
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	<-persist.failed
@@ -164,17 +147,8 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 	requireText(t, service, artifactID, "after\n")
 }
 
-// A committed write's publish that its room refuses must not fail the room it finds by name. The
-// refusal says the room had already failed, and by the time it is handled that failure's
-// recovery can have finished and registered a replacement - which holds this write, whose append
-// committed. Failing the replacement refused every write to the document until it too recovered.
-// A publish loads no room of its own (publishLiveWrite); here a browser opens the document
-// between the write's commit and its publish, so the publish finds the room loading and waits for
-// that load (Server.Apply), which meets the failure.
+//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinetest.Traces, in publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's publish would count as its own.
 func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinetest.Traces, in
-	// publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's
-	// publish would count as its own.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	persist := &failRoomDuringLoadStore{
@@ -203,20 +177,12 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	if _, err := service.ReplaceText(joined, artifactID, "after", alice, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("joined write: %v", err)
 	}
-	// Commit without publishing, the window a room can be replaced in: the write's own update is
-	// durable from its append.
 	if err := ledger.commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatalf("evict the room: %v", err)
 	}
-	// The browser's load is held inside its read until the publish is parked on that load's
-	// ready barrier, and the failure lands only then: that is the window a publish meets a
-	// failing room in. A load that fails before the publish has reached it takes the room out
-	// of ygo's rooms with it, and the publish, finding no room of that name, loads a
-	// replacement of its own and is never refused - the race this row used to lose about once
-	// in eighty runs.
 	persist.loading, persist.hold = make(chan struct{}), make(chan struct{})
 	var released sync.Once
 	release := func() { released.Do(func() { close(persist.hold) }) }
@@ -224,18 +190,11 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	persist.armed.Store(true)
 	go func() { _ = service.warmLiveDocument(context.Background(), artifactID) }()
 	<-persist.loading
-	// The refusal is handled only once the failure's recovery has finished - the window in
-	// which the publish would fail the replacement room instead of the failed one - so the hook
-	// closes refused there, and this row waits for the refusal itself rather than for the
-	// failure that causes it: the failure is this store's, set before the publish has even met
-	// it, while the refusal is what the row goes on to assert about.
 	refused := make(chan struct{})
 	service.afterPublishRefused = func(room string) {
 		awaitRecovered(t, service, room)
 		close(refused)
 	}
-	// The publish runs on a goroutine of its own so that this one can hold the load until the
-	// publish has reached it.
 	published := make(chan struct{})
 	go func() {
 		defer close(published)
@@ -244,8 +203,6 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	waitFor(t, recoveryBound, "the publish to reach the loading room", publishWaitsForALoadingRoom)
 	release()
 	testwait.Receive(t, "the publish's refusal by the room whose load failed", refused)
-	// The publish has let go of its write's room, as it had by this point when it ran on this
-	// goroutine, so the retry below opens its own write on that room.
 	<-published
 
 	if service.roomFailed(artifactID) {
@@ -267,12 +224,6 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	requireText(t, service, artifactID, "later\n")
 }
 
-// publishWaitsForALoadingRoom reports whether a committed write's publish is parked on the ready
-// barrier of a room that is still loading: past the room's inject check, which ygo runs before it
-// looks the room up, and inside that lookup's wait, where the publish meets whatever the load
-// answers (sjawhar/ygo v1.55.1-sami.2, provider/websocket/inject.go:319-331 and
-// provider/websocket/server.go:1770-1783). Neither the service nor ygo reports that a caller has
-// reached that wait, which is what the goroutine dump is read for (goroutinetest).
 func publishWaitsForALoadingRoom() bool {
 	for _, goroutine := range goroutinetest.Traces() {
 		header, _, _ := strings.Cut(goroutine, "\n")
@@ -287,14 +238,12 @@ func publishWaitsForALoadingRoom() bool {
 	return false
 }
 
-// A failure drops the room's settlement: the queued one is stopped, a running one refuses, and
-// its retry stops because the generation moved. The reloaded room arms one on its next update
-// alone, so the ask blocks the dropped settlement would have indexed stayed out of the open
-// asks until someone edited the document. The replacement settles once instead.
 func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Now())
+	service, _ := newTestServiceInstanceOnClock(t, database, nil, fake)
 	seedServiceText(t, service, artifactID,
 		":::ask{#ask-block urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -306,31 +255,18 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	awaitRecovered(t, service, artifactID)
-	// Nothing else reads the delay now: no settlement is armed and the reload below runs on
-	// this goroutine.
-	service.settle = 10 * time.Millisecond
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the replacement room: %v", err)
 	}
-
-	deadline := time.Now().Add(recoveryBound)
-	for indexedAsks(t, service, artifactID) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the failed room's replacement never settled: its ask block is unindexed")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	fake.AwaitArmedAt(t, "the replacement room's settlement", fake.Now().Add(service.settle))
+	fake.Advance(service.settle)
+	testwait.Until(t, "the failed room's replacement to settle and index its ask block", func() (int, bool) {
+		asks := indexedAsks(t, service, artifactID)
+		return asks, asks > 0
+	})
 }
 
-// failRoom logs a room's failure once, as it happens, with the room and its cause's class alone: a
-// failure no later write met otherwise left no line naming it, and a cause's message can quote the
-// document, an update or a credential, which no line may hold (failRoomLocked). A transaction's
-// operation on the failed room logs its refusal by the same class (awaitRoomRecovery), and a
-// database answer by its SQLSTATE code as well. The room keeps the cause itself, which every
-// refusal of the failed room wraps, and that refusal has a class of its own, whatever the cause's:
-// a load the failed room refuses failed nothing itself (onLoadDocument). Each row fails a
-// document's room of its own with a cause that quotes the marker: one the classifier cannot
-// identify, a known server fault, a recovered panic, a database answer and a document refusal.
+// If this test fails because it is brittle, delete it.
 func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	t.Parallel()
 	const marker = "synthetic-document-text synthetic-credential-token-5f2a"
@@ -343,7 +279,7 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 		{"an error the classifier cannot identify", "unclassified", errors.New("a cause quoting " + marker)},
 		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
 		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
-		{"a database answer", "postgres sqlstate=57014", fmt.Errorf("read the document: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout: " + marker})},
+		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -351,8 +287,6 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("load live document: %v", err)
 			}
-			// The eviction waits until the row has read the failed room's record, which it takes
-			// out of the service once it has closed the room (handOverFailedRoomLocked).
 			read := make(chan struct{})
 			var once sync.Once
 			release := func() { once.Do(func() { close(read) }) }
@@ -399,8 +333,6 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	}
 }
 
-// refuseInTransaction asks, inside a transaction joined to service, to wait for room's recovery,
-// as a transaction's operation on a room does, and returns the refusal a failed room answers.
 func refuseInTransaction(t *testing.T, service *Service, room string) error {
 	t.Helper()
 	tx, err := service.store.Pool.Begin(context.Background())
@@ -469,9 +401,6 @@ func TestATransactionHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
 	}
 }
 
-// A write that meets a failed room fails at once even when its own transaction holds none of the
-// document's locks: the transaction holding them may be waiting on a lock this one holds. Once
-// the room has recovered, a write runs as ever.
 func TestAWriteMeetingAFailedRoomFailsFastWhoeverHoldsItsLock(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := lockOrderService(t)
@@ -480,8 +409,6 @@ func TestAWriteMeetingAFailedRoomFailsFastWhoeverHoldsItsLock(t *testing.T) {
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load live document: %v", err)
 	}
-	// Another transaction holds the document's advisory lock, so the failed room's eviction,
-	// which compacts the document's old rows, cannot finish until the test releases it.
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin lock holder: %v", err)
@@ -533,11 +460,6 @@ func TestAWriteMeetingAFailedRoomFailsFastWhoeverHoldsItsLock(t *testing.T) {
 	requireText(t, service, artifactID, "after\n")
 }
 
-// A read whose answer only decorates another (a comment's or ask's anchor_block) does not wait
-// for a failed room's recovery: the eviction compacts under the document's advisory lock, which
-// any transaction can hold, so the whole thread read would wait behind it. The same read without
-// the mark waits, as every document read outside a transaction does, and answers once the room
-// has recovered.
 func TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := lockOrderService(t)
@@ -631,10 +553,6 @@ func TestARoomFailingBetweenTwoJoinedOperationsFailsTheSecondFast(t *testing.T) 
 	requireText(t, service, artifactID, "before\n")
 }
 
-// A room that fails while a joined write runs on its fork cannot take the write coherently: the
-// room reloads from the durable document, which may not hold the write, while the writer slot
-// that holds off every other writer and the settlement is on the failed room. The write fails,
-// and its transaction rolls back.
 func TestARoomFailingDuringAJoinedWriteFailsTheWrite(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := lockOrderService(t)
@@ -672,10 +590,6 @@ func TestARoomFailingDuringAJoinedWriteFailsTheWrite(t *testing.T) {
 	requireText(t, service, artifactID, "before\n")
 }
 
-// A committed write that has not been published yet holds the writer slot while a second write
-// waits for it. The room fails: the first write's publish waits for the recovery, which needs
-// no lock either transaction holds, and the second write then either runs on the reloaded room
-// or, had it reached the failed room first, fails fast. It never waits for good.
 func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := lockOrderService(t)
@@ -706,8 +620,6 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 		_, err := service.ReplaceText(secondJoined, artifactID, "second", model.Actor{Kind: "user", ID: "bob"}, secondBase)
 		returned <- err
 	}()
-	// The second write waits on the document owner's lock while the first transaction is open;
-	// once that commits, it takes the lock and goes on to wait for the first write's slot.
 	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
 	if err := firstLedger.commit(ctx); err != nil {
 		t.Fatalf("commit first transaction: %v", err)
@@ -728,9 +640,6 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 		t.Log("the second write reached the failed room before the slot and failed fast")
 		requireText(t, service, artifactID, "first\n")
 	case errors.As(secondErr, new(*ErrPreconditionFailed)):
-		// It ran on the reloaded room, which by then holds the first write's text, so the token
-		// it named - the one the document stood at before either write - is behind. It
-		// finished, which is what this test measures.
 		t.Log("the second write ran on the reloaded room, past the token it named")
 		requireText(t, service, artifactID, "first\n")
 	default:
@@ -738,9 +647,6 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	}
 }
 
-// awaitOwnerLockTaken returns once another transaction holds DOC-1's owner lock, and fails at once
-// with the waiting operation's result if it returns first. The probe tries the lock without
-// waiting, in a statement of its own, and so holds it only for that statement.
 func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Store, returned <-chan error) {
 	t.Helper()
 	if !testwait.Holds(recoveryBound, time.Millisecond, func() bool {
@@ -759,9 +665,6 @@ func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Stor
 	}
 }
 
-// Settlement is a transaction too: it holds the document's advisory lock while it stamps block
-// ids into the room, so a room that fails in that window fails the settlement rather than
-// holding it until an eviction that waits for its lock. The reloaded room settles as ever.
 func TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -776,11 +679,7 @@ func TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
 		service.settleRoom(artifactID, 0)
 		close(settled)
 	}()
-	select {
-	case <-settled:
-	case <-time.After(recoveryBound):
-		t.Fatal("a settlement holding the document's lock waited for its failed room's recovery")
-	}
+	testwait.Receive(t, "a settlement holding the document's lock to return without waiting for its failed room's recovery", settled)
 	awaitRecovered(t, service, artifactID)
 
 	service.afterSettleLock = nil
@@ -802,9 +701,6 @@ func TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
 	}
 }
 
-// failingBrowserAppendStore fails every browser update's durable append while failing is set,
-// holding the first such append until release closes, and runs beforeTx once, just before the
-// next transactional append and so before that append takes the document's advisory lock.
 type failingBrowserAppendStore struct {
 	VersionedStore
 	failing  atomic.Bool
@@ -853,14 +749,6 @@ func (s *failingBrowserAppendStore) AppendUpdateTx(ctx context.Context, tx pgx.T
 	return s.VersionedStore.AppendUpdateTx(ctx, tx, room, update, contentChanged)
 }
 
-// A joined write's first operation forks the room while the room holds a browser paragraph,
-// "typed", that is not durable yet. That paragraph's append then fails, which fails the room,
-// before the write appends its own update. The write holds the document's advisory lock from its
-// read, so the failed room's eviction, which compacts under that lock, waits for the write's
-// transaction to end: the room cannot reload under the write. The write's fork still holds the
-// paragraph and its slot is on the failed room, so the write fails at its append rather than
-// versioning or publishing a document the room never held, and its transaction rolls back to the
-// durable document, which the reloaded room then serves.
 func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

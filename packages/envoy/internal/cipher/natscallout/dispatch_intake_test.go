@@ -117,6 +117,19 @@ func TestAnIntakeConnectionCreatesAcknowledgesAndDeletesOnlyItsOwnGenerations(t 
 		awaitPublishViolation(t, errs, subject)
 	})
 
+	t.Run("a delivery generation with multiple filters can be created", func(t *testing.T) {
+		const multiGen = "GenMultiA1b2"
+		nc := connectDispatch(t, url, natsgrant.DispatchIntakeConnection(logical, multiGen, ""), make(chan error, 16))
+		js, err := nc.JetStream(nats.MaxWait(2 * time.Second))
+		require.NoError(t, err)
+		own := pushed(logical + "~" + multiGen)
+		own.FilterSubject = ""
+		own.FilterSubjects = []string{filter, "notifications.github.other"}
+		info, err := js.AddConsumer(bus.Stream, own)
+		require.NoError(t, err, "the intake creates its own generation with multiple filters")
+		require.ElementsMatch(t, own.FilterSubjects, info.Config.FilterSubjects)
+	})
+
 	errs := make(chan error, 16)
 	nc := connectDispatch(t, url, natsgrant.DispatchIntakeConnection(logical, gen, old), errs)
 	js, err := nc.JetStream(nats.MaxWait(2 * time.Second))

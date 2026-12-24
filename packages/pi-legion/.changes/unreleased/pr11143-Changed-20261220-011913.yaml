@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The `legion` tool's `register_plan` description names the daemon's new refusal
+  (`PLAN_REFUSED`): an implementation task with no tester or reviewer step after its work and no
+  task that needs it, implements nothing and has one, where the plan is new or the version adds the
+  task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what
+  attested it. The skill-scenario rig's copy of the plan guidance header, which an owner's prompt
+  carries, says what the daemon now writes: Legion requires none of the guidance, and refuses a
+  plan for its own rules alone.
+time: 2026-12-20T01:19:13Z
+custom:
+  Issue: pr11143

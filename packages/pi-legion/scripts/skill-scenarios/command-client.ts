@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
-// gh-service.ts writes the address into the installed script.
 declare const endpoint: string;
 
 export type InputRequest = { read: string } | { filter: string; input: string; timeoutMs: number };

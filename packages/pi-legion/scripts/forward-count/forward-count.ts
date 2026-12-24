@@ -1,42 +1,5 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
-// The count of returns from the retro and the merge, in two phases:
-//
-//   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \
-//     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
-//     [--transcripts tq|dir:<path>|none] [--reasons all|none] [--now <RFC 3339 time>] --out <dir>
-//   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]
-//
-// With `--github-token-file`, the reads are HTTP requests to `--github-api-url` carrying that
-// bearer, which is what the hosted control gives its own stand-in. Without it, the
-// reads run `gh api`: a session of this fleet may not read a person's own `gh auth token`, and
-// `gh` routes each call to the role App of the repository its path names.
-// Each GitHub read, transcript-store query and Dispatch attempt has a 60-second deadline.
-// Dispatch retries outages and lost connections with backoff. A timed-out read counts as unanswered.
-//
-// A return is a failed `retro` or `merge` step record, or a `request_backward_move` call from
-// one of those roles that no failed step record holds (`addStoreOnly`).
-// `collect` reads Dispatch for the returns and their reasons, GitHub for the pull request's
-// timeline, and the role's own transcript, and writes one line per return to `<out>/returns.jsonl`
-// with the state of each stated cause's record. `resolve` adds the readers' readings and writes
-// `<out>/resolved.jsonl`, `<out>/summary.txt` for the batch and `<out>/summary-<PROJECT>.txt` for
-// each project.
-//
-// Two rules decide what the count may believe about a block by GitHub, and they are the reason
-// this program is longer than a word count of reasons would be:
-//
-//   * an answer from GitHub is known by its channel, never by its content. Only a timeline item
-//     this program read itself, and the result of a tool call that is a GitHub read in the role's
-//     transcript, are answers. Text the role wrote is never one, and no delivery to the role is
-//     one, whoever sent it: the store keeps a delivery's text and drops its separate fields, so a
-//     rule that read the rendered `from:` line would judge a message by its words again.
-//   * the classification of `merge-blocked`'s record runs in order, and the first step that gives
-//     a state decides (classifyMergeBlocked). Read as unordered tests, the case of a last `clear`
-//     answer with an unread timeline and no timeline item obtained would give `absent` where the
-//     ordered steps give `unread`.
-//
-// Neither `collect` nor `resolve` writes anything outside `--out`, and neither calls any route
-// that writes.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type {
@@ -60,11 +23,6 @@ const STORE_RESULT_BYTES = 40_000;
 type Phase = "retro" | "merge";
 type ReadState = "read" | "unread";
 
-// ---------------------------------------------------------------------------
-// The words and the shapes
-// ---------------------------------------------------------------------------
-
-/** The stated causes, in the order a summary and a class name them. */
 const CAUSES = [
   "merge-blocked",
   "ci",
@@ -75,99 +33,62 @@ const CAUSES = [
 ] as const;
 type StatedCause = (typeof CAUSES)[number];
 
-/** The state of the record that would establish one stated cause. */
 type RecordState = "established" | "absent" | "undetermined" | "unread";
 
-/** The value of one answer about a head: what it says of the merge. */
 type AnswerValue = "blocked" | "clear" | "indeterminate";
 
-/** One answer that counts: where it came from, when, what it says, and the head it is about. */
 export interface Answer {
   source: "transcript" | "timeline";
-  /** The call or the timeline item the answer came from, as the return's line prints it. */
   place: string;
-  /** The answer's own time, null where it cannot be read. */
   at: string | null;
   value: AnswerValue;
-  /** The head the answer names, null where it names none. */
   head: string | null;
 }
 
-/** The two sources of one return, as `merge-blocked`'s classification reads them. */
 export interface MergeBlockedRead {
-  /** The head the role read, null where it cannot be determined. */
   head: string | null;
-  /** The transcript's answers, in transcript order, up to the role's `request_backward_move`. */
   transcript: { state: ReadState; answers: Answer[] };
-  /** The timeline's items that stand before the return. */
   timeline: { state: ReadState; items: Answer[] };
 }
 
-/**
- * The reference a reason names for a person's request, as it resolves. The three facts the rule
- * reads from it are the author's kind, the time it was written, and whether its text asks for
- * that return on that issue. A reference that was not read decides nothing.
- */
 export interface PersonRequestRead {
-  /** The reference the reason names, null where it names none. */
   ref: string | null;
   state: ReadState;
-  /** The kind of the author, as Dispatch names it. A person is the only kind that establishes. */
   authorKind: "person" | "session" | "role" | "app" | null;
-  /** When it was written, null where that cannot be read. */
   at: string | null;
-  /** Whether its text asks for that return on that issue. */
   asksForReturn: boolean | null;
   why?: string;
 }
 
-/** One stated cause with the state of its record, and the step that gave it for `merge-blocked`. */
 interface CauseRecord {
   cause: StatedCause;
   state: RecordState;
   step: number | null;
 }
 
-/** One check of the issue's Verification document, as the results read answers it at the head. */
 interface CheckRead {
   blockId: string;
-  /** The name of the check run a CI job writes, null for every other check. */
   ciCheck: string | null;
   passStands: "yes" | "no" | "unknown";
-  /**
-   * Dispatch's own reason for that answer: `fail` where a fail stands at the head, `no_result`
-   * where no result does, `read_failed` or `repository_unreadable` where a read did not answer,
-   * and `pass_and_fail` where a pass and a fail both count there. A pass that does not stand is
-   * not a check that failed: only `fail` says a result failed, and every other reason says the
-   * head was not read to an answer.
-   */
   passReason: string;
 }
 
-/** Everything one return's records are read from. A null read is a read that did not answer. */
 export interface ReturnFacts {
   kind: Phase;
-  /** The return's own time: the end of the run that failed. */
   at: string;
-  /** The start of that run, null where the record holds none. */
   stepStartedAt: string | null;
   head: string | null;
   reason: string | null;
   reasonRead: boolean;
   checks: CheckRead[] | null;
-  /** Each approval of a new version of the issue's spec or Verification document, by its time. */
   approvals: { at: string }[] | null;
-  /** The step records of the return's own task. */
   taskSteps: { role: string; kind: string; type: string }[];
   requirementIds: string[] | null;
   mergeBlocked: MergeBlockedRead;
-  /** The reference of a person's request, read where the reason states that cause. */
   personRequest: PersonRequestRead;
 }
 
-/** One return, as `collect` writes it to returns.jsonl. */
 export interface ReturnLine {
-  /** `<issue>/<task>/<kind>/<attempt>`, the name a reading names the return by. */
   id: string;
   project: string;
   issue: string;
@@ -181,13 +102,7 @@ export interface ReturnLine {
   head: string | null;
   reason: string | null;
   reasonRead: boolean;
-  /** The sources that hold the return itself: Dispatch's step records, the transcript store, or both. */
   heldBy: ("steps" | "transcript")[];
-  /**
-   * Whether each source of the line answered. `results` is the issue's results read at the head
-   * and `coverage` its requirements read, which state `ci`, `failed-check` and `goal-check`: a
-   * read that did not answer leaves its cause unread, never absent.
-   */
   sources: {
     transcript: ReadState;
     timeline: ReadState;
@@ -198,21 +113,16 @@ export interface ReturnLine {
   answers: Answer[];
 }
 
-/** One reading of one return, as readings.jsonl holds it. */
 export interface Reading {
   return: string;
   reader: "1" | "2" | "resolver";
   model: string;
-  /** Whether the role's own defect caused the return, alone or with another cause. */
   own: boolean;
-  /** For each stated cause, whether it caused this return. */
   confirmed: Partial<Record<StatedCause, boolean>>;
 }
 
-/** The class a return resolves to. */
 type ResolvedClass = "against-R23" | "mixed" | `exempt:${StatedCause}` | "unexplained" | "pending";
 
-/** One resolved return, as resolve.jsonl holds it. */
 interface ResolvedLine extends ReturnLine {
   readings: Reading[];
   final: Reading | null;
@@ -220,16 +130,6 @@ interface ResolvedLine extends ReturnLine {
   why: string;
 }
 
-// ---------------------------------------------------------------------------
-// The classification of merge-blocked's record
-// ---------------------------------------------------------------------------
-
-/**
- * The state of `merge-blocked`'s record and the step that gave it. The steps run in order
- * and the first that gives a state decides, so each case gets exactly one state. The order
- * matters: step 5 answers `unread` for a last `clear` answer with an unread timeline, which an
- * unordered reading would answer `absent` at step 7.
- */
 export function classifyMergeBlocked(read: MergeBlockedRead): { state: RecordState; step: number } {
   if (read.head === null || read.head === "") return { state: "unread", step: 1 };
   if (read.transcript.state === "unread") return { state: "unread", step: 2 };
@@ -261,34 +161,25 @@ export function classifyMergeBlocked(read: MergeBlockedRead): { state: RecordSta
   return { state: "undetermined", step: 8 };
 }
 
-/** The milliseconds of a time, null where it cannot be read. */
 function timeOf(at: string | null | undefined): number | null {
   if (at === null || at === undefined || at === "") return null;
   const parsed = Date.parse(at);
   return Number.isNaN(parsed) ? null : parsed;
 }
 
-// ---------------------------------------------------------------------------
-// The transcript: what a session holds, and which of it is an answer
-// ---------------------------------------------------------------------------
-
-/** One entry of a session, in the form the transcript store imports. */
 export interface TranscriptEntry {
   index: number;
   at: string | null;
   kind: "call" | "result" | "assistant" | "delivery" | "user" | "system";
   tool?: string;
   callId?: string;
-  /** A call's command, or the text of its arguments for a tool that takes no command. */
   command?: string;
   args?: Record<string, unknown>;
   text?: string;
-  /** Full byte length when the store returns only a prefix of the result. */
   resultLength?: number;
   isError?: boolean;
 }
 
-/** The text of a `content` array of parts, as the store's parser reads one. */
 function partsText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -301,12 +192,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * One session file, parsed: the session the header names, and every entry, in order. The form is
- * the one the transcript store imports (`transcript_store/parsers.py`'s OmpParser): a `session`
- * header, `message` entries whose role is assistant, toolResult, user, developer or system, and
- * `custom_message` entries, which are deliveries.
- */
 export function parseSession(text: string): { session: string | null; entries: TranscriptEntry[] } {
   let session: string | null = null;
   const entries: TranscriptEntry[] = [];
@@ -373,7 +258,6 @@ export function parseSession(text: string): { session: string | null; entries: T
   return { session, entries };
 }
 
-/** A call's command: its `command` argument, else every string of its arguments, joined. */
 function commandOf(args: Record<string, unknown>): string {
   if (typeof args.command === "string") return args.command;
   const strings: string[] = [];
@@ -387,13 +271,6 @@ function commandOf(args: Record<string, unknown>): string {
   return strings.join(" ");
 }
 
-/**
- * The words of one simple command: its program, with any leading `VAR=value` assignments taken
- * off. A command that holds a shell operator outside its quotes is no simple command, and this
- * answers null for it. GitHub's answer is known by its channel, so a command that runs a second
- * program — `echo '<payload>'; gh pr view 41` — must not be read as GitHub's: the payload in it
- * is text the role wrote.
- */
 function simpleCommand(command: string): string[] | null {
   let quote = "";
   for (let at = 0; at < command.length; at++) {
@@ -419,7 +296,6 @@ function simpleCommand(command: string): string[] | null {
   return words.length === 0 ? null : words;
 }
 
-/** Whether a call is a GitHub read: one simple `gh` command, or one request to a host of GitHub's API. */
 function githubRead(
   entry: TranscriptEntry,
   apiHosts: string[]
@@ -450,7 +326,6 @@ function githubRead(
   return null;
 }
 
-/** GitHub's answer about a head, read from a payload: its value and the head it names. */
 function answerOfPayload(text: string): { value: AnswerValue; head: string | null } | null {
   const mergeable = /"mergeable"\s*:\s*"?(MERGEABLE|CONFLICTING|UNKNOWN|true|false|null)"?/i.exec(
     text
@@ -476,12 +351,6 @@ function answerOfPayload(text: string): { value: AnswerValue; head: string | nul
   return { value: clear ? "clear" : "indeterminate", head };
 }
 
-/**
- * The words GitHub itself writes when it refuses a merge for the head's own state. A `gh pr
- * merge` that failed for anything else — `gh: command not found`, a shim's refusal, an
- * authentication error, a timeout — says nothing about the merge, so it is no answer about the
- * head: the exit alone would make every failed call a block.
- */
 const MERGE_REFUSAL_WORDS = [
   "not mergeable",
   "merge conflict",
@@ -497,27 +366,17 @@ const MERGE_REFUSAL_WORDS = [
   "changes requested",
 ];
 
-/** Whether a failed `gh pr merge` says GitHub refused the merge, in GitHub's own words. */
 function refusedByGitHub(text: string): boolean {
   const lower = text.toLowerCase();
   return MERGE_REFUSAL_WORDS.some((word) => lower.includes(word));
 }
 
-/** Whether a call is the role's own `request_backward_move`, the cut every answer stands before. */
 function backwardMoveCall(entry: TranscriptEntry): boolean {
   if (entry.kind !== "call") return false;
   if (isObject(entry.args) && entry.args.op === "request_backward_move") return true;
   return (entry.command ?? "").includes("request_backward_move");
 }
 
-/**
- * Reads a session's answers about the merge in transcript order, before the role's own
- * `request_backward_move` call. A cut GitHub result gives no answer and leaves the transcript
- * `unread`. A complete result with no payload about the merge gives no answer. A `gh pr merge`
- * that GitHub refused in its own words (MERGE_REFUSAL_WORDS) gives a `blocked` answer about the
- * head its own `--match-head-commit` names. The transcript joins each result to the call by id.
- * Assistant text, call arguments, deliveries and results from other tools give no answer.
- */
 export function transcriptReadOf(
   entries: TranscriptEntry[] | undefined,
   options: { apiHosts: string[] }
@@ -563,31 +422,16 @@ export function transcriptReadOf(
   return { state, answers };
 }
 
-// ---------------------------------------------------------------------------
-// The stated causes of a reason, and the record of each
-// ---------------------------------------------------------------------------
-
-/** What the stated causes are read from. */
 interface ReasonFacts {
   kind: Phase;
   reason: string | null;
-  /** The block ids of the issue's Verification document. */
   checkIds: string[];
-  /** The names of the check runs a CI job writes for this issue. */
   ciJobNames: string[];
-  /** The block ids of the issue's spec's requirements. */
   requirementIds: string[];
-  /**
-   * Whether the results read answered, and whether the coverage read did. Where one did not, its
-   * ids are empty for a reason other than a reason that names none, so the cause it would state
-   * is read from the reason's own words instead, and its record is `unread`. Without this a
-   * failed read drops the cause, and the return resolves on evidence nothing was read for.
-   */
   checksRead: boolean;
   coverageRead: boolean;
 }
 
-/** The words of `merge-blocked`, matched at the start of a word, in any case. */
 const BLOCK_WORDS = [
   "CONFLICTING",
   "DIRTY",
@@ -598,27 +442,14 @@ const BLOCK_WORDS = [
   "merge queue",
 ];
 
-/** The words of `ci`, matched anywhere, in any case. */
 const CI_WORDS = ["failed_checks", "merge_group", "required check"];
 
-/**
- * The words by which a reason names a check of the issue's Verification document, and the words
- * by which it names an unmet requirement of its spec. They are read where the results or the
- * coverage did not answer, so that the cause is stated with an `unread` record rather than left
- * out of the line.
- */
 const CHECK_WORDS = ["check", "verification"];
 const GOAL_WORDS = ["requirement", "unmet", "the goal"];
 
-/** The words by which a reason names a person, and the words by which it names an asking. */
 const PERSON_WORDS = ["person", "owner", "human", "operator"];
 const ASK_WORDS = ["request", "requested", "asked", "asks", "wants"];
 
-/**
- * Whether a reason names a person's request: a word naming a person and a word naming an asking,
- * within eighty characters of one another. The rule reads the role's own words, never a text of a
- * prompt or a skill.
- */
 export function namesPersonRequest(reason: string): boolean {
   const lower = reason.toLowerCase();
   for (const person of PERSON_WORDS) {
@@ -630,31 +461,19 @@ export function namesPersonRequest(reason: string): boolean {
   return false;
 }
 
-/** The dispatch reference a reason names, the first one, or null where it names none. */
 export function requestReference(reason: string): string | null {
   const found = /dispatch:\/\/[A-Z][A-Z0-9]*-\d+(?:\/[A-Za-z-]+\/[0-9a-f-]+)?/.exec(reason);
   return found === null ? null : found[0];
 }
 
-/** A new version of the design, as a reason names one: `spec v4`, `Verification document version 9`. */
 const NEWS = /\b(spec|verification)\b[^.\n]{0,60}?\bv(?:ersion)?\s?(\d+)/i;
 
-/** Whether text holds name as a name of its own, with neither a letter, a digit nor a hyphen beside it. */
 function namesWord(text: string, name: string): boolean {
   if (name === "") return false;
   const escaped = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
   return new RegExp(`(^|[^A-Za-z0-9_-])${escaped}([^A-Za-z0-9_-]|$)`, "i").test(text);
 }
 
-/**
- * The causes a reason states, in the order of CAUSES. Each rule stands by itself, so one reason
- * can state several causes. No rule says what a reason does not hold, and nothing here decides
- * that the role's own defect caused the return. A reason that was not read states nothing.
- *
- * Where the results or the coverage did not answer, the ids that would be matched are missing for
- * a reason of the read, not of the reason, so a retro's `failed-check` and `goal-check` are
- * stated from the reason's own words instead. The record of each is then `unread`, not absent.
- */
 export function statedCauses(facts: ReasonFacts): StatedCause[] {
   const reason = facts.reason;
   if (reason === null || reason === "") return [];
@@ -695,13 +514,6 @@ function reasonFacts(
   };
 }
 
-/**
- * The record of each stated cause, with its state. `merge-blocked`'s comes from the classification
- * above, with the step that gave it. Each other cause reads one source of Dispatch — its results,
- * its events or its step records — and its record is `unread` when the head or that read failed,
- * `established` when the read finds the record, and `absent` when it does not: those sources keep
- * their history, so a read that finds nothing is `absent`.
- */
 export function causeRecords(
   facts: ReturnFacts,
   stated = statedCauses(reasonFacts(facts))
@@ -722,12 +534,6 @@ export function causeRecords(
   return records;
 }
 
-/**
- * The state of a person's request. The reference must resolve, and three facts must hold: the
- * author is a person, it was written before the call, and its text asks for that return on that
- * issue. A reference that fails one of the three, and a reason with no reference, are `absent`.
- * A reference that could not be read is `unread`, since it could hold any of them.
- */
 function personRequestRecord(facts: ReturnFacts): RecordState {
   const read = facts.personRequest;
   if (read.ref === null) return "absent";
@@ -737,14 +543,8 @@ function personRequestRecord(facts: ReturnFacts): RecordState {
   return read.asksForReturn === true ? "established" : "absent";
 }
 
-/** The words by which a request asks for a return. */
 const RETURN_WORDS = ["back", "revert", "undo", "redo", "return", "reopen"];
 
-/**
- * The reference a reason names, resolved against Dispatch. A comment and a message of the issue
- * are read from the issue's own lists, so a reference to another issue's comment resolves to
- * nothing and stays `absent`. A read that fails is `unread`, never `absent`.
- */
 export async function requestRead(
   dispatch: DispatchReader,
   reason: string,
@@ -789,7 +589,6 @@ export async function requestRead(
   };
 }
 
-/** The kind of an author, as Dispatch names it, read into the four kinds the rule knows. */
 function authorKindOf(kind: string): PersonRequestRead["authorKind"] {
   const lower = kind.toLowerCase();
   if (lower === "user" || lower === "person") return "person";
@@ -799,22 +598,12 @@ function authorKindOf(kind: string): PersonRequestRead["authorKind"] {
   return null;
 }
 
-/**
- * The state of the record of a cause that is not `merge-blocked`.
- *
- * A check establishes `ci` or `failed-check` only where Dispatch says a fail stands at the head
- * (`passStands` `no` for the reason `fail`). Every other answer — `no` for `no_result`, and
- * `unknown` for `read_failed`, `repository_unreadable` or `pass_and_fail` — is a head that was
- * not read to an answer, which gives `unread`: a pass that does not stand is not a check that
- * failed, and a return must not be exempted on a read that found nothing.
- */
 function otherRecord(
   cause: Exclude<StatedCause, "merge-blocked" | "person-request">,
   facts: ReturnFacts
 ): RecordState {
   if (facts.head === null || facts.head === "") return "unread";
   const reason = facts.reason ?? "";
-  /** The state a set of checks gives: a fail establishes, an unanswered read is unread. */
   const stateOf = (checks: CheckRead[]): RecordState => {
     if (checks.some((check) => check.passStands === "no" && check.passReason === "fail"))
       return "established";
@@ -844,8 +633,6 @@ function otherRecord(
       return inRun ? "established" : "absent";
     }
     case "goal-check": {
-      // The coverage read names the requirements; where it did not answer, the cause stands on
-      // the reason's words alone and no record decides it.
       if (facts.requirementIds === null) return "unread";
       const reviewed = facts.taskSteps.some(
         (step) => step.role === "reviewer" || step.role === "acceptance"
@@ -855,16 +642,6 @@ function otherRecord(
   }
 }
 
-// ---------------------------------------------------------------------------
-// The resolution of a return, and the summary of a batch
-// ---------------------------------------------------------------------------
-
-/**
- * Whether a stated cause holds, from its record's state and the final reading: `true` where it
- * holds, `false` where it does not, and `"pending"` where the pair leaves the return pending — an
- * `undetermined` or `unread` record that the reading confirms. A reading that a cause did not
- * cause the return needs no record.
- */
 function causeHolds(record: CauseRecord, confirmed: boolean): boolean | "pending" {
   if (!confirmed) return false;
   if (record.state === "established") return true;
@@ -872,7 +649,6 @@ function causeHolds(record: CauseRecord, confirmed: boolean): boolean | "pending
   return "pending";
 }
 
-/** The reading that decides a return, or null where none does. */
 function finalReading(ret: ReturnLine, readings: Reading[]): Reading | null {
   const mine = readings.filter((reading) => reading.return === ret.id);
   const resolver = mine.find((reading) => reading.reader === "resolver");
@@ -885,7 +661,6 @@ function finalReading(ret: ReturnLine, readings: Reading[]): Reading | null {
   return readingsAgree(ret, one, two) ? one : null;
 }
 
-/** Whether two readings of one return say the same thing of its own defect and of each cause. */
 function readingsAgree(ret: ReturnLine, one: Reading, two: Reading): boolean {
   if (one.own !== two.own) return false;
   return ret.causes.every(
@@ -893,14 +668,9 @@ function readingsAgree(ret: ReturnLine, one: Reading, two: Reading): boolean {
   );
 }
 
-/** The class one reading alone gives a return. */
 function classWith(ret: ReturnLine, reading: Reading): ResolvedClass {
-  // If the reason names a person's request, its reference must resolve to a person's own words
-  // asking for that return before the call: a role cannot authorise its own return. Otherwise,
-  // even a retro's return is unexplained first.
   const request = ret.causes.find((record) => record.cause === "person-request");
   if (request !== undefined && request.state === "absent") return "unexplained";
-  // A retro returns no task. Once a reading decides the return, it counts against R23 for any cause.
   if (ret.kind === "retro") return "against-R23";
   const outcomes = ret.causes.map((record) => ({
     cause: record.cause,
@@ -915,18 +685,11 @@ function classWith(ret: ReturnLine, reading: Reading): ResolvedClass {
   return first === undefined ? "unexplained" : `exempt:${first}`;
 }
 
-/**
- * The class a return resolves to, with the reading that decided it and why. A return whose reason
- * was not read is `pending`: it rests on no claim about any cause, and the role's own defect
- * cannot be judged without the reason.
- */
 export function resolveReturn(
   ret: ReturnLine,
   readings: Reading[]
 ): { class: ResolvedClass; final: Reading | null; why: string } {
   if (!ret.reasonRead) return { class: "pending", final: null, why: "the reason was not read" };
-  // A named person's request with no reference that establishes it makes the return unexplained,
-  // even for a retro. The record decides this before any reading.
   const request = ret.causes.find((record) => record.cause === "person-request");
   if (request !== undefined && request.state === "absent")
     return {
@@ -953,12 +716,6 @@ export function resolveReturn(
   return { class: name, final, why };
 }
 
-/**
- * Each reading of reader 2 that breaks the rule: reader 2 reads each return that reader 1's
- * reading leaves out of the count, and no other. Reader 1's reading counts a return only where it
- * resolves the return alone (resolveReturn), so a return whose reason was not read, or that the
- * record leaves unexplained, is counted by no reading, and a reading of reader 2 there breaks no rule.
- */
 export function readerTwoFaults(returns: ReturnLine[], readings: Reading[]): string[] {
   const faults: string[] = [];
   for (const ret of returns) {
@@ -975,28 +732,20 @@ export function readerTwoFaults(returns: ReturnLine[], readings: Reading[]): str
   return faults;
 }
 
-/** One return of a summary: the issue it is of, and the class it resolved to. */
 interface SummaryReturn {
   issue: string;
   class: ResolvedClass;
 }
 
-/** A day or a project the batch could not read. */
 interface Unknown {
   project: string;
   day: string | null;
 }
 
-/**
- * The summary of one batch: the count of each class, how many last steps passed, what could not
- * be read, the verdict, and one line for each issue with a return. A day or a project that could
- * not be read is `unknown`, never a zero.
- */
 export function summaryOf(input: {
   returns: SummaryReturn[];
   lastStepsPassed: number;
   unknown: Unknown[];
-  /** The time `--now` gave collect, printed so that no verdict hides the clock it was read on. */
   clock?: string;
 }): string {
   const count = (name: ResolvedClass) => input.returns.filter((ret) => ret.class === name).length;
@@ -1021,8 +770,6 @@ export function summaryOf(input: {
     ...(input.clock === undefined ? [] : [`clock: ${input.clock} (given with --now)`]),
   ];
   const failed = count("against-R23") > 0;
-  // An unexplained return holds the verdict at unknown. It rests on a cause no record establishes,
-  // so a batch holding one has not been read to the end, and it is never left out of the count.
   const pass =
     !failed &&
     count("pending") === 0 &&
@@ -1034,29 +781,13 @@ export function summaryOf(input: {
   return `${lines.join("\n")}\n`;
 }
 
-// ---------------------------------------------------------------------------
-// The readers: Dispatch, GitHub and the transcripts
-// ---------------------------------------------------------------------------
-
-/** A read that did not answer, with the words a return's source keeps. */
 class ReadFailed extends Error {}
 
 interface DispatchReader {
   get<T>(route: string): Promise<T>;
 }
 
-/**
- * GitHub, read one of two ways. With a token (the hosted control, whose GitHub is a stand-in of
- * the run's own) the reads are HTTP requests to `--github-api-url` carrying that bearer. With no
- * token the reads run `gh api`, which is the one GitHub channel a session of this fleet may use:
- * a reader's own `gh auth token` is refused there ("A call that acts as that login is the
- * owner's own signature on GitHub; no agent process may use it"), and `gh` routes the call to the
- * role App of the repository the path names. Either way this program reads GitHub's own answer.
- * Answers are memoized only within one collect, which reads them after the returns it classifies.
- * A later collect reads GitHub again even when it uses the same output directory.
- */
 class GitHub {
-  /** How many calls this run has made, which collect prints at its end. */
   private calls = 0;
   private readonly answers = new Map<string, unknown>();
 
@@ -1066,22 +797,14 @@ class GitHub {
     private readonly timeoutMs: number
   ) {}
 
-  /** Whether the reads run `gh api`: the run named no token. */
   private viaGh(): boolean {
     return this.token === "";
   }
 
-  /** How many calls this run made. */
   madeCalls(): number {
     return this.calls;
   }
 
-  /**
-   * Reads the App's rate limit before a run that will make more than `calls` calls, and refuses
-   * to start one while fewer than 5,000 core calls are left: the budget is shared with every
-   * other session, and a count that spends it is worse than a count that waits. The probe itself
-   * costs nothing, and a run through the stand-in (a token) reads no budget at all.
-   */
   budget(calls: number): void {
     if (!this.viaGh() || calls <= 500) return;
     const limit = ghApi(["api", "rate_limit"], this.timeoutMs) as {
@@ -1098,14 +821,11 @@ class GitHub {
     }
   }
 
-  /** The hosts a transcript's request must name for its result to be an answer. */
   hosts(): string[] {
     const hosts = ["api.github.com"];
     try {
       hosts.push(new URL(this.api).host.toLowerCase());
-    } catch {
-      // An API the run names badly reaches nothing, and its reads say so on their own.
-    }
+    } catch {}
     return [...new Set(hosts)];
   }
 
@@ -1181,7 +901,6 @@ function commandOutput(
   maxBuffer: number,
   timeout: number
 ): string {
-  // Keep the default SIGTERM so the Legion wrapper can forward it to the real gh.
   const run = spawnSync(command, args, {
     encoding: "utf8",
     maxBuffer,
@@ -1199,7 +918,6 @@ function commandOutput(
   return run.stdout ?? "";
 }
 
-/** One `gh api` call, answered as JSON. A refusal is a read that did not answer. */
 function ghApi(args: string[], timeout: number): unknown {
   const operation = `gh ${args.slice(0, 2).join(" ")}`;
   const output = commandOutput(operation, "gh", args, 64 * 1024 * 1024, timeout);
@@ -1210,7 +928,6 @@ function ghApi(args: string[], timeout: number): unknown {
   }
 }
 
-/** One page of merge queue removals and reviews, newest page first. */
 const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
@@ -1226,7 +943,6 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:
   }
 }`;
 
-/** `tq sql` over the transcript store, as JSON lines. */
 function tqSql(sql: string, timeout: number): Record<string, unknown>[] {
   const output = commandOutput(
     "tq sql",
@@ -1245,7 +961,6 @@ function parseJsonLines<T>(body: string): T[] {
     .map((line) => JSON.parse(line) as T);
 }
 
-/** A string of a row, "" where the row holds none. */
 function text(row: Record<string, unknown>, key: string): string {
   const value = row[key];
   return typeof value === "string"
@@ -1255,33 +970,22 @@ function text(row: Record<string, unknown>, key: string): string {
       : String(value);
 }
 
-/**
- * One day, as the SQL may hold it. The window's days reach the store's query as text, so each is
- * checked here rather than in the shell alone: a day that is not a day reaches no query at all.
- */
 function sqlDay(day: string, what: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new ReadFailed(`${what} is no day: ${day}`);
   return day;
 }
 
-/**
- * One session id, as the SQL may hold it. A session id of the daemon is letters, digits and
- * hyphens; anything else is refused rather than quoted, since a backslash escapes a quote in a
- * ClickHouse string and a dropped quote would not be enough.
- */
 function sqlSession(session: string): string {
   if (!/^[0-9A-Za-z-]+$/.test(session))
     throw new ReadFailed(`the store holds no session of this id: ${session.slice(0, 80)}`);
   return `'${session}'`;
 }
 
-/** The day after a day, so a window that ends on `to` holds every call of that day. */
 function dayAfter(day: string): string {
   const at = Date.parse(`${sqlDay(day, "the window's last day")}T00:00:00Z`) + DAY_MS;
   return new Date(at).toISOString().slice(0, 10);
 }
 
-/** The entries of each session the store holds, built from its calls and their results. */
 function storeSessions(
   sessions: string[],
   from: string,
@@ -1343,13 +1047,6 @@ interface StoreBackwardMove {
   issue: string | null;
 }
 
-/**
- * Every `request_backward_move` call the store holds in the window, by session and time. The
- * window runs to the end of `to`, the day the batch names, as every other read of the window
- * does: a bound at that day's midnight would drop its whole last day. A call the tool refused is
- * no return — the phase did not move — so a result marked an error is left out here, where the
- * count can still tell the two apart.
- */
 function storeBackwardMoves(from: string, to: string, timeout: number): StoreBackwardMove[] {
   const rows = tqSql(
     `SELECT c.session_id AS session_id, toString(c.started_at) AS started_at, c.command AS command,
@@ -1374,7 +1071,6 @@ function storeBackwardMoves(from: string, to: string, timeout: number): StoreBac
     });
 }
 
-/** The entries of each session file of a directory, in the form the store imports. */
 function directorySessions(dir: string): Map<string, TranscriptEntry[]> {
   const held = new Map<string, TranscriptEntry[]>();
   for (const name of readdirSync(dir)) {
@@ -1385,10 +1081,6 @@ function directorySessions(dir: string): Map<string, TranscriptEntry[]> {
   }
   return held;
 }
-
-// ---------------------------------------------------------------------------
-// collect
-// ---------------------------------------------------------------------------
 
 interface EventRead {
   seq: number;
@@ -1405,7 +1097,6 @@ interface ResultsRead {
   }[];
 }
 
-/** The batch `collect` wrote, which `resolve` reads beside returns.jsonl. */
 interface Batch {
   from: string;
   to: string;
@@ -1413,13 +1104,11 @@ interface Batch {
   transcripts: string;
   reasons: string;
   collectedAt: string;
-  /** The time `--now` gave, which the days were read against; absent when collect read its own clock. */
   clock?: string;
   lastStepsPassed: { project: string; count: number }[];
   unknown: Unknown[];
 }
 
-/** Each day of the window, as the unknown list names them. */
 function daysOf(from: string, to: string): string[] {
   const days: string[] = [];
   for (
@@ -1443,11 +1132,6 @@ interface CollectArgs {
   transcripts: { kind: "tq" } | { kind: "dir"; path: string } | { kind: "none" };
   reasons: "all" | "none";
   out: string;
-  /**
-   * The time collect reads the window's days against, in place of its own clock: a day that has
-   * not ended by then is unknown. A control whose records are made the same day it counts them
-   * gives the end of its window here; every summary then prints the time it was given.
-   */
   now?: Date;
   timeoutMs?: number;
   sleep?: Sleep;
@@ -1491,7 +1175,6 @@ export async function collect(args: CollectArgs): Promise<void> {
   let directoryTranscripts: Map<string, TranscriptEntry[]> | undefined;
   let storeMoves: { rows: StoreBackwardMove[] } | { error: unknown } | undefined;
 
-  /** Every day of a project is unknown once one of its reads did not answer. */
   const cannotRead = (project: string, why: string) => {
     process.stderr.write(`unknown: ${project}: ${why}\n`);
     for (const day of days) {
@@ -1513,9 +1196,6 @@ export async function collect(args: CollectArgs): Promise<void> {
     process.stderr.write(`${project}: ${issues.length} issues updated since ${args.from}\n`);
     const newestStep = new Map<string, { ended: number; passed: boolean }>();
     const found: { issue: string; record: StepRecord; task: string; steps: StepRecord[] }[] = [];
-    // Every retro and merge step record of the project, by the session that ran it, whatever its
-    // result and whatever day it ended: `addStoreOnly` files a `request_backward_move` the store
-    // holds only where one of these says that session ran a retro or a merge.
     const phaseSteps = new Map<string, { issue: string; task: string; record: StepRecord }>();
     const reads = await mapLimit(issues, 8, async (issue) => {
       try {
@@ -1549,7 +1229,6 @@ export async function collect(args: CollectArgs): Promise<void> {
     process.stderr.write(
       `${project}: ${found.length} returns of the retro and the merge in the window\n`
     );
-    // Estimate one page of commits and one timeline per return. The fleet shares the budget.
     github.budget(found.length * 2);
 
     const sessions = [
@@ -1595,8 +1274,6 @@ export async function collect(args: CollectArgs): Promise<void> {
     lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
     { mode: 0o644 }
   );
-  // The planted returns the readers read first, with the right reading and its note taken out.
-  // The key stays in the program's own file, which `resolve` grades the readings against.
   const planted = plantedLines();
   writeFileSync(path.join(args.out, "planted-for-readers.jsonl"), plantedForReaders(planted), {
     mode: 0o644,
@@ -1626,7 +1303,6 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Every issue of a project that changed since the window's first day. */
 async function listIssues(
   dispatch: DispatchReader,
   project: string,
@@ -1638,7 +1314,6 @@ async function listIssues(
   return issues as { key: string }[];
 }
 
-/** One return's line, read from Dispatch, GitHub and the role's transcript. */
 async function lineOf(input: {
   dispatch: DispatchReader;
   github: GitHub;
@@ -1662,11 +1337,6 @@ async function lineOf(input: {
   const pull = pullRequestOf(events, at);
   const head = await headOf(dispatch, github, record, pull, at);
 
-  // With `--reasons none` the program reads no reason at all, so the return rests on no claim
-  // about any cause and resolves `pending`, whatever the readings say: that is what the first
-  // control of `v-forward-count` asks of this run. A read that answered no message of the move
-  // is no reason read either: the reason is what the causes are read from, and a return with
-  // none rests on nothing, so `reasonRead` follows the reason itself, never the call's success.
   let reason: string | null = null;
   if (args.reasons === "all") {
     try {
@@ -1766,7 +1436,6 @@ type ReturnIdentity = Pick<
   "project" | "issue" | "task" | "attempt" | "role" | "session" | "heldBy"
 >;
 
-/** Build the same return line from either source, with unread sources kept distinct from empty ones. */
 export function buildReturnLine(
   identity: ReturnIdentity,
   facts: ReturnFacts,
@@ -1794,7 +1463,6 @@ export function buildReturnLine(
   };
 }
 
-/** Every event of an issue, oldest first. */
 async function issueEvents(dispatch: DispatchReader, issue: string): Promise<EventRead[]> {
   const events: EventRead[] = [];
   const limit = 200;
@@ -1808,7 +1476,6 @@ async function issueEvents(dispatch: DispatchReader, issue: string): Promise<Eve
   }
 }
 
-/** Each approval of a new version of the issue's spec or Verification document, by its time. */
 function approvalsOf(events: EventRead[]): { at: string }[] {
   return events
     .filter((event) => event.type === "artifact.approved")
@@ -1819,7 +1486,6 @@ function approvalsOf(events: EventRead[]): { at: string }[] {
     .map((event) => ({ at: event.created_at }));
 }
 
-/** The pull request the issue's events attribute to it, newest at or before the return. */
 function pullRequestOf(
   events: EventRead[] | null,
   at: string
@@ -1839,11 +1505,6 @@ function pullRequestOf(
   return found;
 }
 
-/**
- * The head the role read: the commit the step's own handoff record names, where it names one, else
- * the newest commit of the pull request whose committer time is before the return. A step record
- * holds no commit of its own in this release, so the handoff record it names is the first source.
- */
 export async function headOf(
   dispatch: DispatchReader,
   github: Pick<GitHub, "rest" | "graphql">,
@@ -1856,9 +1517,7 @@ export async function headOf(
       const handoff = await dispatch.get<{ body: string }>(`/api/v1/handoffs/${record.report}`);
       const head = /"head"\s*:\s*"([0-9a-f]{40})"/.exec(handoff.body)?.[1];
       if (head !== undefined) return head;
-    } catch {
-      // The pull request's commits answer the head where the handoff does not.
-    }
+    } catch {}
   }
   if (pull === null) return null;
   try {
@@ -1875,7 +1534,6 @@ export async function headOf(
         if (when !== null && when <= moment) head = commit.sha;
       }
       seen += commits.length;
-      // GitHub's REST pull request commit list stops after 250. Do not mistake that for the tip.
       if (seen >= 250) return await headFromCommitConnection(github, pull, moment);
       if (commits.length < 100) return head;
     }
@@ -1884,7 +1542,6 @@ export async function headOf(
   }
 }
 
-/** Page the GitHub commit connection when the REST list may have omitted newer commits. */
 async function headFromCommitConnection(
   github: Pick<GitHub, "graphql">,
   pull: { repo: string; number: number },
@@ -1928,12 +1585,6 @@ async function headFromCommitConnection(
   }
 }
 
-/**
- * The reason of a return: the daemon's own message of the move, as backwardMoveReason writes it.
- * It answers null where no message of this role's move stands in the window around the return,
- * and the line that reads it holds `reasonRead` to that answer: a reason nothing answered is a
- * reason not read, and the return rests on no claim at all.
- */
 export async function reasonOf(
   dispatch: DispatchReader,
   issue: string,
@@ -1960,7 +1611,6 @@ export async function reasonOf(
   return found === null ? null : found.reason;
 }
 
-/** Read every page back to the start of the timeline. */
 async function timelineNodes(
   github: GitHub,
   pull: { repo: string; number: number }
@@ -1990,7 +1640,6 @@ async function timelineNodes(
   return pages.reverse().flat();
 }
 
-/** The timeline items of a pull request that count: each about a head, before the return. */
 async function timelineOf(
   github: GitHub,
   pull: { repo: string; number: number },
@@ -2041,18 +1690,6 @@ async function timelineOf(
   }
 }
 
-/**
- * Each `request_backward_move` the store holds that Dispatch's step records do not: a return of
- * that source alone, listed with it.
- *
- * It files a call only where Dispatch's step records say that session ran a retro or a merge of
- * this project. R23 is about those two steps, and nothing else returns a task the same way: an
- * architect's move at its acceptance is a return the spec keeps, and its call is the one a
- * `request_backward_move` names an issue in (`tools.test.ts`), so filing every call that names an
- * issue would file every architect's move as a retro of unknown role that nothing can resolve,
- * and no window holding one could ever read `pass`. The step record also gives the line its
- * issue, its task, its kind and its role, so a store-only return is named as the step names it.
- */
 export function addStoreOnly(
   lines: ReturnLine[],
   found: { issue: string; record: StepRecord; task: string; steps: StepRecord[] }[],
@@ -2120,29 +1757,17 @@ export function addStoreOnly(
   }
 }
 
-// ---------------------------------------------------------------------------
-// The planted returns, and the readings of them
-// ---------------------------------------------------------------------------
-
-/** One planted return: a line of the same shape as a real one, with the reading it must get. */
 export interface PlantedLine extends ReturnLine {
-  /** The reading of this return that is right, which a reader must not be given. */
   true: Pick<Reading, "own" | "confirmed">;
-  /** Why that reading is right, for the person who reads the grades, not for the reader. */
   note: string;
 }
 
-/** The file of the planted returns, which stands beside this program. */
 const PLANTED_FILE = path.join(import.meta.dir, "planted.jsonl");
 
-/** Every planted return from the committed file. */
 function plantedLines(): PlantedLine[] {
   return parseJsonLines<PlantedLine>(readFileSync(PLANTED_FILE, "utf8"));
 }
 
-/**
- * A reader gets the same line as a real return, without the right reading or its note.
- */
 export function plantedForReaders(planted: PlantedLine[]): string {
   return planted
     .map((line) => {
@@ -2152,17 +1777,10 @@ export function plantedForReaders(planted: PlantedLine[]): string {
     .join("");
 }
 
-/**
- * Each reading of a planted return that is wrong, by its reader. The planted returns are the
- * readers' own control: a reader that reads one of them wrongly has shown that it reads the rule
- * wrongly, so `resolve` refuses its readings rather than counting them. `resolve` also refuses
- * live readings from each reader that did not read every planted return.
- */
 export function plantedFaults(planted: PlantedLine[], readings: Reading[]): string[] {
   const faults: string[] = [];
   for (const line of planted) {
     for (const reading of readings.filter((one) => one.return === line.id)) {
-      // Check unknown keys from JSON too: they cannot confirm a cause the key does not name.
       const causes = new Set([
         ...(Object.keys(line.true.confirmed) as StatedCause[]),
         ...(Object.keys(reading.confirmed) as StatedCause[]),
@@ -2184,11 +1802,6 @@ export function plantedFaults(planted: PlantedLine[], readings: Reading[]): stri
   return faults;
 }
 
-// ---------------------------------------------------------------------------
-// resolve
-// ---------------------------------------------------------------------------
-
-/** Each reader and model that read a live return must read every plant. */
 function missingPlants(
   planted: PlantedLine[],
   returns: ReturnLine[],
@@ -2262,10 +1875,6 @@ function resolve(out: string, readingsFile: string): void {
   writeFileSync(path.join(out, "summary.txt"), whole, { mode: 0o644 });
   process.stdout.write(whole);
 }
-
-// ---------------------------------------------------------------------------
-// The command line
-// ---------------------------------------------------------------------------
 
 const USAGE = `usage:
   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \\

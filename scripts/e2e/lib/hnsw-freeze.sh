@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared build route for cf-scenarios and cf-seed. Run only in a builds Job.
 set -euo pipefail
 
 mode=$1
@@ -21,6 +20,8 @@ done
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 if ! require_loopback_env db_host DATABASE_URL "this run creates and drops scratch databases there"; then
@@ -34,9 +35,6 @@ if [ -n "$(find "$output" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
 fi
 work=$(mktemp -d "$TMPDIR/hnsw-freeze.XXXXXXXX")
 
-# checkpoint <file> <path under --output> stores a closed small evidence file through the builds
-# runner's optional RT_STORE as cf-<mode>/<path>; rt-store prints the name and the file's SHA-256.
-# It gets only PATH and TMPDIR, never DATABASE_URL. Without RT_STORE nothing is stored.
 checkpoint() {
   local name="cf-$mode/$2" rc=0 note_rc=0
   [ -n "${RT_STORE:-}" ] || return 0
@@ -49,21 +47,11 @@ checkpoint() {
   return "$note_rc"
 }
 
-# capture <log> copies a stage's output to standard output and appends it to the log. It ignores
-# INT and TERM, so after a stop sent to the whole process group it still records how the step
-# stopped; it ends when the step's output closes.
 capture() {
   trap '' INT TERM
   tee -a "$1"
 }
 
-# run_stage <label> <log> <command...> runs one step. Its begin line, its output and its end line
-# reach both standard output, which the builds Job log keeps, and the log. The end line, with the
-# elapsed seconds, the step's exit, the exit of the copy of its output and its status, is also
-# written alone to stages/<label>.txt and stored. No argument or environment is printed. The
-# step's own failure is returned first, then a failed copy, stage file or store, so lost evidence
-# never leaves a run passing. A caller that expects the step to fail reads the two apart in
-# stage_exit and stage_evidence.
 run_stage() {
   local label=$1 log=$2 started=$SECONDS status=success began=0 ended=0 stored=0 rc
   local -a piped=(0 0)
@@ -89,11 +77,8 @@ run_stage() {
 cleanup() {
   local proof_rc=$1 cleanup_rc=0 cleanup_evidence=0
   trap - EXIT
-  # A signal during EXIT cleanup must fail the run without skipping the remaining cleanup.
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=130; fi' INT
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=143; fi' TERM
-  # Go removes its read-only module directories. Bind the private cache explicitly,
-  # including when setup failed before the exports below.
   run_stage cleanup-modcache "$output/builds/cleanup-modcache.log" \
     env GOMODCACHE="$work/go-mod" go clean -modcache || :
   cleanup_rc=$stage_exit
@@ -105,7 +90,6 @@ cleanup() {
     proof_rc=$cleanup_rc
     if [ "$proof_rc" -eq 0 ]; then proof_rc=$cleanup_evidence; fi
   fi
-  # Cleanup is closed; a signal during verdict reporting must stop it, not resume it.
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=130; fi; exit "$proof_rc"' INT
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=143; fi; exit "$proof_rc"' TERM
   run_verdict "$proof_rc" \
@@ -116,13 +100,10 @@ cleanup() {
 trap 'cleanup "$?"' EXIT
 mkdir -p "$output/bin" "$output/builds" "$output/stages" "$work/go-cache" "$work/go-mod"
 export GOCACHE="$work/go-cache" GOMODCACHE="$work/go-mod" GOTMPDIR="$work"
-# Never inherit a production Dispatch, NATS or cloud identity into the proof processes. The Go
-# driver constructs each child's entire environment and checks the parsed PostgreSQL hosts.
 head=$(git -C "$root" rev-parse HEAD)
 printf 'head=%s\nbase=%s\nmode=%s\n' "$head" "$base" "$mode" > "$output/source-identities.txt"
 checkpoint "$output/source-identities.txt" source-identities.txt
 
-# A binary is hashed only after its build and the copy of the build's output succeed.
 build() {
   local label=$1 tree=$2 target=$3
   shift 3
@@ -132,13 +113,10 @@ build() {
   checkpoint "$output/binary-sha256.txt" binary-sha256.txt
 }
 
-# Seed mode stamps its server builds as the image build does (packages/envoy/docker/Dockerfile),
-# so every process of one binary names one build to the Legion facts consumer. Scenario mode's
-# builds, the seven wrong builds among them, stay unstamped.
 if [ "$mode" = seed ]; then
-  build dispatch-head "$root" ./cmd/dispatch -ldflags "-X main.buildCommit=$head"
+  build dispatch-head "$root" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$head"
 else
-  build dispatch-head "$root" ./cmd/dispatch
+  build dispatch-head "$root" ./cmd/dispatch -tags testhooks
 fi
 build freeze-test "$root" ./cmd/dispatch-freeze-test
 
@@ -150,14 +128,10 @@ case "$mode" in
     run_stage mutant-overlays "$output/mutants.log" \
       "$output/bin/freeze-test" --mode mutants --root "$root" --output "$output/mutants"
     checkpoint "$output/mutants/identities.json" mutants/identities.json
-    # Every negative arm runs its case on a separate database and must fail on its named
-    # behavioral predicate. A build, migration, boot or prerequisite failure is never a kill.
-    # An expected exit 1 must not hide a failed checkpoint, so the proof command gets no
-    # RT_STORE here and this helper checkpoints its closed JSON evidence itself.
     control() {
       local mutant=$1 scenario=$2 predicate=$3 stored=0 evidence store_rc
       local verdict="$output/controls/$mutant/$scenario/verdict.json"
-      build "$mutant" "$root" ./cmd/dispatch -overlay "$output/mutants/$mutant/overlay.json"
+      build "$mutant" "$root" ./cmd/dispatch -tags testhooks -overlay "$output/mutants/$mutant/overlay.json"
       run_stage "control-$mutant" "$output/controls-$mutant.log" \
         env -u RT_STORE "$output/bin/freeze-test" --mode scenarios --case "$scenario" --binary "$output/bin/$mutant" \
         --root "$root" --output "$output/controls/$mutant" || :
@@ -187,9 +161,8 @@ case "$mode" in
     printf '{"check":"cf-scenarios","pass":true,"cases":7,"wrong_builds_rejected":7}\n' > "$output/verdict.json"
     ;;
   seed)
-    # A baseline is a real recorded tree, never a switch that disables the feature in head.
     fetch_baseline() {
-      git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$root" fetch --depth 1 origin "$base"
+      fetch_base_commit "$root" "$base"
     }
     archive_baseline() {
       git -C "$root" archive --format=tar "$base" | tar -xf - -C "$work/base"
@@ -197,7 +170,7 @@ case "$mode" in
     run_stage baseline-fetch "$output/builds/baseline-fetch.log" fetch_baseline
     mkdir "$work/base"
     run_stage baseline-archive "$output/builds/baseline-archive.log" archive_baseline
-    build dispatch-main "$work/base" ./cmd/dispatch -ldflags "-X main.buildCommit=$base"
+    build dispatch-main "$work/base" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$base"
     build dispatch-seed "$root" ./cmd/dispatch-seed
     run_stage seed-proof "$output/seed.log" \
       "$output/bin/freeze-test" --mode seed --binary "$output/bin/dispatch-head" \

@@ -46,9 +46,10 @@ func TestEveryStartTheRecordSavesIsMovedInsideTheStreamBeforeAnyCreate(t *testin
 		}
 	}
 	deleteCurrent := func(t *testing.T, n *Names, _ CreateFunc) error {
-		floor, err := n.Delete(ctx, key, nil)
-		if err == nil && floor != raw-1 {
-			t.Errorf("Delete answered the floor %d, want %d, the floor it read", floor, raw-1)
+		deletion, err := n.Delete(ctx, key, nil)
+		if err == nil && (deletion.Floor != raw-1 || !deletion.Deleted || deletion.Info == nil ||
+			deletion.Info.Name != "session~A" || deletion.Info.AckFloor.Stream != raw-1) {
+			t.Errorf("Delete = %+v, want the deletion of session~A with the floor %d and its info", deletion, raw-1)
 		}
 		return err
 	}
@@ -74,7 +75,7 @@ func TestEveryStartTheRecordSavesIsMovedInsideTheStreamBeforeAnyCreate(t *testin
 			held(t, h)
 			h.store.put(key, Record{Key: key, Current: "session~A", Start: raw, Op: &Op{
 				Kind: OpReplace, Owner: "p0", Old: "session~A", Candidate: "session~B",
-				CreateWithin: testCreateBound, ReservedAt: h.clock.Now().Add(-time.Minute),
+				CreateWithin: testCreateBound, ReservedAt: time.Now().Add(-time.Minute),
 			}})
 		}, ensure, true},
 		{"a delete's floor + 1", held, deleteCurrent, false},
@@ -140,5 +141,41 @@ func TestEveryStartTheRecordSavesIsMovedInsideTheStreamBeforeAnyCreate(t *testin
 				t.Errorf("the record saves the start %d after the failed read, want %d, the one it saved before the call", rec.Start, before.Start)
 			}
 		})
+	}
+}
+
+func TestDeleteRecoveryReportsTheObservedFloorWhenStartWasClamped(t *testing.T) {
+	const key, current = "ses-1", "session~A"
+	ctx := t.Context()
+	h := newHarness()
+	if _, err := h.server.create(key)(ctx, current, Start{Seq: 7}); err != nil {
+		t.Fatal(err)
+	}
+	h.server.setFloor(current, 20)
+	h.store.put(key, Record{Key: key, Current: current, Start: 7})
+	first := h.names("p1")
+	first.cfg.StartWithin = func(context.Context, string, uint64) (uint64, error) { return 1, nil }
+	unanswered := errors.New("delete went unanswered")
+	first.cfg.Server = deleteFails{h.server, unanswered}
+	if _, err := first.Delete(ctx, key, nil); !errors.Is(err, unanswered) {
+		t.Fatalf("first Delete error = %v, want %v", err, unanswered)
+	}
+	if rec := h.store.record(t, key); rec.Start != 1 || rec.Op == nil || !rec.Op.FloorRecorded {
+		t.Fatalf("record after unanswered delete = %+v, want start 1 and an open delete with its floor recorded", rec)
+	}
+	h.server.setFloor(current, 22)
+	recovered := h.names("p2")
+	recovered.cfg.StartWithin = first.cfg.StartWithin
+	recovered.cfg.RecordFloor = func(context.Context, string, uint64) (uint64, error) {
+		t.Fatal("Step 0 recorded the same delete's floor twice")
+		return 0, nil
+	}
+	deletion, err := recovered.Delete(ctx, key, nil)
+	if err != nil || !deletion.Deleted || deletion.Floor != 22 || deletion.Info == nil ||
+		deletion.Info.Name != current || deletion.Info.AckFloor.Stream != 22 {
+		t.Fatalf("Step 0 Delete = %+v, %v; want the deletion with observed floor 22 and info for %s", deletion, err, current)
+	}
+	if rec := h.store.record(t, key); rec.Start != 1 || rec.Current != "" || rec.Op != nil {
+		t.Fatalf("record after recovered delete = %+v, want start 1 and no current or open operation", rec)
 	}
 }
