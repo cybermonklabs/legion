@@ -182,7 +182,7 @@ func (g *roleConn) refuseVolumeReport(bound time.Duration) {
 
 func TestThePodsTrimmerRunsByTheFirstRolesAnswerAlone(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 10) // forty entries, four points: the sweep ends above the low mark and reports
+	f := newTrimFixture(t, 10)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 	trims := useLauncherTrimmer(t, f)
@@ -507,7 +507,6 @@ func TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 	var entered atomic.Int32
 	withLauncher(t, func(cfg *Config) {
 		cfg.podTrimmer = func(ctx context.Context, _ *trimmer) {
-			// No fixture protects this machine's /legion and /proc from a real trimmer.
 			entered.Add(1)
 			<-ctx.Done()
 		}
@@ -545,7 +544,7 @@ func TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 
 func TestALaterAnswerAppliesToTheNextSweepAndNotOneInFlight(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 50) // two hundred entries, twenty points: the low mark 70% is reachable from 90%
+	f := newTrimFixture(t, 50)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 	trims := useLauncherTrimmer(t, f)
@@ -596,7 +595,7 @@ func TestALaterAnswerAppliesToTheNextSweepAndNotOneInFlight(t *testing.T) {
 
 func TestADroppedConnectionLeavesTheSettingsInForceAndHoldsTheReport(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 25) // a hundred entries, ten points: the sweep ends below the high mark and above the low one
+	f := newTrimFixture(t, 25)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 	trims := useLauncherTrimmer(t, f)
@@ -640,7 +639,7 @@ func TestADroppedConnectionLeavesTheSettingsInForceAndHoldsTheReport(t *testing.
 
 func TestAnAnswerWithNoSettingsStopsTheSweepInFlightAndDiscardsTheHeldReport(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 25) // a hundred entries: the first sweep ends on its budget and leaves the rest
+	f := newTrimFixture(t, 25)
 	f.useVolume(func(call int) volumeUsage {
 		if call == 1 {
 			return usageAt(90)
@@ -789,7 +788,7 @@ func plantEntries(t *testing.T, f *trimFixture, count int) {
 
 func TestThePodsTrimmerSweepsAgainWhenTheSettingsComeBack(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 25) // a hundred entries, ten points: the first sweep ends above the low mark
+	f := newTrimFixture(t, 25)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 	trims := useLauncherTrimmer(t, f)

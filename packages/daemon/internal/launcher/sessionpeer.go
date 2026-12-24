@@ -18,15 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Yama's ptrace_scope determines which processes may attach to another with ptrace.
 const ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
 
 func (c Config) traceScopeFile() string { return cmp.Or(c.ptraceScopeFile, ptraceScopeFile) }
 
 const peerProc = "/proc"
 
-// Role-init covers /tmp, so tests that copy their binary outside it must identify that copy as
-// the launcher's executable for the shim check.
 func (c Config) ownExecutable() (string, error) {
 	if c.launcherExecutable != nil {
 		return c.launcherExecutable()
@@ -34,15 +31,6 @@ func (c Config) ownExecutable() (string, error) {
 	return os.Readlink("/proc/self/exe")
 }
 
-// requireTraceScope refuses a gVisor pod's generation that would use the session writer token
-// unless Yama's ptrace_scope, the file at path (Config.traceScopeFile), reads an integer of 1 or
-// more. The session peer check admits the agent's own process and no descendant of it. That holds
-// only while no descendant can act as the agent: take its admitted connection (pidfd_getfd), read
-// or write its memory (/proc/<pid>/mem, process_vm_writev) or trace it. Each of these needs ptrace
-// attach access, and a scope of 1 or more refuses that access to a descendant. A scope of 0, a file
-// that cannot be read and text that is not an integer each leave that open, so each refuses the
-// start. The error names the file and what it read. A microVM guest has no Yama, and there the
-// check refuses an agent that is still dumpable in its place (sessionPeer.requireNotDumpable).
 func requireTraceScope(path string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {

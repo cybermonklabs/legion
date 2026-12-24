@@ -371,13 +371,6 @@ func testExecutable(t *testing.T) string {
 	return self
 }
 
-// roleExecutable is a copy of the test binary in dir, which is outside /tmp, and the own executable
-// of every launcher t builds from here on (Config.launcherExecutable, withLauncher). A role
-// generation's shim and agent stand-ins run this copy: `go test` builds the binary under /tmp
-// where TMPDIR is unset, as on GitHub's runners, and role-init binds the role's own temporary
-// directory over /tmp, so the role could not start the binary at that path. The shim rule
-// (roleShim) then knows the shim by the copy, as it knows a pod's shim by the launcher's own
-// binary.
 func roleExecutable(t *testing.T, dir string) string {
 	t.Helper()
 	body, err := os.ReadFile(testExecutable(t))
@@ -749,9 +742,6 @@ func sayInTmp(name, text string) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// heldFIFO makes a FIFO at path and opens it for reading and writing, so the open returns at once
-// and, as this process holds a writer itself, a read waits for another process's write instead of
-// ending at EOF.
 func heldFIFO(path string) (*os.File, error) {
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		return nil, err
@@ -759,14 +749,11 @@ func heldFIFO(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDWR, 0)
 }
 
-// awaitFIFO waits for the first write to a FIFO that heldFIFO opened.
 func awaitFIFO(fifo *os.File) error {
 	_, err := fifo.Read(make([]byte, 1))
 	return errors.Join(err, fifo.Close())
 }
 
-// writeFIFO writes line to the FIFO at path. A FIFO whose reader is gone refuses the open with
-// ENXIO: no process is left to release.
 func writeFIFO(path, line string) error {
 	fifo, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NONBLOCK, 0o644)
 	if errors.Is(err, syscall.ENXIO) {

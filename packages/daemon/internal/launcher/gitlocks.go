@@ -25,8 +25,6 @@ const gitLockRecheck = 2 * time.Second
 
 const gitLockProc = "/proc"
 
-// Tests use a private /proc because unreadable git descriptors from another user's processes
-// count as holders of every lock.
 type gitLockConfig struct {
 	workDir           string
 	interval, recheck time.Duration
@@ -90,9 +88,6 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 }
 
 func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover, named string, cfg gitLockConfig) *gitLockSweep {
-	// The removal is defaulted on cfg, not on the sweep, so non-test code stores os.Remove in
-	// gitLockConfig.remove: the claims walk (internal/textcheck/claimwalk) resolves a function
-	// field only through what non-test code stores in it, and only tests store any other removal.
 	if cfg.remove == nil {
 		cfg.remove = os.Remove
 	}

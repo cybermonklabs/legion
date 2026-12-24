@@ -74,15 +74,10 @@ func openElementAt(parent int, name, path string) (int, error) {
 }
 
 func removeEntryAt(dir *os.File, name string, names []byte) error {
-	// A deleter's removal has no hook before its rmdir. The nil is written out because the claims
-	// walk (internal/textcheck/claimwalk) resolves a function field only through what non-test
-	// code stores in it.
 	removal := treeRemoval{names: names, beforeRemoveDir: nil}
 	return removal.removeAt(dir, name)
 }
 
-// The hooks let tests change a name between syscalls. A competing goroutine cannot reliably
-// reach either window: after a failed unlink before open, or after an empty read before rmdir.
 type treeRemoval struct {
 	names                []byte
 	betweenUnlinkAndOpen func(name string)

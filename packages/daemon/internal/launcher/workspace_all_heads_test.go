@@ -44,7 +44,6 @@ func requireAllHeadsGit(t *testing.T) {
 	}
 }
 
-// The git executable does not change during the test binary's run.
 var allHeadsGit struct {
 	once    sync.Once
 	refusal string

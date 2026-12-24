@@ -208,7 +208,6 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 
 func TestAMicroVMGenerationsAgentIsPreloadedNotDumpable(t *testing.T) {
 	// Not parallel: it sets the environment variable BUN_OPTIONS of the whole process (t.Setenv),
-	// which every generation a launcher starts inherits.
 	for _, tc := range []struct {
 		name    string
 		microVM bool

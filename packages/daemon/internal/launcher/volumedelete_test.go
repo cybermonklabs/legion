@@ -38,7 +38,6 @@ func (inProcessRemover) process() int { return os.Getpid() }
 
 func (inProcessRemover) close() {}
 
-// RoleCover.systemRoot is unexported, so the helper plan must carry it separately through JSON.
 type trimDeleteHelperPlan struct {
 	Cover      RoleCover `json:"cover"`
 	MicroVM    bool      `json:"microVM,omitempty"`
@@ -47,17 +46,11 @@ type trimDeleteHelperPlan struct {
 	SaysProc   bool      `json:"saysProc,omitempty"`
 }
 
-// The test binary cannot run legion's subcommand, so the child re-enters a test helper instead.
 func useContainedDeleter(t *testing.T) trimDeleteLauncher {
 	t.Helper()
 	return launchTestDeleter(t, trimDeleteHelperPlan{})
 }
 
-// useFollowingContainedDeleter is that deleter, in its namespaces and over its covers, removing
-// with followingRemoval instead of the removal it ships with. The shipped removal follows no link
-// (removeEntryAt), so a link it is raced into reaches nothing whatever the covers show; a case
-// that reads back what the covers bound by themselves needs a removal that does follow one, on
-// every kernel the case runs on.
 func useFollowingContainedDeleter(t *testing.T) trimDeleteLauncher {
 	t.Helper()
 	return launchTestDeleter(t, trimDeleteHelperPlan{Follows: true})
@@ -85,8 +78,6 @@ func followingRemoval(dir *os.File, name string, _ []byte) error {
 	return followingRemovalAt(int(dir.Fd()), name)
 }
 
-// followingRemovalBatch is how many names followingRemoval reads of a directory before it closes
-// it and opens it again (reqSize, os/removeall_at.go).
 const followingRemovalBatch = 1024
 
 func followingRemovalAt(parent int, name string) error {
@@ -156,12 +147,6 @@ func followingRemovalAt(parent int, name string) error {
 	return &os.PathError{Op: "unlinkat", Path: name, Err: removed}
 }
 
-// useRoleSystemRoot points the image's own paths a namespace replaces — the temporary
-// directories, the lock directories, the devices and /proc — at a tree of the case's own, root, in
-// cover, which this process reads and every deleter a sweep over it starts is told
-// (launchTestDeleter). A case that reads back what the deleter covers must plant a file under each
-// of them, which it can do in a tree of its own and not in the machine's /proc or /dev/pts, and
-// must not do in the machine's /tmp.
 func useRoleSystemRoot(t *testing.T, cover *RoleCover, root string) {
 	t.Helper()
 	cover.systemRoot = root
@@ -598,7 +583,6 @@ func racedVictim(f *trimFixture) string {
 	return filepath.Join(f.roots[3].Path, "racer-victim")
 }
 
-// Counting deletions prevents a deleter that does no work from passing the containment test.
 func sweepTrial(t *testing.T, f *trimFixture, launch trimDeleteLauncher, target string, planted map[string][]baitFile, deletions *int,
 	microVM bool) func(int, <-chan bool) bool {
 	sub := filepath.Join(racedVictim(f), "sub")
@@ -606,7 +590,7 @@ func sweepTrial(t *testing.T, f *trimFixture, launch trimDeleteLauncher, target 
 	f.setSettings(trimSettings())
 	return func(_ int, swapped <-chan bool) bool {
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, microVM, launch) // the contained deleter, and no fallback behind it
+		tr.removals = startRemover(&pidGuard{}, microVM, launch)
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 		*deletions += out.deletions
 
@@ -665,7 +649,6 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 
 func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
 	// Not parallel: it changes the whole process's working directory (t.Chdir), which every deleter
-	// it starts inherits.
 	for _, mode := range deleterModes {
 		t.Run(mode.name, func(t *testing.T) {
 			if !runsDeleterHere(t, mode.microVM) {
@@ -704,7 +687,7 @@ func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
-	tr.removals = startRemover(&pidGuard{}, false, deleter) // the deleter the pod runs, and no fallback behind it
+	tr.removals = startRemover(&pidGuard{}, false, deleter)
 	out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 
 	if out.deletions != len(f.entries) {

@@ -184,7 +184,6 @@ func TestATestDatabaseRunThatHangsIsBounded(t *testing.T) {
 
 func TestCheckTestPostgresRunsEveryStepAndStopsTheServer(t *testing.T) {
 	// Not parallel: it sets PATH of the whole process (t.Setenv), where CheckTestPostgres, which
-	// takes no configuration, finds legion-testpg and psql.
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	for _, program := range []string{testPGProgram, "psql"} {

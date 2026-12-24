@@ -48,7 +48,6 @@ func (c PackRefsConfig) validate() error {
 
 type packLauncher func(cfg PackRefsConfig) (argv, env []string, err error)
 
-// A test binary cannot run legion's subcommand, so tests supply a re-entrant helper instead.
 func packLaunch(cfg PackRefsConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {

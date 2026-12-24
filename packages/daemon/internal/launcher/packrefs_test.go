@@ -13,7 +13,6 @@ func init() {
 	helperChildVariables = append(helperChildVariables, packRefsEnv)
 }
 
-// RoleCover.systemRoot is unexported, so the helper plan must carry it separately through JSON.
 type packRefsHelperPlan struct {
 	Config     PackRefsConfig `json:"config"`
 	SystemRoot string         `json:"systemRoot"`

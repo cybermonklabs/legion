@@ -82,7 +82,6 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 
 type workspaceReadLauncher func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error)
 
-// A test binary cannot run legion's subcommand, so tests supply a re-entrant helper instead.
 func workspaceReadLaunch(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {

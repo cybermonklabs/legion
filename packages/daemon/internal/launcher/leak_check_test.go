@@ -40,7 +40,6 @@ func pinLeakCheck(t *testing.T, tag string) {
 	requireUnset(t, append([]string{leakguard.TagVariable}, leakCheckGitHubVariables...)...)
 }
 
-// This helper tests the production environment lookup, which t.Setenv requires to run serially.
 func pinLeakCheckInEnvironment(t *testing.T, tag string) {
 	t.Helper()
 	t.Setenv(leakguard.TagVariable, tag)
@@ -250,8 +249,6 @@ func TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory(t *testing.T) {
 //nolint:paralleltest // it sets the process's leak-check pin environment variable.
 func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
 	// Not parallel: it sets the variable a launcher reads its pin from, leakguard.TagVariable, in
-	// the whole process's environment (t.Setenv in pinLeakCheckInEnvironment): a pin given on the
-	// launcher (pinLeakCheck) would skip that reading, which is what this test is about.
 	t.Run("a pin", func(t *testing.T) {
 		pinLeakCheckInEnvironment(t, leakCheckPin)
 		g := newSessionRig(t, Config{LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")})

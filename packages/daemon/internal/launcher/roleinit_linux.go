@@ -247,15 +247,6 @@ type homeLayer struct {
 
 const homeLayerOptions = "size=256m,mode=0755"
 
-// privateTerminals gives the role its own pseudo-terminals where the image's /dev has them, at
-// the pts directory the one list names (RoleCover.replaced). A new devpts instance there: the
-// container's lists, and lets the opener of a sibling's terminal read and write it, every
-// terminal of every role, all the same user outside their namespaces; the new one holds only
-// those the role opens, with the image's ptmx, the cover's own (RoleCover.systemPath), opening
-// into it (bound over a ptmx that is a node; a link to pts/ptmx already resolves there). Linux
-// lets the owner of a user namespace mount devpts, and gVisor registers it as mountable there
-// (runsc/boot/vfs.go: devpts AllowUserMount, which takes newinstance). ptmxmode 0666 is what
-// container runtimes give /dev/ptmx, so the role's unprivileged agent can open it.
 func privateTerminals(pts, ptmx string) error {
 	if err := unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666"); err != nil {
 		return fmt.Errorf("give the role its own %s: %w", pts, err)

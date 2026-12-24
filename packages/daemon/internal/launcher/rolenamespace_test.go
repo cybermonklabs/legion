@@ -53,7 +53,6 @@ func requireRoleNamespaces(t *testing.T) {
 	}
 }
 
-// Namespace support does not change during the test binary's run.
 var roleNamespaces struct {
 	once    sync.Once
 	refusal string

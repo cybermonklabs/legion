@@ -34,25 +34,17 @@ const pgDiskInitName = "data.init"
 
 const pgDiskWait = testPGResetBound
 
-// Unix sockets have a short path limit. A private short directory also lets each cluster use
-// the same socket port without binding TCP or reaching another test's server.
 type pgDiskRig struct {
 	cfg       Config
 	dir       string
 	dsn       string
 	port      int
 	superuser string
-	bin       string // the real server bin directory the script would pick
-	link      string // the script's link, which every process of a run of the script names
+	bin       string
+	link      string
 	log       *lockedBuffer
 }
 
-// newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
-// attempt does, and stops it when the test ends. Where the machine has no server for the script to
-// run, it skips the test in one line naming what is missing, and fails it in that line under
-// GITHUB_ACTIONS (skipOutsideCI): the target's postgresql_server tool gives it the pinned server.
-// Its DSN names PostgreSQL's own port, 5432, whatever server the machine runs there: the rig's
-// socket is in a directory of its own, and the rig binds no TCP port.
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
 	return newPGDiskRigOn(t, 5432)
@@ -91,9 +83,6 @@ func newPGDiskRigOn(t *testing.T, port int) *pgDiskRig {
 	return r
 }
 
-// requirePGDisk skips a test the machine has no server for script to run, in one line naming what
-// is missing, and fails it in that line under GITHUB_ACTIONS (skipOutsideCI): the target's
-// postgresql_server tool gives it the pinned server.
 func requirePGDisk(t *testing.T, script string) []string {
 	t.Helper()
 	env := []string{}
@@ -585,7 +574,6 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 	}
 }
 
-// CI provides user namespaces, so a failed capability probe there is a failure, not a skip.
 func requireUserNamespaces(t *testing.T) {
 	t.Helper()
 	userNamespaces.once.Do(func() {
@@ -599,7 +587,6 @@ func requireUserNamespaces(t *testing.T) {
 	}
 }
 
-// Namespace support does not change during the test binary's run.
 var userNamespaces struct {
 	once    sync.Once
 	refusal string
@@ -951,8 +938,6 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 	t.Run("after the rig's reset", apart)
 }
 
-// PostgreSQL neither binds port 0 nor accepts a socket the test already holds. Another process
-// may claim the probe's port before PostgreSQL binds it, so only that failure retries.
 func pgDiskCompetitor(t *testing.T, script string, env []string) (int, string) {
 	t.Helper()
 	const tries = 5
@@ -984,7 +969,6 @@ func pgDiskCompetitor(t *testing.T, script string, env []string) (int, string) {
 			}
 			return run("stop")
 		}
-		// ensure can fail after starting the postmaster, so own its stop before it runs.
 		t.Cleanup(func() {
 			if err := stop(); err != nil {
 				t.Errorf("stopping the other server in %s: %v", dir, err)

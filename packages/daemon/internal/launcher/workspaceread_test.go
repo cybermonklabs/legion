@@ -450,7 +450,6 @@ func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
 
 func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	// Not parallel: it sets PATH for the whole process with t.Setenv so the workspace read finds
-	// its stand-in jj.
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")

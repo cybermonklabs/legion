@@ -2389,8 +2389,6 @@ func (r *issueLiveRun) probeRoleNamespaces() string {
 	return ""
 }
 
-// The sweep must use the fixture's working directory so it cannot reach the checkout the Job
-// built the test from. Role starts then name their own empty workspaces.
 func (r *issueLiveRun) startPod() string {
 	if err := helperCopyRefusal(); err != nil {
 		return err.Error()

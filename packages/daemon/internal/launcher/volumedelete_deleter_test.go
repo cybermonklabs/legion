@@ -720,7 +720,6 @@ func holdOpen(t *testing.T, dir string) {
 //nolint:paralleltest // its reaper waits on every exited child of the process.
 func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	// Not parallel: the reaper waits on every exited child of the whole process, so it would take
-	// the exit status another test's own wait reads.
 	requireRoleNamespaces(t)
 	guard := &pidGuard{}
 	remover, err := startContainedRemover(guard, false, useContainedDeleter(t), coverUnder(t, namespaceScratch(t, "")), nil)

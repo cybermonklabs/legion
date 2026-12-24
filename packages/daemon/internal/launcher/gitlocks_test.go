@@ -558,8 +558,6 @@ func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
 
 func TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory(t *testing.T) {
 	// Not parallel: it changes the whole process's working directory (t.Chdir), the one the
-	// launcher's sweep reads (os.Getwd in newGitLockSweep): a directory named on the launcher
-	// (useLauncherWorkDir) would skip that reading, which is what this test is about.
 	c := newLockClone(t)
 	lock := c.lock("index.lock", "stale", time.Second)
 	worktree := c.worktreeLock("HEAD.lock", "stale", time.Second)

@@ -741,7 +741,6 @@ func startSetupChild(dir string, ignoreTerm bool) error {
 		_ = written.Close()
 		return err
 	}
-	// The script's stdout reaches EOF once it has written the pid and execs sleep on /dev/null.
 	read := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, written)

@@ -26,7 +26,6 @@ func (c Config) fixedRoot() string {
 	return FixedRoot
 }
 
-// Containment tests need writable stand-ins for /proc, /dev/pts and /tmp to plant bait.
 func (c RoleCover) systemPath(path string) string {
 	root := c.systemRoot
 	if root == "" {
@@ -393,7 +392,6 @@ func checkRoleNamespaces(dir string, launch roleInitLauncher, shim ...string) er
 	return nil
 }
 
-// A test binary cannot run legion's subcommand, so tests supply a re-entrant helper instead.
 func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {

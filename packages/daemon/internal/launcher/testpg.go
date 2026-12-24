@@ -36,8 +36,6 @@ const (
 
 const testPGInterval = 15 * time.Second
 
-// Disk tests serve private clusters on private sockets. Their child environment must not change
-// the process environment or point another rig at the same cluster.
 type testPGConfig struct {
 	program, dsn                string
 	interval, bound, resetBound time.Duration
@@ -164,15 +162,6 @@ type testPGRun struct {
 	group   bool
 }
 
-// ensureRun is one plain `ensure`, bounded by testPGBound (or cfg's own, testPGConfig), whose
-// bound kills the script's own process alone. The script runs a start as `flock … "$0"
-// start-locked`, so that flock and the start-locked it started can outlive the kill, and the
-// bound leaves them running on purpose: all they go on to do is that start, under the cluster's
-// lock, which the next `ensure` waits for and then finds serving, and it touches nothing the
-// launcher deletes, since the disk check deletes the cluster a reset set aside and never the
-// directory a start makes its new cluster in (checkTestPGDisk). A start cut anywhere leaves
-// nothing broken either, because it renames a new cluster into the data directory only once
-// initdb has made it whole (legion-testpg's start).
 func ensureRun(cfg Config) testPGRun {
 	return testPGRun{command: "ensure", bound: cfg.testPG.withDefaults().bound}
 }

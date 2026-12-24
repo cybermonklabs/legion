@@ -134,7 +134,6 @@ func (fastRedialClock) After(time.Duration) <-chan time.Time {
 	return time.After(10 * time.Millisecond)
 }
 
-// Testing cleanups run after subtests, so parent settings remain available to child launchers.
 var launcherSeams = struct {
 	sync.Mutex
 	of map[string][]func(*Config)

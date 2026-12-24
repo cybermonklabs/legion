@@ -14,7 +14,7 @@ import (
 
 func TestARefusedAnswerStopsTheSweepInFlight(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 25) // a hundred entries, against a volume that never reaches the low mark
+	f := newTrimFixture(t, 25)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	trims := useLauncherTrimmer(t, f)

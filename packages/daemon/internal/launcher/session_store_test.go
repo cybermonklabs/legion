@@ -210,7 +210,6 @@ func TestStartRefusesAResumeWithNoURLFile(t *testing.T) {
 
 func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSession(t *testing.T) {
 	// Not parallel: it sets the whole process's WorkspaceRecreatedVariable environment variable
-	// with t.Setenv.
 	t.Setenv(WorkspaceRecreatedVariable, "true")
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_recreated_test")
 	g := newRig(t)
