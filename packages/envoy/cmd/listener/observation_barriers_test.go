@@ -44,8 +44,9 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // the record at the release; armed again, it ends canceled when s2's run ends at its clean stop.
 // The process barriers: listener-before-health-check holds the self-health monitor's first probe;
 // with the durable deleted meanwhile, the probe's release rebinds it in the same receive term, held
-// at the rebuild's listener-before-bind, and the relays keep relaying through the rebind, while
-// listener-before-ownership-drain holds the relay loop.
+// at the rebuild's listener-before-bind, and the relays keep relaying through the rebind; then
+// listener-before-ownership-drain holds the relay loop, whose pass completes, owning the binding,
+// only at its release.
 // Last, a SIGTERM stops the listener while the loop is held there.
 //
 // relay-start-after-judgment-before-record's row holds the barrier primitive itself: a hold armed
@@ -335,6 +336,17 @@ func observedListenerBarriers(t *testing.T) {
 	requireNoNewRelayGain(t, started, seq)
 
 	drainHold := control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
+	seq = control.Seq(t)
+	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1, "epoch-3"))
+	control.AwaitReached(t, seq, drainHold)
+	seq = control.Seq(t)
+	control.Release(t, drainHold.ID)
+	pass := control.Await(t, seq, "the held loop's pass", func(event listenertest.Event) bool { return event.Kind == listenertest.EventLoopPass })
+	if release := released(seq, drainHold); release.Seq > pass.Seq || pass.Owned == nil || !*pass.Owned {
+		t.Fatalf("the loop passed at event %d owning %v, its hold released at %d; want the pass after the release, owning the binding", pass.Seq, pass.Owned, release.Seq)
+	}
+
+	drainHold = control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	seq = control.Seq(t)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1, "epoch-3"))
 	control.AwaitReached(t, seq, drainHold)
