@@ -1,8 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import { getEventListeners } from "node:events";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { pageSchema, type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { isStaleGeneration } from "./api";
+import { isStaleGeneration, readActivity } from "./api";
 import { activityPageOptions } from "./pages";
 
 const path = "/api/example/records";
@@ -198,3 +200,55 @@ test("a read tries again after a stopped worker, at most three times", async () 
     always.mockRestore();
   }
 }, 15_000);
+
+const warmingFor = (retryAfter: string) =>
+  Response.json(
+    { error: { code: "warming", message: "Activity is loading its data. Try again soon." } },
+    { status: 503, headers: { "Retry-After": retryAfter } }
+  );
+
+test("a read that waits while the service warms ends at once when it is cancelled", async () => {
+  const controller = new AbortController();
+  const fetch = replaceFetch(async () => warmingFor("30"));
+  try {
+    const read = readActivity(path, schema, selection, controller.signal);
+    await until(
+      "the read to wait for the service",
+      () => getEventListeners(controller.signal, "abort").length > 0
+    );
+    controller.abort(new Error("The page closed."));
+    await expect(settled("the cancelled read to end", read)).rejects.toThrow("The page closed.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a read cancelled after the service answered and before its wait starts does not wait", async () => {
+  const controller = new AbortController();
+  const fetch = replaceFetch(async () => {
+    controller.abort(new Error("The page closed."));
+    return warmingFor("30");
+  });
+  try {
+    await expect(
+      settled("the cancelled read to end", readActivity(path, schema, selection, controller.signal))
+    ).rejects.toThrow("The page closed.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a wait that ends on its timer leaves no abort listener on the read's signal", async () => {
+  const responses = [warmingFor("1"), Response.json(first)];
+  const fetch = replaceFetch(async () => responses.shift() ?? Response.json(first));
+  const { signal } = new AbortController();
+  try {
+    expect(await readActivity(path, schema, selection, signal)).toEqual(first);
+    expect(responses).toHaveLength(0);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  } finally {
+    fetch.mockRestore();
+  }
+});

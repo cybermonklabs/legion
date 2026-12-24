@@ -20,6 +20,22 @@ export function isStaleGeneration(error: Error | null) {
 // stopped worker, at most `unavailableTries` times.
 const unavailableTries = 3;
 
+/** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const abort = () => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", abort);
+    resolve();
+  }, ms);
+  signal.addEventListener("abort", abort, { once: true });
+  return promise;
+}
+
 async function untilWarm(url: string, signal: AbortSignal): Promise<Response> {
   let unavailable = 0;
   while (true) {
@@ -34,17 +50,7 @@ async function untilWarm(url: string, signal: AbortSignal): Promise<Response> {
     if (code !== "warming" && (code !== "unavailable" || ++unavailable > unavailableTries))
       return response;
     const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const timer = setTimeout(resolve, seconds * 1000);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      },
-      { once: true }
-    );
-    await promise;
+    await wait(seconds * 1000, signal);
   }
 }
 
