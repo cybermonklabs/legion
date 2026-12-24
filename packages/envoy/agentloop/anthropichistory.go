@@ -382,32 +382,37 @@ func (w *wireWriter) supported(msgs []provider.Message) bool {
 }
 
 // encodeHistory writes each new Anthropic role run that follows the shared groups, as far as
-// every run is one this file encodes, into one buffer of exactly their size, and makes those
+// every run is one this file encodes, each into a buffer of exactly its size, and makes those
 // runs shared: the SDK then encodes only the messages after them.
+//
+// A buffer of its own per run: the next call encodes again a run whose cache mark moved while it
+// reuses the runs before it, so one buffer for all of a call's runs would keep each dropped run's
+// bytes alive behind the runs the cache still holds, for the rest of the window.
 //
 // A run writes each cache mark it holds: prepare reuses and encodes nothing for a request that
 // holds more marks than the adapter keeps, so the adapter keeps every one.
 func (w *wirePrompt) encodeHistory() {
 	var sizing wireWriter
-	start, stop, size := w.reusedMessages(), w.shared, 0
+	var sizes []int
+	start, stop := w.reusedMessages(), w.shared
 	for stop < len(w.groups) {
 		sizing.n = 0
 		if !sizing.anthropicRun(w.messages[start:w.groups[stop].end]) {
 			break
 		}
-		size += sizing.n
+		sizes = append(sizes, sizing.n)
 		start = w.groups[stop].end
 		stop++
 	}
 	if stop == w.shared {
 		return
 	}
-	out := wireWriter{write: true, buf: make([]byte, 0, size), inputs: sizing.inputs}
+	out := wireWriter{write: true, inputs: sizing.inputs}
 	start = w.reusedMessages()
 	for i := w.shared; i < stop; i++ {
-		at := len(out.buf)
+		out.buf = make([]byte, 0, sizes[i-w.shared])
 		out.anthropicRun(w.messages[start:w.groups[i].end])
-		w.groups[i].json = out.buf[at:len(out.buf):len(out.buf)]
+		w.groups[i].json = out.buf
 		start = w.groups[i].end
 	}
 	w.cache.encoded += stop - w.shared

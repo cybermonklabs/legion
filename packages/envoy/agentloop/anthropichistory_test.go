@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -249,6 +251,56 @@ func TestAnthropicEmptyToolResultsStayTheSDKs(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A window of 32 steps split as the driver splits it, each a model turn with a tool call and a
+// 64 KiB tool result: each call encodes again the run whose cache mark moved and reuses the runs
+// before it. The cache then holds no bytes beyond its groups: replacing every group with a copy
+// of its own frees nothing. Encoding all of a call's runs into one buffer would keep each dropped
+// run's bytes behind the runs still reused, about one tool result a step.
+//
+// Not parallel: it reads the heap, which only this test may change while it does.
+func TestAnthropicHistoryCacheHoldsOnlyItsGroups(t *testing.T) {
+	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+	req := callRequest(t, s, AnthropicMessages)
+	output := strings.Repeat("tool output <line> & more\n", (64<<10)/26)
+	var prefix RequestPrefix
+	messages := []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "begin"}}}}
+	for step := range 32 {
+		id := fmt.Sprintf("call_%d", step)
+		messages = append(messages,
+			Message{Role: Assistant, Blocks: []Block{
+				{Kind: TextBlock, Text: "reading"},
+				{Kind: ToolCallBlock, ToolCallID: id, Name: "read", Input: json.RawMessage(`{"step":` + strconv.Itoa(step) + `}`)},
+			}},
+			Message{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: id, Name: "read", Text: output}}})
+		// The history ends before the last model turn (reqctx.request).
+		req.History, req.Input, req.Prefix = messages[:len(messages)-2], messages[len(messages)-2:], &prefix
+		if r, err := Call(context.Background(), req); err != nil || r.Fault != "" {
+			t.Fatalf("step %d: fault %s: %s, error %v", step, r.Fault, r.Detail, err)
+		}
+	}
+	if prefix.encoded <= 32 || len(prefix.groups) < 32 {
+		t.Fatalf("%d role runs encoded, %d groups cached: the window did not exercise the encoder", prefix.encoded, len(prefix.groups))
+	}
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := heap()
+	for i := range prefix.groups {
+		prefix.groups[i].json = bytes.Clone(prefix.groups[i].json)
+	}
+	freed := before - heap()
+	runtime.KeepAlive(&prefix)
+	// The copies are the size of what they replace, so only bytes no group used can be freed. A
+	// tool result is 64 KiB; the bound leaves room for the heap's own movement.
+	if freed > 256<<10 {
+		t.Fatalf("copying the cache's %d groups freed %d bytes that no group used", len(prefix.groups), freed)
 	}
 }
 
