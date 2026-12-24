@@ -64,7 +64,7 @@ func TestTheHubsSettleCheckCountsOnlyAPoolConnectionAsARouteToAPeer(t *testing.T
 		}, "member n1 has no pool route to member n2"},
 		{"a full pool with one connection younger than the settle time", func(now time.Time) map[string][]map[string]any {
 			members := full(now.Add(-3 * time.Second))
-			members["n3"][1] = route(8, "n1", "", now)
+			members["n3"][1] = route(8, "n1", "", now.Add(time.Hour))
 			return members
 		}, "member n3's route 8 to n1 started"},
 	} {
