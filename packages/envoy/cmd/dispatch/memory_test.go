@@ -816,7 +816,6 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 					return err
 				},
 			}
-			group.start(noMargin)
 
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
@@ -853,7 +852,6 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 			})
 			textDB, taken := margin.open(t)
 			textDB.deferBlockIndex = true
-			group.waitFor(noMargin)
 			name := shape.name + " with a full margin"
 			fullMargin := &memoryWindow{
 				name: "full-margin edit", kind: liveHeapWindow, kill: true,
@@ -863,7 +861,7 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 					return err
 				},
 			}
-			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, false, fullMargin)
+			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, false, fullMargin, noMargin)
 
 			alone, full := noMargin.peak, fullMargin.peak
 			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)

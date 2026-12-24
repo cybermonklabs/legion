@@ -1067,7 +1067,7 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 			return err
 		},
 	}
-	coldReadSchedule(t, group, name, run, &writes.built, textDB, artifactID, rollWindow, edit)
+	coldReadSchedule(t, group, name, run, &writes.built, textDB, artifactID, rollWindow, edit, nil)
 	peak := edit.peak
 	t.Logf("%s: a cold one-word edit answered %d, %d MiB above idle", name, answer.status, peak>>20)
 	if answer.status != http.StatusOK {
@@ -1078,7 +1078,7 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 	}
 }
 
-func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, rollWindow bool, edit *memoryWindow) {
+func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, rollWindow bool, edit, comparison *memoryWindow) {
 	t.Helper()
 	if rollWindow {
 		textDB.prepareWindow = registerWindowEarlierBuild
@@ -1115,6 +1115,11 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	}
 	group.waitFor(text)
 	group.start(four, edit)
+	if comparison != nil {
+		// The four-read server can give its slot to the comparison while the edit still runs.
+		group.waitFor(four)
+		group.start(comparison)
+	}
 	group.wait()
 
 	recordColdRead(t, name, "text read", text.peak)
