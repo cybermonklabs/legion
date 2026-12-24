@@ -128,7 +128,7 @@ private theorem returnEdges (merge : OpaqueMerge.State) :
     · rintro i ⟨kind, id⟩ effect h; cases kind <;> cases h
     · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
   have h3 : RuleRunner.Step Original (committed merge) .dispatch (.fleet (.base (.engine (.engine (.create 2))))) (created merge) := by
-    apply baseAdvance (.engine _ _ _ _ (.create _ 2 none destinationRow rfl rfl) rfl)
+    apply baseAdvance (s := committed merge) (.engine _ _ _ _ (.create _ 2 none destinationRow rfl rfl) rfl)
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
     apply ordinaryDrain (s := committed merge) rfl
     · intro i row found
@@ -141,7 +141,8 @@ private theorem returnEdges (merge : OpaqueMerge.State) :
     · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
   have h4 := selectedReparent (s := created merge) rfl rfl rfl rfl 2 (by decide) rfl rfl
   have h5 : RuleRunner.Step Original (outward merge) .dispatch (.fleet (.base (.engine (.cancelParentChoice duty)))) (cancelled merge) := by
-    apply baseAdvance (.cancelParentChoice _ duty .childMoved rfl (by intro stale; cases stale.1) (by intro h; cases h) rfl rfl)
+    apply baseAdvance (s := outward merge)
+      (.cancelParentChoice _ duty .childMoved rfl (by intro stale; cases stale.1) (by intro h; cases h) rfl rfl)
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
     apply ordinaryDrain (s := outward merge) rfl
     · intro i row found; exact ⟨row, found, rfl, rfl⟩
