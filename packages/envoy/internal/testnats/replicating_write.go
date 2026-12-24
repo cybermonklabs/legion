@@ -19,15 +19,6 @@ import (
 
 var wrongLastSequenceReplicated = &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequenceConstant}
 
-// MoveStreamLeader makes member i the leader of stream, a stream of more than one copy on the
-// cluster, and returns once the stream reports member i as its leader with every copy current. It
-// asks the leader to step down with member i preferred ($JS.API.STREAM.LEADER.STEPDOWN with a
-// placement), and asks again while another member leads: the stream's group elects the preferred
-// member when it can, and an election lost to another member is asked again. Each read and each
-// ask waits readWait for its answer, as awaitInfo's reads do, so one sent across a leader change
-// that draws no answer is sent again. A test moves a stream's leader to the member its client is
-// connected to, so a write that client sends reaches the leader without a route
-// (HoldReplicatingWrite).
 func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
@@ -58,38 +49,6 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 		describeStream)
 }
 
-// HoldReplicatingWrite puts a write of subject in stream, a stream of more than one copy on the
-// cluster, where the stream's leader has proposed it and no other copy has taken it, and returns the
-// func that lets it land and returns once every copy has applied it (awaitApplied), which runs once
-// however often it is called and once more when the test ends. While the write is held, the leader
-// answers every other write of subject that names the subject's last sequence (a Create, an
-// Update, a Delete or Purge with nats.LastRevision, a publish with
-// nats.ExpectLastSequencePerSubject) with JetStream's wrong last sequence as error 10164
-// (nats-server's checkMsgHeadersPreClusteredProposal, its expectedPerSubjectInProcess), the answer
-// such a write meets on a replicated bucket when it loses a race to a write still being replicated:
-// on a stream of one copy every such loser is answered 10071.
-//
-// The held write is the subject's last message written again over that message's sequence, so the
-// record it leaves is the one that was there, at a new revision, as a writer that rewrote the same
-// record leaves it: the same data and the headers that make the record what it is
-// (heldRecordHeaders), so a delete marker is rewritten as a delete marker and a purge as a purge.
-// The subject must hold a message. The cluster's routes are frozen while it is held, so nothing a
-// test sends may need a route meanwhile: its client connects to the leader's member
-// (MoveStreamLeader), and a read waits too, since any copy may be the one that answers a direct get
-// (a Create that lost reads the key back, and that read can wait out its JetStream MaxWait). The
-// hold returns only once the leader answers a write of subject with 10164, so the next write meets
-// the held one.
-//
-// A follower that hears no heartbeat while the routes are frozen campaigns at a later term. The
-// raced write's answer still comes from the hold's leader, at the hold's term, since nothing of
-// the campaign reaches that leader before the thaw; but once the routes thaw, the leader steps
-// down, the held write may be lost, and another member may take the lead, where a later write of
-// the test, sent through the leader's member, then needs a route. So the release fails the test
-// by name when the held write draws no answer within readWait of a change of the lead
-// (leaderChange), and when, once it is answered, member leader no longer leads the stream; a
-// change after which the held write landed and the same member leads again is only logged. The
-// probe fails by name when member leader's own copy stops leading, the one change that keeps the
-// probe from being answered.
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
@@ -209,12 +168,6 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 
 var heldRecordHeaders = []string{"KV-Operation", natsgo.MsgRollup}
 
-// AwaitReplicated waits until every copy of stream, a stream of more than one copy on the cluster,
-// has applied every write its leader has committed (awaitApplied), and fails the test when one has
-// not by the end of a wait on a server's own fact (testDeadline). A test calls it between a write
-// and a read of what the write left: the leader answers a write once a quorum holds it, and the
-// direct get every bucket read sends may be answered by the copy outside that quorum, which then
-// answers the record the write replaced.
 func (c *Cluster) AwaitReplicated(t testing.TB, stream string) {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
@@ -281,8 +234,6 @@ func (c *Cluster) settledPast(t testing.TB, group string, i int, term uint64) {
 	})
 }
 
-// RacedKeyValue is a handle of a bucket of more than one copy on a cluster whose next conditional
-// writes each lose a race to a write of the same key still being replicated (Cluster.RaceKeyValue).
 type RacedKeyValue struct {
 	natsgo.KeyValue
 	cluster *Cluster
@@ -293,22 +244,6 @@ type RacedKeyValue struct {
 	lost   int
 }
 
-// RaceKeyValue wraps kv, a handle of a bucket of more than one copy on the cluster, so that each of
-// its next losses writes that name a revision - a Create, an Update, and a Delete or Purge with
-// nats.LastRevision - is sent while HoldReplicatingWrite holds a rewrite of the key's record in
-// process at the bucket's leader, and that rewrite lands once the write has its answer: the write
-// loses to a writer whose write was still being replicated, and the leader answers it 10164, as a
-// replicated bucket answers the loser of such a race. A raced write answered anything else fails
-// the test, so a race that did not happen is never read as one that was answered as wanted, and
-// Lost counts the writes that lost. Every later write, and every other call, reaches the bucket as
-// it is, and so does every write once t has ended: a race a failed test left armed does not reach
-// into the next test that writes through the same handle.
-//
-// What HoldReplicatingWrite requires holds for each raced write: kv's connection reaches the
-// bucket's leader without a route (MoveStreamLeader), the key holds a record (a Create of a key
-// that has none cannot lose this way), and the write names a revision (an unconditional one would
-// wait for the frozen routes). A hold that fails calls t.Fatalf, which ends the test from the
-// test's goroutine and panics the test binary from any other (a caller's bus.BoundedOn).
 func (c *Cluster) RaceKeyValue(t testing.TB, kv natsgo.KeyValue, losses int) *RacedKeyValue {
 	raced := &RacedKeyValue{KeyValue: kv, cluster: c, t: t, losses: losses}
 	t.Cleanup(func() {
@@ -319,7 +254,6 @@ func (c *Cluster) RaceKeyValue(t testing.TB, kv natsgo.KeyValue, losses int) *Ra
 	return raced
 }
 
-// Lost is how many writes have lost a race so far.
 func (kv *RacedKeyValue) Lost() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -376,10 +310,6 @@ func replicatedWrongLastSequence(err error) bool {
 		errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant
 }
 
-// Watching wraps inner, the bucket's jetstream handle, so that its conditional writes race as the
-// legacy handle's do and count with them: a write given its caller's context
-// (bus.KeyValue.CreateWithin, UpdateWithin, DeleteWithin) goes through the jetstream handle, so a
-// test installs both (bus.NewKeyValue(raced, raced.Watching(inner), streams)).
 func (kv *RacedKeyValue) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &racedJetStream{KeyValue: inner, raced: kv}
 }
