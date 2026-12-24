@@ -1459,6 +1459,26 @@ func statementTraceAt(events []statementTraceEvent, sql string, ended bool) int 
 	return slices.IndexFunc(events, func(event statementTraceEvent) bool { return event.sql == sql && event.ended == ended })
 }
 
+func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, bool) {
+	const setting = "set local statement_timeout = "
+	for earlier := at - 1; earlier >= 0; earlier-- {
+		event := events[earlier]
+		if event.ended || event.pid != events[at].pid {
+			continue
+		}
+		if searchTransactionBegins(event.sql) {
+			return 0, false
+		}
+		if !strings.HasPrefix(event.sql, setting) {
+			continue
+		}
+		milliseconds, _, _ := strings.Cut(strings.TrimPrefix(event.sql, setting), ";")
+		value, err := strconv.ParseInt(milliseconds, 10, 64)
+		return time.Duration(value) * time.Millisecond, err == nil
+	}
+	return 0, false
+}
+
 func searchBackendState(t *testing.T, database *store.Store, pid uint32) (state string, waiting bool) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(), `
@@ -1630,26 +1650,42 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 
 const keywordStatementHeldPastTheFallback = 2 * time.Second
 
+const keywordReleaseBeforeTheBound = 500 * time.Millisecond
+
 // A hedged search gives its keyword statement the time its bound has left after the hedge, which
 // outlasts a keyword statement that takes seconds; the fallback after the bound gives it 1 s.
 // Both rows run the same search with its meaning statement held past its bound
-// (holdMeaningStatements) and its keyword statement held, once Postgres shows it waiting on
-// message_blocks (holdKeywordStatements), keywordStatementHeldPastTheFallback longer or until the
-// search answers. The bound is the hedge plus 3 s. The hedged search answers the keyword hits
-// marked meaning_timeout; the control, a server with no hedge (Deps.SearchHedgeAfter unset), cuts
-// its 1 s fallback off and answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.
+// (holdMeaningStatements) and its keyword statement held on message_blocks
+// (holdKeywordStatements). The bound is the hedge plus 3 s.
+//
+// The hedged row lets its keyword statement go keywordStatementHeldPastTheFallback after Postgres
+// shows it waiting, but never later than keywordReleaseBeforeTheBound before the bound ends,
+// counted from when the test sent the search. The keyword read's deadline is fixed when the search
+// starts, so a hold timed from the wait alone outlasts that deadline whenever the read reaches its
+// statement late. Before the release the search has not answered and the statement was seen
+// waiting on its lock, and the statement_timeout that the trace recorded for the statement's
+// transaction is longer than keywordStatementHeldPastTheFallback: a hedge that fires late, or a
+// read whose deadline is cut short, gives less. The search answers only after the release, with
+// the keyword hits marked meaning_timeout. The control, a server with no hedge
+// (Deps.SearchHedgeAfter unset), holds its keyword statement keywordStatementHeldPastTheFallback
+// from the wait or until the search answers, cuts its 1 s fallback off and answers 503
+// SEARCH_TIMEOUT naming the meaning statement's bound.
 //
 // If this test fails because it is brittle, delete it.
 //
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // the hedged row holds its keyword statement keywordStatementHeldPastTheFallback (2 s) once Postgres shows it waiting, and the statement must still answer inside the 3 s its bound leaves after the hedge, a margin of under a second of wall clock that the tests beside it can take.
+//nolint:paralleltest // the hedged row lets its keyword statement go 2 s after Postgres shows it waiting, but never later than 0.5 s before the 3.1 s bound ends counted from the send, and the statement must still answer inside that bound, a margin of under a second of wall clock that the tests beside it can take.
 func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff(t *testing.T) {
 	const hedge = 100 * time.Millisecond
 	bound := hedge + 3*time.Second
 	if keywordStatementHeldPastTheFallback <= searchTimeoutFallbackBudget || keywordStatementHeldPastTheFallback >= bound-hedge {
 		t.Fatalf("the keyword statement is held %s, want longer than the %s the fallback after the bound gives it and shorter than the %s the hedge leaves",
 			keywordStatementHeldPastTheFallback, searchTimeoutFallbackBudget, bound-hedge)
+	}
+	if hedge+searchTimeoutFallbackBudget >= bound-keywordReleaseBeforeTheBound {
+		t.Fatalf("the keyword statement is let go %s before the %s bound, want after the %s hedge and the %s the fallback after the bound gives it",
+			keywordReleaseBeforeTheBound, bound, hedge, searchTimeoutFallbackBudget)
 	}
 	_, keyword := hedgeStatements()
 	for _, row := range []struct {
@@ -1666,14 +1702,38 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 			releaseMeaning := holdMeaningStatements(t, w.database)
 			releaseKeyword := holdKeywordStatements(t, w.database)
 			mark := len(w.trace.recorded())
+			sent := time.Now()
 			answered := w.search(context.Background())
 			_, answer := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
-			answer = holdWaitingKeywordStatement(t, answer, answered, keywordStatementHeldPastTheFallback, releaseKeyword, "the search to answer")
-			releaseMeaning()
 			if !row.marked {
+				answer = holdWaitingKeywordStatement(t, answer, answered, keywordStatementHeldPastTheFallback, releaseKeyword, "the search to answer")
+				releaseMeaning()
 				requireSearchTimedOut(t, answer, bound, w.issue)
 				return
 			}
+			seen := time.Since(sent)
+			if answer != nil {
+				t.Fatalf("the search answered %d %s before its keyword statement was seen waiting on its lock", answer.Code, answer.Body.String())
+			}
+			release := min(seen+keywordStatementHeldPastTheFallback, bound-keywordReleaseBeforeTheBound)
+			if seen > release {
+				t.Fatalf("the keyword statement was first seen waiting on its lock %s after the search was sent, after its release at %s",
+					seen, release)
+			}
+			events := w.trace.recorded()[mark:]
+			if timeout, set := searchTimeoutBefore(events, statementTraceAt(events, keyword, false)); !set || timeout <= keywordStatementHeldPastTheFallback {
+				t.Fatalf("the hedged keyword statement ran under statement_timeout %s (set %t), want longer than %s",
+					timeout, set, keywordStatementHeldPastTheFallback)
+			}
+			select {
+			case answer = <-answered:
+				t.Fatalf("the search answered %d %s %s after it was sent, before its keyword statement's release at %s",
+					answer.Code, answer.Body.String(), time.Since(sent), release)
+			case <-time.After(time.Until(sent.Add(release))):
+			}
+			releaseKeyword()
+			answer = testwait.Receive(t, "the search to answer", answered)
+			releaseMeaning()
 			requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.issue)
 		})
 	}
