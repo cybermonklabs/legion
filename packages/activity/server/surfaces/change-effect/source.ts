@@ -244,37 +244,27 @@ WHERE repository = {repository:String} AND kind = 'pr' AND number IN {numbers:Ar
     AND received_at <= cutoff AND written_at <= cutoff
 GROUP BY number`;
 
-// A push run on a branch was created after the branch moved to its revision, so it shows what
-// the branch held then. Each run is read, so a branch pushed back to an earlier revision shows.
-// Runs created at the same moment form one sighting with all their revisions; a sighting with
-// the same revisions as the branch's previous one adds nothing and is dropped, which keeps about
-// one row per push on a busy branch.
-const branchReceiptsSql = `/* change-effect: branch-receipts */
-SELECT branch, heads, created_ms
+// GitHub's push deliveries say a branch moved from one revision to another, and when it was
+// pushed, so in order they give the branch's states exactly; workflow runs only follow pushes and
+// can be created late for an older one. A delivery stored twice is read once.
+const branchPushesSql = `/* change-effect: branch-pushes */
+SELECT branch, before, after, toUnixTimestamp64Milli(coalesce(pushed, received)) AS at_ms
 FROM (
-    SELECT branch, heads, created_ms, lagInFrame(heads, 1, []) OVER (PARTITION BY branch
-        ORDER BY created_ms ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous
-    FROM (
-        SELECT branch, created_ms, arraySort(groupUniqArray(head)) AS heads
-        FROM (
-            SELECT head_branch AS branch, head_sha AS head,
-                toUnixTimestamp64Milli(min(created_at)) AS created_ms
-            FROM events.ci_runs_public
-            WHERE repository = {repository:String} AND event = 'push'
-                AND head_branch IN {branches:Array(String)}
-                AND head_sha != '' AND run_id > 0 AND created_at <= received_at
-                AND created_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
-                AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
-                AND received_at < fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC')
-                AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
-                AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
-            GROUP BY head_branch, head_sha, run_id
-        )
-        GROUP BY branch, created_ms
-    )
+    SELECT substring(JSONExtractString(payload, 'ref'), 12) AS branch,
+        JSONExtractString(payload, 'before') AS before,
+        JSONExtractString(payload, 'after') AS after,
+        parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'pushed_at'), 3, 'UTC') AS pushed,
+        min(received_at) AS received
+    FROM events.github_deliveries_public
+    WHERE repository = {repository:String} AND kind = 'push'
+        AND JSONExtractString(payload, 'ref') IN {refs:Array(String)}
+        AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
+        AND received_at < fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC')
+        AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
+        AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
+    GROUP BY branch, before, after, pushed
 )
-WHERE heads != previous
-ORDER BY branch, created_ms`;
+ORDER BY branch, at_ms, received`;
 
 const nonnegative = z
   .union([z.int().nonnegative(), z.string().regex(/^\d+$/).transform(Number)])
@@ -338,11 +328,9 @@ const workflowRow = z.object({
   unplaced: nonnegative,
 });
 const pullBaseRow = z.object({ number: nonnegative, bases: z.array(z.string()) });
-const branchReceiptRow = z.object({
-  branch: z.string(),
-  heads: z.array(z.string()),
-  created_ms: nonnegative,
-});
+const branchPushRow = z
+  .object({ branch: z.string(), before: z.string(), after: z.string(), at_ms: nonnegative })
+  .transform(({ at_ms, ...push }) => ({ ...push, at: at_ms }));
 const captureRow = z.object({
   baseline_before: nonnegative,
   baseline_first: nonnegative,
@@ -494,27 +482,36 @@ export function placeHead(head: string, change: ChangePoint, view: MirrorView | 
   return view.changeChecked && row.present ? "lacks" : "unknown";
 }
 
-export type BranchReceipt = { branch: string; head: string; created: number };
+/** A push delivery: the branch moved from `before` to `after` at `at`. */
+export type BranchPush = { branch: string; before: string; after: string; at: number };
 /** A branch's states, oldest first: when each was seen, and how many of the states before index
  * i did not hold the change (lacking or unknown), so a run is judged by two binary searches. */
 export type BranchHistory = { at: number[]; unheld: number[] };
 
 /** What each branch is known to have held: the merge record says the base the change landed on
- * held it from the merge, and a push run on a branch says the branch was at the run's revision
- * when the run was created; a push whose revision the mirror cannot place leaves the branch's
- * state unknown. */
+ * held it from the merge, and each push says the branch was at its `after` revision from the
+ * push; a revision the mirror cannot place leaves the branch's state unknown. A push whose
+ * `before` is not the branch's previous `after` shows a push the store did not capture, so the
+ * state is unknown from the previous push on. `pushes` are in the query's order: by branch,
+ * then time. */
 export function branchStates(
   change: ChangePoint,
-  receipts: readonly BranchReceipt[],
+  pushes: readonly BranchPush[],
   view: MirrorView | null
 ): Map<string, BranchHistory> {
   const known = [
     ...(change.landed ? [{ branch: change.landed, at: change.at, holds: true }] : []),
-    ...receipts.map((receipt) => ({
-      branch: receipt.branch,
-      at: receipt.created,
-      holds: placeHead(receipt.head, change, view) === "contains",
-    })),
+    ...pushes.flatMap((push, index) => {
+      const previous = pushes[index - 1];
+      const state = {
+        branch: push.branch,
+        at: push.at,
+        holds: placeHead(push.after, change, view) === "contains",
+      };
+      return previous?.branch === push.branch && previous.after !== push.before
+        ? [{ branch: push.branch, at: previous.at, holds: false }, state]
+        : [state];
+    }),
   ].toSorted((a, b) => a.at - b.at);
   const histories = new Map<string, BranchHistory>();
   for (const { branch, at, holds } of known) {
@@ -671,22 +668,22 @@ async function readCohorts(
       : []
     ).map((row) => [row.number, row.bases])
   );
-  // Push runs on each single base a compared pull request names show what that base held, also
+  // Pushes to each single base a compared pull request names show what that base held, also
   // after the merge on the base the change landed on.
   const branches = [
     ...new Set([...bases.values()].flatMap((named) => (named.length === 1 ? named : []))),
   ].filter((branch) => branch !== "");
-  const receipts = (
-    branches.length
-      ? await rows(store, branchReceiptsSql, { ...params, branches }, branchReceiptRow, signal)
-      : []
-  ).flatMap(({ branch, heads, created_ms }) =>
-    heads.map((head) => ({ branch, head, created: created_ms }))
-  );
+  const refs = branches.map((branch) => `refs/heads/${branch}`);
+  const pushes = refs.length
+    ? await rows(store, branchPushesSql, { ...params, refs }, branchPushRow, signal)
+    : [];
   const view = mirror(input.repository, change.revision, [
-    ...new Set([...before, ...compared, ...receipts].map((attempt) => attempt.head)),
+    ...new Set([
+      ...[...before, ...compared].map((attempt) => attempt.head),
+      ...pushes.map((push) => push.after),
+    ]),
   ]);
-  const states = branchStates(change, receipts, view);
+  const states = branchStates(change, pushes, view);
   coverage.push(mirrorCoverage(input.repository, view));
   const workflowIds = new Set(records.flatMap((row) => row.workflow_ids));
   const markers = records.some((row) => row.cohort === "unplaced");

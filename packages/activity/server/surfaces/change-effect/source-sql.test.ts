@@ -23,6 +23,8 @@ const earlier = "9".repeat(40);
 const withoutChange = "d".repeat(40);
 // A revision after the change: the fake mirror says it holds all 10.
 const holder = "c".repeat(40);
+// Revisions pushed by deliveries the branch-pushes query must not read.
+const notRead = ["1".repeat(40), "2".repeat(40), "3".repeat(40)] as const;
 const workflow = ".github/workflows/check.yaml";
 const sparse = ".github/workflows/sparse.yaml";
 const branches = ".github/workflows/branches.yaml";
@@ -156,9 +158,7 @@ const nativeRows = [
     revision,
     branch: "release",
   }),
-  // Main's push of "d…", which the fake mirror places before the change, reads as main reset
-  // without it from 00:06:30, after the pull request run created at 00:06:00.
-  run(12, "2026-01-02 00:06:30", "2026-01-02 00:06:39", "2026-01-02 00:06:40", {
+  run(12, "2026-01-02 00:06:00", "2026-01-02 00:06:09", "2026-01-02 00:06:10", {
     conclusion: "failure",
     revision: "d".repeat(40),
   }),
@@ -271,25 +271,12 @@ const nativeRows = [
       pulls: [number],
     })
   ),
-  // Receipts of stable, the push runs at 01:00, 02:00 and 03:00; between the first two, rows that
-  // must not count: a pull request run whose head branch is named stable, a push the store wrote
-  // after the cutoff, and another repository's push.
-  ...(
-    [
-      [610, "2026-01-02 01:00:00", "2026-01-02 01:00:00", earlier, {}],
-      [611, "2026-01-02 01:05:00", "2026-01-02 01:05:00", holder, { event: "pull_request" }],
-      [613, "2026-01-02 01:10:00", "2026-01-02 08:30:00", holder, {}],
-      [614, "2026-01-02 01:15:00", "2026-01-02 01:15:00", holder, { repository: "example/other" }],
-      [612, "2026-01-02 02:00:00", "2026-01-02 02:00:00", holder, {}],
-      [615, "2026-01-02 03:00:00", "2026-01-02 03:00:00", earlier, {}],
-    ] as const
-  ).map(([id, at, written, head, extra]) =>
-    run(id, at, at, written, { path: deploys, branch: "stable", revision: head, ...extra })
-  ),
-  // After main's reset at 00:06:30, this push at 03:00 shows main holding the change again.
-  run(616, "2026-01-02 03:00:00", "2026-01-02 03:00:00", "2026-01-02 03:00:00", {
+  // A push workflow run of stable's holding revision created at 03:30, after stable's reset at
+  // 03:00: runs are not read as the branch's state, so it changes nothing.
+  run(617, "2026-01-02 03:30:00", "2026-01-02 03:30:00", "2026-01-02 03:30:00", {
     path: deploys,
-    revision: "b".repeat(40),
+    branch: "stable",
+    revision: holder,
   }),
 ];
 
@@ -336,6 +323,27 @@ function pull(
   );
 }
 
+function pushed(
+  id: number,
+  branch: string,
+  before: string,
+  after: string,
+  at: string,
+  { repository = "example/project", written = at } = {}
+) {
+  const payload = JSON.stringify({
+    ref: `refs/heads/${branch}`,
+    before,
+    after,
+    forced: "false",
+    pushed_at: `${at.replace(" ", "T")}Z`,
+  });
+  return (
+    `(${literal(repository)},${literal(repository)},'push','',${literal(payload)},'','push-${id}',` +
+    `${literal(at)},${literal(written)},0,7,'push-${id}')`
+  );
+}
+
 const fixtureTables: Record<string, string> = {
   ci_runs_public: `values(${literal(nativeColumns)},${nativeRows.join(",")})`,
   github_deliveries_public: `values(${literal(deliveryColumns)},
@@ -350,7 +358,25 @@ const fixtureTables: Record<string, string> = {
     ${pull(41, "opened", "2026-01-01 12:00:00")},
     ${pull(42, "opened", "2026-01-01 12:00:00")},
     ${pull(42, "labeled", "2026-01-01 13:00:00", undefined, null)},
-    ${pull(43, "opened", "2026-01-01 12:00:00", undefined, "stable")})`,
+    ${pull(43, "opened", "2026-01-01 12:00:00", undefined, "stable")},
+    ${
+      // Pushes to stable: without the change at 01:00, holding it at 02:00, and back without it at
+      // 03:00. Between the first two, deliveries that must not be read, each to its own revision:
+      // one the store wrote after the cutoff, another repository's push, and a push to another
+      // branch whose name starts with stable.
+      [
+        pushed(1, "stable", withoutChange, earlier, "2026-01-02 01:00:00"),
+        pushed(2, "stable", earlier, notRead[0], "2026-01-02 01:05:00", {
+          written: "2026-01-02 08:30:00",
+        }),
+        pushed(3, "stable", earlier, notRead[1], "2026-01-02 01:10:00", {
+          repository: "example/other",
+        }),
+        pushed(4, "stable-next", earlier, notRead[2], "2026-01-02 01:15:00"),
+        pushed(5, "stable", earlier, holder, "2026-01-02 02:00:00"),
+        pushed(6, "stable", holder, earlier, "2026-01-02 03:00:00"),
+      ].join(",\n    ")
+    })`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
     ('example/other','workflow_run','marker','2026-01-02 00:00:00','2026-01-02 00:00:00'))`,
   project_deploys_public: `values('repo String, program String, commit_sha String, deploy_id UInt64, deployed_at DateTime64(6), source String, url String, recorded_at DateTime64(6), written_at DateTime64(3)',
@@ -653,6 +679,14 @@ sqlTest(
       signal
     );
     expect(other.get("example/other")).toEqual(["b".repeat(40)]);
+    // A revision a branch was pushed to is a head too, though no run tested it.
+    const pushedOnly = await readHeads(
+      store,
+      ["example/project"],
+      span("2026-01-02T01:59:00Z", "2026-01-02T02:01:00Z"),
+      signal
+    );
+    expect(pushedOnly.get("example/project")).toEqual([holder]);
   }
 );
 
@@ -707,8 +741,9 @@ sqlTest(
 );
 
 sqlTest(
-  "a pull request run counts while its base's latest push holds the change, and never with a missing base",
+  "a pull request run counts while every push to its base holds the change, and never with a missing base",
   async () => {
+    const asked: string[] = [];
     const evidence = await readEvidence(
       store,
       {
@@ -723,13 +758,23 @@ sqlTest(
         cutoff: "2026-01-02T08:00:00Z",
       },
       new AbortController().signal,
-      context
+      {
+        ...context,
+        mirror: (repository, change, heads) => {
+          asked.push(...heads);
+          return context.mirror(repository, change, heads);
+        },
+      }
     );
     // #43's runs at 01:30 and 02:03 come before stable held the change for five minutes, the one
-    // at 02:10 after, and the one at 04:30 after stable was reset without it; #42's two runs have
-    // a delivery without a base.
+    // at 02:10 after, and the one at 04:30 after stable was pushed back without it (a workflow
+    // run of the holding revision at 03:30 is not a push); #42's two runs have a delivery
+    // without a base.
     expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 5 });
     expect(evidence.comparison.total).toBe(1);
+    // The pushes read are stable's own, by the cutoff, in this repository.
+    expect(asked).toContain(holder);
+    expect(asked.filter((head) => notRead.includes(head as (typeof notRead)[number]))).toEqual([]);
   }
 );
 

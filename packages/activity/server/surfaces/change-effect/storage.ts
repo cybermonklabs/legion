@@ -41,10 +41,10 @@ export const migrations: readonly Migration[] = [
   },
 ];
 
-/** Heads of runs received in this span before now get their ancestry each refresh; it covers a
- * seven-day baseline before a change and a seven-day comparison after it. It ends at the current
- * time, not at the read model's cut, because a comparison reads the store's runs whatever window
- * the timeline retains. */
+/** Heads of runs, and revisions branches were pushed to, received in this span before now get
+ * their ancestry each refresh; it covers a seven-day baseline before a change and a seven-day
+ * comparison after it. It ends at the current time, not at the read model's cut, because a
+ * comparison reads the store's runs whatever window the timeline retains. */
 export const headSpanMs = 16 * 24 * 3_600_000;
 
 /** A checked change off the default branch that no refresh has checked for this long is dropped
@@ -57,10 +57,17 @@ const spanFilter = `received_at >= fromUnixTimestamp64Milli(arrayMin({starts:Arr
         AND received_at < fromUnixTimestamp64Milli(e, 'UTC'), {starts:Array(Int64)}, {ends:Array(Int64)})`;
 
 const headsSql = `/* change-effect: heads */
-SELECT repository, groupUniqArray(head_sha) AS heads
-FROM events.ci_runs_public
-WHERE repository IN {repositories:Array(String)} AND head_sha != ''
-    AND ${spanFilter}
+SELECT repository, groupUniqArray(head) AS heads
+FROM (
+    SELECT repository, head_sha AS head
+    FROM events.ci_runs_public
+    WHERE repository IN {repositories:Array(String)} AND ${spanFilter}
+    UNION ALL
+    SELECT repository, JSONExtractString(payload, 'after') AS head
+    FROM events.github_deliveries_public
+    WHERE repository IN {repositories:Array(String)} AND kind = 'push' AND ${spanFilter}
+)
+WHERE head != '' AND head != '${"0".repeat(40)}'
 GROUP BY repository`;
 const headsRow = z.object({ repository: z.string(), heads: z.array(z.string()) });
 

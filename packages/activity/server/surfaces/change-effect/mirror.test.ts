@@ -189,8 +189,10 @@ test(
         },
       ],
       "pull-bases": [{ number: "7", bases: ["main"] }],
-      // No merge record dates main, so the push run of the change revision on main does.
-      "branch-receipts": [{ branch: "main", heads: [repo.merged], created_ms: at(5_000) }],
+      // No merge record dates main, so the push of the change revision to main does.
+      "branch-pushes": [
+        { branch: "main", before: repo.second, after: repo.merged, at_ms: at(5_000) },
+      ],
     };
     const queries: string[] = [];
     const store: StoreReader = async function* (sql, _params, decode) {

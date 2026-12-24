@@ -421,10 +421,16 @@ test("a pull request run tests its base, so its creation time can place it", () 
     holding,
     otherRevision,
   ]);
+  // Each push moves main on from the one before it, the first from the merge.
   const pushes = (...rows: [string, number][]) =>
     branchStates(
       change,
-      rows.map(([head, offset]) => ({ branch: "main", head, created: changeMs + offset * minute })),
+      rows.map(([after, offset], index) => ({
+        branch: "main",
+        before: rows[index - 1]?.[0] ?? revision,
+        after,
+        at: changeMs + offset * minute,
+      })),
       resetMirror
     );
   const runAt = (states: ReturnType<typeof branchStates>, offset: number) =>
@@ -453,6 +459,17 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(runAt(pushes([holding, 10], [unrelatedRevision, 10]), 60)).toBe("unknown");
   expect(runAt(pushes([unrelatedRevision, 10], [holding, 10]), 60)).toBe("unknown");
   expect(runAt(pushes([holding, 10], [holding, 10]), 60)).toBe("contains");
+  // A push whose `before` is not the previous push's `after` shows a push the store missed, so
+  // main's state is unknown from the previous push until the next one.
+  const gap = branchStates(
+    change,
+    [
+      { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
+      { branch: "main", before: unrelatedRevision, after: holding, at: changeMs + 60 * minute },
+    ],
+    resetMirror
+  );
+  expect([30, 66].map((offset) => runAt(gap, offset))).toEqual(["unknown", "contains"]);
   expect(place(otherRevision, later, [])).toBe("unknown");
   expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");
@@ -492,12 +509,12 @@ test("pushes on the base the change merged into are read too, so a reset there i
       ],
       capture: captured,
       "pull-bases": [{ number: "30", bases: ["main"] }],
-      "branch-receipts": receipts,
+      "branch-pushes": receipts,
     });
   const placed = async (receipts: unknown[]) => {
     const store = answers(receipts);
     const watched: StoreReader = (sql, params, decode, querySignal) => {
-      if (sql.includes("change-effect: branch-receipts")) branchesAsked.push(params.branches);
+      if (sql.includes("change-effect: branch-pushes")) branchesAsked.push(params.refs);
       return store(sql, params, decode, querySignal);
     };
     const evidence = await readEvidence(
@@ -509,10 +526,15 @@ test("pushes on the base the change merged into are read too, so a reset there i
     return evidence.containment;
   };
   // #24 merged into main at 00:00; main is pushed back to `earlier`, without the change, at 00:30.
-  const reset = { branch: "main", heads: [earlier], created_ms: String(changeMs + 30 * minute) };
+  const reset = {
+    branch: "main",
+    before: revision,
+    after: earlier,
+    at_ms: String(changeMs + 30 * minute),
+  };
   expect(await placed([])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
   expect(await placed([reset])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
-  expect(branchesAsked).toEqual([["main"], ["main"]]);
+  expect(branchesAsked).toEqual([["refs/heads/main"], ["refs/heads/main"]]);
 });
 
 test("without a merge record, a pull request run's base is dated only by a push receipt", async () => {
@@ -532,7 +554,7 @@ test("without a merge record, a pull request run's base is dated only by a push 
           ],
           capture: captured,
           "pull-bases": [{ number: "30", bases: ["main"] }],
-          "branch-receipts": receipts,
+          "branch-pushes": receipts,
         }),
         unrecorded,
         signal,
@@ -541,8 +563,9 @@ test("without a merge record, a pull request run's base is dated only by a push 
     ).containment;
   const receipt = (offset: number) => ({
     branch: "main",
-    heads: [revision],
-    created_ms: String(changeMs + offset * minute),
+    before: earlier,
+    after: revision,
+    at_ms: String(changeMs + offset * minute),
   });
   expect(await placed([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
   expect(await placed([receipt(58)])).toEqual({ contains: 0, lacks: 0, unknown: 1 });

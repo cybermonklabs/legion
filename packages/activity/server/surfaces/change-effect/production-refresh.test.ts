@@ -376,7 +376,12 @@ test(
         source: null,
       },
     };
-    const mainReceipt = { branch: "main", heads: [mainTip], created_ms: at(90 * minute) };
+    const mainReceipt = {
+      branch: "main",
+      before: repo.merged,
+      after: mainTip,
+      at_ms: at(90 * minute),
+    };
     const measure = async (created: number, receipts: unknown[], from = at(minute)) => {
       const window = (cohort: string, attempts: unknown[], first: number) => ({
         cohort,
@@ -424,7 +429,7 @@ test(
           },
         ],
         "pull-bases": [{ number: "30", bases: ["main"] }],
-        "branch-receipts": receipts,
+        "branch-pushes": receipts,
       };
       const asked = {
         ...input,
@@ -451,7 +456,12 @@ test(
     });
     // A push run on main whose revision lacks the change says nothing about it, so three minutes
     // after main took the change is still inside the margin.
-    const lacking = { branch: "main", heads: [repo.merged], created_ms: at(30 * minute) };
+    const lacking = {
+      branch: "main",
+      before: repo.second,
+      after: repo.merged,
+      at_ms: at(30 * minute),
+    };
     expect((await measure(93 * minute, [lacking, mainReceipt], afterArrival)).containment).toEqual({
       contains: 0,
       lacks: 0,
@@ -464,7 +474,7 @@ test(
     });
     // A later push of main back to a revision without the change resets it: runs from five
     // minutes after that push are not placed by their base.
-    const reset = { branch: "main", heads: [repo.merged], created_ms: at(100 * minute) };
+    const reset = { branch: "main", before: mainTip, after: repo.merged, at_ms: at(100 * minute) };
     expect(
       (await measure(110 * minute, [lacking, mainReceipt, reset], afterArrival)).containment
     ).toEqual({ contains: 0, lacks: 0, unknown: 20 });

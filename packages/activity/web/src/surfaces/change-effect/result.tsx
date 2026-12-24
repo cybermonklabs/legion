@@ -181,11 +181,12 @@ function Distributions({
             missing. In the comparison, an attempt counts when the server's mirror of the repository
             shows that its revision contains the change, or when it is a pull request run whose base
             was seen holding the change at least five minutes before the run and at every sighting
-            since: the merge on the branch the change merged into, and each push on a branch. A push
-            without the change, or one the mirror cannot place, stops that until a later push holds
-            it. GitHub tests a pull request merged with its base; one that ever had another base, or
-            a delivery with no base, does not count that way. The baseline leaves out the change's
-            own pull request and any attempt whose revision already contains the change.
+            since: the merge on the branch the change merged into, and each push GitHub recorded to
+            the branch. A push without the change, one the mirror cannot place, or a gap in the
+            recorded pushes stops that until a later push holds it. GitHub tests a pull request
+            merged with its base; one that ever had another base, or a delivery with no base, does
+            not count that way. The baseline leaves out the change's own pull request and any
+            attempt whose revision already contains the change.
           </p>
         </>
       )}
