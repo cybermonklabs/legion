@@ -1,9 +1,9 @@
--- 20261223225504_pull_request_incomplete_stamp.down.sql
+-- 20261224055604_pull_request_incomplete_stamp.down.sql
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
--- that carries 20261223225504 serving, before the down files of 20261223225503, 20261223225502 and
--- 20261223225501: it restores the schema that stood before the up file, with
--- pull_request_heads_whole_read as 20261223225502 left it, and none of the stamp's trigger, its
+-- that carries 20261224055604 serving, before the down files of 20261224055603, 20261224055602 and
+-- 20261224055601: it restores the schema that stood before the up file, with
+-- pull_request_heads_whole_read as 20261224055602 left it, and none of the stamp's trigger, its
 -- function or its three columns. It deletes the migration's version row last, so the next boot of
 -- a release that carries it applies it again.
 --
@@ -45,4 +45,4 @@ alter table pull_request_heads
   drop column attribution_incomplete_cause,
   drop column attribution_incomplete_at;
 
-delete from schema_migrations where version = 20261223225504;
+delete from schema_migrations where version = 20261224055604;

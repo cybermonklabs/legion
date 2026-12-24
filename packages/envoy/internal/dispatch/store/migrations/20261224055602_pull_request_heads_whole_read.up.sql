@@ -1,7 +1,7 @@
--- 20261223225502_pull_request_heads_whole_read.up.sql
+-- 20261224055602_pull_request_heads_whole_read.up.sql
 --
 -- The second of the three migrations that mark which stored rows a whole read of a pull request's
--- commits wrote (20261223225501 says which): it marks the attributions of pull_request_heads.
+-- commits wrote (20261224055601 says which): it marks the attributions of pull_request_heads.
 -- GitHub's list of a pull request's commits holds at most 250, the most GitHub's REST
 -- documentation says it lists, with no next link past them, and the builds before this one counted
 -- such a list of 250 whole: a row they stored complete may hold the credit of a trailer in the
@@ -45,7 +45,7 @@
 -- constraint holds the key columns null together, the keys' head the row's head, and a history
 -- decided credit to rows with keys; it is added not valid, as no stored row holds a key.
 --
--- It changes pull_request_heads alone in its transaction (20261223225501 says why). Its one-time
+-- It changes pull_request_heads alone in its transaction (20261224055601 says why). Its one-time
 -- update fires check_states_owe_head_update, whose function reads issues, projects and
 -- issue_external_links and inserts into check_states_owed while the transaction holds
 -- pull_request_heads: ACCESS SHARE and ROW EXCLUSIVE, which no writer's lock conflicts with, so
@@ -54,9 +54,9 @@
 -- the runner's transaction holds to the commit, and the one-time update and the rule stamp read
 -- the open and merged rows once.
 --
--- A boot that applies this migration and keeps failing 20261223225503 leaves the rows the one-time
+-- A boot that applies this migration and keeps failing 20261224055603 leaves the rows the one-time
 -- update made incomplete with their read time, and the release before's reconcile offers a read
--- row again only below its rule, 18: those at rule 18 are read again only once 20261223225503
+-- row again only below its rule, 18: those at rule 18 are read again only once 20261224055603
 -- applies and its index has the backfill read every stored row.
 --
 -- An image rollback leaves the columns, the trigger and the constraint: a complete write of an
@@ -65,8 +65,8 @@
 -- issue, source and completeness as they were, which keeps the marker and the credit. The
 -- .down.sql restores the schema before this migration and sets rule 13 on each incomplete row of
 -- an at-risk source, so the release before's reconcile offers the open and merged ones again; an
--- operator runs it on a lasting rollback, after the down files of 20261223225504 and
--- 20261223225503.
+-- operator runs it on a lasting rollback, after the down files of 20261224055604 and
+-- 20261224055603.
 alter table pull_request_heads
   add column attribution_whole_read_at timestamptz,
   add column attribution_commit_trailer_keys text[],
