@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -81,6 +82,26 @@ func Write(t testing.TB, dir, script string) string {
 	t.Helper()
 	path, err := WriteFile(dir, script)
 	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// RepointedCopy copies a shipped worker wrapper, replacing each named occurrence exactly once.
+func RepointedCopy(t testing.TB, name, path string, mode os.FileMode, replacements ...[2]string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "docker", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(data)
+	for _, pair := range replacements {
+		if count := strings.Count(script, pair[0]); count != 1 {
+			t.Fatalf("docker/%s has %d copies of %q to repoint, want one", name, count, pair[0])
+		}
+		script = strings.Replace(script, pair[0], pair[1], 1)
+	}
+	if err := execfile.Write(path, []byte(script), mode); err != nil {
 		t.Fatal(err)
 	}
 	return path

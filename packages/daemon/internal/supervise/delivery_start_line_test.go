@@ -30,9 +30,9 @@ func nextChangeTask() RequestDeliver {
 
 func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
 
-// The implementer receives the next-change preparation command on every send. A reader's
-// carried delivery can still hold the old metadata, but that does not assign branch writes.
-func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
+// The step that prepares the branch receives the next-change preparation command on every send. A
+// reader's carried delivery can still hold the old metadata, but that does not assign branch writes.
+func TestOnlyTheStepThatPreparesTheNextChangeGetsBranchPreparation(t *testing.T) {
 	implementer, tester := twoClaimsOfOneIssue(t)
 
 	implementer.conn.SetStreaming(true)
@@ -57,9 +57,14 @@ func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
 	if sent, _ := custom.message(Claim{Role: "coder"}); sent != custom.Task {
 		t.Errorf("the custom role was sent %q without a stored implementation mark", sent)
 	}
-	custom.StartAt.ImplementationRole = true
+	custom.StartAt.PreparesBranch = true
 	if sent, _ := custom.message(Claim{Role: "coder"}); !opensWith(sent, startLine) {
 		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", sent)
+	}
+	preparing := Delivery{Phase: phase.Testing, Task: "test the next change on its prepared branch", StartAt: nextChangeAt}
+	preparing.StartAt.PreparesBranch = true
+	if sent, _ := preparing.message(Claim{Role: claim.RoleTester}); !opensWith(sent, startLine) {
+		t.Errorf("the tester that prepares its task's branch was sent %q, want the branch preparation command", sent)
 	}
 
 	for name, sent := range map[string]string{

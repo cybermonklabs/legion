@@ -33,7 +33,7 @@ func TestLateMergedFailureRejoinsThroughEngine(t *testing.T) {
 	mustTake(t, "the late review report", f.complete("c", claim.RoleReviewer, "rev-c", "", "late-review"))
 	wantDefects(t, f.pool, f.issue.Key)
 	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	if c.StepWait != record.StepWaitJoin || c.Counts.Pass != before["c"].Counts.Pass+1 || c.JoinAttempt != before["c"].JoinAttempt+1 {
-		t.Fatalf("C after its late report = %+v; want one rejoin, at the next pass and attempt after %+v", c, before["c"])
+	if c.StepWait != record.StepWaitNone || c.Counts.Pass != before["c"].Counts.Pass+1 || c.JoinAttempt != before["c"].JoinAttempt+1 {
+		t.Fatalf("C after its late report = %+v; want it started again with no step wait, at the next pass and attempt after %+v", c, before["c"])
 	}
 }

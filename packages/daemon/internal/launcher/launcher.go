@@ -946,7 +946,7 @@ func (m *manager) credentialEnded(generation uint64, want shimwire.LauncherGitHu
 
 func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, generation uint64, want shimwire.LauncherGitHubCredential,
 	mark startMark) error {
-	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
+	file := filepath.Join(m.ghRoot(env), filepath.FromSlash(want.HostsFile))
 	ended := func() error {
 		if err := m.credentialEnded(generation, want, mark); err != nil {
 			return err
@@ -964,8 +964,16 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 		if err := ended(); err != nil {
 			return err
 		}
-		token, err := ghconfig.DirToken(dir)
-		matched := err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+		data, err := ghconfig.ReadRegular(file)
+		matched := false
+		if err == nil {
+			if want.HostsDigest != "" {
+				matched = shimwire.GitHubTokenDigest(string(data)) == want.HostsDigest
+			} else {
+				token, err := ghconfig.TokenFromHosts(data)
+				matched = err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+			}
+		}
 		if matched {
 			if err := ended(); err != nil {
 				return err
