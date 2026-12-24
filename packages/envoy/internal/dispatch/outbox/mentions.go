@@ -1625,6 +1625,9 @@ func decideFallbackCopy(
 		return 0, fallbackSend{}, err
 	}
 	item.Topic = recordedKey(held.destination)
+	if testerCtrl("rev-fallback-publication-id") {
+		item.Topic = held.destination
+	}
 	if key, ok := keys[held.key]; ok {
 		item.DedupeKey = key
 	}

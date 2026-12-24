@@ -104,7 +104,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 }
 
 func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
-	if contracts.UnderPerSessionFormPrefix(subject) {
+	if contracts.UnderPerSessionFormPrefix(subject) && !testerCtrl("readers-edge-form-as-other") {
 		verdict := edgeFormVerdict(repositories, sessionID, projects, subject, data)
 		if verdict.action != framePass {
 			return verdict

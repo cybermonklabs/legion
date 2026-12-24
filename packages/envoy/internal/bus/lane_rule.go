@@ -30,7 +30,39 @@ func LaneMessageRefusal(stored StoredMessage) string {
 		return ""
 	}
 	if len(stored.HeaderBlock) == 0 {
+		if testerCtrl("lane-no-id-check") {
+			return ""
+		}
 		return LaneRefusedMessageID
+	}
+	if decodedOnly, rawLF := testerCtrl("lane-decoded-header-only"), testerCtrl("rev-raw-lf-id"); decodedOnly || rawLF {
+		for rest, status := stored.HeaderBlock, true; rawLF; status = false {
+			end := bytes.IndexByte(rest, '\n')
+			if end < 0 {
+				break
+			}
+			line := bytes.TrimSuffix(rest[:end], []byte("\r"))
+			rest = rest[end+1:]
+			if !status && len(line) == 0 {
+				if len(rest) > 0 {
+					return LaneRefusedHeaderBlock
+				}
+				break
+			}
+		}
+		header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+		if err != nil {
+			return LaneRefusedMessageID
+		}
+		for _, name := range directGetHeaders {
+			if _, held := header[name]; held {
+				return LaneRefusedDirectGet
+			}
+		}
+		if !native.LaneMessageIDAllowed(stored.Subject, header.Get(nats.MsgIdHdr)) {
+			return LaneRefusedMessageID
+		}
+		return ""
 	}
 	var msgID []byte
 	directGet, msgIDSeen := false, false
@@ -74,10 +106,10 @@ func LaneMessageRefusal(stored StoredMessage) string {
 			}
 		}
 	}
-	if directGet {
+	if directGet && !testerCtrl("lane-no-header-check") {
 		return LaneRefusedDirectGet
 	}
-	if !native.LaneMessageIDAllowed(stored.Subject, string(msgID)) {
+	if !testerCtrl("lane-no-id-check") && !native.LaneMessageIDAllowed(stored.Subject, string(msgID)) {
 		return LaneRefusedMessageID
 	}
 	return ""

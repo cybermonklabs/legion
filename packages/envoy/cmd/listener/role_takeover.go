@@ -498,7 +498,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
 		}
-		if reason := bus.LaneMessageRefusal(message); reason != "" {
+		if reason := bus.LaneMessageRefusal(message); reason != "" && !testerCtrl("lane-handover-rule-on-copy") {
 			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
 			next = message.Sequence + 1
 			continue
@@ -535,7 +535,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				others = append(others, frame.role)
 			}
 		case takenDirectCopy:
-			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence, message.Keep.Origin); err != nil {
+			origin := message.Keep.Origin
+			if testerCtrl("gap-handover-origin-stored") {
+				origin = message.Subject
+			}
+			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence, origin); err != nil {
 				return stop(err)
 			}
 			handed++
@@ -594,6 +598,21 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if handover {
 		from = "its first message"
 	}
+	if testerCtrl("rev-floor-no-horizon") {
+		first, err := firstOwnStored(record.Previous, ^uint64(0), func(subject string) (bus.StoredMessage, error) {
+			if handover {
+				return cfg.client.NextStoredMessage(ctx, subject, 1)
+			}
+			return cfg.client.FirstStoredMessageSince(ctx, subject, since)
+		})
+		if err != nil {
+			return 0, false, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
+		}
+		if first == ^uint64(0) {
+			return 0, false, nil
+		}
+		return first, false, nil
+	}
 	_, last, err := cfg.client.StreamIDAndLastSequence(ctx)
 	if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
 		return 0, false, fmt.Errorf("read the end of %s: %w", bus.Stream, err)
@@ -637,7 +656,7 @@ const (
 )
 
 func takenFrame(subject string, data []byte, role, previous string, handover bool) (roleFrame, takenKind) {
-	if session, underForm := formSession(subject); underForm && session == "" {
+	if session, underForm := formSession(subject); underForm && session == "" && !testerCtrl("gap-pass-no-malformed-guard") {
 		return roleFrame{}, takenNone
 	}
 	frame, err := readRoleFrame(data)

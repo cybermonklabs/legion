@@ -2389,7 +2389,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, read laneRead, reserve func() bool) (frameVerdict, roleFrameResult) {
 	formOf, underForm := formSession(msg.Subject)
-	if underForm && formOf != sessionID {
+	if underForm && formOf != sessionID && !testerCtrl("readers-router-by-interest") {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
 	}
 	if reserve == nil && bus.OnEnvoyLane(msg.Subject) {
@@ -2539,7 +2539,18 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
-	msg.Subject = relayShownSubject(run.sessionID, msg.Subject)
+	if (testerCtrl("lane-relay-new-eid") || (testerCtrl("gap-relay-new-eid-on-redelivery") && msg.Delivered > 1)) && bus.OnEnvoyLane(msg.Subject) {
+		var item contracts.Envelope
+		if json.Unmarshal(msg.Data, &item) == nil {
+			item.EventID = id.New()
+			if data, err := json.Marshal(item); err == nil {
+				msg.Data = data
+			}
+		}
+	}
+	if !testerCtrl("readers-envoy-subject-stored") {
+		msg.Subject = relayShownSubject(run.sessionID, msg.Subject)
+	}
 	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)

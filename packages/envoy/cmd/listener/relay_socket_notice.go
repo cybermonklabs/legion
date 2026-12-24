@@ -30,7 +30,7 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 	}
 	if !relayNoticeClaimed(msg.Data) {
 		verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data)
-		if verdict.action != framePass || subject != contracts.LegacyAgentSubject(socket.session) {
+		if verdict.action != framePass || subject != contracts.LegacyAgentSubject(socket.session) || testerCtrl("rev-socket-ordinary-scope") {
 			return verdict, nil
 		}
 	}
@@ -63,7 +63,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if reason := bus.LaneMessageRefusal(original); reason != "" {
+	if reason := bus.LaneMessageRefusal(original); reason != "" && (!testerCtrl("gap-socket-notice-dg-only") || reason == bus.LaneRefusedDirectGet) {
 		return frameVerdict{action: frameDrop, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {

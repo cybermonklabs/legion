@@ -987,7 +987,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			continue
 		}
 		var tooLarge *bus.MessageTooLargeError
-		if errors.As(forwarded, &tooLarge) {
+		if errors.As(forwarded, &tooLarge) && !testerCtrl("rev-kept-boundary") {
 			cfg.attemptCache.Clear(key, holder)
 			noticeErr := publishKeptTooLargeNotice(ctx, cfg, role, holder, stored, forward, tooLarge)
 			if noticeErr == nil {

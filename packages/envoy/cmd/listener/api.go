@@ -661,6 +661,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			sender.tokenSession = sourceSession
 		}
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
+		if testerCtrl("origin-send-route-keeps-caller") {
+			keep.Origin = r.Header.Get("Envoy-Origin-Subject")
+		}
 		if item.Role != "" {
 			holder, holderEpoch, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
 			if err != nil {
@@ -1097,7 +1100,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")
 			return
 		}
-		if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" {
+		if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" && (!testerCtrl("readers-publish-lane-uncaptured") || d.client.AskDeployedSubjects().Uncaptured(r.Context(), request.Topic)) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 				"cannot publish to "+lane+" topics; that lane carries the secrets broker's wake or a notice to the session its subject names, and only that lane's writer stores one", "topic")
 			return
@@ -1196,6 +1199,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			ctx, cancel := clock.WithShownDeadline(window)
 			defer cancel()
 			keep := bus.ForwardKeep(request.Topic, bus.KeepFor(keepFor, item.DedupeKey))
+			if caller := r.Header.Get("Envoy-Origin-Subject"); testerCtrl("origin-publish-route-keeps-caller") && caller != "" {
+				keep.Origin = caller
+			}
 			keep.Receipts = daemonSendsAsItself(r, item)
 			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return

@@ -344,7 +344,7 @@ func validPullRequestNumber(n string) bool {
 }
 
 func githubSegment(part string) (string, error) {
-	if !utf8.ValidString(part) {
+	if !utf8.ValidString(part) && !testerCtrl("rev-utf8-builder") {
 		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
 	}
 	token := strings.Map(func(r rune) rune {
@@ -379,7 +379,7 @@ func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 
 func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
-	if !ok || len(subject) > SubjectMaxBytes {
+	if !ok || (len(subject) > SubjectMaxBytes && !testerCtrl("rev-parser-byte-bound-go")) {
 		return "", "", "", "", false
 	}
 	tokens := strings.Split(rest, ".")

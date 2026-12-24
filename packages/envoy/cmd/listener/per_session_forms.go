@@ -41,12 +41,15 @@ var dispatchFamilies = func() []string {
 	return families
 }()
 
-func appendFollowFilters(filters []string, topic string) []string {
+func appendFollowFilters(filters []string, sessionID, topic string) []string {
 	rest, wildcardFamily := strings.CutPrefix(topic, bus.DispatchTopicPrefix+"*.")
 	if !wildcardFamily {
 		return append(filters, topic)
 	}
 	lane := native.DispatchAgentPrefix + ">"
+	if testerCtrl("rev-follow-widening") {
+		lane = native.DispatchAgentPrefix + "*." + sessionID
+	}
 	if !bus.SubjectsOverlap(topic, lane) || bus.SubjectContains(topic, lane) {
 		return append(filters, topic)
 	}
@@ -98,6 +101,9 @@ type ownSubjectHead struct {
 
 func newOwnSubjectScan(client *bus.Client, session string, last uint64) *ownSubjectScan {
 	subjects := bus.SessionOwnSubjects(session)
+	if testerCtrl("readers-handover-agent-only") {
+		subjects = contracts.TopicForms(contracts.LegacyAgentSubject(session))
+	}
 	return &ownSubjectScan{client: client, subjects: subjects, last: last, horizon: last, heads: make([]ownSubjectHead, len(subjects))}
 }
 

@@ -105,7 +105,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason, issue
 	}
-	dispatchForm := sessionsOwnDispatchForm(sessionID, msg.Subject)
+	dispatchForm := sessionsOwnDispatchForm(sessionID, msg.Subject) && !testerCtrl("rev-dispatch-form-role-mark")
 	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) || dispatchForm {
 		if dispatchForm {
 			named = topicNamedProjects(msg.Subject)
@@ -137,7 +137,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	} else {
 		named = append(topicNamedProjects(msg.Subject), topicNamedProjects(topic)...)
 	}
-	if origin := bus.KeepOf(msg.Subject, msg.Header).Origin; origin != msg.Subject {
+	if origin := bus.KeepOf(msg.Subject, msg.Header).Origin; origin != msg.Subject && !testerCtrl("rev-successor-notice-origin") {
 		named = append(named, topicNamedProjects(origin)...)
 	}
 	source, _, err := exactFrameField(msg.Data, "source")

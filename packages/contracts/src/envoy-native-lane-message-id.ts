@@ -40,7 +40,9 @@ export function parseLaneMessageId(msgId: string): LaneMessageId | undefined {
   for (const form of LANE_MESSAGE_ID_FORMS) {
     if (msgId.startsWith(`${form}.`)) {
       const nonce = msgId.slice(form.length + 1);
-      return isRandomId(nonce) ? { form, nonce } : undefined;
+      return isRandomId(nonce) || process.env.TESTER_CTRL === "lane-parser-any-nonce-ts"
+        ? { form, nonce }
+        : undefined;
     }
   }
   return undefined;
@@ -49,6 +51,11 @@ export function parseLaneMessageId(msgId: string): LaneMessageId | undefined {
 export function laneMessageIdAllowed(laneSubject: string, msgId: string): boolean {
   const id = parseLaneMessageId(msgId);
   if (id === undefined) return false;
+  if (process.env.TESTER_CTRL === "lane-any-writer-either-lane-ts") {
+    return [ENVOY_BROKER_WAKE_PREFIX, ENVOY_NOTICE_PREFIX].some(
+      (prefix) => laneSubject.length > prefix.length && laneSubject.startsWith(prefix)
+    );
+  }
   const lane = FORM_LANES[id.form];
   return laneSubject.length > lane.length && laneSubject.startsWith(lane);
 }

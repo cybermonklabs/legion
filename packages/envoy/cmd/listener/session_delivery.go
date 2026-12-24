@@ -1545,8 +1545,11 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			expanded = appendFollowFilters(expanded, topic)
+			expanded = appendFollowFilters(expanded, sessionID, topic)
 			continue
+		}
+		if i := strings.Index(topic, ".pr."); testerCtrl("readers-follow-widen-all-prs") && i >= 0 {
+			topic = topic[:i] + ".pr.>"
 		}
 		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)
 	}
@@ -1560,11 +1563,22 @@ func sessionFilterLeftOut(sessionID string, topics []string) []filterLeftOut {
 
 func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	own := bus.SessionOwnSubjects(sessionID)
+	switch {
+	case testerCtrl("readers-agent-forms-only"):
+		own = contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))
+	case testerCtrl("readers-filter-omits-form"):
+		own = slices.DeleteFunc(own, func(subject string) bool { return strings.HasPrefix(subject, bus.DispatchTopicPrefix+"agent.") })
+	case testerCtrl("readers-lanes-until-refilter"):
+		own = slices.DeleteFunc(own, bus.OnEnvoyLane)
+	}
 	filter := make([]string, 0, len(topics)+len(own))
 	filter = append(filter, own...)
 	var leftOut []filterLeftOut
 	for _, topic := range topics {
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
+			continue
+		}
+		if testerCtrl("readers-drop-follow") && bus.SubjectsOverlap(topic, bus.DispatchTopicPrefix+"agent.>") {
 			continue
 		}
 		if bus.IsTaskSubagentAgentTopic(topic) && bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {

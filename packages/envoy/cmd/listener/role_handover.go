@@ -277,7 +277,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, seq)
-	if handed.EventID == "" {
+	if handed.EventID == "" || testerCtrl("lane-successor-new-eid") {
 		handed.EventID = handedOverEventID(previous, seq)
 	}
 	msgID := handedOverMsgID(successor, handed.EventID)

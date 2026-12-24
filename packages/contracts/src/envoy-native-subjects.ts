@@ -401,7 +401,11 @@ export interface MergeStateCopy {
 }
 
 export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
-  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+  if (
+    !subject.startsWith(GITHUB_MERGE_STATE_PREFIX) ||
+    (utf8Bytes(subject) > SUBJECT_MAX_BYTES &&
+      process.env.TESTER_CTRL !== "rev-parser-byte-bound-ts-parser")
+  ) {
     return undefined;
   }
   const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject

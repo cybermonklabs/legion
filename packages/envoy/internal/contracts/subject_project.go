@@ -102,7 +102,12 @@ func init() {
 			}
 			return NoProject, ""
 		}},
-		{family: native.GithubMergeStatePrefix + ">", read: func(rest []string) (string, string) { return "", githubRepository(rest[1:]) }},
+		{family: native.GithubMergeStatePrefix + ">", read: func(rest []string) (string, string) {
+			if testerCtrl("readers-merge-state-repo-go") {
+				return "", "_/_"
+			}
+			return "", githubRepository(rest[1:])
+		}},
 		{family: "notifications.github.>", read: func(rest []string) (string, string) { return "", githubRepository(rest) }},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},

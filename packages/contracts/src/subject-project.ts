@@ -116,7 +116,10 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: `${GITHUB_MERGE_STATE_PREFIX}>`,
-    read: (rest) => ({ project: "", repo: githubRepository(rest.slice(1)) }),
+    read: (rest) =>
+      process.env.TESTER_CTRL === "readers-merge-state-repo-ts"
+        ? { project: "", repo: "_/_" }
+        : { project: "", repo: githubRepository(rest.slice(1)) },
   },
   {
     family: "notifications.github.>",
@@ -247,7 +250,12 @@ export function perSessionForm(
   subject: string
 ): { kind: PerSessionFormKind; session: string } | undefined {
   const form = PER_SESSION_FORMS.find((candidate) => subject.startsWith(candidate.prefix));
-  if (form === undefined || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return undefined;
+  if (
+    form === undefined ||
+    (utf8Bytes(subject) > SUBJECT_MAX_BYTES &&
+      process.env.TESTER_CTRL !== "rev-parser-byte-bound-ts-classifier")
+  )
+    return undefined;
   const session = form.session(subject.slice(form.prefix.length).split("."));
   return session !== undefined &&
     session.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&

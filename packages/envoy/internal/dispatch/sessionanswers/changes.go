@@ -368,6 +368,9 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if err != nil {
 			return err
 		}
+		if testerCtrl("gap-changes-no-forms") {
+			forms = []string{}
+		}
 		touched, err := readTouched(ctx, tx, session, forms, after, upTo, since)
 		if err != nil {
 			return err

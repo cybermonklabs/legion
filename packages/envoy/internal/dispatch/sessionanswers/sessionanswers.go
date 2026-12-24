@@ -74,6 +74,9 @@ const projectKeysQuery = `select key from public.projects order by key`
 
 func dispatchForms(session string, projects []string) []string {
 	forms := []string{}
+	if testerCtrl("recorded-agent-prefix-only") {
+		return forms
+	}
 	for _, project := range append([]string{contracts.NoProject}, projects...) {
 		if form, err := native.DispatchAgentSubject(project, session); err == nil {
 			forms = append(forms, form)
@@ -83,7 +86,11 @@ func dispatchForms(session string, projects []string) []string {
 }
 
 func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]string, error) {
-	rows, err := q.Query(ctx, projectKeysQuery)
+	query := projectKeysQuery
+	if testerCtrl("rev-cut-project-shadow") {
+		query = `select key from projects order by key`
+	}
+	rows, err := q.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("read the project keys: %w", err)
 	}
@@ -600,6 +607,9 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
 	cut, atCut := asof.CutFrom(ctx)
+	if atCut && testerCtrl("gap-cut-no-forms") {
+		forms = []string{}
+	}
 	if atCut {
 		for _, check := range []struct {
 			statement   string

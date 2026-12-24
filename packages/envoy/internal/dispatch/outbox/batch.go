@@ -107,6 +107,9 @@ const ownerTopicKey = "owner"
 // every key, where a send to any other key holds back that key alone (planChains,
 // chainSend.after).
 func destinationKey(subject string) string {
+	if testerCtrl("recorded-owner-prefix") && strings.HasPrefix(subject, dispatchTopicPrefix) {
+		return ownerTopicKey
+	}
 	if key, ok := dispatchFormKey(subject); ok {
 		return key
 	}

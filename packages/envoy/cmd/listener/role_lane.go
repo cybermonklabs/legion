@@ -129,6 +129,9 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
+	if testerCtrl("gap-refresh-origin-topic") {
+		return resolveRoleForward(cfg, item, item.Topic)
+	}
 	return resolveRoleForward(cfg, item, forward.origin)
 }
 

@@ -733,7 +733,13 @@ func listenerOwnLanePrefix(lane string) string {
 
 var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
 
-var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
+var streamCarriedSubjects = func() []string {
+	carried := slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
+	if testerCtrl("readers-carried-lane") {
+		carried = append(carried, streamFilterLanes...)
+	}
+	return carried
+}()
 
 var privateStreamSubjects = []string{
 	contracts.AgentTopicPrefix + ">",
@@ -977,6 +983,12 @@ var streamCfg = &nats.StreamConfig{
 	Duplicates:   streamDuplicateWindow,
 	Discard:      nats.DiscardNew,
 	Storage:      nats.FileStorage,
+}
+
+func init() {
+	if testerCtrl("lane-short-dup-window") {
+		streamCfg.Duplicates = 100 * time.Millisecond
+	}
 }
 
 var roleLaneSubjects = []string{

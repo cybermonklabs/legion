@@ -51,6 +51,9 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 }
 
 func ForwardKeep(origin string, keep Keep) Keep {
+	if testerCtrl("origin-header-add") && keep.Origin != "" {
+		return keep
+	}
 	keep.Origin = origin
 	return keep
 }

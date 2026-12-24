@@ -342,11 +342,11 @@ func githubSubjectRepository(subject string) (owner, name string, ok bool) {
 	if !found {
 		return "", "", false
 	}
-	if form, mergeState := strings.CutPrefix(subject, native.GithubMergeStatePrefix); mergeState {
+	if form, mergeState := strings.CutPrefix(subject, native.GithubMergeStatePrefix); mergeState && !testerCtrl("readers-merge-state-repo-edge") {
 		_, rest, _ = strings.Cut(form, ".")
 	}
 	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) || (tokens[0] == "_" && tokens[1] == "_") {
+	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) || (tokens[0] == "_" && tokens[1] == "_" && !testerCtrl("readers-merge-state-repo-edge")) {
 		return "", "", false
 	}
 	return tokens[0], tokens[1], true

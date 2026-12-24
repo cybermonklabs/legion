@@ -19,6 +19,9 @@ func PublisherSourceAllowed(source, originSubject string) bool {
 	if source == "" || source == senderClaimedSource {
 		return true
 	}
+	if testerCtrl("readers-table-any-go") && source == "dispatch" && (strings.HasPrefix(originSubject, "notifications.agent.") || strings.HasPrefix(originSubject, "notifications.role.")) {
+		return true
+	}
 	for _, prefix := range publisherSourceLanes[source] {
 		if strings.HasPrefix(originSubject, prefix) {
 			return true

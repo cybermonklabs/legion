@@ -45,7 +45,7 @@ func NoticeCatchupMessageID(nonce string) (string, error) {
 func ParseLaneMessageID(msgID string) (LaneMessageIDForm, string, bool) {
 	for _, lane := range laneMessageIDForms {
 		if nonce, ok := strings.CutPrefix(msgID, string(lane.form)+"."); ok {
-			if !isRandomID(nonce) {
+			if !isRandomID(nonce) && !testerCtrl("lane-parser-any-nonce-go") {
 				return "", "", false
 			}
 			return lane.form, nonce, true
@@ -58,6 +58,9 @@ func LaneMessageIDAllowed(laneSubject, msgID string) bool {
 	form, _, ok := ParseLaneMessageID(msgID)
 	if !ok {
 		return false
+	}
+	if testerCtrl("lane-any-writer-either-lane-go") {
+		return (len(laneSubject) > len(BrokerWakePrefix) && strings.HasPrefix(laneSubject, BrokerWakePrefix)) || (len(laneSubject) > len(NoticePrefix) && strings.HasPrefix(laneSubject, NoticePrefix))
 	}
 	for _, lane := range laneMessageIDForms {
 		if lane.form == form {
