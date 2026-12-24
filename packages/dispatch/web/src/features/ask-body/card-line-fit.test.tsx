@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { useCardLineFit } from "./card-line-fit";
 
 function FittedHeader({ id }: { readonly id: string }): ReactNode {
@@ -25,7 +24,24 @@ function FittedHeader({ id }: { readonly id: string }): ReactNode {
 }
 
 function installFitPage() {
-  const resize = installResizeObserver();
+  const sizeObserver = globalThis.ResizeObserver;
+  const sizeWatchers = new Set<SizeWatcher>();
+  class SizeWatcher implements ResizeObserver {
+    readonly targets = new Set<Element>();
+    constructor(readonly callback: ResizeObserverCallback) {
+      sizeWatchers.add(this);
+    }
+    observe(target: Element): void {
+      this.targets.add(target);
+    }
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+    disconnect(): void {
+      this.targets.clear();
+    }
+  }
+  globalThis.ResizeObserver = SizeWatcher;
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
   const page = { measured: [] as string[], now: 0, width: 100 };
@@ -54,7 +70,13 @@ function installFitPage() {
     fontEvents,
     frames,
     page,
-    resize,
+    resize: (target: Element) => {
+      act(() => {
+        for (const watcher of sizeWatchers) {
+          if (watcher.targets.has(target)) watcher.callback([], watcher);
+        }
+      });
+    },
     runFrame: () => {
       const frame = frames.entries().next().value;
       if (frame === undefined) throw new Error("queued header did not request a frame");
@@ -68,7 +90,7 @@ function installFitPage() {
       request.mockRestore();
       cancel.mockRestore();
       nowSpy.mockRestore();
-      resize.restore();
+      globalThis.ResizeObserver = sizeObserver;
     },
   };
 }
@@ -82,7 +104,7 @@ test("a resized header refits before the frame that draws its new size", () => {
     fit.page.width = 40;
     const strip = screen.getByTestId("only").querySelector("[data-strip]");
     if (strip === null) throw new Error("the header draws no strip");
-    fit.resize.resize(strip);
+    fit.resize(strip);
     expect(fit.page.measured).toEqual(["only"]);
     expect(screen.getByTestId("only")).toHaveAttribute("data-split", "true");
     while (fit.frames.size > 0) fit.runFrame();
