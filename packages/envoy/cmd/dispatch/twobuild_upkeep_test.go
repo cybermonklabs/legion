@@ -154,17 +154,17 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	const countedWindowMark = `select exists (select from search_upkeep_marks
 		where source = 'window' and kind in ('comment_block', 'ask_part'))`
 	upkeepExec(t, db, `delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')`, docs.BlockIndexLease)
-	registry := holdInTransaction(t, db, fmt.Sprintf("select pg_advisory_xact_lock(%d)", rankFirstRegistryLock))
+	registration := holdInTransaction(t, db, "lock table server_processes in share mode")
 	older := b.launchPrevious(t, model.env)
 	testwait.Until(t, "the release before's boot block index to leave a comment or ask window mark before it registers", func() (withOutput[bool], bool) {
 		requireBooting(t, older)
 		if upkeepSQLBool(t, db, `select not marking from search_upkeep_state where id`) {
-			t.Fatalf("the release before registered while the test held the registry's lock. %s", older.Output)
+			t.Fatalf("the release before registered while the test held server_processes. %s", older.Output)
 		}
 		marked := upkeepSQLBool(t, db, countedWindowMark)
 		return readWith(marked, older.Output), marked
 	})
-	release(t, registry)
+	release(t, registration)
 	waitTwoBuildHealthy(t, older)
 	requireEarlierUpkeep(t, db)
 	leftover := ownUpkeepMarks(t, db)
