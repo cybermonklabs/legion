@@ -221,34 +221,72 @@ async function loadAllOlder(page: Page, maximum: number): Promise<void> {
   };
   page.on("response", record);
   try {
-    for (let index = 0; index < maximum; index += 1) {
-      const responses = answers.length;
-      let pressed = false;
-      await expect
-        .poll(
-          async () => {
-            const result = await older.evaluateAll((buttons) => {
-              const button = buttons[0] as HTMLButtonElement | undefined;
-              if (button === undefined) return "done";
-              if (button.disabled) return "busy";
-              button.click();
-              return "pressed";
-            });
-            pressed = result === "pressed";
-            return result;
-          },
-          { message: `older page ${index + 1} becomes available` }
-        )
-        .not.toBe("busy");
-      if (!pressed) return;
-      await expect
-        .poll(() => answers.length, {
-          message: `older page ${index + 1} answers after pressing Load older conversations`,
-          timeout: 15_000,
-        })
-        .toBeGreaterThan(responses);
-      expect(answers[responses]?.ok()).toBe(true);
-    }
+    const presses = await page.evaluate(
+      ({ maximum, stall }) => {
+        const pressed = Promise.withResolvers<number>();
+        let count = 0;
+        let progressed = performance.now();
+        const find = () =>
+          Array.from(document.querySelectorAll("button")).find(
+            (button) => button.textContent?.trim() === "Load older conversations"
+          );
+        const finish = (outcome: () => void) => {
+          observer.disconnect();
+          clearInterval(watchdog);
+          outcome();
+        };
+        const step = () => {
+          const button = find();
+          if (button === undefined) {
+            finish(() => pressed.resolve(count));
+            return;
+          }
+          if (button.disabled) return;
+          if (count >= maximum) {
+            finish(() =>
+              pressed.reject(
+                new Error(`Load older conversations is still offered after ${count} presses`)
+              )
+            );
+            return;
+          }
+          count += 1;
+          progressed = performance.now();
+          button.click();
+        };
+        const observer = new MutationObserver(step);
+        observer.observe(document.body, {
+          attributeFilter: ["disabled"],
+          attributes: true,
+          childList: true,
+          subtree: true,
+        });
+        const watchdog = setInterval(() => {
+          if (performance.now() - progressed > stall) {
+            finish(() =>
+              pressed.reject(
+                new Error(`older page ${count} did not answer within ${stall} ms of its press`)
+              )
+            );
+          }
+        }, 1_000);
+        step();
+        return pressed.promise;
+      },
+      { maximum, stall: 15_000 }
+    );
+    await expect
+      .poll(() => answers.length, {
+        message: `the ${presses} presses of Load older conversations each have their answer`,
+        timeout: 15_000,
+      })
+      .toBeGreaterThanOrEqual(presses);
+    expect(
+      answers
+        .filter((answer) => !answer.ok())
+        .map((answer) => `${answer.status()} ${answer.url()}`),
+      "older pages the server refused"
+    ).toEqual([]);
     await expect(older).toHaveCount(0);
   } finally {
     page.off("response", record);
