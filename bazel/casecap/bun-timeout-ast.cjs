@@ -7,7 +7,7 @@ const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
 
-function scan(file, text) {
+function scan(file, text, external = {}, wanted = []) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const program = ts.createProgram(
     [file],
@@ -33,6 +33,9 @@ function scan(file, text) {
   const problems = [];
   let computedNames = false;
   const occurrence = new Map();
+  const assigned = new Map();
+  const invoked = new Map();
+  const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const simple = (node) =>
     node && (ts.isIdentifier(node) || ts.isStringLiteral(node)) ? node.text : null;
@@ -109,6 +112,15 @@ function scan(file, text) {
       }
     }
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
+    if (
+      ts.isBinaryExpression(node) &&
+      ts.isIdentifier(node.left) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    )
+      index(assigned, symbol(node.left), node.right);
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression))
+      index(invoked, symbol(node.expression), node);
     ts.forEachChild(node, collect);
   }
   collect(source);
@@ -144,20 +156,150 @@ function scan(file, text) {
     const raw = node.getText(source);
     return /^[0-9][0-9_]*$/.test(raw) ? Number(raw.replaceAll("_", "")) : null;
   }
-  function resolvedOf(node, remaining = 8) {
-    if (!node || !remaining) return null;
-    const literal = literalOf(node);
-    if (literal !== null) return literal;
-    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
-      return resolvedOf(node.expression, remaining - 1);
-    if (ts.isBinaryExpression(node)) {
-      const left = resolvedOf(node.left, remaining - 1);
-      const right = resolvedOf(node.right, remaining - 1);
-      if (left === null || right === null) return null;
-      if (node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return left * right;
-      if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) return left + right;
+  function importOf(name) {
+    const declaration = name?.declarations?.[0];
+    if (!declaration) return null;
+    if (ts.isImportSpecifier(declaration)) {
+      const clause = declaration.parent.parent;
+      if (declaration.isTypeOnly || clause.isTypeOnly) return null;
+      return [
+        clause.parent.moduleSpecifier.text,
+        (declaration.propertyName ?? declaration.name).text,
+      ];
     }
-    return resolvedOf(initializer(node), remaining - 1);
+    if (ts.isImportClause(declaration) || ts.isNamespaceImport(declaration))
+      return [ts.findAncestor(declaration, ts.isImportDeclaration).moduleSpecifier.text, null];
+    return null;
+  }
+  const externalValue = (specifier, name) =>
+    name !== null && Object.hasOwn(external, specifier) && Object.hasOwn(external[specifier], name)
+      ? external[specifier][name]
+      : undefined;
+  // The program holds only this file. bun_timeouts.py reduces the exported constants
+  // this file imports, in the same revision, and passes them in as `external`.
+  function resolvedOf(operand) {
+    let steps = 256;
+    const needs = new Map();
+    function value(node, scope) {
+      if (!node || --steps < 0) return undefined;
+      const literal = literalOf(node);
+      if (literal !== null) return literal;
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+      if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
+        return value(node.expression, scope);
+      if (ts.isBinaryExpression(node)) {
+        const left = value(node.left, scope);
+        const right = value(node.right, scope);
+        if (typeof left !== "number" || typeof right !== "number") return undefined;
+        if (node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return left * right;
+        if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) return left + right;
+        return undefined;
+      }
+      if (ts.isPropertyAccessExpression(node) && node.name.text === "length") {
+        const target = value(node.expression, scope);
+        return Array.isArray(target) || typeof target === "string" ? target.length : undefined;
+      }
+      if (ts.isIdentifier(node)) {
+        const name = symbol(node);
+        if (scope.has(name)) return scope.get(name);
+        const imported = importOf(name);
+        if (!imported) return value(initializer(node), scope);
+        const known = externalValue(...imported);
+        if (known === undefined && imported[1] !== null)
+          needs.set(JSON.stringify(imported), imported);
+        return known;
+      }
+      if (ts.isCallExpression(node)) return helperCall(node, scope);
+      return undefined;
+    }
+    function helperCall(node, scope) {
+      const declaration =
+        ts.isIdentifier(node.expression) && symbol(node.expression)?.valueDeclaration;
+      const helper =
+        declaration && ts.isFunctionDeclaration(declaration)
+          ? declaration
+          : initializer(node.expression);
+      if (
+        !helper?.body ||
+        !(
+          ts.isFunctionDeclaration(helper) ||
+          ts.isArrowFunction(helper) ||
+          ts.isFunctionExpression(helper)
+        ) ||
+        helper.asteriskToken ||
+        helper.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)
+      )
+        return undefined;
+      const result = ts.isBlock(helper.body) ? returned(helper.body) : helper.body;
+      const args = [];
+      for (const argument of node.arguments) {
+        const item = ts.isSpreadElement(argument) ? undefined : value(argument, scope);
+        if (item === undefined) return undefined;
+        args.push(item);
+      }
+      const inner = new Map(scope);
+      for (const [position, parameter] of helper.parameters.entries()) {
+        if (!ts.isIdentifier(parameter.name)) return undefined;
+        let bound = parameter.dotDotDotToken ? args.slice(position) : args[position];
+        if (bound === undefined && parameter.initializer)
+          bound = value(parameter.initializer, inner);
+        if (bound === undefined) return undefined;
+        inner.set(symbol(parameter.name), bound);
+      }
+      return value(result, inner);
+    }
+    function returned(body) {
+      const statements = body.statements;
+      const last = statements[statements.length - 1];
+      const constants = statements
+        .slice(0, -1)
+        .every(
+          (statement) =>
+            ts.isVariableStatement(statement) &&
+            statement.declarationList.flags & ts.NodeFlags.Const
+        );
+      return constants && last && ts.isReturnStatement(last) ? last.expression : undefined;
+    }
+    const result = value(operand, new Map());
+    return { value: typeof result === "number" ? result : null, needs: [...needs.values()] };
+  }
+  // The modules an unreduced operand can read: through this file's declarations,
+  // assignments, and the arguments of its same-file callers.
+  function reachOf(...operands) {
+    const modules = new Set();
+    const seen = new Set();
+    function visit(node) {
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      if (ts.isCallExpression(node) && directModule(node)) modules.add(directModule(node));
+      if (ts.isIdentifier(node)) {
+        const name = symbol(node);
+        for (const declaration of name?.declarations ?? []) {
+          const imported = importOf(name);
+          if (imported) modules.add(imported[0]);
+          const holder = ts.findAncestor(
+            declaration,
+            (item) =>
+              ts.isVariableDeclaration(item) || ts.isParameter(item) || ts.isFunctionLike(item)
+          );
+          if (holder && ts.isVariableDeclaration(holder)) visit(holder.initializer);
+          else if (holder && ts.isParameter(holder)) {
+            visit(holder.initializer);
+            const owner = holder.parent;
+            const at = owner.parameters.indexOf(holder);
+            const named =
+              owner.name ??
+              (ts.isVariableDeclaration(owner.parent) ? owner.parent.name : undefined);
+            for (const call of invoked.get(named && symbol(named)) ?? [])
+              call.arguments.slice(at, holder.dotDotDotToken ? undefined : at + 1).forEach(visit);
+          } else if (holder && ts.isFunctionLike(holder)) visit(holder.body);
+        }
+        (assigned.get(name) ?? []).forEach(visit);
+      }
+      ts.forEachChild(node, visit);
+    }
+    operands.forEach(visit);
+    return [...modules].sort();
   }
   function hookMap(operand) {
     if (!operand) return null;
@@ -311,7 +453,9 @@ function scan(file, text) {
     occurrence.set(key, ordinal);
     const raw = spreadRaw ?? operand?.getText(source) ?? null;
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
-    const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
+    const { value: resolved, needs } =
+      spreadRaw === undefined ? resolvedOf(operand) : { value: null, needs: [] };
+    const map = kind === "hook" ? hookMap(operand) : null;
     calls.push({
       kind,
       table,
@@ -320,8 +464,15 @@ function scan(file, text) {
       raw,
       literal,
       resolved,
+      needs,
+      reach:
+        raw === null || resolved !== null || map !== null
+          ? []
+          : spreadCall
+            ? reachOf(spreadCall.expression, ...spreadCall.arguments.slice(1))
+            : reachOf(spread?.expression ?? operand),
       preloadMode: kind === "default" ? preloadMode(node) : null,
-      map: kind === "hook" ? hookMap(operand) : null,
+      map,
       line: lineOf(node),
     });
     node.arguments.forEach((arg) => {
@@ -329,9 +480,54 @@ function scan(file, text) {
     });
   }
   inspect(source);
+  const exports = {};
+  const reexport = (specifier, name) => {
+    const value = externalValue(specifier, name);
+    return value === undefined ? { value: null, needs: [[specifier, name]] } : { value, needs: [] };
+  };
+  for (const statement of source.statements) {
+    if (
+      ts.isVariableStatement(statement) &&
+      statement.declarationList.flags & ts.NodeFlags.Const &&
+      statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+    ) {
+      for (const declaration of statement.declarationList.declarations) {
+        if (ts.isIdentifier(declaration.name) && wanted.includes(declaration.name.text))
+          exports[declaration.name.text] = resolvedOf(declaration.initializer);
+      }
+    }
+    if (
+      !ts.isExportDeclaration(statement) ||
+      statement.isTypeOnly ||
+      !statement.exportClause ||
+      !ts.isNamedExports(statement.exportClause)
+    )
+      continue;
+    for (const item of statement.exportClause.elements) {
+      if (item.isTypeOnly || !wanted.includes(item.name.text)) continue;
+      const local = (item.propertyName ?? item.name).text;
+      if (statement.moduleSpecifier) {
+        exports[item.name.text] = reexport(statement.moduleSpecifier.text, local);
+        continue;
+      }
+      const target = types.getExportSpecifierLocalTargetSymbol(item);
+      const from = importOf(target);
+      const declaration = target?.valueDeclaration;
+      exports[item.name.text] =
+        from && from[1] !== null
+          ? reexport(...from)
+          : !from &&
+              declaration &&
+              ts.isVariableDeclaration(declaration) &&
+              declaration.parent.flags & ts.NodeFlags.Const
+            ? resolvedOf(declaration.initializer)
+            : { value: null, needs: [] };
+    }
+  }
   return {
     calls,
     problems,
+    exports,
     staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),
@@ -340,6 +536,11 @@ function scan(file, text) {
 
 process.stdout.write(
   JSON.stringify(
-    Object.fromEntries(Object.entries(input).map(([key, [file, text]]) => [key, scan(file, text)]))
+    Object.fromEntries(
+      Object.entries(input).map(([key, [file, text, external, wanted]]) => [
+        key,
+        scan(file, text, external, wanted),
+      ])
+    )
   )
 );
