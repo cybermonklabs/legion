@@ -194,13 +194,27 @@ the check runs on: a Job on another stops before any build or read (`PLACEMENT` 
 and is placed again, which is no end of a Job. The node's machine type is checked from outside, by
 the submitter that places the Jobs.
 
+## What a settle and the sweep's verdict count
+
+Every settle of a database (`settle_traced`, and `corpus.sh`'s `settle`) waits for the block index
+that the block-index loop can drain. The loop leaves a document whose newest document version is 0
+owed, as the seed's documents with blocks and no version are once a migration of main owes them,
+so a settle leaves those out, prints their count (`OWED-UNVERSIONED`) at its start and its end, and
+stops where the two differ. Before a start migrates the copy, `boot_settle`'s `owed_before` counts
+every owed row, since the dump's schema has no `artifact_version_forms` to read a version's form.
+The sweep's verdict reads its end line's `cut`, the issues whose comparison its statement bound
+cut: such an issue was not compared, so `cut` above 0 fails the verdict, and a line that names no
+`cut` is refused.
+
 ## Tests
 
 - `go test ./loadtest -run '^TestCshaped'` (from `packages/envoy`): the schedule, the pairing,
   the seed's order, the cut drawing, the signed-rank and rank-sum tests, the shift, the noise
   rule, the record of a start, the judgement of a whole schedule and the rule of a start over the
   counts stored; the split's per-kind order against the whole plan's, the split judge's m and its
-  refusal of a check with a part missing, the script's part and its placement guard.
+  refusal of a check with a part missing, the script's part and its placement guard, the sweep's
+  verdict over its end line's `cut`, and the settle's reads of the unversioned count at its start
+  and its end.
 - `reset-test.sh`, in a test pod with the tested head as its second ref: the reset over a
   definition that filled, swept and holds a row in each table, and a start after it; and the
   candidate readers that `readers.sql` counts against the head's own statement, and a start on a

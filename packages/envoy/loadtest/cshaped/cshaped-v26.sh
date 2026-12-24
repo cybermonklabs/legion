@@ -1323,6 +1323,16 @@ void=""
 [ "${logged:-0}" -ge "$DEFAULT_PASSES" ] || void="the process logged ${logged:-no} passes, below the default $DEFAULT_PASSES"
 [ "$peak" -ge "$DEFAULT_PASSES" ] || void="${void:+$void; }the most fill passes holding a slot at once was $peak, below the default $DEFAULT_PASSES"
 say "SLOTS fill default=$DEFAULT_PASSES logged_passes=${logged:-none} samples=$(wc -l < /work/locks-fill.clean) peak=$peak counts_at_once_peak=$(awk 'BEGIN {m = 0} $3 > m {m = $3} END {print m}' /work/locks-fill.clean) held:samples=[$(awk '{c[$2]++} END {for (v in c) printf "%s:%s ", v, c[v]}' /work/locks-fill.clean)] ${void:+VOID: $void}"
+# sweep_line <line>: what the sweep's end line says: SWEPT, the issues it compared, and SWEEP_CUT,
+# the issues whose comparison its statement bound cut, which it did not compare. A line that names
+# no cut is refused: the tested head logs it.
+sweep_line() {
+  [ -z "$1" ] || [[ $1 =~ (^|\ )cut=[0-9]+(\ |$) ]] ||
+    fail "the sweep's end line names no cut (the issues whose comparison its statement bound cut), which the tested head logs: $1"
+  SWEPT=$(grep -oE '(^| )issues=[0-9]+' <<< "$1" | cut -d= -f2)
+  SWEEP_CUT=$(grep -oE '(^| )cut=[0-9]+' <<< "$1" | cut -d= -f2)
+}
+
 # sweep_run <name> <db> <port> <label>: one whole sweep through the test hook, its length and what
 # it compared, against every counted issue of the copy and 24 hours.
 sweep_run() {
@@ -1330,16 +1340,23 @@ sweep_run() {
   status=$(curl -sS --max-time 86400 -o "/work/sweep-$1.out" -w '%{http_code}' -H 'X-Dispatch-User: alice' -X POST "http://127.0.0.1:$3/api/v1/_test/backlink-sweep")
   line=$(grep 'msg="dispatch: backlink count sweep ended"' "/work/server-$1.log" | tail -1)
   counted=$(q "$2" "select count(distinct issue_key) from public.issue_backlink_counts c join public.issue_backlink_count_definitions d on d.id = c.definition_id")
-  SWEPT=$(grep -oE '(^| )issues=[0-9]+' <<< "$line" | cut -d= -f2)
+  sweep_line "$line"
   say "SWEEP $4 hook_status=$status $(q "$2" "select 'last_sweep_started_at=' || coalesce(last_sweep_started_at::text, 'none') || ' last_sweep_ended_at=' || coalesce(last_sweep_ended_at::text, 'none')
     || ' length_s=' || coalesce(round(extract(epoch from last_sweep_ended_at - last_sweep_started_at)::numeric, 3)::text, 'none') from public.issue_backlink_count_definitions")"
-  say "SWEEP $4 line: $(grep -oE '(length|issues|parts|marked)=[^ ]+' <<< "$line" | paste -sd' ') counted_issues=$counted"
+  say "SWEEP $4 line: $(grep -oE '(length|issues|parts|marked|cut)=[^ ]+' <<< "$line" | paste -sd' ') counted_issues=$counted"
   SWEEP_COUNTED=$counted
 }
+
+# sweep_verdict <within>: pass where the sweep compared every counted issue, cut none, and ended
+# within 24 hours (<within> t); an issue whose comparison was cut was not compared.
+sweep_verdict() {
+  local ok=FAIL why=''
+  [ "${SWEEP_CUT:-0}" = 0 ] || why=" (the statement bound cut the comparison of $SWEEP_CUT issues, so they were not compared)"
+  [ -n "${SWEPT:-}" ] && [ -z "$why" ] && [ "$SWEPT" -ge "$SWEEP_COUNTED" ] && [ "$1" = t ] && ok=pass
+  say "VERDICT sweep compared=${SWEPT:-none} cut=${SWEEP_CUT:-none} counted=$SWEEP_COUNTED within=24h $ok$why"
+}
 sweep_run fill cs_fill 8827 run
-sweep_ok=FAIL
-[ -n "${SWEPT:-}" ] && [ "$SWEPT" -ge "$SWEEP_COUNTED" ] && [ "$(q cs_fill "select (last_sweep_ended_at - last_sweep_started_at) <= interval '24 hours' from public.issue_backlink_count_definitions")" = t ] && sweep_ok=pass
-say "VERDICT sweep compared=${SWEPT:-none} counted=$SWEEP_COUNTED within=24h $sweep_ok"
+sweep_verdict "$(q cs_fill "select (last_sweep_ended_at - last_sweep_started_at) <= interval '24 hours' from public.issue_backlink_count_definitions")"
 stop_server fill
 
 # ---- The controls the record Job carries; the second runs as a Job of its own (ROLE control).

@@ -1454,6 +1454,62 @@ BASE_NEWEST=7 DUMP_SCHEMA=3
 	}
 }
 
+// TestCshapedPieceSettleReadsUnversionedAtItsStartAndEnd runs copy-templates-h6.sh's settle_traced:
+// it reads the block index owed to documents with no version (corpus.sh's owed_unversioned) before
+// its first read of what the database owes, and again, against the count at its start, before it
+// says the database settled.
+func TestCshapedPieceSettleReadsUnversionedAtItsStartAndEnd(t *testing.T) {
+	t.Parallel()
+	fn := strings.ReplaceAll(cshapedScriptFunc(t, "cshaped/copy-templates-h6.sh", "settle_traced"), "/work/", t.TempDir()+"/")
+	const stubs = `
+say() { echo "$*"; }
+owed() { echo owed; }
+owed_zero() { :; }
+sleep() { :; }
+owed_unversioned() { echo "unversioned $*"; OWED_UNVERSIONED=5; }
+fail() { echo "FAILED $*"; exit 1; }
+`
+	out, err := exec.Command("bash", "-c", stubs+fn+"settle_traced copy\n").Output()
+	if err != nil {
+		t.Fatalf("settle_traced: %v: %s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 3 || lines[0] != "unversioned copy start" || lines[1] != "unversioned copy end 5" || !strings.HasPrefix(lines[2], "SETTLED copy ") {
+		t.Errorf("settle_traced said %q, want the start read, the end read held to the start's count 5, then SETTLED", lines)
+	}
+}
+
+// TestCshapedScriptSweepVerdictReadsCut runs the Job script's sweep_line and sweep_verdict over the
+// sweep's end line: a sweep that compared every counted issue within 24 hours passes only where its
+// statement bound cut none (cut=0); cut=1 fails the verdict with the count, since an issue whose
+// comparison was cut was not compared; a line that names no cut is refused, and no line fails.
+func TestCshapedScriptSweepVerdictReadsCut(t *testing.T) {
+	t.Parallel()
+	fn := cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "sweep_line") + cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "sweep_verdict")
+	const ended = `time=2026-12-24T00:00:00.000Z level=INFO msg="dispatch: backlink count sweep ended" process=p definition=d length=1m9s issues=26130 parts=41000 marked=0`
+	for _, c := range []struct {
+		name, line, within, want string
+	}{
+		{"cut=0", ended + " cut=0", "t", "VERDICT sweep compared=26130 cut=0 counted=26130 within=24h pass"},
+		{"cut=1", ended + " cut=1", "t", "VERDICT sweep compared=26130 cut=1 counted=26130 within=24h FAIL (the statement bound cut the comparison of 1 issues, so they were not compared)"},
+		{"late", ended + " cut=0", "f", "VERDICT sweep compared=26130 cut=0 counted=26130 within=24h FAIL"},
+		{"short", strings.Replace(ended, "issues=26130", "issues=100", 1) + " cut=0", "t", "VERDICT sweep compared=100 cut=0 counted=26130 within=24h FAIL"},
+		{"no line", "", "t", "VERDICT sweep compared=none cut=none counted=26130 within=24h FAIL"},
+		{"no cut", ended, "t", "FAILED the sweep's end line names no cut (the issues whose comparison its statement bound cut), which the tested head logs: " + ended},
+	} {
+		cmd := exec.Command("bash", "-c", `say() { echo "$*"; }
+fail() { echo "FAILED $*"; exit 1; }
+`+fn+`SWEEP_COUNTED=26130
+sweep_line "$LINE"
+sweep_verdict "$WITHIN"`)
+		cmd.Env = append(os.Environ(), "LINE="+c.line, "WITHIN="+c.within)
+		out, _ := cmd.Output()
+		if got := strings.TrimSpace(string(out)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // TestCshapedKeptSettleKeysTheWorkersRow holds the wait's reading to the kept count worker's key
 // (refs/kept_counts_worker.go at b57518e8): an ask's row is target_kind 'ask' and its id as text.
 func TestCshapedKeptSettleKeysTheWorkersRow(t *testing.T) {

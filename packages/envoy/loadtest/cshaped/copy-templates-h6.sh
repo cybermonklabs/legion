@@ -59,10 +59,12 @@ table_writes() {
 
 # settle_traced <db> [fill]: settle's wait, with each read of what db owed written to
 # /work/settle-<db>.trace and each read that found work printed (at most one a minute), so a start
-# that drains real work is named with its time.
+# that drains real work is named with its time; reads owed_unversioned at its start and its end.
 settle_traced() {
-  local db=$1 calm=0 started=$SECONDS now ended last=-60 first_owing=none last_owing=none
+  local db=$1 calm=0 started=$SECONDS now ended last=-60 first_owing=none last_owing=none unversioned
   : > "/work/settle-$db.trace"
+  owed_unversioned "$db" start
+  unversioned=$OWED_UNVERSIONED
   for _ in $(seq 1 "${SETTLE_TRIES:-2400}"); do
     ended=1
     now=$(owed "$db") || fail "read what $db is owed"
@@ -77,6 +79,7 @@ settle_traced() {
     fi
     if owed_zero "$now" && [ "${ended:-0}" -ge 1 ]; then calm=$((calm + 1)); else calm=0; fi
     [ "$calm" -ge 3 ] && {
+      owed_unversioned "$db" end "$unversioned"
       say "SETTLED $db seconds=$((SECONDS - started)) reads=$(wc -l < "/work/settle-$db.trace") first_owing=$first_owing last_owing=$last_owing"
       return 0
     }
@@ -84,6 +87,7 @@ settle_traced() {
       say "SETTLE $db seconds=$((SECONDS - started)) $now fill_ended=$ended"
     sleep 5
   done
+  owed_unversioned "$db" end "$unversioned"
   fail "settle $db ($(owed "$db"))"
 }
 
@@ -96,7 +100,7 @@ boot_settle() {
   local name=$1 binary=$2 db=$3 port=$4 want=$5 fill=${6:-} before schema
   before=$(q "$db" 'select max(version) from schema_migrations')
   table_writes "$db" > "/work/boot-$name.before"
-  say "BOOT $name db=$db schema_before=$before at=$(date -u +%FT%T.%3NZ) owed_before='$(owed "$db")'"
+  say "BOOT $name db=$db schema_before=$before at=$(date -u +%FT%T.%3NZ) owed_before='$(owed "$db" every)' (owed_before's document_index: every owed row, read before this start migrates db)"
   start_server "$name" "$binary" "$db" "$port"
   schema=$(q "$db" 'select max(version) from schema_migrations')
   say "BOOT $name applied=$(q "$db" "select coalesce(string_agg(version::text, ',' order by version), 'none') from schema_migrations where version > '$before'") schema=$schema owed_at_up='$(owed "$db")'"

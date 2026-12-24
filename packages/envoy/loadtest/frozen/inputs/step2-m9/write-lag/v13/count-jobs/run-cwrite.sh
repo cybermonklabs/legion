@@ -145,19 +145,46 @@ window_owed() {
   esac
 }
 
+# block_index_owed <versioned|unversioned>: the block index owed to documents, counted. A row is
+# owed while its version is null or its store mark stands. The block-index loop reads each owed
+# document's newest document version, 0 where it has none (docs.Service.owedDocuments,
+# versions.IsDocument), and leaves a document at 0 owed (indexOwedDocument): the seed writes
+# documents with blocks and no version, and a migration of main owes a block index to each document
+# with a block of no position, those included, so no build drains them. versioned counts the rows
+# the loop drains, unversioned the rest.
+block_index_owed() {
+  local op='<>'
+  [ "$1" = versioned ] || op='='
+  echo "(select count(*) from public.document_block_versions b where (b.version is null or b.store_owed_at is not null)
+      and coalesce((select max(v.number) from public.artifact_versions v where v.artifact_id = b.artifact_id
+        and (v.markdown is not null or exists (select from public.artifact_version_forms version_form
+          where version_form.version_id = v.id and version_form.text_form is not null))), 0) $op 0)"
+}
+
 # owed <db>: what the server still owes the corpus before a measurement may read it, by kind: the
 # re-index queues, the mentions owed an excerpt, the search queue and fill, the priority fill, the
-# block index and the windows.
+# block index the loop can drain and the windows.
 owed() {
   q "$1" "select 'grammar=' || (select count(*) from refs_grammar_owed) || ' forms=' || (select count(*) from refs_forms_owed)
     || ' block_grammar=' || (select count(*) from block_grammar_owed)
     || ' excerpts=' || (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)
     || ' search_queue=' || (select count(*) from search_items_queue) || ' search_fill=' || (select count(*) from search_items_fill where not done)
     || ' priority_fill=' || (select count(*) from priority_members_fill where not done)
-    || ' document_index=' || (select count(*) from document_block_versions where version is null or store_owed_at is not null)
+    || ' document_index=' || $(block_index_owed versioned)
     || ' windows=' || ($(window_owed documents) + $(window_owed comments) + $(window_owed messages) + $(window_owed asks))"
 }
 owed_zero() { [[ $1 =~ ^grammar=0\ forms=0\ block_grammar=0\ excerpts=0\ search_queue=0\ search_fill=0\ priority_fill=0\ document_index=0\ windows=0$ ]]; }
+
+# owed_unversioned <db> <start|end> [count at the start]: the block index owed to documents with no
+# document version, which owed leaves out, as the line OWED-UNVERSIONED, its count kept in
+# OWED_UNVERSIONED. The seed's documents with no version are a fixed set, so at a wait's end a count
+# other than its start's stops the run.
+owed_unversioned() {
+  OWED_UNVERSIONED=$(q "$1" "select $(block_index_owed unversioned)") || fail "read the block index $1 owes documents with no version"
+  say "OWED-UNVERSIONED $1 document_index=$OWED_UNVERSIONED at=$2"
+  [ "$2" = start ] || [ "$OWED_UNVERSIONED" = "$3" ] ||
+    fail "the block index $1 owes documents with no version moved while its wait read it: document_index=$3 at the start, $OWED_UNVERSIONED at the end"
+}
 
 # start_server <name> <binary> <db> <port> [VAR=value...]: a Dispatch server with the test hooks,
 # header sign-in, no NATS and no embedder, its log in /work/server-<name>.log; waits (at most
@@ -195,9 +222,12 @@ stop_server() {
 }
 
 # settle <db> [fill]: waits until the server over db owes no work of owed's (three reads 5 s apart
-# in a row), and with fill, until the head's definition recorded its fill's end.
+# in a row), and with fill, until the head's definition recorded its fill's end; reads
+# owed_unversioned at its start and its end.
 settle() {
-  local db=$1 calm=0 started=$SECONDS now last=0
+  local db=$1 calm=0 started=$SECONDS now last=0 unversioned
+  owed_unversioned "$db" start
+  unversioned=$OWED_UNVERSIONED
   for _ in $(seq 1 "${SETTLE_TRIES:-2400}"); do
     local ended=1
     now=$(owed "$db") || fail "read what $db is owed"
@@ -205,10 +235,11 @@ settle() {
       ended=$(q "$db" "select count(*) from issue_backlink_count_definitions where fill_ended_at is not null")
     fi
     if owed_zero "$now" && [ "${ended:-0}" -ge 1 ]; then calm=$((calm + 1)); else calm=0; fi
-    [ "$calm" -ge 3 ] && { say "SETTLED $db seconds=$((SECONDS - started))"; return 0; }
+    [ "$calm" -ge 3 ] && { owed_unversioned "$db" end "$unversioned"; say "SETTLED $db seconds=$((SECONDS - started))"; return 0; }
     [ $((SECONDS - last)) -lt 60 ] || { say "SETTLE $db seconds=$((SECONDS - started)) $now fill_ended=${ended:-0}"; last=$SECONDS; }
     sleep 5
   done
+  owed_unversioned "$db" end "$unversioned"
   fail "settle $db ($(owed "$db"))"
 }
 
