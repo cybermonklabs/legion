@@ -60,6 +60,7 @@ import (
 type Log interface {
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
+	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
@@ -938,6 +939,15 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	}
 	if err := e.observe(s, r.Session, r.Epoch); err != nil {
 		return out, err
+	}
+	head, err := e.cfg.Log.Head(ctx, r.Session)
+	if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
+		return out, err
+	}
+	if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+		if err := e.stopScopes(r.Session, 0); err != nil {
+			return out, err
+		}
 	}
 	for _, call := range r.Calls {
 		if validCall(call) != nil {

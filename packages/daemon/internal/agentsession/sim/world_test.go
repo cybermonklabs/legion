@@ -413,6 +413,10 @@ func (l *execLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.
 	return seqs, nil
 }
 
+func (l *execLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error) {
+	return l.log.Head(ctx, sid)
+}
+
 // callOf is the call id of a tool event's body.
 func callOf(ev event.Event) string {
 	var b struct {

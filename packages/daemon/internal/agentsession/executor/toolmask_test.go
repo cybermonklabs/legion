@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -57,5 +58,37 @@ func TestToolwrapMasksRegisteredCredentialsBeforeSpooling(t *testing.T) {
 	const want = "ok:[redacted:CRED]|[redacted:CRED]|[redacted:CRED]|[redacted:CRED]|normal"
 	if err != nil || string(got) != want {
 		t.Fatalf("private spool = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestMaskedOutputReachesChunksAndModelPreview(t *testing.T) {
+	r := newRig(t)
+	const call, value, marker = "masked", "internal-canary-+/", "[redacted:CRED]"
+	run := r.command(call, shellArgs{Command: `
+		printf '%065533d' 0
+		printf '%s' "${CRED%??}"
+		printf '+/' >&2
+		printf '|safe-end'
+	`})
+	run.Env["CRED"] = value
+	run.SecretEnv = []string{"CRED"}
+	ctx := testwait.Context(t)
+	if err := r.e.Run(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	res := r.result(call)
+	if !strings.Contains(text(res), marker+"|safe-end") || strings.Contains(text(res), value) {
+		t.Fatalf("model preview did not mask the credential")
+	}
+	if res.OutputRef == nil || res.OutputRef.To < 2 {
+		t.Fatalf("the witness did not cross a persisted chunk boundary: %+v", res.OutputRef)
+	}
+	chunks, err := r.log.Chunks(ctx, r.sid, call, res.OutputRef.From, res.OutputRef.To)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("0", 65533) + marker + "|safe-end"
+	if string(chunks) != want {
+		t.Fatalf("persisted output = %d bytes, want %d bytes with one marker in place of the credential", len(chunks), len(want))
 	}
 }

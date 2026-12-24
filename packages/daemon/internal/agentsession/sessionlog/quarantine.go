@@ -61,8 +61,9 @@ func (l *PG) RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head 
 		// session driver. Do not parse the damaged replay or invent a tool result.
 		if _, err := tx.Exec(ctx, pg.Write(`insert into executor_stops (executor_id, session_id, call_id, epoch)
 			select e.body ->> 'executor_id', s.id, e.call_id, s.lease_epoch
-			from sessions s join events e on e.session_id = s.id and e.call_id = any(s.open_calls)
+			from sessions s join events e on e.session_id = s.id
 			where s.id = $1 and e.kind = 'tool_started' and e.author = 'executor' and e.body ->> 'executor_id' <> ''
+			    and (e.call_id = any(s.open_calls) or e.body ->> 'namespace' = 'true')
 			on conflict (executor_id, session_id, call_id) do nothing`, sid)); err != nil {
 			return err
 		}

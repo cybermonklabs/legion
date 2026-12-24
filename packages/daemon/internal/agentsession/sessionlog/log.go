@@ -26,6 +26,8 @@ type Log interface {
 	// Children are the children of parent that its close reaches: those not started detached, in
 	// the order they were created.
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
+	// Head reads the current session state without loading its history.
+	Head(ctx context.Context, sid uuid.UUID) (Head, error)
 	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
 	// request), unfenced. The actor's permission and any requested workspace are checked before
 	// the delivery id. A permitted repeat by the same actor and relay returns the first seq,
