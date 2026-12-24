@@ -83,7 +83,7 @@ Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
 The `4803fa09` capture overlays one `_test.go` harness and accepts `ordinary-child` and `held-parent` only.
 Both forms start the child with a person's Dispatch `PATCH` to `todo`.
-The harness waits for the child to plan in its own slot in the parent's tree before saving its state and event log.
+The capture waits for that child to plan on its own slot in the parent's tree before saving its state and event log.
 Capture overlays never change a producer's production or generated source.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
