@@ -91,12 +91,15 @@ function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefine
 export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): LongSessionCase {
   const { cleanup, close, openSession, skip } = liveStopFixture(extensionDirectory);
 
+  let transcriptWriteMs = Number.NaN;
   async function startLongSession(storedSteps: number, extensions: readonly string[] = []) {
     return await openSession(extensions, {
       profile: ["display:", "  collapseCompacted: false"],
       listsSends: true,
       start(binary, host, failed) {
+        const writing = performance.now();
         const resumed = writeLongSession(host.sessions, host.workspace, storedSteps);
+        transcriptWriteMs = performance.now() - writing;
         const terminal = spawnInteractive(
           binary,
           { ...host, args: ["--resume", resumed] },
@@ -352,7 +355,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         `Stop answered in ${Math.round(stopOutcome.ms)} ms`,
         `session loop blocks of 300 ms or more during the Sends: ${duringSends.length}, longest ${most(duringSends)} ms`,
         `from the Stop to ${stopWatchMs} ms after the turn: ${afterStop.length}, longest ${most(afterStop)} ms`,
-        `phases: start ${seconds(sessionStarted - began)} s, card turn and Sends ${seconds(sendsDone - sessionStarted)} s, settle ${seconds(settledAfterSends - sendsDone)} s, Stop and watch ${seconds(performance.now() - settledAfterSends)} s`,
+        `phases: start ${seconds(sessionStarted - began)} s (writing the transcript ${seconds(transcriptWriteMs)} s), card turn and Sends ${seconds(sendsDone - sessionStarted)} s, settle ${seconds(settledAfterSends - sendsDone)} s, Stop and watch ${seconds(performance.now() - settledAfterSends)} s`,
       ].join("; ")
     );
     return found;
