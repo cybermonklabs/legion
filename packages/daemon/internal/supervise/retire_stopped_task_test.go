@@ -279,15 +279,6 @@ func childrenWaitHarness(t *testing.T, c Claim, waits, stands *atomic.Bool, pace
 	return h
 }
 
-// A claim the wait stopped is queued charged nothing, its session kept, at each recovery of an
-// ended process. An operator's stop of the queued claim starts nothing. The next start of its role
-// (RequestRetry, as the outbox's start of a queued claim makes it) launches it again in that
-// session, and a stop after that start ends it to queued again.
-//
-// The negative controls are endsWhileChildrenWait answering false, which fails every queued row;
-// died asking endWhileChildrenWait after chargeDeath, which fails the death row of the turn on work
-// its issue left; and runWake asking it of a death's relaunch alone, which fails the queued rows of
-// the parked end from outside the pod and the parked displacement.
 func TestTheEndOfAProcessQueuesAClaimItsIssuesWaitStopped(t *testing.T) {
 	t.Parallel()
 	ends := []struct {

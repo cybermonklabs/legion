@@ -214,14 +214,6 @@ func waitOnAnOpenChild(t *testing.T, pool *store.Pool, parent record.Issue, chil
 	}
 }
 
-// The daemon booted through run ends the session of a waiting parent's implementer whose process ends, and
-// relaunches the same implementer of a parent that does not wait: run wires the workflow's reading
-// of the wait into every machine it builds (plan.waitsOnChildren, supervise.Deps.WaitsOnChildren),
-// and only a daemon run with the workflow open reads both wiring lines. The implementer is idle on
-// the process it records when the daemon boots, holding no task, and the fake runtime's sweep then
-// reports that process gone. Once Dispatch shows the child closed, the daemon's own controller tick
-// takes the parent back (workflow.Engine.ReturnFromChildren, from the admission pass), and the
-// outbox's start of the queued claim resumes the same implementer in the session it kept.
 func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

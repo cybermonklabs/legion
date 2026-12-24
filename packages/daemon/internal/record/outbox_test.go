@@ -2102,13 +2102,6 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	}
 }
 
-// At step the worker a merge forward's hold reaches is the role of the running step, which the
-// issue names (Issue.RunWorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
-// implementer made after implementing, in step or carried into it, holds the checker of a task at
-// the checker's step and no other role, another role of the issue's plan and Legion's tester
-// included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
-// they hold no worker of any other phase; and an issue at step that runs no step there
-// holds nobody.
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"

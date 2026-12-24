@@ -287,9 +287,6 @@ func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 	}
 }
 
-// A broker pane's end releases its registration at the broker, by its session and the launch's
-// generation, so a key left behind trades nothing: the claim's Release, and its Stop, each end
-// the pane and release.
 func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	t.Parallel()
 	for _, end := range []string{"Release", "Stop"} {
