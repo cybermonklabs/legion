@@ -261,6 +261,27 @@ theorem workRecoverySharesDecisionCut (merge : OpaqueMerge.State) (arm : WorkArm
       have b := (before arm).2 n early
       cases arm <;> exact ⟨a.1.trans b.1.symm, a.2.1.trans b.2.1.symm, a.2.2.trans b.2.2.symm⟩
 
+/-- The selected handlers differ on the exact records written by the
+same Dispatch answer, not on its request ID or on the issue epoch. -/
+theorem workRecoverySeparatesRecords (merge : OpaqueMerge.State) :
+    let good := recoveredWorkAnswer merge .original
+    let dropped := recoveredWorkAnswer merge .dropsDecision
+    let split := recoveredWorkAnswer merge .splitsIntent
+    (world good).dispatch.decided probe.obligation = some probe.decision.work ∧
+    (world good).dispatch.work probe.decision.key.issue probe.decision.request = some probe.decision.work ∧
+    (fleet good).workReplies probe.transport = some .committed ∧
+    (world dropped).dispatch.decided probe.obligation = none ∧
+    (fleet dropped).workReplies probe.transport = none ∧
+    (world split).dispatch.decided probe.obligation = some probe.decision.work ∧
+    (fleet split).workReplies probe.transport = some .committed ∧
+    (world split).dispatch.work probe.decision.key.issue probe.decision.request = none ∧
+    (world split).agents.decisions probe.obligation = some probe.decision ∧
+    good.fleet.recoverySnapshot = dropped.fleet.recoverySnapshot ∧
+    good.fleet.recoverySnapshot = split.fleet.recoverySnapshot := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+#print axioms workRecoverySeparatesRecords
+
 #print axioms workRecoverySharesDecisionCut
 
 #print axioms recoveredWorkAnswer
