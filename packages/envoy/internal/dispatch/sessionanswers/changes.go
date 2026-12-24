@@ -238,10 +238,14 @@ const cursorCheckQuery = `
 // The session's rows of event_recipients can change with no event the walk reads: the outbox's
 // lookup path and the catch-up pass write the rows of an event at or below the cursor's event after
 // the read that took the cursor. So the walk names the items of the session's rows of events at or
-// below the cursor's event, of an event_at from $3 on, the cursor's Unsettled held to the window
-// (null reads none, readTouched), read through event_recipients_session as the full read reads the
-// session's window, from $3 rather than from the window's start. The rows that did not change are
-// named too, which the render then names as the list renders them. The session's delivery intents
+// below the cursor's event that the write did not record at its commit, of an event_at from $3 on,
+// the cursor's Unsettled held to the window (null reads none, readTouched), read through
+// event_recipients_session as the full read reads the session's window, from $3 rather than from
+// the window's start. A row the write recorded at its commit, of an event at or below the cursor's,
+// was read with its event by the read that took the cursor, so reading it again would name an item
+// that did not change, on every after read while the catch-up pass lags the event's publish and
+// holds the cursor's Unsettled. The rows that did not change are named too, which the render then
+// names as the list renders them. The session's delivery intents
 // need no read of their own: a post's own intent changes the list only at the post's event and at
 // its attempt's receipt, both of which name the post, and a Retry's or an adoption's intent lists
 // nothing (pendingIntents).
@@ -294,7 +298,7 @@ var touchedQuery = `
 		from event_recipients r
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1
+		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1 and not r.at_commit
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union

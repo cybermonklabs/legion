@@ -343,6 +343,42 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 	}
 }
 
+// A row the write recorded at its event's commit was read with its event by the read that took the
+// cursor. So while the catch-up pass has not yet passed a published event, which holds the
+// position's Unsettled at it, an after read does not read that row again: idle after reads name
+// nothing, before the catch-up pass and after it.
+func TestACommitTimeRowAboveTheCatchUpCursorIsNotReadAgain(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	f.database.RecipientsCatchUpMargin = time.Microsecond
+	at := time.Now().Add(-time.Second).UTC().Truncate(time.Microsecond)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The shard is back.", at: at})
+	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at, publishedAt: &at})
+	f.mark("comment.created", comment.ID)
+	f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersReader, model.RecipientReasonRoute, 1, true)
+	f.send()
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the routed comment its commit-time row lists")
+	}
+	cursor := f.position(t)
+	if cursor.Unsettled.IsZero() {
+		t.Fatalf("the position %+v names nothing unsettled, want the published comment the catch-up pass has not passed", cursor)
+	}
+
+	for _, when := range []string{"before the catch-up pass", "after the catch-up pass"} {
+		if when == "after the catch-up pass" {
+			if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+				t.Fatalf("run the catch-up pass: %v", err)
+			}
+		}
+		idle := f.changesSince(t, answersReader, cursor)
+		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
+			t.Fatalf("an after read %s names %v changed and %v removed, want nothing", when, idle.Changed, idle.Removed)
+		}
+	}
+}
+
 func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.T) {
 	t.Parallel()
 	for _, hasCursor := range []bool{false, true} {
@@ -898,9 +934,11 @@ func TestARetryThatSupersedesAPendingAttemptRemovesItsCommentOnce(t *testing.T) 
 // The session's error callback fails a message's own attempt, writing the attempt failed and the
 // session's message.delivery receipt in one transaction, while the attempt's intent is still
 // pending; the session then replies in the same send, which moves the attempt from failed to sent
-// with the reply and appends no receipt, only the reply's message.answered. The full read lists the
-// message from that reply, and lacks it before (the control), and the first after read from a
-// cursor taken before the reply names it changed once, by the reply's event, which names the
+// with the reply. This build's reply commits its sent receipt too (api's
+// TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead); the fixture writes an
+// older build's reply, which appends no receipt, only the reply's message.answered. The full read
+// lists the message from that reply, and lacks it before (the control), and the first after read
+// from a cursor taken before the reply names it changed once, by the reply's event, which names the
 // message it answers; the after reads that follow name nothing.
 func TestAReplyAfterTheSessionsFailureReceiptNamesItsMessageOnce(t *testing.T) {
 	t.Parallel()
@@ -937,11 +975,11 @@ func TestAReplyAfterTheSessionsFailureReceiptNamesItsMessageOnce(t *testing.T) {
 
 // The same for a mention: the session's error callback fails a mention's own attempt with its
 // comment.delivery receipt while the intent is still pending, and the session then answers the
-// mention in the same send, which moves the attempt from failed to sent with the reply and appends
-// no receipt, only the reply's comment.answered, whose answers names the comment. The walk reads
-// that event as the session's own, so the first after read from a cursor taken before the reply
-// names the comment changed once, as the full read then renders it, and the after reads that
-// follow name nothing.
+// mention in the same send, which moves the attempt from failed to sent with the reply. The fixture
+// writes an older build's reply, which appends no receipt, only the reply's comment.answered, whose
+// answers names the comment. The walk reads that event as the session's own, so the first after
+// read from a cursor taken before the reply names the comment changed once, as the full read then
+// renders it, and the after reads that follow name nothing.
 func TestAReplyAfterTheSessionsFailureReceiptNamesItsMentionOnce(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
