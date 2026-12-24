@@ -24,7 +24,8 @@ So each `plugin-refresh` wake in the pacing holds a credit, and the lane never h
 A start that waits for the session store or for the pod's update round gives its credit back, because that wait can take hours.
 The retry of that start waits as a plain `launch` wake.
 The pass re-reads the machines' own waiting wakes at every orphan sweep and corrects the count, and the sweep posts the next credits' worth, so a fleet of N stale sessions that nothing holds drains in about N ÷ rate minutes.
-A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing. The refresh gate grants every request, and the pass admits in one tick every stale claim that nothing holds.
+A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing.
+The refresh gate grants every request, and the pass admits in one tick every stale claim that nothing holds.
 Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work; `claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
 
 Two relaunches stand outside the gate.
@@ -43,6 +44,7 @@ Each relaunch is made once, uncharged, through the moved-address relaunch path (
 the task of a turn in flight goes back to waiting and is delivered again, while a turn that was waited out has already retired its own finished task;
 a claim whose suspension is held for its turn is suspended instead of relaunched, and its next resume launches on the current plugin;
 a claim still launching is left to its registration, which decides it the moment it arrives).
+The runtime's `Resume` only waits out the process it replaces and never stops it, so a stale-plugin replacement suspends the old process first (`stopFirst`): a start over a process still running fails, is charged a launch failure and moves the claim two generations.
 Each relaunch logs one line, exactly `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, naming `claim`, `incarnation`, `pluginContract` (0 when the claim recorded none), `daemonApiVersion` (the daemon's own number, the first line of its `legion version --contracts`) and `trigger` (`boot`, `registration`, `activity`, or `sweep`:
 a relaunch the tree lifecycle or the store refuses leaves the claim live and stale, so the orphan sweep
 — the one periodic pass that already reads every claim — posts it again until one attempt starts).
@@ -83,6 +85,7 @@ A hold is a wait that the daemon dates and tells.
 The hold of one launch (claim and generation) begins when the daemon first holds that launch's refresh, for a turn or for any `hold`, as the daemon's clock reads it, and the store keeps that time in a table of its own, `stale_refresh_holds`, never in the claim's row.
 So a turn, a change of `hold`, a report that lets the refresh through followed by another hold at the same launch, and a daemon restart all leave it as it was, and a relaunch begins a new hold.
 The supervisor hands each of its hold decisions to the daemon's teller (`Deps.RefreshHeld` in `packages/daemon/internal/supervise/machine.go`, `refreshHeld` in `packages/daemon/internal/daemon/refresh_hold.go`), and publishes the hold it last decided on the claim's view (`ClaimView.RefreshHold`) while that hold stands.
+The supervisor calls `Deps.RefreshHeld` inside the machine's decision, under the machine's lock, so the teller reads nothing of the machine: the claim and the hold it is handed are all it has.
 The minute sweep has a teller of its own beside the stale-plugin pass, never inside it (`tellHeldRefreshes`), that reads the published hold rather than the report the store holds, so a held claim the pass posts to no machine is told too: a `read-failed` hold whose report reads settled while the refresh gate is full, or an idle claim nothing else reaches.
 The sweep's teller tells no claim the lane would not take: one with no session, no process or no capability, nor, until its round ends, one in a pod update round, which has its own bound and its own telling.
 

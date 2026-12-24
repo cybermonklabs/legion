@@ -341,9 +341,6 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		if turnsEnded == 0 && rounds > 0 {
 			full := awaitFullGate(t, d)
 			waiting = settledRefreshes(t, d, "the gate the turns end against")
-			// Each turn's end report, that nothing of its own runs, lands while its turn still
-			// runs, as a plugin sends it before the host publishes the turn's end: dated after the
-			// turn's start, so the refresh the turn's end asks for reads it.
 			reportsActivity(t, cfg, 1, settledAt(time.Now()), stale[:refreshWaveTurns]...)
 			for _, turn := range turns {
 				turn.endTurn()

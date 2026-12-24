@@ -150,7 +150,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	}
 	markedRefresh := r.pacedWake(304, "plugin refresh moved to First after the charged launch", own,
 		false, supervise.WakePluginRefresh, r.stale)
-	// The idle stale processes reported settled activity before this boot.
 	reportsActivity(t, r.cfg, 1, settledAt(time.Now()),
 		refreshes[0].key.claim, refreshes[1].key.claim, refreshes[2].key.claim, markedRefresh.key.claim)
 

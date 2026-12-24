@@ -176,8 +176,6 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	if err := h.store.PutClaim(h.ctx, stale); err != nil {
 		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
 	}
-	// The process reported, after its last turn, that nothing of its own runs: the report an
-	// automatic refresh waits for before it replaces a worker's process (supervise.ReplacementHold).
 	if known, err := h.store.PutClaimActivity(h.ctx, token, stale.Generation, claim.SessionActivity{At: time.Now()}); err != nil || !known {
 		t.Fatalf("report that nothing of %s's process runs = %t, %v", token, known, err)
 	}

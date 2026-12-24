@@ -315,17 +315,6 @@ func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 	return lingers && !holdsRole(held)
 }
 
-// waitsOnSuspendedOwner says whether a notice waits on its owning architect, its claim held,
-// whose claim is suspended by anyone but the idle release (supervise.Claim.Released) in a tree
-// that does not linger (lingers): an operator's, the controller's, a rule's, its own exit's, a
-// project release's or one recorded before sources existed. A resume lifts each, and nothing
-// lifts a project release's before the daemon's next boot (supervise.SuspendedByProjectRelease).
-// The notice is held for that architect (noticeAnswered's errNoticeWaits), behind every earlier
-// notice to it, until it resumes; for a tree root's architect its own exit suspended, the notice's
-// own attempt asks that resume where a wake reaches its issue and neither a pause nor a start
-// already queued holds it (wakeForDelivery). An architect the idle release stopped is woken for
-// the notice instead, and one that holds its role no longer in a lingering tree has stopped with
-// its tree (stoppedWithTree).
 func waitsOnSuspendedOwner(lingers bool, held supervise.ClaimView) bool {
 	return !lingers && held.State == supervise.StateSuspended && !held.Released()
 }

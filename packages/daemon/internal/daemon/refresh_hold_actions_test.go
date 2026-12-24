@@ -1,15 +1,5 @@
 package daemon
 
-// Each act a refresh-held telling names ends the hold by its own result, as the telling states it,
-// for a role held in a turn and for one held outside a turn, with its work still running: the stop
-// (in a turn, the stop ends the turn), the suspension and resume (in a turn, the suspension waits
-// for the turn's end), which resumes the role onto a new launch, the fresh session, which the
-// daemon takes only outside a turn, and the issue's move to backlog or icebox (in a turn, at the
-// turn's end), which stops the issue's agents. None of them ends the hold through the automatic
-// refresh. Each act is driven into the machine as its route drives it (internal/api's agent
-// actions and freshSession, the workflow's leave and the outbox's suspend), over the pod update
-// rig.
-
 import (
 	"errors"
 	"strings"
@@ -23,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// heldActRig is a pod update rig whose implementer is held, in a turn or outside one, with a job of
-// its own running, and whose hold has stood past the limit and been told.
 type heldActRig struct {
 	*podUpdateRig
 	posts  *stalePosts
@@ -32,9 +20,6 @@ type heldActRig struct {
 	token  claim.Token
 }
 
-// newHeldActRig holds the rig's stale implementer, in a turn (the pass's post decides the turn's
-// hold) or outside one (its process's re-registration decides the hold of its report), and tells
-// that hold past the limit.
 func newHeldActRig(t *testing.T, inTurn bool) *heldActRig {
 	t.Helper()
 	worker := claim.RoleImplementer
@@ -60,7 +45,6 @@ func newHeldActRig(t *testing.T, inTurn bool) *heldActRig {
 	return r
 }
 
-// acts is the acts the rig's one telling names.
 func (r *heldActRig) acts() string {
 	r.t.Helper()
 	told := r.tellings()
@@ -76,14 +60,11 @@ func (r *heldActRig) acts() string {
 	return reason[from:to]
 }
 
-// endsTheTurn ends the held role's turn, as Oh My Pi reports it.
 func (r *heldActRig) endsTheTurn() {
 	r.t.Helper()
 	r.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: r.token})
 }
 
-// wantHoldEnded fails the test unless the machine publishes no hold, and nothing relaunched the
-// role but what the act itself started (relaunches, the processes the act started).
 func (r *heldActRig) wantHoldEnded(relaunches int) {
 	r.t.Helper()
 	if hold, generation := r.published(claim.RoleImplementer); hold != supervise.HoldNone {
@@ -94,7 +75,6 @@ func (r *heldActRig) wantHoldEnded(relaunches int) {
 	}
 }
 
-// suspendedByTheAct fails the test unless the role is suspended by source with no process.
 func (r *heldActRig) suspendedByTheAct(source supervise.SuspendSource) {
 	r.t.Helper()
 	c := r.awaitClaim(claim.RoleImplementer, "the act's suspension to let the process go", func(c supervise.Claim) bool {
@@ -105,7 +85,6 @@ func (r *heldActRig) suspendedByTheAct(source supervise.SuspendSource) {
 	}
 }
 
-// comesBackIn is the role's new process registering on this daemon's contract in session.
 func (r *heldActRig) comesBackIn(session string) supervise.Claim {
 	r.t.Helper()
 	generation := r.claimOf(claim.RoleImplementer).Generation
@@ -120,8 +99,6 @@ func (r *heldActRig) comesBackIn(session string) supervise.Claim {
 	return r.claimOf(claim.RoleImplementer)
 }
 
-// movesTheIssueTo is a person's move of the rig's issue to status, applied through the workflow,
-// with the outbox then running what the move queued: the suspend of each agent its leave stops.
 func (r *heldActRig) movesTheIssueTo(status string) {
 	r.t.Helper()
 	if err := r.s.applySweepFacts(r.ctx, []sweptFact{{ID: "move-" + status, Fact: intake.DispatchIssue{Key: podUpdateIssue, Seq: 2,
@@ -231,8 +208,6 @@ func TestEachActAHeldRefreshsTellingNamesEndsTheHoldByItsOwnResult(t *testing.T)
 	}
 }
 
-// leavesFor is a person's move of the issue to status, which stops its phase worker: at once
-// outside a turn, at the turn's end in one.
 func (r *heldActRig) leavesFor(status string) {
 	r.t.Helper()
 	r.movesTheIssueTo(status)

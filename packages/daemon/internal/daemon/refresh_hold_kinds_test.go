@@ -1,14 +1,5 @@
 package daemon
 
-// The acts a refresh-held telling names are the ones that end that role's hold: every role is
-// offered the end of its work in its own session, the suspension and resume, and a fresh session
-// outside a turn; every role but a tree's root architect, whose stop the daemon refuses, is offered
-// the stop; and every role that a move of its issue to backlog or icebox stops is offered that move,
-// which the workflow answers from the reads its own leave makes (workflow.Engine.LeaveKeeps). The
-// telling is queued on the held role's issue, and the outbox's owner walk names the issue's
-// architect, the one above it where that architect does not hold its role, or a held architect
-// itself.
-
 import (
 	"context"
 	"slices"
@@ -25,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// heldMerged records pull request #43 of issue merged into main.
 func (r *heldRig) heldMerged(issue string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -35,7 +25,6 @@ func (r *heldRig) heldMerged(issue string) {
 	})
 }
 
-// heldCheckOpen records the production check of issue's merge #43 open on its tester, of run 1.
 func (r *heldRig) heldCheckOpen(issue string) {
 	r.t.Helper()
 	opened := tellerStart.Add(-2 * time.Hour)
@@ -46,8 +35,6 @@ func (r *heldRig) heldCheckOpen(issue string) {
 	})
 }
 
-// heldRetroOpen records the retro of no phase of issue's run 1 open on agent: beside the merge
-// where besideMerge, after the close otherwise.
 func (r *heldRig) heldRetroOpen(issue string, besideMerge bool, agent claim.Token) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -61,8 +48,6 @@ func (r *heldRig) heldRetroOpen(issue string, besideMerge bool, agent claim.Toke
 	})
 }
 
-// leaveKeeps is engine's answer to whether a move of token's issue to backlog or icebox leaves the
-// claim running, as the record holds it now.
 func (r *heldRig) leaveKeeps(engine *workflow.Engine, token claim.Token) bool {
 	r.t.Helper()
 	var kept bool
@@ -92,8 +77,7 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 	every := heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog)
 	kept := heldActions(endInTheSession, askToStop, askToSuspend, askFresh)
 	for _, tc := range []struct {
-		name string
-		// build seeds the kind's state and answers its held claim, and the engine the daemon runs.
+		name    string
 		build   func(r *heldRig) (supervise.Claim, *workflow.Engine)
 		kept    bool
 		root    bool
@@ -221,8 +205,6 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 	}
 }
 
-// doneChildsCheckWorker seeds tellerChild closed under the root in implementing, its pull request
-// #43 merged, its check open on its tester, and answers that tester's claim.
 func (r *heldRig) doneChildsCheckWorker() supervise.Claim {
 	r.t.Helper()
 	tester := tellerClaim(r.t, tellerChild, claim.RoleTester)
@@ -240,10 +222,9 @@ func (r *heldRig) doneChildsCheckWorker() supervise.Claim {
 func TestAHeldRefreshIsToldToTheOwnerOfItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		held  claim.Role
-		issue string
-		// childArchitect is the state of the child's architect.
+		name           string
+		held           claim.Role
+		issue          string
 		childArchitect supervise.ClaimState
 		owner          string
 	}{

@@ -1,12 +1,5 @@
 package daemon
 
-// The minute sweep tells a held refresh from the hold each machine publishes
-// (supervise.ClaimView.RefreshHold), beside the stale-plugin pass and not inside it
-// (tellHeldRefreshes): a claim the pass posts nothing to — an idle role whose task waits, a hold of
-// a failed read whose store row reads settled while the refresh gate is full — is told all the
-// same, and a claim the stale-plugin lane would not take is told nothing. These cases run real
-// machines over the pod update rig's store and clock, and its supervision's sweep.
-
 import (
 	"context"
 	"errors"
@@ -24,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// newHeldSweepRig is a pod update rig whose machines' feeds note every StalePlugin event they take
-// (stalePosts) and whose supervision tells held refreshes (tellsHeldRefreshes).
 func newHeldSweepRig(t *testing.T, roles ...podUpdateRole) (*podUpdateRig, *stalePosts) {
 	t.Helper()
 	posts := &stalePosts{triggers: map[claim.Token][]string{}}
@@ -34,24 +25,16 @@ func newHeldSweepRig(t *testing.T, roles ...podUpdateRole) (*podUpdateRig, *stal
 	return rig, posts
 }
 
-// tellsHeldRefreshes gives rig's supervision the teller's answers of a workflow over the rig's own
-// store and engine, and the limit tellerLimit, as the daemon wires them (plan.enqueueDecided,
-// plan.leaveKeeps, config.Config.WorkerBackground).
 func tellsHeldRefreshes(rig *podUpdateRig) {
 	w := &workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "LEGION", log: rig.log, engine: rig.engine}
 	rig.s.cfg.WorkerBackground = tellerLimit
 	rig.s.plan.enqueueDecided, rig.s.plan.leaveKeeps = w.enqueueOutboxDecided, rig.engine.LeaveKeeps
 }
 
-// staleIdle is role's claim of the rig's issue, registered in its pod, idle, on a plugin contract
-// this daemon does not speak.
 func staleIdle(role claim.Role) podUpdateRole {
 	return podUpdateRole{role: role, state: supervise.StateIdle, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1}
 }
 
-// reregistersStale is role's recorded session registering again on the contract it was seeded
-// with, which this daemon does not speak: the machine reads the replacement hold there
-// (supervise's staleRegistration), with no StalePlugin event.
 func (r *podUpdateRig) reregistersStale(role claim.Role) {
 	r.t.Helper()
 	token, generation := r.tokens[role], r.claimOf(role).Generation
@@ -60,7 +43,6 @@ func (r *podUpdateRig) reregistersStale(role claim.Role) {
 		SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role), PluginContract: api.DaemonAPIVersion() - 1})
 }
 
-// published is the hold role's machine publishes now, and the launch it holds.
 func (r *podUpdateRig) published(role claim.Role) (supervise.RefreshHold, uint64) {
 	r.t.Helper()
 	m, release := r.pinnedMachine(role)
@@ -69,7 +51,6 @@ func (r *podUpdateRig) published(role claim.Role) (supervise.RefreshHold, uint64
 	return v.RefreshHold, v.RefreshHoldGeneration
 }
 
-// wantPublished fails the test unless role's machine publishes hold over launch 1.
 func (r *podUpdateRig) wantPublished(role claim.Role, hold supervise.RefreshHold) {
 	r.t.Helper()
 	if got, generation := r.published(role); got != hold || generation != 1 {
@@ -77,8 +58,6 @@ func (r *podUpdateRig) wantPublished(role claim.Role, hold supervise.RefreshHold
 	}
 }
 
-// sweepTells is the sweep's teller over the claims the store holds now, as the orphan sweep's tick
-// hands them to it (reconcileOrphans).
 func (r *podUpdateRig) sweepTells() {
 	r.t.Helper()
 	claims, err := r.sup.EveryClaimOfProject(r.ctx)
@@ -88,13 +67,11 @@ func (r *podUpdateRig) sweepTells() {
 	r.s.tellHeldRefreshes(r.ctx, claims)
 }
 
-// tellings is every refresh-held telling the rig's outbox holds, oldest first.
 func (r *podUpdateRig) tellings() []tellerTold {
 	r.t.Helper()
 	return tellingsIn(r.t, r.pool)
 }
 
-// fullGate is a refresh gate whose every credit is held: it admits nothing.
 type fullGate struct{}
 
 func (fullGate) Admit() *supervise.RefreshCredit { return nil }
@@ -232,10 +209,6 @@ func TestADaemonWithNoWorkflowTellsTheOperatorOfAHeldIdleRoleFromTheSweep(t *tes
 	}
 }
 
-// reportsSettled is role's process reporting that nothing of its own runs, as the activity route
-// takes the report of a stale claim: handed to the claim's machine (supervise.RequestActivity), then
-// the claim's refresh raised with the trigger activity (raiseStaleRefresh), whose post is decided
-// before it returns.
 func (r *podUpdateRig) reportsSettled(role claim.Role) {
 	r.t.Helper()
 	c := r.claimOf(role)
@@ -356,8 +329,6 @@ func TestAHeldRefreshWhoseSuspensionWaitsForItsTurnsEndIsTold(t *testing.T) {
 	rig.awaitPosted(worker)
 	rig.wantPublished(worker, supervise.HoldTurn)
 	rig.sweepTells()
-	// The machine answers a suspension it holds for the turn's end with that wait, which is no
-	// failure of this case: the state below is what it decided.
 	_ = rigMachine(rig, worker).Handle(rig.ctx, supervise.RequestSuspend{Claim: rig.tokens[worker], By: supervise.SuspendedByOperator})
 	if c := rig.claimOf(worker); c.State != supervise.StateWorking || !c.SuspensionHeld {
 		t.Fatalf("the suspended role is %s (suspension held %t), want it still in its turn with its suspension waiting", c.State, c.SuspensionHeld)
@@ -419,8 +390,7 @@ func TestAHeldRefreshIsNeverToldOfAClaimTheLaneLeavesAlone(t *testing.T) {
 	worker := claim.RoleImplementer
 	for _, tc := range []struct {
 		name string
-		// rig builds the case's rig, whose worker reported work of its own running.
-		rig func(t *testing.T) *podUpdateRig
+		rig  func(t *testing.T) *podUpdateRig
 	}{
 		{name: "a launch that installs no plugin", rig: func(t *testing.T) *podUpdateRig {
 			rig, _ := newHeldSweepRig(t, staleIdle(worker))
@@ -492,9 +462,6 @@ func TestAHeldRefreshIsNeverToldOfAClaimTheLaneLeavesAlone(t *testing.T) {
 	})
 }
 
-// adoptsStaleController stores the project controller's claim and gives the rig's supervisor its
-// machine, as a boot restores it: idle in a Sandbox of its own, its session registered on a plugin
-// contract this daemon does not speak. The rig names it by its role from then on.
 func (r *podUpdateRig) adoptsStaleController() {
 	r.t.Helper()
 	token := claim.ControllerToken(podUpdateProject)
@@ -514,7 +481,6 @@ func (r *podUpdateRig) adoptsStaleController() {
 	r.tokens[claim.RoleController] = token
 }
 
-// rigMachine is role's machine in rig.
 func rigMachine(rig *podUpdateRig, role claim.Role) *supervise.Machine {
 	rig.t.Helper()
 	m, ok := rig.sup.Machine(rig.tokens[role])

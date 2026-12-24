@@ -16,8 +16,6 @@ import (
 	"time"
 )
 
-// readProcStat reads the state, parent and start ticks from /proc/<pid>/stat. The command may
-// contain spaces and parentheses, so fields are counted after its final ')'.
 func readProcStat(pid int, readFile func(string) ([]byte, error)) (state string, parent int, ticks uint64, err error) {
 	path := fmt.Sprintf("/proc/%d/stat", pid)
 	data, err := readFile(path)
@@ -33,8 +31,6 @@ func readProcStat(pid int, readFile func(string) ([]byte, error)) (state string,
 	if pidErr != nil || statPID != pid || len(fields) < 20 {
 		return "", 0, 0, fmt.Errorf("malformed %s: wrong pid or too few fields", path)
 	}
-	// After the command, field 3 (state) is fields[0], parent is fields[1], and field 22
-	// (start ticks) is fields[19]. Zero start ticks are valid for a process born at boot.
 	if len(fields[0]) != 1 || !strings.Contains("RSDZTtXxKWPI", fields[0]) {
 		return "", 0, 0, fmt.Errorf("malformed %s: invalid state %q", path, fields[0])
 	}
@@ -46,14 +42,11 @@ func readProcStat(pid int, readFile func(string) ([]byte, error)) (state string,
 	return fields[0], parent, ticks, nil
 }
 
-// staleChildIdentity pins the child before its wake; later reads never follow its PID file.
 type staleChildIdentity struct {
 	PID        int    `json:"pid"`
 	StartTicks uint64 `json:"startTicks"`
 }
 
-// readChildStat requires positive start ticks for the interruption witness. ENOENT and ESRCH
-// prove disappearance, but a failed or malformed read is unknown, never an ended child.
 func readChildStat(pid int, readFile func(string) ([]byte, error)) (ticks uint64, ended bool, err error) {
 	state, _, ticks, err := readProcStat(pid, readFile)
 	if err != nil {
@@ -68,8 +61,6 @@ func readChildStat(pid int, readFile func(string) ([]byte, error)) (ticks uint64
 	return ticks, state == "Z", nil
 }
 
-// captureChildIdentity requires a live original child with no marker. An absent stat cannot
-// pin an identity and cannot later be used as evidence of an interruption.
 func captureChildIdentity(pidFile, markerFile string, readFile func(string) ([]byte, error)) (staleChildIdentity, error) {
 	data, err := readFile(pidFile)
 	if err != nil {
@@ -95,8 +86,6 @@ func captureChildIdentity(pidFile, markerFile string, readFile func(string) ([]b
 	return staleChildIdentity{PID: pid, StartTicks: ticks}, nil
 }
 
-// staleChildEnd is an explicit observation independent of the lifecycle watch, which may already
-// have stopped. ReadError makes an unknown state visible rather than turning it into death.
 type staleChildEnd struct {
 	staleChildIdentity
 	ObservedAt   time.Time `json:"observedAt"`
@@ -123,7 +112,6 @@ func observeChildEnd(original staleChildIdentity, marker string, readFile func(s
 	return seen
 }
 
-// appendEvidence appends one JSON line best-effort. Concurrent callers hold their evidence lock.
 func appendEvidence(evidence, name string, value any) {
 	line, err := json.Marshal(value)
 	if err != nil {
@@ -135,9 +123,6 @@ func appendEvidence(evidence, name string, value any) {
 	}
 }
 
-// writeInterruptionWitness writes only a confirmed, unmarked end of the pinned original child,
-// naming the check whose failure follows it and that child. The write is best-effort; the shell
-// reader refuses missing or partial output.
 func writeInterruptionWitness(evidence, check, child string, from, to uint64, seen staleChildEnd) {
 	if seen.PID <= 0 || seen.StartTicks == 0 || from == 0 || to <= from || seen.ObservedAt.IsZero() ||
 		!seen.ChildEnded || !seen.MarkerAbsent || seen.ReadError != "" {

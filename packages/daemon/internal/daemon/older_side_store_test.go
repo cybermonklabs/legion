@@ -11,25 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// seedMigrations are the head's migrations a driver applies by name over an older side's own,
-// before it seeds that side's store with the head's store code and boots the older daemon. The
-// head's seed takes the project's tree lock (treelock.Exclusive, in OpenTreeLifecycle and
-// AdmitClaim), whose function only 20261212082621_tree_locks makes, and it writes and reads back a
-// default plan through records.Plan, which names plan_tasks.start_fresh, the column only
-// 20261222023602_start_fresh adds. TestEachSeedMigrationAddsOnlyWhatTheOlderDaemonNeverReads holds
-// every statement of each entry to one of two forms: a function created under a legion_ name that
-// no other migration of the head creates, or a column added with a constant default and no
-// constraint but not null. It reads the head's SQL alone, so that every supported older side never
-// calls such a function, and reads and writes a table that gains such a column only by named
-// columns, is checked by hand for each entry. An older side works only if its store then holds
-// every column the seed writes or reads: one from before a head migration that adds such a column
-// in a form this rule refuses fails at the seed with SQLSTATE 42703, after both builds.
 var seedMigrations = []string{"20261212082621_tree_locks.up.sql", "20261222023602_start_fresh.up.sql"}
 
-// olderSideStore is the set a driver applies before an older daemon boots: older, the older
-// commit's own migrations, then, in the order names lists them, each of head's migrations named
-// there whose version older does not hold. It answers that set and the names of the head's
-// migrations it added. A name the head does not embed is refused, since no run could apply it.
 func olderSideStore(older, head []migrations.Migration, names []string) ([]migrations.Migration, []string, error) {
 	held := map[int]bool{}
 	for _, migration := range older {
@@ -116,25 +99,11 @@ func TestAnOlderSideStoreTakesEachSeedMigrationOnce(t *testing.T) {
 	})
 }
 
-// seedStatement is the shape of a statement seedMigrations' rule admits, as sqlStatements gives
-// it: a function created under the legion_ prefix, never replaced (create or replace could change
-// one the older daemon calls, and a name without the prefix could overload one of Postgres's own),
-// or a column of one type word added with a constant default and at most not null, which the older
-// daemon never names (a unique, a key or a reference would change how its table takes the older
-// daemon's writes). Its one group is the created function's name, which seedRuleRefusal also holds
-// to the rule.
 var seedStatement = regexp.MustCompile(`^(?:create function (legion_[a-z0-9_]*)\(.*|` +
 	`alter table (?:if exists )?[a-z_][a-z0-9_]* add column (?:if not exists )?[a-z_][a-z0-9_]* [a-z_][a-z0-9_]*(?:\[\])?(?: not null)? default (?:true|false|-?[0-9]+|'[^']*')(?: not null)?)$`)
 
-// dollarTag opens and closes a dollar-quoted body: $$, or $fn$ with an ASCII tag.
 var dollarTag = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
 
-// sqlStatements splits sql into its statements, each lower-cased with its whitespace folded and
-// each dollar-quoted body read as the word body. A -- comment runs to its line's end (\n or \r),
-// and no ; or -- inside a '…' string, a "…" name or a body ends a statement or starts a comment.
-// It reads no other form, so a /* comment, a backslash in a string (as an E'…' escape writes one),
-// a $ that opens no ASCII tag or that follows a name's byte, and an unclosed quote are errors, which
-// the rule refuses, since this split could read them otherwise than Postgres's lexer does.
 func sqlStatements(sql string) ([]string, error) {
 	var statements []string
 	var statement strings.Builder
@@ -195,19 +164,12 @@ func sqlStatements(sql string) ([]string, error) {
 	return statements, nil
 }
 
-// nameByte is a byte Postgres reads inside a name, where a $ goes on with the name.
 func nameByte(b byte) bool {
 	return b == '_' || b == '$' || b >= 0x80 || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
-// createdFunction is a function a migration creates or replaces, read from its lower-cased SQL with
-// an unquoted schema dropped. A comment that names one counts too, which only makes the rule
-// stricter.
 var createdFunction = regexp.MustCompile(`create\s+(?:or\s+replace\s+)?function\s+(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s*\(`)
 
-// functionsElsewhere names each function that a migration of all but the one at version creates
-// or replaces: an older side can hold a migration numbered above a seed, so a name any other
-// migration gives can be one the older daemon calls.
 func functionsElsewhere(all []migrations.Migration, version int) map[string]bool {
 	names := map[string]bool{}
 	for _, migration := range all {
@@ -221,8 +183,6 @@ func functionsElsewhere(all []migrations.Migration, version int) map[string]bool
 	return names
 }
 
-// seedRuleRefusal says why seedMigrations' rule refuses sql, "" where it admits every statement.
-// elsewhere names each function another migration creates.
 func seedRuleRefusal(sql string, elsewhere map[string]bool) string {
 	statements, err := sqlStatements(sql)
 	if err != nil {

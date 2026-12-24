@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// staleRefreshHoldsMigration is the version of the migration that adds stale_refresh_holds. Its
-// triggers call the write fence's function (legion_tree_fence), so a store that withholds the
-// fence (treeFenceMigration) withholds it too, and Store.Migrate applies it after the fence.
 const staleRefreshHoldsMigration = 20261223114501
 
 // The migration's way back drops each hold's start and its told mark, but not the once-only marks

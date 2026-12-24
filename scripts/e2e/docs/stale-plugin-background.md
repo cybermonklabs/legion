@@ -81,9 +81,11 @@ The driver waits for M's start turn to end on its own report before the swap cle
 It stops the old daemon with `legion stop` under the same `XDG_STATE_HOME`; the stop keeps every pane, and the fixed daemon then boots on the same socket.
 Each daemon's `PATH` starts with the shared state's launcher directory, as tmux boot requires even before the daemon writes its wrappers, followed by that side's binary directory and the caller's `PATH`.
 Each daemon gets its own `LEGION_OMP_PATH`, a wrapper that runs the real Oh My Pi under that side's profile, because the tmux server the old daemon forks keeps the old daemon's environment, `OMP_PROFILE` among it, for every later pane.
+Each wrapper sits at `<side>/omp`, so a pane's command line names `omp`, by which the tmux runtime tells that a pane runs the agent (`runsAgent`).
 The old side's wrapper also holds the Oh My Pi start of worker I until the driver creates I's flag.
 
 Each pane's model is a scripted stand-in of `busy_relaunch_live_test.go` (`scriptedStandin`), one for the workers and one for the controller.
+An older side's pi-envoy appends a message after a request's last one when its read of people's answers from Dispatch changed or failed, and the panes' Dispatch answers that read 404, so a request of an old pane's turn can end in that line rather than in its prompt or its tool's result: the stand-in's rules find their marker anywhere in a request's conversation (`turnHolding`).
 Its `async` bash calls start the children, each with `timeout: 0`, since the bash tool's default deadline of 300 s would end a child the old daemon started before the swap: each child is `bash -c` that writes its own pid, waits for a flag file the driver creates, and then writes a marker that holds its finish time.
 The pacing is one wake a minute and one refresh credit (`worker_wakes_per_minute: 1`, `worker_wake_burst: 1`), which is what makes R's refresh park behind D's.
 The limit is short: `worker_background_hours: 0.3`, 18 minutes, with `worker_silence_minutes: 16`, under that limit, as the loader requires.
@@ -134,6 +136,12 @@ This precision rule applies only to the driver's command and marker bounds, not 
 
 The host is [`stale-plugin-background-host.ts`](../stale-plugin-background-host.ts), run with `bun --preload lib/stale-plugin-background-host-stub.ts` and the environment H's Oh My Pi was launched with, read from that process's `/proc/<pid>/environ`.
 It loads the old side's unpacked `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` unmodified, and the driver speaks to it in JSON lines, one request on stdin and one answer on stdout matched by `id`: `start`, `child`, `report`, `raw-activity`, `tool`, `turn` and `alive`, and its stdin closed ends it.
+A packed bundle leaves four Oh My Pi packages external, which the host supplies at run time, so the unpacked bundles resolve none of them outside an install: the stub is the Bun runtime plugin that supplies them, `@oh-my-pi/pi-coding-agent` as `packages/pi-envoy/scripts/role-takeover/host-stub.ts`'s stand-in, and `@oh-my-pi/pi-utils` and `@oh-my-pi/pi-tui` as the real packages pi-envoy's install holds, imported by the path resolved at run time because no specifier written in `scripts/e2e/lib` resolves pi-envoy's dependencies.
+`@oh-my-pi/pi-ai` and every subpath of `@oh-my-pi/pi-coding-agent` stay unresolved: the bundles import them only on demand, inside a `catch` or a failure path of their own, and none of those runs in the host's steps.
+The host never writes H's transcript: every entry a bundle appends stays in its process.
+The timers the bundles arm on the session context are kept and never run on their own: a report pass runs only when the driver sends `report`, so no pass of the host's own comes between the driver's steps.
+`report` runs pi-legion's report interval, the first 5 s interval a bundle arms once its boot `claims/ready` is answered: a bundle from before `CAPABILITY_TICK_MS` arms that interval alone, a later one whose claim has a capability arms the capability schedule's own 5 s interval right after it, and the stall sweep's 5 s interval is armed before the claim boots.
+`host-register`'s 10 s is twice the 5 s that pi-legion's `exitAfterHostStop` gives a stopped client before it exits.
 The driver closes the host after `no-refusal`, before the limit case.
 
 ### The limit case
@@ -202,6 +210,7 @@ Read failures and a generation move alone never do.
 
 Before the fixed daemon boots, the driver pins each worker's child (B0, L0, W, R0, D0 and H1) by its PID and start ticks, as it pins child R before R's wake.
 `boot-hold` reads B and L beside W, R, D and H because a build before the fix spends the boot's one free credit on the first claim in token order, B, and the first sweep's on L.
+A relaunch writes the claim's new generation before the runtime stops its child, so a read that finds the child ended at the old generation reads the claim's row again.
 Where `boot-hold` reads one of those claims at a moved generation, the driver observes its pinned child as it observes child R above, keeps that observation in `child-observations.jsonl`, and writes `interrupted-work.jsonl` with `check` `"boot-hold"` and `child` that child's name before the failure, only where it saw the child ended with no marker.
 M, which has no child, fails at a moved generation with no observation and no witness.
 

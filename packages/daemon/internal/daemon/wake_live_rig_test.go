@@ -710,7 +710,6 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 
 func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
 	r.t.Helper()
-	// Report this turn's settled work before the stream announces its end.
 	reportsActivity(r.t, r.cfg, c.Generation, settledAt(time.Now()), c.Token)
 	turn.endTurn()
 	key := pacingKey{claim: c.Token, kind: supervise.WakePluginRefresh}

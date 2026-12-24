@@ -1,13 +1,5 @@
 package supervise
 
-// The replacement hold's decisions reach the daemon two ways, so that it can tell the owner of a
-// held refresh once the hold has lasted past its limit: the machine hands every decision that
-// holds the replacement, a turn's included, to its teller (Deps.RefreshHeld), with the claim as it
-// holds it then, the task that waits for the replacement on it; and it publishes the hold its last
-// decision found on the claim's view while that hold still stands (ClaimView.RefreshHold,
-// ClaimView.RefreshHoldGeneration). The decisions themselves, and the line a hold writes once for
-// each change of hold, are plugin_hold_test.go's and plugin_hold_paths_test.go's.
-
 import (
 	"context"
 	"errors"
@@ -18,15 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// heardHold is one call of the machine's teller: the claim it was handed, the decision, and
-// whether its context carried a deadline.
 type heardHold struct {
 	claim   Claim
 	held    RefreshHeld
 	bounded bool
 }
 
-// holdTeller records every call of the machine's teller (Deps.RefreshHeld).
 type holdTeller struct {
 	mu    sync.Mutex
 	heard []heardHold
@@ -45,7 +34,6 @@ func (k *holdTeller) calls() []heardHold {
 	return slices.Clone(k.heard)
 }
 
-// wantNothingHeard is a teller no decision called.
 func (k *holdTeller) wantNothingHeard(t *testing.T) {
 	t.Helper()
 	for _, got := range k.calls() {
@@ -53,7 +41,6 @@ func (k *holdTeller) wantNothingHeard(t *testing.T) {
 	}
 }
 
-// toldHoldRig is the hold rig (newHoldRig) with a teller wired into its machine.
 func toldHoldRig(t *testing.T, state ClaimState) (*holdRig, *holdTeller) {
 	t.Helper()
 	r := newHoldRig(t, state)
@@ -62,8 +49,6 @@ func toldHoldRig(t *testing.T, state ClaimState) (*holdRig, *holdTeller) {
 	return r, teller
 }
 
-// wantHeard is the teller called n times since it was wired, each time with the decision want for
-// the launch the claim records now, handed the claim of that launch in state, under a bound.
 func (r *holdRig) wantHeard(teller *holdTeller, n int, want RefreshHeld, state ClaimState) {
 	r.t.Helper()
 	heard := teller.calls()
@@ -93,8 +78,6 @@ func sameReadErr(got, want error) bool {
 	return errors.Is(got, want)
 }
 
-// wantPublished is m's view naming hold for the launch its claim records, or no hold and no launch
-// for HoldNone.
 func (h *harness) wantPublished(m *Machine, hold RefreshHold) {
 	h.t.Helper()
 	v := m.View()
@@ -120,9 +103,7 @@ func TestEveryDecisionThatHoldsAStaleRefreshIsToldWithItsClassAndLaunch(t *testi
 	for _, row := range []struct {
 		name  string
 		state ClaimState
-		// held readies what the row's class is read from, and answers the decision the teller
-		// must hear, with no launch: the launch is the one the claim records.
-		held func(r *holdRig) RefreshHeld
+		held  func(r *holdRig) RefreshHeld
 	}{
 		{name: "turn", state: StateWorking, held: func(*holdRig) RefreshHeld { return RefreshHeld{Hold: HoldTurn} }},
 		{name: "background", state: StateIdle, held: func(r *holdRig) RefreshHeld {
@@ -276,7 +257,6 @@ func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
 	t.Run("the relaunch", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
-		// The process the relaunch starts registers on this daemon's contract (register).
 		h.deps.PluginContract = refreshContract
 		h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = refreshContract, true
 		h.reportActivity("async-job")
@@ -302,8 +282,6 @@ func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
 	})
 	t.Run("the turn's end", func(t *testing.T) {
 		r := newHoldRig(t, StateReady)
-		// The task is sent and its prompt acknowledged before the daemon's contract moves, so the
-		// turn it starts leaves its result outstanding at the turn's end.
 		r.m.deps.PluginContract = r.claim().PluginContract
 		r.must(RequestDeliver{Claim: r.token, Task: "implement the plan", Row: 7})
 		r.wantPrompts(1)

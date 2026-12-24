@@ -1,11 +1,5 @@
 package supervise
 
-// An automatic stale-plugin replacement stops the process it lets go before the runtime resumes
-// the session over it (launchNow, launchTry.stopFirst, launchTries): that process is a live one,
-// served while its refresh waited, and the runtime's Resume only waits a previous incarnation out
-// (runtime.Runtime.Resume), so a start over it fails, is charged a launch failure and moves the
-// claim two generations. A launch over a process already gone keeps its sequence.
-
 import (
 	"context"
 	"errors"
@@ -23,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// runsUntilStopped is the fake runtime holding Resume to its contract for one live process, as
-// the tmux runtime does (awaitGone): a Resume whose previous incarnation is running, which no
-// Suspend has stopped, starts nothing and fails, naming that process. A Suspend the fake refuses
-// (FailSuspend) stops nothing. Every other call is the fake's own, which records it.
 type runsUntilStopped struct {
 	*fake.Runtime
 	mu      sync.Mutex
@@ -52,8 +42,6 @@ func (r *runsUntilStopped) Resume(ctx context.Context, prev *runtime.Locator, sp
 	return r.Runtime.Resume(ctx, prev, spec)
 }
 
-// liveUntilStopped makes the claim's process the one the machine's runtime holds running until
-// a Suspend stops it (runsUntilStopped), and answers that process and the claim's generation.
 func (h *harness) liveUntilStopped() (runtime.Locator, uint64) {
 	h.t.Helper()
 	live := h.locator()
@@ -61,8 +49,6 @@ func (h *harness) liveUntilStopped() (runtime.Locator, uint64) {
 	return live, h.generation()
 }
 
-// resumeOf is the index in the fake runtime's calls of the Resume that started the claim's
-// generation, and the calls; -1 where none did.
 func (h *harness) resumeOf(generation uint64) (int, []fake.Call) {
 	calls := h.rt.Calls()
 	for i, call := range calls {
@@ -73,7 +59,6 @@ func (h *harness) resumeOf(generation uint64) (int, []fake.Call) {
 	return -1, calls
 }
 
-// suspendsOf counts the Suspend calls of loc among calls.
 func suspendsOf(calls []fake.Call, loc runtime.Locator) int {
 	n := 0
 	for _, call := range calls {
@@ -84,9 +69,6 @@ func suspendsOf(calls []fake.Call, loc runtime.Locator) int {
 	return n
 }
 
-// wantStoppedOnceBeforeItsResume is the replacement of live, the process the claim ran at
-// generation, made right: one Suspend of live, then the Resume over it at the next generation,
-// and no Suspend of it after; the claim launching at that next generation, its budgets want.
 func (h *harness) wantStoppedOnceBeforeItsResume(live runtime.Locator, generation uint64, want Budgets) {
 	h.t.Helper()
 	h.wantState(StateLaunching)
@@ -248,9 +230,6 @@ func TestAStalePluginReplacementThePauseHoldsStopsItsProcessOnce(t *testing.T) {
 	}
 }
 
-// podGateAtStop is the fake runtime reading, at each Suspend, which claim holds its issue pod's
-// start (holder, the harness's podHolder): a stop made while a try holds that start keeps every
-// other role of the pod from starting for as long as the stop waits.
 type podGateAtStop struct {
 	*fake.Runtime
 	holder func() claim.Token
@@ -333,15 +312,12 @@ func TestAStalePluginReplacementStopsItsProcessBeforeItAsksItsPodsGate(t *testin
 	})
 }
 
-// heldAtStops is the claim that held the pod's start at each Suspend, in order.
 func (r *podGateAtStop) heldAtStops() []claim.Token {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.held)
 }
 
-// refusedResumeStopLine is the line a replacement writes where the runtime refuses the stop of
-// the process it let go before its start (launchTries).
 const refusedResumeStopLine = "supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out"
 
 // A stop the runtime refuses before the replacement's start is no silent fall-through: it is
@@ -402,8 +378,6 @@ func TestAStalePluginReplacementWhoseStopIsRefusedGoesOnToItsStart(t *testing.T)
 	})
 }
 
-// wantStaleRefusal is a registration answered with the refusal naming the stale contract and the
-// daemon's.
 func wantStaleRefusal(t *testing.T, err error) {
 	t.Helper()
 	var refusal claim.Refusal

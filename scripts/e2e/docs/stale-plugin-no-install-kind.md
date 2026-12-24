@@ -55,6 +55,7 @@ The two daemons use one store, one worker stream address and one set of stand-in
 The older daemon is configured with its own image and resumes the issue's suspended implementer.
 Its Sandbox runtime launches the issue pod, whose claude-envoy registers with the older daemon under that daemon's own contract.
 The driver runs the same older binary's `legion stop --config <same path>` under the same environment and waits for its exit.
+`legion stop` exits 0 without signalling when it judges the registered pid gone, which it does for every daemon whose `argv[0]` is not named `legion`, so the driver takes only its `stopped` answer as a stop.
 HEAD then boots over that store, configured with its own image, while the pod stays on the older image.
 
 The recorder holds the worker's genuine initial `claims/ready` request until HEAD serves, then forwards its original authenticated body unchanged.

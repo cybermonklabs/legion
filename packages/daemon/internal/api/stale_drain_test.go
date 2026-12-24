@@ -21,24 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The drain is what a process on an older plugin contract is served while its automatic refresh
-// is held for the work it reported (supervise.ReplacementHold): its activity report, through the
-// claim's machine (supervise.RequestActivity), its ready, and its re-registration. Every other
-// route keeps the stale-caller refusal it gives today.
-
-// staleRefusalMessage is the message of the line every stale-caller refusal writes
-// (logStaleRefusal).
 const staleRefusalMessage = "api: refused a call from a process on another plugin contract"
 
-// staleRefusalLine is that line's message as a JSON log writes it (newStaleHarness's log).
 const staleRefusalLine = `"msg":"` + staleRefusalMessage + `"`
 
-// newDrainHarness is newHarness whose machines read each launch's activity report from the store
-// (supervise.Deps.ClaimActivity) and write a stale claim's report through it
-// (supervise.Deps.PutClaimActivity), as the daemon wires both to its store. A machine takes its
-// deps when it is made, so both are set before any claim is. Its server is newHarness's: it records
-// a current claim's report in that store too (Options.ClaimActivity), can relaunch a stale claim
-// (Options.PluginRelaunchable), and logs text into the harness's serverLog.
 func newDrainHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -47,10 +33,6 @@ func newDrainHarness(t *testing.T) *harness {
 	return h
 }
 
-// staleIdleWorker is the implementer of the issue it seeds, as the drain meets it: registered on
-// this daemon's contract, its task's turn run and ended (newLiveClaim, endTurn), and then found on
-// the contract below this daemon's (makeStale), live, holding its capability, idle and in no
-// update round.
 func staleIdleWorker(t *testing.T, h *harness) liveClaim {
 	t.Helper()
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -64,20 +46,17 @@ func staleIdleWorker(t *testing.T, h *harness) liveClaim {
 	return worker
 }
 
-// reportOver posts activity for c over the activity route with secret, as its plugin does.
 func (c liveClaim) reportOver(secret string, activity claim.SessionActivity) *httptest.ResponseRecorder {
 	return c.h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 		ClaimToken: c.token, SessionID: c.session, Secret: secret, Activity: activity,
 	}, nil)
 }
 
-// runningJob is a report that an async job of the session's own runs, read at the given time.
 func runningJob(at time.Time) claim.SessionActivity {
 	return claim.SessionActivity{At: at.UTC().Truncate(time.Microsecond),
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}
 }
 
-// rowReads holds the report token's row holds at generation to want, as the store answers it.
 func rowReads(t *testing.T, h *harness, token claim.Token, generation uint64, want claim.SessionActivity, when string) {
 	t.Helper()
 	report, held, err := h.store.ClaimActivity(context.Background(), token, generation)
@@ -171,7 +150,6 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
 	h := newDrainHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	// newLiveClaim delivers the run's task and starts its turn through the machine.
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	h.makeStale(t, worker.token, worker.session, worker.secret, DaemonAPIVersion()-1)
 	c := h.stored(worker.token)
@@ -297,17 +275,9 @@ func TestAStaleClaimsActivityKeepsItsFences(t *testing.T) {
 	})
 }
 
-// staleCredentialRow is one route of the table, as the walk below sends it an idle stale claim's
-// request: why the walk sends it nothing, or the authenticated request it sends and the shape of
-// the stale refusal the route gives today.
 type staleCredentialRow struct {
-	// skip is why the route is not walked; "" walks it.
-	skip string
-	// body is the request, authenticated by the stale claim's secret or by a grant minted while
-	// the claim was current, and otherwise valid, so the stale check is what answers it.
-	body any
-	// coded is a refusal of the credential and workflow routes' shape, Failure{Code:
-	// STALE_PLUGIN_CONTRACT}; false is the claim routes' sentence alone (refuseIfStaleClaim).
+	skip  string
+	body  any
 	coded bool
 }
 
@@ -488,9 +458,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 // machine's, or one the route makes without the machine, fails here.
 func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// gaveUp is a client that gives up on the report while the decision holds it, and sends
-		// it again once the decision has ended.
+		name   string
 		gaveUp bool
 	}{
 		{name: "a client that waits"},
@@ -531,7 +499,6 @@ func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 
 			want := 1
 			if tc.gaveUp {
-				// The client is gone; it sends the same report again.
 				first = worker.reportOver(worker.secret, report)
 				want = 2
 			}
@@ -555,15 +522,11 @@ func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 	}
 }
 
-// machineActivityWrite is one activity write a claim's machine made through the store: the event
-// that machine was deciding then, and whether the test had let the held decision go.
 type machineActivityWrite struct {
 	deciding supervise.Event
 	released bool
 }
 
-// machineActivityWrites records each activity write the claims' machines make
-// (Deps.PutClaimActivity) after watch, with what machineActivityWrite reads at that moment.
 type machineActivityWrites struct {
 	mu       sync.Mutex
 	machine  *supervise.Machine
@@ -571,8 +534,6 @@ type machineActivityWrites struct {
 	writes   []machineActivityWrite
 }
 
-// recordMachineActivityWrites wraps the machines' activity write; it must run before the claim's
-// machine exists, since a machine keeps the Deps it was made with.
 func recordMachineActivityWrites(h *harness) *machineActivityWrites {
 	recorded := &machineActivityWrites{}
 	put := h.supervisor.deps.PutClaimActivity
@@ -583,14 +544,12 @@ func recordMachineActivityWrites(h *harness) *machineActivityWrites {
 	return recorded
 }
 
-// watch starts recording machine's writes, forgetting any of the setup's.
 func (r *machineActivityWrites) watch(machine *supervise.Machine) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.machine, r.writes = machine, nil
 }
 
-// release marks that the test lets the held decision go; it runs before the release itself.
 func (r *machineActivityWrites) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -606,16 +565,12 @@ func (r *machineActivityWrites) note() {
 	r.writes = append(r.writes, machineActivityWrite{deciding: r.machine.Deciding(), released: r.released})
 }
 
-// taken is every write recorded since watch.
 func (r *machineActivityWrites) taken() []machineActivityWrite {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.writes)
 }
 
-// holdInDecision has machine, the machine of token, decide a closed stream inside the probe of
-// its process, held until the returned release, which lets the probe answer and waits for the
-// decision to end. A test that ends before it releases is released at its cleanup.
 func holdInDecision(t *testing.T, h *harness, machine *supervise.Machine, token claim.Token) (release func()) {
 	t.Helper()
 	inside, held := make(chan struct{}), make(chan struct{})

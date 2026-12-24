@@ -1,17 +1,5 @@
 package daemon
 
-// A process on a plugin contract this daemon does not speak, whose own report says background
-// work of its own runs, is not replaced by the automatic refresh: the refresh is held until the
-// process reports that the work has ended (supervise.ReplacementHold), and then it runs once. The
-// cases that read what a whole daemon does — its boot pass, its restart, the activity route and a
-// turn on the worker stream — boot the real daemon over claims seeded in the store first
-// (seedWorkflowTree), with each report written through the store's own write
-// (store.Store.PutClaimActivity). The cases that count what one refresh pass admits and says
-// drive that pass directly over a bare supervisor (newPluginSupervisor), as refresh_drop_test.go
-// does, since what they pin is the pass's own count for each call of it. Settled reports from
-// workers in an issue pod drive the activity route over the pod update rig (newPodUpdateRigWith)
-// and raise the refresh through the daemon's own lane predicate.
-
 import (
 	"bytes"
 	"context"
@@ -40,27 +28,15 @@ import (
 )
 
 const (
-	// replacementHeldLine is the line a machine writes where its stale-plugin refresh is held
-	// for what the process reported (supervise's holdsReplacement), once for each change of hold
-	// or generation.
 	replacementHeldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
-	// stalePassLine is the line each stale-plugin pass that posts at least one claim writes
-	// (refreshStalePlugins), with the counts of what it posted.
-	stalePassLine = "daemon: the stale-plugin pass posted its claims"
+	stalePassLine       = "daemon: the stale-plugin pass posted its claims"
 )
 
-// reportedSettled is reportedWith of the report that nothing of the process's own runs, dated now:
-// an automatic stale-plugin refresh replaces a worker's process only once that process has
-// reported so (supervise.ReplacementHold).
 func reportedSettled(t *testing.T, sup *supervisor, claims ...supervise.Claim) []supervise.Claim {
 	t.Helper()
 	return reportedWith(t, sup, claim.SessionActivity{At: time.Now()}, claims...)
 }
 
-// reportedWith writes each of claims to the store of sup, which holds every claim a boot
-// restores, and then activity as its process's report onto the claim's generation
-// (outboxClaimStore.PutClaimActivity, by the store's own rules). It answers the claims with the
-// report the store then holds on each, which is how a boot and a sweep read them.
 func reportedWith(t *testing.T, sup *supervisor, activity claim.SessionActivity, claims ...supervise.Claim) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -83,22 +59,15 @@ func reportedWith(t *testing.T, sup *supervisor, activity claim.SessionActivity,
 	return reported
 }
 
-// runningJobAt is a session's report that an async job of its own runs, read at at, as the store
-// keeps it (microseconds, UTC).
 func runningJobAt(at time.Time) claim.SessionActivity {
 	return claim.SessionActivity{At: at.UTC().Truncate(time.Microsecond),
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}
 }
 
-// settledAt is a session's report that nothing of its own runs, read at at, as the store keeps it
-// (microseconds, UTC): what an automatic stale-plugin refresh waits for before it replaces a
-// worker's process (supervise.ReplacementHold).
 func settledAt(at time.Time) claim.SessionActivity {
 	return claim.SessionActivity{At: at.UTC().Truncate(time.Microsecond)}
 }
 
-// reportsActivity writes activity as the report of each of tokens onto launch generation of its
-// claim, through the store's own write (store.Store.PutClaimActivity, the activity route's).
 func reportsActivity(t *testing.T, cfg config.Config, generation uint64, activity claim.SessionActivity, tokens ...claim.Token) {
 	t.Helper()
 	st, err := store.Open(context.Background(), cfg.PostgresDSN)
@@ -113,15 +82,11 @@ func reportsActivity(t *testing.T, cfg config.Config, generation uint64, activit
 	}
 }
 
-// capabilityOf is the capability hash a registration's secret is stored by (api's
-// capabilityHash), so a claim seeded with it authenticates a call that names the secret.
 func capabilityOf(secret string) []byte {
 	sum := sha256.Sum256([]byte(secret))
 	return sum[:]
 }
 
-// heldWorker is one stale worker a daemon of this file boots over: its claim and the secret,
-// boot token and session file its process holds.
 type heldWorker struct {
 	token       claim.Token
 	secret      string
@@ -130,9 +95,6 @@ type heldWorker struct {
 	running     claim.SessionActivity
 }
 
-// seedHeldWorker seeds cfg's store with an admitted tree whose implementer is live and idle on
-// plugin contract 0 at generation 1, holding a task it has not been sent, and whose process
-// reported an async job of its own running a minute ago: the claim the refresh holds.
 func seedHeldWorker(t *testing.T, cfg config.Config) heldWorker {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -159,10 +121,6 @@ func seedHeldWorker(t *testing.T, cfg config.Config) heldWorker {
 	return w
 }
 
-// heldAt holds that the daemon's pass of trigger has held w's refresh for the async job its
-// process reported: one hold line naming the claim, its generation 1, the report's time and
-// kinds and trigger, and no relaunch, no generation moved and no wake waiting for it. It waits
-// first for the claim's own decision of the pass's post, which is that line, or a relaunch.
 func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldWorker, trigger string) {
 	t.Helper()
 	holds := func() []map[string]any {
@@ -200,8 +158,6 @@ func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldW
 	}
 }
 
-// tookBackOnce requires exactly one supervise.ResentInDoubtLine of token's machine for delivery: the
-// confirmation in doubt was taken back once. The caller's check of the stored task proves its id.
 func tookBackOnce(t *testing.T, logs *syncBuffer, token claim.Token, delivery string) {
 	t.Helper()
 	taken := 0
@@ -255,7 +211,6 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 			o := fakeRuntime(rt, bound)
 			o.orphanSweep = time.Hour
 			if tc.inTurn {
-				// The restored-result bound is a timer, which the rig's still clock never fires.
 				o.clock = supervise.RealClock{}
 			}
 
@@ -274,9 +229,6 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 				if err := d.reportActivity(w.token, "ses_implementer", w.secret, claim.BackgroundWork{}); err != nil {
 					t.Fatalf("the turn's end report that nothing runs: %v", err)
 				}
-				// The route raises the refresh before its 204 and the machine decides it on its own
-				// feed, so the decision is waited for by the line it writes: the relaunch held for
-				// the turn's end, raised by the report.
 				testwait.Eventually(t, "the activity raise of "+string(w.token)+" held for its turn's end", func() bool {
 					for _, line := range loggedLines(t, logs.String(), staleRelaunchHeldLine) {
 						if line["claim"] == string(w.token) && line["trigger"] == "activity" {
@@ -293,8 +245,6 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 				t.Fatalf("the report that nothing runs any more: %v", err)
 			}
 
-			// The claim is published at generation 2 and launching before its launch calls the
-			// runtime, so the wait is for the resume itself too.
 			testwait.Eventually(t, "the refresh of "+string(w.token)+" once its work has ended", func() bool {
 				c := d.claim(w.token)
 				return c.Generation == 2 && c.State == string(supervise.StateLaunching) && len(resumesOf(rt, w.token)) > 0
@@ -306,8 +256,6 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 			if spec := resumes[0].Spec; spec.ResumeSessionFile != w.sessionFile || spec.Generation != 2 {
 				t.Fatalf("resumed %+v, want the recorded session %s at generation 2", spec, w.sessionFile)
 			}
-			// The task waits under the id it was seeded with. Where the restart's doubt was taken
-			// back, the take-back sends the task again under its own id.
 			want := "outbox:1"
 			if tc.inTurn {
 				tookBackOnce(t, logs, w.token, want)
@@ -451,8 +399,6 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 	}
 	wantLine(lines[0], "boot", 4, 2, 2)
 
-	// The settled claims are relaunched, and the next pass passes over them: it posts the held
-	// claim and the claim in a turn alone, with no credit.
 	for _, c := range settled {
 		testwait.Eventually(t, "the relaunch of the settled claim "+string(c.Token), func() bool {
 			return len(resumesOf(rt, c.Token)) == 1
@@ -467,24 +413,18 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 	}
 	wantLine(lines[1], "sweep", 2, 0, 2)
 
-	// A pass that posts nothing writes nothing.
 	s.refreshStalePlugins(t.Context(), nil, "sweep")
 	if lines = passLines(); len(lines) != 2 {
 		t.Fatalf("a pass that posted nothing wrote a line; the passes wrote %d, want two: %v", len(lines), lines)
 	}
 }
 
-// stalePosts is every StalePlugin event the claims' feeds took, by claim, with its trigger, as each
-// feed hands the event to its machine (supervisor.beforeDecision).
 type stalePosts struct {
 	mu       sync.Mutex
 	triggers map[claim.Token][]string
-	// hold, where set, keeps each StalePlugin event from its machine until the test closes it.
-	hold chan struct{}
+	hold     chan struct{}
 }
 
-// note is the feeds' hook (podUpdateRigOptions.beforeDecision): it keeps the trigger of each
-// StalePlugin event, waits for hold where it is set, and passes over every other event.
 func (p *stalePosts) note(token claim.Token, ev supervise.Event) {
 	stale, ok := ev.(supervise.StalePlugin)
 	if !ok {
@@ -498,7 +438,6 @@ func (p *stalePosts) note(token claim.Token, ev supervise.Event) {
 	}
 }
 
-// of is the trigger of each StalePlugin event token's feed took, in order.
 func (p *stalePosts) of(token claim.Token) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -523,8 +462,6 @@ func TestASettledReportRaisesTheRefreshOfAWorkerTheLaneTakes(t *testing.T) {
 				beforeDecision: posts.note,
 			}, podUpdateRole{role: role, state: supervise.StateIdle, session: true, inPod: true,
 				contract: api.DaemonAPIVersion() - 1, secret: secret})
-			// Registered after the rig's own cleanups, so it runs before them: a feed held here
-			// would otherwise keep the rig from stopping when the test ends early.
 			t.Cleanup(release)
 			token := rig.tokens[role]
 			handler := api.NewServer("127.0.0.1", 0, api.Options{
@@ -547,7 +484,6 @@ func TestASettledReportRaisesTheRefreshOfAWorkerTheLaneTakes(t *testing.T) {
 				t.Fatalf("the %s's row holds the report %+v (held %v, %v), want the settled one read at %s", role, report, held, err, settled.At)
 			}
 			release()
-			// Whatever the report raised was posted before its 204, so the mark goes behind it.
 			rig.awaitPosted(role)
 
 			if got := posts.of(token); !slices.Equal(got, []string{"activity"}) {

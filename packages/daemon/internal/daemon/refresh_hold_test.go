@@ -1,14 +1,5 @@
 package daemon
 
-// A held stale-plugin refresh tells its owner once its hold has stood past the limit: the
-// replacement hold that defers a launch's automatic refresh (supervise.ReplacementHold) is a wait,
-// kept from the first decision that held the launch (store.StartStaleRefreshHold), and once now is
-// past that start by more than `worker_background_hours` the daemon queues one refresh-held notice
-// on the held role's issue, once for the launch, also across a restart, and once more for a waiting
-// task that no telling named, once it has waited past the limit itself. These cases hand the
-// daemon's teller (supervision.refreshHeld) the hold decisions a machine makes, over a store of
-// their own, at the moments they name.
-
 import (
 	"bytes"
 	"errors"
@@ -29,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// heldWorker seeds the root tellerRoot in implementing with its implementer, which holds tellerTask of
-// implementing, queued at the hold's start and not sent, and answers that claim: a phase worker
-// whose refresh the hold defers, with the task that waits for it.
 func (r *heldRig) heldWorker() supervise.Claim {
 	r.t.Helper()
 	worker := withWaitingTask(tellerClaim(r.t, tellerRoot, claim.RoleImplementer), tellerTask, phase.Implementing, tellerStart)
@@ -39,7 +27,6 @@ func (r *heldRig) heldWorker() supervise.Claim {
 	return worker
 }
 
-// phaseWorkerActions is what a telling of a phase worker names: every action, in its order.
 var phaseWorkerActions = heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog)
 
 // A hold of each class tells nothing at its start, at the limit less a second or at the limit
@@ -54,11 +41,9 @@ func TestAHeldRefreshTellsItsOwnerOnlyPastTheLimit(t *testing.T) {
 	t.Parallel()
 	unread := errors.New("the store did not answer within its bound")
 	for _, tc := range []struct {
-		name string
-		hold supervise.RefreshHold
-		// state is the claim's state at the decisions.
-		state supervise.ClaimState
-		// report is what the store holds of the launch's process, none where nil.
+		name    string
+		hold    supervise.RefreshHold
+		state   supervise.ClaimState
 		report  *claim.SessionActivity
 		readErr error
 		reason  string
@@ -262,10 +247,8 @@ func TestAHeldRefreshIsToldOncePerLaunch(t *testing.T) {
 func TestAWaitingTaskThatNoTellingNamedIsToldOncePastItsOwnLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// seen is whether the claim the launch's telling was decided over shows its task, tellerTask.
-		seen bool
-		// queued is when the waiting task is queued, from the launch's telling.
+		name   string
+		seen   bool
 		queued time.Duration
 	}{
 		{name: "queued after the telling", seen: true, queued: time.Second},
@@ -386,7 +369,6 @@ func TestAHeldRefreshKeepsItsStartThroughEveryChangeOfItsHold(t *testing.T) {
 	worker.Pending = nil
 	for _, step := range []struct {
 		after time.Duration
-		// kinds, where set, is the background work the launch's report names from this step on.
 		kinds []string
 		held  supervise.RefreshHeld
 	}{
@@ -395,8 +377,6 @@ func TestAHeldRefreshKeepsItsStartThroughEveryChangeOfItsHold(t *testing.T) {
 		{30 * time.Minute, []string{"subagent"}, supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}},
 		{30 * time.Minute, nil, supervise.RefreshHeld{Hold: supervise.HoldUnreported, Generation: 1}},
 		{30 * time.Minute, nil, supervise.RefreshHeld{Hold: supervise.HoldReadFailed, Generation: 1, ReadErr: errHeldFault}},
-		// The settled report's decision lets the refresh through and tells nothing; an hour later a
-		// turn holds the same launch again.
 		{time.Hour, nil, supervise.RefreshHeld{Hold: supervise.HoldTurn, Generation: 1}},
 	} {
 		r.clock.advance(step.after)
@@ -492,10 +472,8 @@ func TestAHeldRefreshKeepsItsStartAndItsTellingAcrossARestart(t *testing.T) {
 func TestAHeldRefreshTheStoreCannotKeepTellsNothingAndTriesAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		faults heldFaults
-		// atStart is whether the fault meets the decision at the hold's start, rather than the one
-		// past the limit.
+		name    string
+		faults  heldFaults
 		atStart bool
 	}{
 		{name: "the read of the hold's start", faults: heldFaults{holdRead: true}},
@@ -677,9 +655,6 @@ func TestAHeldRefreshTellsItsOwnerTheOperatorByAnAlertOfARoleOnAnotherProjectsIs
 				t.Errorf("no once-only mark of the alert of %s's launch 1", held.Token)
 			}
 
-			// The workflow's queue stamps the row due on the wall clock (enqueueOutboxDecided), so the
-			// outbox that runs it reads that clock, not the rig's.
-			// The alert's key names its row's created_at, read while the row is still queued.
 			key := "legion/LEGION/outbox/" + strconv.FormatInt(alert.id, 10) + "/" +
 				strconv.FormatInt(rowCreatedAt(t, r.pool, alert.id).UnixMicro(), 10)
 			var logged bytes.Buffer
@@ -822,8 +797,6 @@ func TestADaemonWithNoWorkflowWritesNoLineForATellingItsStoreDoesNotCommit(t *te
 	held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
 	r.tell(worker, held)
 	r.clock.advance(tellerLimit + time.Second)
-	// A deferred trigger refuses the transaction at its commit, after every statement of the
-	// telling ran, so only a line that waits for the commit stays unwritten.
 	for _, statement := range []string{
 		`create function refuse_at_commit() returns trigger language plpgsql as $$ begin raise exception 'refused at commit'; end $$`,
 		`create constraint trigger refuse_at_commit after insert on processed_events deferrable initially deferred for each row execute function refuse_at_commit()`,

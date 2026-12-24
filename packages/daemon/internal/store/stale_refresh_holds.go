@@ -85,9 +85,6 @@ func MarkStaleRefreshHoldTold(ctx context.Context, tx pgx.Tx, token claim.Token,
 	return nil
 }
 
-// staleRefreshLaunch is generation as the bigint column holds it. No claim row holds a generation
-// above it (putClaim refuses one), so a generation past it is no launch and is refused rather than
-// wrapped to a negative key.
 func staleRefreshLaunch(token claim.Token, generation uint64) (int64, error) {
 	if generation > math.MaxInt64 {
 		return 0, fmt.Errorf("the stale refresh hold of %s: its generation %d does not fit a bigint", token, generation)
@@ -95,7 +92,6 @@ func staleRefreshLaunch(token claim.Token, generation uint64) (int64, error) {
 	return int64(generation), nil
 }
 
-// readStaleRefreshHold reads the hold of token's launch, answering pgx.ErrNoRows where none is kept.
 func readStaleRefreshHold(ctx context.Context, tx pgx.Tx, token claim.Token, launch int64) (StaleRefreshHold, error) {
 	var told *time.Time
 	hold := StaleRefreshHold{Token: token, Generation: uint64(launch)}

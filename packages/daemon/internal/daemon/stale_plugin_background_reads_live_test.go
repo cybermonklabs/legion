@@ -30,11 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ---- how a check runs and fails ----------------------------------------------------------------------
-
-// step runs one check. Its line is `check <name>: pass <detail>` (pass) or `... fail <detail>`
-// (fail); a wait or read inside it that fails the test prints the fail line here, naming the
-// test log, so every failed run names the check it stopped at.
 func (r *staleBackgroundLive) step(name string, body func()) {
 	r.current, r.printed = name, false
 	defer func() {
@@ -52,7 +47,6 @@ func (r *staleBackgroundLive) pass(format string, args ...any) {
 	r.line("pass", fmt.Sprintf(format, args...))
 }
 
-// fail ends the run at the check in progress.
 func (r *staleBackgroundLive) fail(format string, args ...any) {
 	r.t.Helper()
 	detail := fmt.Sprintf(format, args...)
@@ -60,8 +54,6 @@ func (r *staleBackgroundLive) fail(format string, args ...any) {
 	r.t.Fatalf("check %s: %s", r.current, detail)
 }
 
-// void ends the run at the check in progress as a race the pacing did not give, which the script
-// answers with exit 2 rather than a failure.
 func (r *staleBackgroundLive) void(format string, args ...any) {
 	r.t.Helper()
 	detail := fmt.Sprintf(format, args...)
@@ -69,7 +61,6 @@ func (r *staleBackgroundLive) void(format string, args ...any) {
 	r.t.Fatalf("check %s: void: %s", r.current, detail)
 }
 
-// line prints one check line, to stdout and to checks.txt in the evidence directory.
 func (r *staleBackgroundLive) line(verdict, detail string) {
 	text := fmt.Sprintf("check %s: %s %s", r.current, verdict, detail)
 	fmt.Println(text)
@@ -80,8 +71,6 @@ func (r *staleBackgroundLive) line(verdict, detail string) {
 	}
 }
 
-// ---- what the steps drive -----------------------------------------------------------------------------
-
 func (r *staleBackgroundLive) tokens() []claim.Token {
 	tokens := make([]claim.Token, 0, len(r.order))
 	for _, w := range r.order {
@@ -90,13 +79,11 @@ func (r *staleBackgroundLive) tokens() []claim.Token {
 	return tokens
 }
 
-// flag creates the child's flag, which lets it end.
 func (r *staleBackgroundLive) flag(child *staleChild) {
 	writeProofFile(r.t, child.flagFile, "end\n")
 	r.note("created %s's flag at %s", child.name, time.Now().Format(time.RFC3339Nano))
 }
 
-// awaitMarker waits for the child's marker and answers the finish time it holds.
 func (r *staleBackgroundLive) awaitMarker(child *staleChild) time.Time {
 	r.t.Helper()
 	var at time.Time
@@ -115,13 +102,11 @@ func (r *staleBackgroundLive) awaitMarker(child *staleChild) time.Time {
 	return at
 }
 
-// awaitChildRunning waits for the child to write its pid and answers once that process runs.
 func (r *staleBackgroundLive) awaitChildRunning(child *staleChild, within time.Duration) {
 	r.t.Helper()
 	r.await("child "+child.name+" to run", within, func() bool { return r.childRunning(child) })
 }
 
-// childRunning is whether the child's process runs and has not written its marker.
 func (r *staleBackgroundLive) childRunning(child *staleChild) bool {
 	if _, err := os.Stat(child.markerFile); err == nil {
 		return false
@@ -130,8 +115,6 @@ func (r *staleBackgroundLive) childRunning(child *staleChild) bool {
 	return alive
 }
 
-// childProcess is the pid the child wrote, 0 before it wrote one, and whether that process runs
-// and is no zombie.
 func childProcess(child *staleChild) (int, bool) {
 	data, err := os.ReadFile(child.pidFile)
 	if err != nil {
@@ -145,9 +128,6 @@ func childProcess(child *staleChild) (int, bool) {
 	return pid, ok && state != "Z"
 }
 
-// awaitReport waits until the claim's row holds a report at its current generation, at or after
-// since and at or after its last turn start, naming kind among its running kinds, as
-// busy_relaunch_live_test.go's awaitReported reads one, and answers that row.
 func (r *staleBackgroundLive) awaitReport(w *staleWorker, kind string, since time.Time, within time.Duration) staleRow {
 	r.t.Helper()
 	var row staleRow
@@ -159,8 +139,6 @@ func (r *staleBackgroundLive) awaitReport(w *staleWorker, kind string, since tim
 	return row
 }
 
-// reportNames is whether the row holds a report naming kind among its running kinds,
-// at or after since's millisecond and at or after its last turn start.
 func reportNames(row staleRow, kind string, since time.Time) bool {
 	if !row.ActivityBackground || row.ActivityAt == nil || !slices.Contains(strings.Split(row.ActivityKinds, ","), kind) {
 		return false
@@ -171,12 +149,6 @@ func reportNames(row staleRow, kind string, since time.Time) bool {
 	return reportedSince(row.ActivityAt, since)
 }
 
-// awaitChildReported is underTheOldDaemon's wait on a worker with a child: its report names an
-// async job running (awaitReport's reading). A start turn that ended with the child never started
-// fails at once rather than at staleOldBootWithin: once the row reads idle on a report settled at
-// or after its last turn start, and the child has written no pid for staleNoChildWithin since, the
-// stand-in's `bash` call started nothing, and model-requests.jsonl, sessions/ and panes/
-// (keepDiagnostics) say what the pane did with it.
 func (r *staleBackgroundLive) awaitChildReported(w *staleWorker) {
 	r.t.Helper()
 	var row staleRow
@@ -205,8 +177,6 @@ func (r *staleBackgroundLive) awaitChildReported(w *staleWorker) {
 	r.note("%s's row: %s", w.token, row.describe())
 }
 
-// awaitIdle waits until the claim reads ready or idle with no task, steadily for liveSettle (an
-// implementer's turn can run on once past its prompt's result), and answers when it first read so.
 func (r *staleBackgroundLive) awaitIdle(token claim.Token, within time.Duration) time.Time {
 	r.t.Helper()
 	var since time.Time
@@ -224,9 +194,6 @@ func (r *staleBackgroundLive) awaitIdle(token claim.Token, within time.Duration)
 	return since
 }
 
-// awaitRegistered waits until the claim's process at generation gen has registered at the fixed
-// contract, and answers its row. A claim that moves past gen fails the check, naming the daemon's
-// last launch failure of the claim, which is what a second launch of one relaunch follows.
 func (r *staleBackgroundLive) awaitRegistered(token claim.Token, gen uint64) staleRow {
 	r.t.Helper()
 	var row staleRow
@@ -247,7 +214,6 @@ func (r *staleBackgroundLive) awaitRegistered(token claim.Token, gen uint64) sta
 	return row
 }
 
-// awaitPasses waits for n pass lines of the stale-plugin lane from the mark from on.
 func (r *staleBackgroundLive) awaitPasses(from, n int) {
 	r.t.Helper()
 	r.await(fmt.Sprintf("%d pass lines of the stale-plugin lane", n), time.Duration(n)*staleSweepWithin, func() bool {
@@ -255,25 +221,12 @@ func (r *staleBackgroundLive) awaitPasses(from, n int) {
 	})
 }
 
-// turnHolding takes a role request whose conversation holds marker: a request of the turn a
-// prompt carrying marker began, or of a later one. busy_relaunch_live_test.go's promptCarrying
-// reads the request's last message and turnContinuing whether that message is a tool's result,
-// but pi-envoy's context hook appends a message after the last one when it reads people's answers
-// from Dispatch and the read changed or failed (withSessionAnswers, pi-envoy/extensions/
-// envoy.ts), and this rig's pane Dispatch answers that read 404 (staleDispatchFront), so each
-// request of a pane's turn ends in that line rather than in its prompt or its tool's result. A
-// rule takes the first request it matches and no other, rules are tried in the order a step
-// registers them, and no request holds the marker before the one its prompt began: a step's call
-// rule takes the turn's first request, and a hold registered after it the turn's next.
 func turnHolding(marker string) func(seenRequest) bool {
 	return func(seen seenRequest) bool {
 		return !seen.side && !seen.subagent && (strings.Contains(seen.last, marker) || strings.Contains(seen.conversation, marker))
 	}
 }
 
-// publishMessage publishes one Envoy message to the session as its listener relays one: a frame of
-// its durable consumer on the session's relay subject, the subject paneListenerHandler answered
-// its registration with, and waits for the session's `done`, which says the message was written.
 func (r *staleBackgroundLive) publishMessage(session, text string) {
 	t := r.t
 	conn := testnats.Connect(t, r.cfg.NatsURLs[0])
@@ -314,9 +267,6 @@ func (r *staleBackgroundLive) publishMessage(session, text string) {
 	}
 }
 
-// replacement is what watchLifecycle read of one claim: the generation and the Oh My Pi process it
-// watched, and the first read that found that process gone and the first read of the row at the
-// next generation.
 type replacement struct {
 	oldGeneration uint64
 	pid           int
@@ -327,8 +277,6 @@ type replacement struct {
 	mu            sync.Mutex
 }
 
-// lifecycleRead is one line of lifecycle.jsonl: one read of a claim's row and of the processes a
-// check binds to its children.
 type lifecycleRead struct {
 	At                     time.Time        `json:"at"`
 	Claim                  claim.Token      `json:"claim"`
@@ -347,8 +295,6 @@ type lifecycleRead struct {
 	ReadError              string           `json:"readError,omitempty"`
 }
 
-// lifecycleChild is one child as a lifecycle read finds it: its pid, whether that process runs,
-// and whether it has written its marker.
 type lifecycleChild struct {
 	Name   string `json:"name"`
 	PID    int    `json:"pid"`
@@ -356,13 +302,6 @@ type lifecycleChild struct {
 	Marked bool   `json:"marked"`
 }
 
-// watchLifecycle starts, before the driver creates a child's flag, the reads that bind that child
-// to its claim's process: every 200 ms it reads the claim's row and the processes (/proc/<pid>) of
-// the claim's current Oh My Pi, found under the pane's recorded pid, and of each child, and appends
-// each read to lifecycle.jsonl. It keeps the first read that found that Oh My Pi gone and the first
-// read of the row at its next generation, so each comes within 200 ms of the change it reads, and
-// stops once it holds both (or the test ends); a marker whose time comes before both is a child
-// that ended before the replacement.
 func (r *staleBackgroundLive) watchLifecycle(w *staleWorker, children ...*staleChild) *replacement {
 	row := r.row(w.token)
 	pid, ticks := ompUnder(r.omp, row.panePID)
@@ -424,8 +363,6 @@ func (r *staleBackgroundLive) watchLifecycle(w *staleWorker, children ...*staleC
 	return seen
 }
 
-// await waits until the watch has read both the old process gone and the row at the next
-// generation, and answers what it read.
 func (w *replacement) await(r *staleBackgroundLive, within time.Duration) *replacement {
 	r.t.Helper()
 	select {
@@ -444,9 +381,6 @@ func (w *replacement) await(r *staleBackgroundLive, within time.Duration) *repla
 	return w
 }
 
-// boundToMarker holds that the child's marker came before the replacement: the first read that
-// found the old Oh My Pi process gone and the first read of the row at its next generation both
-// come after the marker's time.
 func (r *staleBackgroundLive) boundToMarker(token claim.Token, seen *replacement, marked time.Time) {
 	r.t.Helper()
 	if !seen.firstGone.After(marked) {
@@ -457,10 +391,6 @@ func (r *staleBackgroundLive) boundToMarker(token claim.Token, seen *replacement
 	}
 }
 
-// ---- the claim row --------------------------------------------------------------------------------
-
-// staleRow is one claim's row as the checks read it, through SQL: the columns the hold rule reads
-// and the ones a relaunch moves.
 type staleRow struct {
 	Token                  string     `json:"token"`
 	Generation             uint64     `json:"generation"`
@@ -490,9 +420,6 @@ func (s staleRow) describe() string {
 		s.Generation, s.State, s.PluginContract, at, s.ActivityBackground, s.ActivityKinds, turn)
 }
 
-// row reads the claim's row and appends it to rows.jsonl in the evidence directory when it differs
-// from that claim's last row there: a wait reads a row every poll, and a row that stood still for
-// fifteen minutes would otherwise fill the file with copies.
 func (r *staleBackgroundLive) row(token claim.Token) staleRow {
 	r.t.Helper()
 	row, err := r.queryRow(token)
@@ -516,8 +443,6 @@ func (r *staleBackgroundLive) row(token claim.Token) staleRow {
 	return row
 }
 
-// queryRow is the claim's row, read through SQL; lifecycle reads take it from a goroutine of their
-// own, which may not end the test.
 func (r *staleBackgroundLive) queryRow(token claim.Token) (staleRow, error) {
 	var row staleRow
 	var generation, contract, failures int64
@@ -547,21 +472,12 @@ func (r *staleBackgroundLive) queryRow(token claim.Token) (staleRow, error) {
 	return row, nil
 }
 
-// appendEvidence appends value, as one JSON line, to the file name in the run's evidence
-// directory. Reads from several goroutines append through one lock, so no line is cut by another.
 func (r *staleBackgroundLive) appendEvidence(name string, value any) {
 	r.evidenceMu.Lock()
 	defer r.evidenceMu.Unlock()
 	appendEvidence(r.evidence, name, value)
 }
 
-// observeInterruption observes child's original process, pinned as original, once its claim's
-// generation has moved from from to to: until it is seen ended or marked, or staleRelaunchWithin
-// passes, since a generation write precedes the runtime's stop. The daemon is left running and the
-// child's flag is never created, and no fatal read, lifecycle await or cleanup may interrupt the
-// observation, so call it before fail, whose Fatalf starts teardown. It keeps the last observation
-// in child-observations.jsonl, writes the interruption witness of the check in progress and child
-// where that observation is an end with no marker, and answers it and whether the wait settled.
 func (r *staleBackgroundLive) observeInterruption(child *staleChild, original staleChildIdentity, from, to uint64) (staleChildEnd, bool) {
 	var seen staleChildEnd
 	observed := testwait.Holds(staleRelaunchWithin, 50*time.Millisecond, func() bool {
@@ -575,16 +491,10 @@ func (r *staleBackgroundLive) observeInterruption(child *staleChild, original st
 	return seen, observed
 }
 
-// reportedSince compares a plugin report with since at the client's precision.
-// The plugin dates reports with Date.toISOString, which retains only milliseconds.
-// A report made after since within the same millisecond is dated before since,
-// so the bound is since's millisecond; reports from earlier milliseconds stay older.
 func reportedSince(at *time.Time, since time.Time) bool {
 	return at != nil && !at.Before(since.Truncate(time.Millisecond))
 }
 
-// reportsRunning is whether the row holds a running async job's report at or after
-// since's millisecond.
 func reportsRunning(row staleRow, since time.Time) bool {
 	return row.ActivityBackground && reportedSince(row.ActivityAt, since) &&
 		slices.Contains(strings.Split(row.ActivityKinds, ","), "async-job")
@@ -593,7 +503,6 @@ func reportsRunning(row staleRow, since time.Time) bool {
 func TestStalePluginRunningReportAcceptsClientMillisecondPrecision(t *testing.T) {
 	t.Parallel()
 	sent := time.Date(2030, time.January, 1, 0, 0, 0, 123456789, time.UTC)
-	// The client samples after the command but Date.toISOString retains only milliseconds.
 	reported := sent.Add(time.Nanosecond).Truncate(time.Millisecond)
 	previous := reported.Add(-time.Millisecond)
 	next := reported.Add(time.Millisecond)
@@ -618,8 +527,6 @@ func TestStalePluginRunningReportAcceptsClientMillisecondPrecision(t *testing.T)
 	}
 }
 
-// wakeOf is the first wake the daemon's state lists for token, of kind where kind is not "", and
-// whether there is one.
 func (r *staleBackgroundLive) wakeOf(token claim.Token, kind supervise.WakeKind) (api.WakeWaiting, bool) {
 	for _, wake := range r.d.state().WakesWaiting {
 		if wake.Claim == token && (kind == "" || wake.Kind == kind) {
@@ -636,13 +543,11 @@ func sameTime(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// sameNumber is whether a decoded log attribute (a float64, decodeAttr's rule) is n.
 func sameNumber(attr any, n uint64) bool {
 	number, ok := attr.(float64)
 	return ok && number == float64(n)
 }
 
-// holdLine matches the fixed daemon's hold line of token, with hold and trigger where each is not "".
 func holdLine(token claim.Token, hold, trigger string) func(loggedRecord) bool {
 	return func(rec loggedRecord) bool {
 		return rec.Message == replacementHeldLine && rec.Attrs["claim"] == string(token) &&
@@ -650,17 +555,8 @@ func holdLine(token claim.Token, hold, trigger string) func(loggedRecord) bool {
 	}
 }
 
-// passLine matches the stale-plugin lane's pass line.
 func passLine(rec loggedRecord) bool { return rec.Message == stalePassLine }
 
-// ---- what a failed run leaves -----------------------------------------------------------------------
-
-// keepDiagnostics writes, before takeDown ends the panes and removes the Oh My Pi home, what a
-// reader of a failed run needs beside the checks and the daemons' logs: model-requests.jsonl, every
-// request each model stand-in took, in order (when, which stand-in, whether it was a turn's prompt,
-// the plugin's side question or a subagent's own, and its last message's text, a tool's result
-// included, cut at staleDiagnosticText bytes); model-rules.jsonl, each scripted answer and whether
-// a request took it; sessions/ (keepSessionFiles); and panes/ (keepPaneScreens).
 func (r *staleBackgroundLive) keepDiagnostics() {
 	for _, s := range []*scriptedStandin{r.workers, r.controller} {
 		if s == nil {
@@ -693,10 +589,6 @@ func (r *staleBackgroundLive) keepDiagnostics() {
 	r.keepPaneScreens()
 }
 
-// keepSessionFiles copies every Oh My Pi session file of the run into sessions/: each `.jsonl`
-// under a `sessions` directory of the run's home (a profile's agent directory) or of the daemon's
-// state directory (a pane's XDG data home), at its path below that directory. A session file is a
-// pane's transcript: each prompt, model answer, tool call and tool result.
 func (r *staleBackgroundLive) keepSessionFiles() {
 	below := string(os.PathSeparator) + "sessions" + string(os.PathSeparator)
 	for _, root := range []string{r.home, r.cfg.StateDir} {
@@ -724,8 +616,6 @@ func (r *staleBackgroundLive) keepSessionFiles() {
 	}
 }
 
-// keepPaneScreens writes each pane of the daemon's tmux server, its whole history, to
-// panes/<window>-<pane>.txt: what the shim and Oh My Pi printed outside the RPC stream.
 func (r *staleBackgroundLive) keepPaneScreens() {
 	out, err := r.tmux("list-panes", "-a", "-F", "#{pane_id} #{window_name}").Output()
 	if err != nil {
@@ -746,8 +636,6 @@ func (r *staleBackgroundLive) keepPaneScreens() {
 	}
 }
 
-// tmux is a command on the daemon's private tmux server: its socket, legion-<project>, under the
-// run's TMUX_TMPDIR.
 func (r *staleBackgroundLive) tmux(args ...string) *exec.Cmd {
 	cmd := exec.Command("tmux", append([]string{"-L", "legion-" + strings.ToLower(r.cfg.Project)}, args...)...)
 	cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+r.tmuxDir, "TMUX=")

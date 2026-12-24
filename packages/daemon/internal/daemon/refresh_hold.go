@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// refreshHoldEventID is the once-only mark of the telling of the hold of token's launch generation
-// that began at since (processed_events, under terminalSource), and refreshHoldTaskEventID the
-// mark of a telling that names the task delivery: the launch's telling writes it for the task it
-// names, and a later telling for a waiting task that no telling named. The start is in both:
-// it never moves while its row stands (store.StartStaleRefreshHold), so a restart tells nothing
-// twice, and a hold whose row the migration's way back deleted starts again with a start of its
-// own at the roll forward, and is told again, though nothing deletes the marks.
 func refreshHoldEventID(token claim.Token, generation uint64, since time.Time) string {
 	return fmt.Sprintf("refresh-hold:%s:%d:%d", token, generation, since.UnixNano())
 }
@@ -34,41 +27,10 @@ func refreshHoldTaskEventID(token claim.Token, generation uint64, since time.Tim
 	return fmt.Sprintf("refresh-hold:%s:%d:%d:%s", token, generation, since.UnixNano(), delivery)
 }
 
-// refreshHeld is the teller of a held stale-plugin refresh: each decision of a machine's
-// replacement hold that holds the claim's automatic refresh (supervise.Deps.RefreshHeld), and each
-// hold a machine publishes that the minute sweep finds (tellHeldRefreshes), with c the claim as
-// the machine holds it and held the decision. It runs inside the machine's decision, under its
-// lock, so it reads nothing of the machine: c and held are all it is given.
-//
-// The hold of one launch (c's token and held's generation) starts at the first decision that held
-// it, which the store keeps (store.StartStaleRefreshHold, on the daemon's clock), so a turn, a
-// change of the hold's class, a settled report between two holds and a restart all count from that
-// start, and a relaunch starts a hold of its own. Once now is past that start by more than
-// `worker_background_hours` (config.Config.WorkerBackground, workflow.PastBound, so at the limit
-// itself nothing is told), the owner of c's issue is told once for the launch (heldRefreshDue), and
-// once more for each task that waits for the refresh, has itself waited past the limit, and that no
-// telling named. The telling is a refresh-held notice queued on c's issue, naming c's claim where
-// it is not its role's own; the outbox routes it to the issue's owner (record.OwningArchitect), as
-// it routes every notice, and writes it on the issue and alerts it where that owner does not take
-// it (writeUnheardTelling). A role held on another project's issue (the operator's spawn) has no
-// owner this daemon routes to and no issue it writes on, so its telling is a refresh-held-alert
-// keyed by this daemon's project, naming the held issue, which the alert route delivers. Its acts
-// are the operator's commands (heldOperatorActs), since its reader runs the daemon. The start, the
-// decision, the once-only marks (of the launch, and of the task a telling names), the told mark and
-// the telling are one transaction (enqueueOutboxDecided, heldOwed.mark), so no restart and no
-// second teller tells anyone twice. A deployment with no workflow has no outbox: its telling is a
-// line of the daemon's log (logHeldRefresh).
-//
-// A store or record read or write that fails tells nothing and writes one Warn line, and the next
-// decision or sweep tries again. The telling holds the refresh as it was: it changes no credit, no
-// pacing, no task and no session.
 func (s *supervision) refreshHeld(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld) {
 	s.refreshHeldAt(ctx, c, held, s.plan.clock.Now())
 }
 
-// refreshHeldAt is refreshHeld at now, the moment the telling counts from and its told mark keeps.
-// A telling a waiting task owes past its own limit reads that task's mark first (heldRefreshOwed),
-// so a task the launch's telling named costs each later decision and sweep that read alone.
 func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld, now time.Time) {
 	if held.Hold == supervise.HoldNone {
 		return
@@ -136,9 +98,6 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 		"limit", s.cfg.WorkerBackground)
 }
 
-// heldOwed is the telling one decision of the teller owes, as heldRefreshOwed reads it in the
-// decision's transaction: the hold the store keeps, the once-only mark the telling goes under and
-// the marks it covers (heldRefreshDue), and its words.
 type heldOwed struct {
 	hold    store.StaleRefreshHold
 	eventID string
@@ -146,10 +105,6 @@ type heldOwed struct {
 	telling heldTelling
 }
 
-// heldRefreshOwed is the telling the hold of c's launch owes at now, nil for none, read through tx:
-// it keeps the hold's start (store.StartStaleRefreshHold), reads through records whether the
-// once-only mark of a hold told already is written (processed_events, under terminalSource), then
-// reads the acts that end the hold (acts) and the launch's report (launchReport).
 func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, held supervise.RefreshHeld,
 	now time.Time, acts func(context.Context, pgx.Tx) ([]string, error)) (*heldOwed, error) {
 	hold, err := store.StartStaleRefreshHold(ctx, tx, c.Token, held.Generation, now)
@@ -177,11 +132,6 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
 		actions: actions}}, nil
 }
 
-// mark writes through tx and records the once-only mark o goes under and, where that mark is
-// fresh, each mark it covers (processed_events, under terminalSource), and the told mark of o's
-// launch at now where the hold was not told yet (store.MarkStaleRefreshHoldTold). It answers
-// whether the mark was fresh: a telling whose mark a restart or a second teller wrote already marks
-// nothing more and is not told again.
 func (o *heldOwed) mark(ctx context.Context, tx pgx.Tx, records record.Store, now time.Time) (bool, error) {
 	fresh, err := records.MarkProcessed(ctx, tx, terminalSource, o.eventID)
 	if err != nil || !fresh {
@@ -200,18 +150,8 @@ func (o *heldOwed) mark(ctx context.Context, tx pgx.Tx, records record.Store, no
 	return true, nil
 }
 
-// heldRefreshOperatorLine is the line, at Warn, that tells the operator of a held refresh in a
-// deployment with no workflow (logHeldRefresh).
 const heldRefreshOperatorLine = "supervise: a held stale-plugin refresh has passed its limit; the daemon has no workflow, so this line is the telling to the operator"
 
-// logHeldRefresh is refreshHeldAt in a deployment with no workflow, which has no outbox to queue a
-// telling on and no issue to write on: the telling is one line of the daemon's log, at Warn
-// (heldRefreshOperatorLine), for the operator who runs the daemon, the one reader left, with the
-// operator's commands as its acts (heldOperatorActs). The daemon's own store (the supervisor's)
-// keeps the hold's start, its told mark and the once-only marks of the launch and of the task a
-// line names, under the source a queued telling's marks take (heldOwed.mark), all in one
-// transaction, and the line is written only once that transaction commits, so no restart and no
-// second teller writes a line twice. A supervision with no store tells nothing.
 func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld, now time.Time) {
 	if s.supervisor == nil || s.supervisor.store == nil {
 		return
@@ -240,23 +180,8 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
 	}
 }
 
-// heldRefreshWarnLine is the line the teller writes, at Warn, of a telling it could not write.
 const heldRefreshWarnLine = "supervise: the telling of a held stale-plugin refresh could not be written; nothing was told, and the next decision or sweep tries again"
 
-// tellHeldRefreshes is the minute sweep's teller of held refreshes (refreshHeld), over the claims
-// the sweep read: for each claim whose machine publishes a hold of the launch the claim records
-// (supervise.ClaimView.RefreshHold), it hands the teller that hold, which reads the launch's report
-// from the store itself. It runs beside the stale-plugin pass and not inside it
-// (refreshStalePlugins), and reads the hold the machine published, never one of its own from the
-// sweep's row: the pass posts nothing to an idle role whose task waits, nor to a hold of a failed
-// read whose row reads settled while the refresh gate is full, and each of those is told all the
-// same.
-//
-// A claim the stale-plugin lane does not take (laneTakes) is told nothing: one with no session, no
-// process or no capability, and one in a pod update round, whose round serves it on its contract
-// and has a bound and a telling of its own; the sweep reads it again once that round ends. A
-// supervision that neither queues a telling (plan.enqueueDecided) nor keeps a hold in the daemon's
-// own store (the supervisor's), which a test builds by hand over the pass alone, tells nothing.
 func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.Claim) {
 	if s.plan.enqueueDecided == nil && (s.supervisor == nil || s.supervisor.store == nil) {
 		return
@@ -282,14 +207,6 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
 	}
 }
 
-// heldRefreshDue is the once-only mark of the telling hold owes at now, "" for none, the further
-// marks that telling covers (heldOwed.mark), and the task it names, nil where none waits. A
-// hold not told yet owes its telling once now is past its start by more than limit, and that
-// telling covers the mark of the task it names. A hold told already owes one more for a waiting
-// task that no telling named, once it has waited past limit itself, under that task's own mark.
-// Which tasks a telling named is kept by those marks, never by comparing a task's QueuedAt with
-// the told mark: a machine stamps a delivery's QueuedAt before it publishes the claim, so a task
-// that the claim the teller was handed does not show can be older than the telling.
 func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, []string, *supervise.Delivery) {
 	task := waitingTask(c)
 	if hold.ToldAt.IsZero() {
@@ -308,8 +225,6 @@ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.D
 	return refreshHoldTaskEventID(c.Token, hold.Generation, hold.HeldSince, task.ID), nil, task
 }
 
-// waitingTask is c's task that waits for the refresh: its pending delivery while no turn has taken
-// it (supervise.Delivery.ConfirmedAt), nil otherwise. A task a turn took is the work in hand.
 func waitingTask(c supervise.Claim) *supervise.Delivery {
 	if c.Pending == nil || !c.Pending.ConfirmedAt.IsZero() {
 		return nil
@@ -317,10 +232,6 @@ func waitingTask(c supervise.Claim) *supervise.Delivery {
 	return c.Pending
 }
 
-// launchReport is the activity report the store holds for launch generation of token's claim, read
-// through tx by the rule the hold was decided by (store.ClaimActivityTx), and whether it holds one.
-// The read runs in a savepoint, so one that fails leaves tx usable and the telling goes on, naming
-// the report unread.
 func launchReport(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	read, err := tx.Begin(ctx)
 	if err != nil {
@@ -339,10 +250,6 @@ func launchReport(ctx context.Context, tx pgx.Tx, token claim.Token, generation 
 	return report, held, nil
 }
 
-// The acts that end a held refresh, as a telling names them. A tree's root architect is not
-// offered the stop, which the daemon refuses for that claim (supervise's stop); a role that its
-// issue's leave keeps is not offered the move to backlog or icebox, which does not stop it
-// (workflow.Engine.LeaveKeeps).
 const (
 	heldActEnd     = "let the work end in the session of the role"
 	heldActStop    = "ask the controller to stop the role (in a turn, the stop ends the turn)"
@@ -351,8 +258,6 @@ const (
 	heldActLeave   = "move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move occurs at the end of the turn)"
 )
 
-// heldRefreshActions is each act that ends c's hold, in their order, where kept is whether a move
-// of c's issue to backlog or icebox leaves c running.
 func heldRefreshActions(c supervise.Claim, kept bool) []string {
 	actions := []string{heldActEnd}
 	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
@@ -365,12 +270,6 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
 	return actions
 }
 
-// heldOperatorActs is each command of the operator that ends the hold of held, in their order: the
-// suspend, then the resume, which relaunches the role on the current plugin, and the stop, which
-// the daemon refuses for a tree's root architect (root). They are the acts of a telling whose reader
-// runs the daemon: the message and the alert of one its owner did not take (unheardTellingWords),
-// the alert of a role held on another project's issue, and the log line of a deployment with no
-// workflow (logHeldRefresh).
 func heldOperatorActs(held claim.Token, root bool) []string {
 	acts := []string{fmt.Sprintf("run `legion claims suspend --claim %s`, then run `legion claims resume --claim %s`", held, held)}
 	if !root {
@@ -379,9 +278,6 @@ func heldOperatorActs(held claim.Token, root bool) []string {
 	return acts
 }
 
-// heldTelling is what a refresh-held telling says: the held role and its issue, the hold's start,
-// the limit, the hold's class and, for a failed read, its error, the launch's last report as the
-// store holds it (or the error of its read), the task that waits, and the acts that end the hold.
 type heldTelling struct {
 	role      claim.Role
 	issue     string
@@ -396,9 +292,6 @@ type heldTelling struct {
 	actions   []string
 }
 
-// reason is the telling's words, in ASD-STE100, its last sentence telling the owner to read the
-// role's state first: a telling to an owner whose claim was suspended can arrive after the hold
-// ended.
 func (t heldTelling) reason() string {
 	return strings.Join([]string{
 		fmt.Sprintf("The plugin refresh of %s on %s is held since %s.", t.role, t.issue, t.since.UTC().Format(time.RFC3339)),
@@ -421,18 +314,12 @@ func (t heldTelling) holdReason() string {
 	case supervise.HoldUnreported:
 		return "Reason: the daemon holds no accepted report of the process's work since its last turn started: the process sent none, or the daemon refused each report it sent (the daemon's `api: refused a session activity report` lines)."
 	}
-	// A hold the sweep tells from the machine's published hold carries no error of the machine's
-	// read, which the machine does not publish.
 	if t.holdErr == nil {
 		return "Reason: the daemon could not read the last report of the process."
 	}
 	return fmt.Sprintf("Reason: the daemon could not read the last report of the process: %s.", storetext.FarSideError(t.holdErr.Error()))
 }
 
-// lastReport names the report's kinds with repeats removed, each once in the order it first
-// appears: the store keeps only the three known kinds (claim.BackgroundWork.KnownKinds) but keeps a
-// kind the session repeats, up to the activity route's request bound, and the telling, with the
-// message and the alert of one its owner does not take, must stay within Dispatch's bounds.
 func (t heldTelling) lastReport() string {
 	switch {
 	case t.reportErr != nil:

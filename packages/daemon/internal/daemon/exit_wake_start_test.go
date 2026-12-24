@@ -71,9 +71,6 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	}
 }
 
-// exitWakeStart is the start a wake of a role message queues for the role of tree's root whose
-// claim token its own exit suspended (workflow's listenerWakeExited): its task says the exit
-// stopped the session and this wake starts it again.
 func exitWakeStart(tree string, role claim.Role, token claim.Token) record.SuperviseRequest {
 	return record.SuperviseRequest{
 		Op: "start", Tree: tree, Role: role, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),

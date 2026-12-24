@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// inProcessWorkflowNATS is workflowNATS on a server of the in-process pool
-// (testnats.InProcessURL), which needs no container runtime.
 func inProcessWorkflowNATS(t *testing.T) string {
 	t.Helper()
 	url := testnats.InProcessURL(t)

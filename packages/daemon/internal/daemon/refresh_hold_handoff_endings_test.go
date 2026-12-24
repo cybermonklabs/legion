@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// unheardEnding is one place where the delivery of a held role's telling to its owner ends
-// undelivered: the tree it is in (lingers), the architects' claims, the telling (of role on issue
-// in ph, as the teller queues it, then as asTold makes it), what the listener answers before the
-// run (answer), how the row is driven to its ending (run, which by default runs it once with its
-// finish lost and then drains the outbox), how many times the owner was told before that ending
-// (told), whether no architect will hold the owner's role there (diskToo), which hands a notice of
-// the issue pod's disk to the controller as well, and the issue of the architect that did not take
-// the telling ("" for none) with why, as the message and the alert say it.
 type unheardEnding struct {
 	name      string
 	lingers   bool
@@ -36,9 +28,6 @@ type unheardEnding struct {
 	why       string
 }
 
-// rootWorking is the architect of the tree's root, working on its session; rootRefusing is the
-// listener answering every publish to that architect's topic with err, and rootUnheld its answer
-// that no live session holds that topic.
 func rootWorking(r *unheardRig) []supervise.Claim {
 	return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, "")}
 }
@@ -52,12 +41,6 @@ func rootUnheld(r *unheardRig) {
 	r.listener.refuse(topic, unheardNoHolder(topic))
 }
 
-// unheardEndings is each undelivered ending: an owner walk that reaches the architect a finished
-// tree suspended, a root architect that will not hold its role again (failed, retired, or released
-// in a tree that lingers, past any retro's wake), no architect for the issue, and each failure
-// ending of the shared delivery: a holder that does not take the delivery mode, a forward the
-// listener's NATS grant denies, copies spent, a message the listener refuses (to the owner's topic
-// alone) and the finished-tree check at a re-hold.
 func unheardEndings() []unheardEnding {
 	const endedClaim = "its claim has failed, retired, or is not supervised"
 	return []unheardEnding{
@@ -114,8 +97,6 @@ func unheardEndings() []unheardEnding {
 	}
 }
 
-// endAt builds tc's tree, claims and listener on the rig, queues told on tc's issue, drives its row
-// to tc's ending and answers the key the telling went out under (record.Notice.Published).
 func (r *unheardRig) endAt(tc unheardEnding, told record.Notice) string {
 	r.t.Helper()
 	if tc.claims != nil {
@@ -463,8 +444,7 @@ func TestAHeldRefreshTellsASuspendedRootByAMessageAndAnAlertWhateverItsWakeDoes(
 		name                                            string
 		by                                              supervise.SuspendSource
 		leftWorkflow, paused, sessionTaken, startQueued bool
-		// resumed is whether the telling's wake resumes the owner, which then takes it itself.
-		resumed bool
+		resumed                                         bool
 	}{
 		{name: "its own exit, of an issue a wake reaches", by: supervise.SuspendedByExit, resumed: true},
 		{name: "its own exit, its recorded session held by another claim", by: supervise.SuspendedByExit, sessionTaken: true},

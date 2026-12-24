@@ -106,20 +106,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The fixed daemon's lines the checks read are the untagged unit tests' own (replacementHeldLine
-// and stalePassLine of stale_plugin_hold_test.go, and the kind driver's noInstallStaleRefused for
-// api's logStaleRefusal): literals, because the fixed side is the binary the script built, and a
-// line whose words change fails the check that reads it, naming the words it looked for. The two
-// below are what the host's request log reads of the grant the old bundle asks for, and
-// staleLaunchFailedLine is supervise's line for a launch try the runtime refused, which a check
-// that finds a claim past its relaunch's generation names (awaitRegistered).
 const (
 	staleRefusalCode      = "STALE_PLUGIN_CONTRACT"
 	staleGrantRoute       = "/legion/v1/grants"
 	staleLaunchFailedLine = "supervise: launch failed"
 )
 
-// The inputs scripts/e2e/stale-plugin-background.sh hands the driver.
 const (
 	staleOldLegionEnv     = "STALE_PLUGIN_OLD_LEGION"
 	staleFixedLegionEnv   = "STALE_PLUGIN_FIXED_LEGION"
@@ -128,91 +120,39 @@ const (
 	staleOmpHomeEnv       = "STALE_PLUGIN_OMP_HOME"
 	staleHostBundlesEnv   = "STALE_PLUGIN_HOST_BUNDLES"
 	staleEvidenceEnv      = "STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR"
-	// staleOldMigrationsEnv names the directory holding the old side's own store migration files,
-	// which the script took from the old side's commit (migrateAsTheOlderSide).
 	staleOldMigrationsEnv = "STALE_PLUGIN_OLD_MIGRATIONS"
-	// staleFaultFileEnv is the variable the fault overlay
-	// (scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt) reads in the fixed daemon's
-	// environment: the path of the file whose presence makes the machine's activity read fail.
-	staleFaultFileEnv = "LEGION_E2E_ACTIVITY_READ_FAULT_FILE"
-	// staleFaultFile is that file's name in the run's own directory.
-	staleFaultFile = "activity-read-fails"
+	staleFaultFileEnv     = "LEGION_E2E_ACTIVITY_READ_FAULT_FILE"
+	staleFaultFile        = "activity-read-fails"
 )
 
-// The two Oh My Pi profiles the script installed each side's plugins into, under one home.
 const (
 	staleOldProfile = "old"
 	staleNewProfile = "new"
 )
 
-// The two stand-in providers: one for every worker, one for the controller.
 const (
 	staleWorkerProvider     = "workerpane"
 	staleControllerProvider = "controllerpane"
 )
 
-// The bounds of the proof's waits, each a span the fact it waits for may take.
 const (
-	// staleOldBootWithin bounds the old daemon's boot wave: up to eight seeded launches through a
-	// pacing of one wake a minute, each pane starting Oh My Pi, taking its task and starting its
-	// child.
-	staleOldBootWithin = 15 * time.Minute
-	// staleReportWithin bounds a pane's activity report: it reads its jobs every five seconds
-	// (SESSION_ACTIVITY_PERIOD_MS, pi-legion/src/session-activity-period.ts) and at each turn's end.
-	staleReportWithin = time.Minute
-	// staleSweepWithin bounds one sweep of the daemon: once a minute (daemon.go, the orphan
-	// sweep's ticker), plus a minute of margin for a sweep that runs long.
-	staleSweepWithin = 2 * time.Minute
-	// staleRelaunchWithin bounds a refresh from the fact that raises it to the new process's
-	// start: one sweep interval plus one pacing interval (worker_wakes_per_minute 1) plus the
-	// start of a real pane.
+	staleOldBootWithin  = 15 * time.Minute
+	staleReportWithin   = time.Minute
+	staleSweepWithin    = 2 * time.Minute
 	staleRelaunchWithin = 2*time.Minute + paneReady
-	// staleHostWithin bounds one answer of the host.
-	staleHostWithin = 2 * time.Minute
-	// staleHostAliveFor is how long the host must still run after its boot ready: twice the five
-	// seconds pi-legion's exitAfterHostStop gives a stopped client before process.exit(1).
-	staleHostAliveFor = 10 * time.Second
-	// staleNoChildWithin is how long underTheOldDaemon waits, once a worker's start turn has ended
-	// on a settled report naming no job, for its child's pid before it fails at once rather than at
-	// staleOldBootWithin: a child starts within milliseconds of the `bash` call that starts it.
-	staleNoChildWithin = 15 * time.Second
-	// staleDiagnosticText is how much of a model request's last message model-requests.jsonl keeps.
+	staleHostWithin     = 2 * time.Minute
+	staleHostAliveFor   = 10 * time.Second
+	staleNoChildWithin  = 15 * time.Second
 	staleDiagnosticText = 4000
 )
 
-// staleWorkerSpec is one worker a run seeds: its name and the name of the child its start task
-// starts, "" for none.
 type staleWorkerSpec struct{ name, child string }
 
-// The workers of each run, in the order the old daemon launches them. The main run's W, R, D and
-// H each run a child under the old daemon, I's start is held, and M runs none; the failed-read
-// run's F runs child F1, as W does.
-//
-// B, in both runs, is the sweep's beacon: its child B0 is never let end, so B is held background
-// at every pass of the fixed daemon and posted uncredited, and every pass writes its pass line.
-// A pass writes that line only where it posts a claim (daemon's refreshStalePlugins), so a wait
-// for "N more pass lines" after the last other stale claim has refreshed would wait for a line no
-// sweep writes; the beacon makes every sweep a fact the waits can count. In the main run B is a
-// limit role too: held with no task past the limit, then given a task that waits past it.
-//
-// L, in the main run, is the limit case's held role: its child L0 runs until limit-marker, and a
-// task of the operator's waits for it from the fixed boot on.
-//
-// M is launched last, so the phase reminder timer its start turn arms fires five minutes later,
-// well after missing-report's two passes. It starts no turn: the fixed daemon refuses its owed
-// check (claims/owed) of M's stale claim, so the timer sends no reminder, clears M's wake and has
-// the pane report that wake's change, and that activity report between turns is what ends M's
-// unreported hold.
 var (
 	staleMainWorkers  = []staleWorkerSpec{{"B", "B0"}, {"L", "L0"}, {"W", "W"}, {"R", "R0"}, {"D", "D0"}, {"H", "H1"}, {"I", ""}, {"M", ""}}
 	staleFaultWorkers = []staleWorkerSpec{{"B", "B0"}, {"F", "F1"}}
 )
 
-// staleWorker is one seeded worker claim: the issue it is the only role of, its token, the
-// marker its start task carries, the child that task starts (nil for M and I), and that child's
-// process as pinned before the fixed daemon's boot (pinChildren). served is M's alone: the
-// stand-in's hold on its start turn's first request, let go at once, which says the task reached
-// the model.
 type staleWorker struct {
 	name     string
 	issue    string
@@ -223,14 +163,11 @@ type staleWorker struct {
 	served   *heldRequest
 }
 
-// staleChild is one background child: its name, and the three files it reads and writes.
 type staleChild struct {
 	name                          string
 	pidFile, flagFile, markerFile string
 }
 
-// staleDaemon is one external `legion start` process. file is its evidence log, which takeDown
-// closes once the process has ended, so the daemon's shutdown lines are kept.
 type staleDaemon struct {
 	cmd    *exec.Cmd
 	env    []string
@@ -240,7 +177,6 @@ type staleDaemon struct {
 	file   *os.File
 }
 
-// staleBackgroundLive is one run of the proof.
 type staleBackgroundLive struct {
 	liveAgentProof
 
@@ -252,13 +188,10 @@ type staleBackgroundLive struct {
 	wrappers               map[string]string
 	socket                 *os.File
 	tmuxDir                string
-	// configs is the legion.yaml each side boots on, by side ("old", "fixed"), and broker the
-	// sides on dispatch_token_broker (writeConfig).
-	configs  map[string]string
-	broker   map[string]bool
-	proxyEnv []string
-	// faultFile is the failed-read run's fault file, "" in the main run.
-	faultFile string
+	configs                map[string]string
+	broker                 map[string]bool
+	proxyEnv               []string
+	faultFile              string
 
 	workers    *scriptedStandin
 	controller *scriptedStandin
@@ -269,47 +202,27 @@ type staleBackgroundLive struct {
 	controllerTask  string
 	iFlag           string
 
-	old, fixed *staleDaemon
-	// before is each claim's row as the old daemon left it, read once its process stopped.
-	before map[claim.Token]staleRow
-	// holdMark is the fixed daemon's log where boot-hold ended, faultMark where the failed-read run
-	// created its fault file.
+	old, fixed          *staleDaemon
+	before              map[claim.Token]staleRow
 	holdMark, faultMark int
-	// rDueAt is R's parked wake's due time, which the race must beat. raceChild is the child the
-	// race's message starts in R's turn; raceOriginal pins it before the wake, and raceHeld holds
-	// that turn's request.
-	rDueAt       time.Time
-	raceChild    *staleChild
-	raceOriginal staleChildIdentity
-	raceHeld     *heldRequest
-	// f1Marked is F1's finish time in the failed-read run, and f1Watch the lifecycle watch started
-	// at F1's flag, which read-recovered binds F's relaunch with.
-	f1Marked time.Time
-	f1Watch  *replacement
-	// rWatch is paced-park's lifecycle watch of R, binding R0 and child R, which r-refresh-once
-	// awaits.
-	rWatch *replacement
-	// limitFrom is when the main run started the fixed daemon (zero in the failed-read run): the
-	// limit case counts from it. limitTask is L's task, queued right after it, and laterTask B's,
-	// queued once B's first telling is read. limitChecks is set once the limit case starts
-	// (awaitPassesInTime).
-	limitFrom   time.Time
-	limitTask   *api.DeliveryView
-	laterTask   *api.DeliveryView
-	limitChecks bool
-	// tellings is every refresh-held notice the listener took, as followTellings first read it,
-	// and tellingsRead how many of the listener's publishes it has read.
-	tellings     []staleTelling
-	tellingsRead int
+	rDueAt              time.Time
+	raceChild           *staleChild
+	raceOriginal        staleChildIdentity
+	raceHeld            *heldRequest
+	f1Marked            time.Time
+	f1Watch             *replacement
+	rWatch              *replacement
+	limitFrom           time.Time
+	limitTask           *api.DeliveryView
+	laterTask           *api.DeliveryView
+	limitChecks         bool
+	tellings            []staleTelling
+	tellingsRead        int
 
-	// current is the check in progress and printed whether its line has been printed, so a wait
-	// that fails inside a check still prints that check's fail line (step).
 	current string
 	printed bool
 
-	host *staleHost
-	// evidenceMu orders the lines several goroutines append to one evidence file (appendEvidence),
-	// and guards rowsWritten, each claim's last row written to rows.jsonl (row).
+	host        *staleHost
 	evidenceMu  sync.Mutex
 	rowsWritten map[claim.Token]string
 }
@@ -378,13 +291,6 @@ func TestStalePluginActivityReadFaultLive(t *testing.T) {
 	r.step("read-recovered", r.readRecovered)
 }
 
-// ---- the run's setup ---------------------------------------------------------------------------
-
-// newStaleBackgroundLive readies everything before the old daemon boots: the stand-ins, the
-// Envoy and Dispatch fronts, GitHub over a bare repository of its own, both profiles' models,
-// the overlays, the two Oh My Pi wrappers, each side's legion.yaml, the held API socket, a store
-// migrated as the old side's (migrateAsTheOlderSide), and the seeded claims of specs. fault is the
-// failed-read run, whose fixed daemon is told its fault file.
 func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *staleBackgroundLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -477,9 +383,6 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 		"NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=", "SSL_CERT_FILE=" + ca, "GIT_SSL_CAINFO=" + ca,
 	}
 	r.holdSocket()
-	// The daemon's tmux server binds its socket at $TMUX_TMPDIR/tmux-<uid>/legion-<project>, which
-	// is longer than the worker stream's socket shortTempDir budgets for: the directory is measured
-	// against that name, and testtmp.Dir falls back to /tmp, saying so, where TMPDIR leaves no room.
 	r.tmuxDir = testtmp.Dir(t, filepath.Join(fmt.Sprintf("tmux-%d", os.Getuid()), "legion-"+strings.ToLower(r.cfg.Project)))
 	r.configs, r.broker = map[string]string{}, map[string]bool{}
 	for side, legion := range map[string]string{"old": r.oldLegion, "fixed": r.fixedLegion} {
@@ -492,8 +395,6 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 	return r
 }
 
-// newChild names a child's three files under markers/<name> in the run's evidence directory, so
-// its pid file and its marker stay with the run's evidence.
 func (r *staleBackgroundLive) newChild(name string) *staleChild {
 	dir := filepath.Join(r.evidence, "markers", name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -502,9 +403,6 @@ func (r *staleBackgroundLive) newChild(name string) *staleChild {
 	return &staleChild{name: name, pidFile: filepath.Join(dir, "pid"), flagFile: filepath.Join(dir, "flag"), markerFile: filepath.Join(dir, "marker")}
 }
 
-// command is the `bash` tool's command that starts the child: `bash -c` that writes its own pid,
-// waits for its flag, and writes its marker (the finish time, RFC 3339 with nanoseconds, UTC)
-// through a rename, so a reader never sees half of it.
 func (c *staleChild) command() string {
 	marker := shellQuote(c.markerFile)
 	script := fmt.Sprintf(`echo $$ > %s; while [ ! -e %s ]; do sleep 0.2; done; date -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%NZ > %s.part && mv %s.part %s; echo CHILD-%s-DONE`,
@@ -512,18 +410,10 @@ func (c *staleChild) command() string {
 	return "bash -c " + shellQuote(script)
 }
 
-// bashCall is the `bash` tool's input the stand-in answers a turn with to start the child: its
-// command, `async`, and `timeout: 0`, which the pinned Oh My Pi reads as no deadline at all. A call
-// that names no timeout runs under the tool's default of 300 s (tool-timeouts.ts of the pin), and
-// Oh My Pi then kills the job ("[Command timed out after 300 seconds]"): a child the old daemon
-// starts long before the swap would end before its flag, and a check would read that end as the
-// daemon's.
 func (c *staleChild) bashCall() map[string]any {
 	return map[string]any{"command": c.command(), "async": true, "timeout": 0}
 }
 
-// writeProfiles writes both profiles' models and settings: the two stand-in providers, one model
-// each, and no setup wizard, which a fresh profile opens and a pane waiting on never passes.
 func (r *staleBackgroundLive) writeProfiles() {
 	t := r.t
 	var models strings.Builder
@@ -546,13 +436,6 @@ func (r *staleBackgroundLive) writeProfiles() {
 	}
 }
 
-// writeOverlays writes the operator's two overlays every pane names, runtime.tmux.pi_config_files:
-// one with retry off, so the host walks no chain of its own, and one routing every model role to
-// the workers' stand-in (writeRoleOverlay). The boot gate's load probe reads those overlays alone
-// (gateEnvironment), never a role's own, and refuses a boot where a task agent Legion's prompts
-// dispatch has no model for its role (agentModelRefusal), so the roles must resolve there. Each
-// role's own overlay comes after them in its panes: the one model its stand-in serves for every
-// model role.
 func (r *staleBackgroundLive) writeOverlays() map[string]string {
 	dir := filepath.Join(r.work, "overlays")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -572,10 +455,6 @@ func (r *staleBackgroundLive) writeOverlays() map[string]string {
 	return overlays
 }
 
-// writeWrappers writes each side's LEGION_OMP_PATH: the real Oh My Pi under that side's profile.
-// Each sits at <side>/omp, so a pane's command line names `omp`, the marker the tmux runtime
-// reads a pane's agent by (runsAgent). The old side's wrapper holds I's start until its flag
-// exists; the probe the boot gate runs names no issue and is never held.
 func (r *staleBackgroundLive) writeWrappers(omp string) {
 	r.wrappers = map[string]string{}
 	for side, profile := range map[string]string{"old": staleOldProfile, "fixed": staleNewProfile} {
@@ -598,8 +477,6 @@ func (r *staleBackgroundLive) writeWrappers(omp string) {
 	}
 }
 
-// serveGitHub makes acme/widgets — a seed commit on main and each issue's branch at it, in a bare
-// repository — and serves it through loopbackGitHub.
 func (r *staleBackgroundLive) serveGitHub() (string, string) {
 	t := r.t
 	gitHome := filepath.Join(r.work, "git-home")
@@ -627,9 +504,6 @@ func (r *staleBackgroundLive) serveGitHub() (string, string) {
 	return loopbackGitHub(t, gitRoot, head, nil)
 }
 
-// holdSocket opens the API socket both daemons serve, on a port the kernel picks, and holds it
-// until the test ends: between the old daemon's stop and the fixed daemon's boot a pane's call
-// waits in its backlog rather than finding the port closed.
 func (r *staleBackgroundLive) holdSocket() {
 	t := r.t
 	ln, err := testport.ListenLoopback()
@@ -649,14 +523,6 @@ func (r *staleBackgroundLive) holdSocket() {
 	r.cfg.DaemonURL = "http://" + listener.Addr().String()
 }
 
-// writeConfig writes the legion.yaml a side boots on. With broker, which a side's build decides
-// (archivedRefusesTheSharedBearer), the file is legion-broker.yaml and adds dispatch_token_broker,
-// the one line that sets it apart. The pacing holds one refresh credit and lets out one wake a
-// minute (worker_wakes_per_minute 1, worker_wake_burst 1), which is what makes R's refresh park
-// behind D's. The registration deadline is thirty boot timeouts, an hour, so I's held start is
-// still adopted, not relaunched, when initial-registration lets it go.
-// `worker_background_hours` is the limit case's short limit (staleLimit), and
-// `worker_silence_minutes` a value under that limit, as the loader requires (staleSilence).
 func (r *staleBackgroundLive) writeConfig(overlays map[string]string, broker bool) string {
 	app := func(role string) string {
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`,
@@ -708,14 +574,6 @@ github_apps:
 	return path
 }
 
-// migrateAsTheOlderSide takes st through the store migrations of the older side, by name: the files
-// in dir, which the script took from that side's commit (stale_plugin_migrations,
-// scripts/e2e/lib/stale-plugin-baseline.sh), and then the head's seedMigrations that side does not
-// hold, which the seed needs (olderSideStore). The older daemon then reads and writes the store as
-// it does the schema its own release made, and the fixed side's boot applies each migration its
-// build embeds that the store does not record, as a deployment's upgrade does: every other head
-// migration the older side lacks, such as one that drops a column the older daemon reads, never
-// runs under it, whatever its version.
 func migrateAsTheOlderSide(t *testing.T, st *store.Store, dir string) {
 	t.Helper()
 	older, err := migrations.Load(os.DirFS(dir))
@@ -742,12 +600,6 @@ func migrateAsTheOlderSide(t *testing.T, st *store.Store, dir string) {
 		len(older), older[len(older)-1].Name, seeds)
 }
 
-// seed records each issue as the daemon would hold it at the moment its implementer began, as
-// busy_relaunch_live_test.go's seed does and for its reasons: a root handed to Legion,
-// implementing, with its lifecycle open, an admission slot, and its implementer's claim mid-launch
-// with no process, which the old daemon's boot launches. Each claim holds its start task,
-// unconfirmed, carrying the worker's marker: the stand-in answers the task of a worker with a child
-// with the `async` bash call that starts it.
 func (r *staleBackgroundLive) seed() {
 	t := r.t
 	ctx := context.Background()
@@ -792,14 +644,6 @@ func (r *staleBackgroundLive) seed() {
 	}
 }
 
-// ---- the two daemons -------------------------------------------------------------------------------
-
-// startDaemon starts one side's `legion start` on the held socket, with that side's wrapper and
-// profile, as r.old or r.fixed, and waits for its /healthz. Its JSON log goes to <side>-daemon.log
-// in the evidence directory, which takeDown closes once the daemon has ended, and, line by line,
-// to the daemon's recordingLog. A side on dispatch_token_broker trades its token at the package's
-// scratch broker (withDaemonIdentity). The daemon is r's from its start, so a boot that fails is
-// still stopped and its log still closed by takeDown.
 func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) {
 	t := r.t
 	profile := staleOldProfile
@@ -849,9 +693,6 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 	r.note("the %s daemon (%s, profile %s, dispatch_token_broker %t) serves %s", side, legion, profile, r.broker[side], r.cfg.DaemonURL)
 }
 
-// stopOld stops the old daemon with its own `legion stop`, under the same environment, so the
-// same XDG_STATE_HOME, and waits for its process to end. The stop keeps every pane (daemon's
-// supervision.stop).
 func (r *staleBackgroundLive) stopOld() {
 	t := r.t
 	stop := exec.Command(r.oldLegion, "stop", "--config", r.configs["old"])
@@ -869,11 +710,6 @@ func (r *staleBackgroundLive) stopOld() {
 	r.note("%s; the old daemon exited (%v)", strings.TrimSpace(string(out)), r.old.err)
 }
 
-// takeDown keeps what a reader of a failed run needs (keepDiagnostics), stops whichever daemon
-// still runs and closes its log once it has ended, ends the tmux server, and ends every process
-// under the run's Oh My Pi home and removes it (takeDownOmpHome): the children of a pane the
-// daemon let go among them. Each run has a home of its own, which the script copied from the one
-// it installed.
 func (r *staleBackgroundLive) takeDown() {
 	r.keepDiagnostics()
 	for _, d := range []*staleDaemon{r.fixed, r.old} {
@@ -897,12 +733,6 @@ func (r *staleBackgroundLive) takeDown() {
 	takeDownOmpHome(r.t, r.home)
 }
 
-// ---- under the old daemon, and the swap: both runs, before their first check -----------------------
-
-// underTheOldDaemon readies both runs' first check: the old daemon launches the workers and the
-// controller; the task turn of each worker with a child starts it and ends, and its row reads
-// running; M's task is served; I's start is held; in the main run the controller's turn is held at
-// its model request.
 func (r *staleBackgroundLive) underTheOldDaemon() {
 	r.startDaemon("old", r.oldLegion)
 	r.daemon = r.old.log
@@ -915,8 +745,6 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 	}
 	if m, seeded := r.byName["M"]; seeded {
 		m.served.await(&r.liveAgentProof, string(m.token)+"'s start task to reach the model", staleOldBootWithin)
-		// M is launched last, close to the swap: its start turn's own settled report reaches the old
-		// daemon before the swap clears it, so nothing of M's reports again before its reminder.
 		r.await(string(m.token)+"'s start turn to end on its settled report", staleReportWithin, func() bool {
 			row := r.row(m.token)
 			return row.State == string(supervise.StateIdle) && row.LastTurnStart != nil && row.ActivityAt != nil &&
@@ -941,10 +769,6 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 	r.note("under the old daemon: each worker with a child reports it running, and the controller is registered")
 }
 
-// swapDaemons ends the setup before boot-hold: the old daemon stops, every pane and child still
-// runs, M's report is cleared at its generation, each child is pinned (pinChildren), and the
-// fixed daemon boots on profile `new`. In the main run, the limit case's clock starts just before
-// that boot and L's task is queued right after it.
 func (r *staleBackgroundLive) swapDaemons() {
 	t := r.t
 	if r.faultFile == "" {
@@ -952,7 +776,6 @@ func (r *staleBackgroundLive) swapDaemons() {
 			t.Fatalf("the controller is %s before the swap; its turn is held, so it is to be working", c.State)
 		}
 	}
-	// A child that ended before the stop is no fact of the stop's: it is named apart.
 	for _, w := range r.order {
 		if w.child != nil && !r.childRunning(w.child) {
 			t.Fatalf("child %s ended before the old daemon's stop; model-requests.jsonl names the job's end Oh My Pi reported, if any", w.child.name)
@@ -1001,9 +824,6 @@ func (r *staleBackgroundLive) swapDaemons() {
 	}
 }
 
-// pinChildren pins each worker's child while it runs with no marker, before the fixed daemon
-// boots: an interruption witness of boot-hold or limit-child-alive names that process alone,
-// never a later one its pid file names.
 func (r *staleBackgroundLive) pinChildren() {
 	for _, w := range r.order {
 		if w.child == nil {
@@ -1017,12 +837,6 @@ func (r *staleBackgroundLive) pinChildren() {
 	}
 }
 
-// ---- the daemon's JSON log -------------------------------------------------------------------------------
-
-// daemonLogTap is an external daemon's stdout and stderr: each byte to its evidence file, and each
-// JSON line (`legion start` logs through slog's JSON handler) decoded into a record a step reads
-// back: the message, its attributes, numbers as float64 (decodeAttr's rule), and its own time.
-// Each hold, pass, wake and relaunch line goes to daemon-lines.jsonl too, naming its side.
 type daemonLogTap struct {
 	mu      sync.Mutex
 	r       *staleBackgroundLive
@@ -1047,9 +861,6 @@ func (d *daemonLogTap) Write(p []byte) (int, error) {
 	}
 }
 
-// decode keeps one line of the daemon's log as a record, and writes it to daemon-lines.jsonl
-// where it is a hold, pass, wake or relaunch line; a line that is no JSON is kept in the evidence
-// file alone.
 func (d *daemonLogTap) decode(line []byte) {
 	var fields map[string]any
 	if json.Unmarshal(line, &fields) != nil {
@@ -1067,13 +878,6 @@ func (d *daemonLogTap) decode(line []byte) {
 	}
 }
 
-// ---- the fronts the daemon and its panes share --------------------------------------------------------
-
-// staleDispatchFront is the Dispatch URL the tmux runtime tells the daemon and every pane: the
-// daemon's own calls (its client names itself `legion-daemon/<release>`) go to the run's board,
-// which answers the calls a workflow daemon makes; a pane's call is answered 404, as Dispatch
-// answers what it does not hold, and logged, since the board fails the test on a call it does not
-// model and the proof reads nothing a pane asks Dispatch.
 type staleDispatchFront struct {
 	board *liveDispatch
 	log   string

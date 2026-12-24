@@ -1459,8 +1459,6 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	return err
 }
 
-// postActivity is reportActivity's post, and answers whether the daemon stored the report: a 204,
-// and not the retired claim's refusal, which the real client accepts and which records nothing.
 func (d *daemon) postActivity(token claim.Token, session, secret string, background claim.BackgroundWork) (bool, error) {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,

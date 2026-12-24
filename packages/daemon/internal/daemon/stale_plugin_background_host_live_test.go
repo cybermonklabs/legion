@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// paneEnvironment is the environment H's Oh My Pi was launched with, read from that process under
-// its pane (/proc/<pid>/environ of ompUnder), with this process's PATH, so the host finds bun; and
-// the workspace it works in.
 func (r *staleBackgroundLive) paneEnvironment(h *staleWorker, row staleRow) ([]string, string) {
 	t := r.t
 	pid, _ := ompUnder(r.omp, row.panePID)
@@ -52,26 +49,17 @@ func (r *staleBackgroundLive) paneEnvironment(h *staleWorker, row staleRow) ([]s
 	return append(env, "PATH="+os.Getenv("PATH")), workspace
 }
 
-// ---- the host -------------------------------------------------------------------------------------------
-
-// staleHost is scripts/e2e/stale-plugin-background-host.ts, the old side's packed pi-envoy and
-// pi-legion under the stand-in host, driven over its JSON lines: one request a line on stdin, one
-// answer a line on stdout, matched by id.
 type staleHost struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	lines  chan map[string]any
-	exited chan struct{}
-	err    error
-	next   int
-	// requestLog is the host's log of every request the bundles made of the daemon, one JSON line
-	// each (method, route, status, code), and h2 the child its job snapshot names.
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	lines      chan map[string]any
+	exited     chan struct{}
+	err        error
+	next       int
 	requestLog string
 	h2         *staleChild
 }
 
-// startHost starts the host with H's launch environment and the four variables of its own, in H's
-// workspace, and waits for its first line, `{"ready":true}`.
 func (r *staleBackgroundLive) startHost(env []string, workspace string, h api.OperatorClaim) *staleHost {
 	t := r.t
 	bundles := os.Getenv(staleHostBundlesEnv)
@@ -133,8 +121,6 @@ func (r *staleBackgroundLive) startHost(env []string, workspace string, h api.Op
 	return host
 }
 
-// call sends one request and answers the host's answer to it. A host that exits first fails the
-// check in progress with its exit: the old bundle's stop callback ends it with status 1.
 func (h *staleHost) call(r *staleBackgroundLive, request map[string]any) map[string]any {
 	r.t.Helper()
 	h.next++
@@ -167,7 +153,6 @@ func (h *staleHost) call(r *staleBackgroundLive, request map[string]any) map[str
 	}
 }
 
-// close closes the host's stdin, which runs its session_shutdown, and waits for it to exit.
 func (h *staleHost) close(r *staleBackgroundLive) {
 	if h == nil {
 		return
@@ -181,7 +166,6 @@ func (h *staleHost) close(r *staleBackgroundLive) {
 	}
 }
 
-// hostRequests is every line of the host's request log so far.
 func (r *staleBackgroundLive) hostRequests() []map[string]any {
 	data, err := os.ReadFile(r.host.requestLog)
 	if err != nil && !os.IsNotExist(err) {
@@ -197,8 +181,6 @@ func (r *staleBackgroundLive) hostRequests() []map[string]any {
 	return requests
 }
 
-// statusOf is the HTTP status an answer names: the answer's own `status`, or, given key, the
-// status of its member key.
 func statusOf(answer map[string]any, key string) int {
 	from := answer
 	if key != "" {

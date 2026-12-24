@@ -10,11 +10,8 @@ import (
 	"testing"
 )
 
-// unheardWriter is the one function that writes a telling its owner did not take on the held
-// role's issue and alerts it, which every undelivered ending of a notice calls.
 const unheardWriter = "writeUnheardTelling"
 
-// unheardSource is every non-test Go file of this package, parsed.
 func unheardSource(t *testing.T) (*token.FileSet, []*ast.File) {
 	t.Helper()
 	names, err := filepath.Glob("*.go")
@@ -39,7 +36,6 @@ func unheardSource(t *testing.T) (*token.FileSet, []*ast.File) {
 	return fset, files
 }
 
-// callsNamed is whether node holds a call of a function or method named name.
 func callsNamed(node ast.Node, name string) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -53,7 +49,6 @@ func callsNamed(node ast.Node, name string) bool {
 	return found
 }
 
-// calledName is the bare name of the function or method call calls, "" for any other callee.
 func calledName(call *ast.CallExpr) string {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
@@ -64,7 +59,6 @@ func calledName(call *ast.CallExpr) string {
 	return ""
 }
 
-// namesIdent is whether node names the identifier name, alone or as a selector's field.
 func namesIdent(node ast.Node, name string) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -76,9 +70,6 @@ func namesIdent(node ast.Node, name string) bool {
 	return found
 }
 
-// architectEnding is whether call ends a notice undelivered to its architect: the write of how it
-// ended for the architect (noReaderNoticeEnded, noReaderRecordEnded with store.NoReaderArchitect),
-// which every such ending makes, whatever kind the notice is.
 func architectEnding(call *ast.CallExpr) bool {
 	fun, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || (fun.Sel.Name != "noReaderNoticeEnded" && fun.Sel.Name != "noReaderRecordEnded") {
@@ -94,8 +85,6 @@ func architectEnding(call *ast.CallExpr) bool {
 	})
 }
 
-// writtenBefore is whether the statement list that holds the statement on path, innermost first,
-// calls the writer before that statement.
 func writtenBefore(path []ast.Node) bool {
 	for i := len(path) - 2; i >= 0; i-- {
 		var list []ast.Stmt
@@ -190,10 +179,6 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 	}
 }
 
-// refusedWritesTheOwnersNotice is whether finishRefused's branch for a message the listener
-// refused (messageRefused) calls the writer under a check that the row is the owner's notice row: a
-// condition that names record.OutboxKindNotice, or an assertion of the row's payload to
-// record.Notice, which only such a row decodes to.
 func refusedWritesTheOwnersNotice(fn *ast.FuncDecl) bool {
 	written := false
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -213,8 +198,6 @@ func refusedWritesTheOwnersNotice(fn *ast.FuncDecl) bool {
 	return written
 }
 
-// assertsTheOwnersNotice is whether init, an if statement's init or nil, asserts a value to
-// record.Notice.
 func assertsTheOwnersNotice(init ast.Stmt) bool {
 	found := false
 	if init == nil {
@@ -231,9 +214,6 @@ func assertsTheOwnersNotice(init ast.Stmt) bool {
 	return found
 }
 
-// suspendedOwnerWrittenBeforeTheWake is whether deliverNotice checks for an owner whose claim is
-// suspended (waitsOnSuspendedOwner) and calls the writer there, before its wake of a released owner
-// (wakeForDelivery) and its fence (earlierNoticeFor).
 func suspendedOwnerWrittenBeforeTheWake(fn *ast.FuncDecl) bool {
 	var check, wake, fence token.Pos
 	ast.Inspect(fn.Body, func(n ast.Node) bool {

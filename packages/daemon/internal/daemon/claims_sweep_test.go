@@ -78,7 +78,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Errorf("a refresh handed the live claims alone posted %v, want nothing: this case proves nothing", posted)
 	}
 	mu.Unlock()
-	// The saved row predates the retried launch, so the pass posts the token without a credit.
 	s.refreshStalePlugins(ctx, claims, "sweep")
 	fence = make(chan struct{})
 	sup.drained(token, fence)

@@ -13,14 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// staleRefreshHoldsVersion is the version of the migration that adds stale_refresh_holds.
 const staleRefreshHoldsVersion = 20261223114501
 
-// heldClaim is the claim whose refresh the tests hold.
 const heldClaim claim.Token = "legion-legion-legion-209-implementer"
 
-// heldText is a hold as the tests compare it, each time in UTC to the microsecond the column keeps,
-// and "-" for a time that is none.
 func heldText(h StaleRefreshHold) string {
 	stamp := func(at time.Time) string {
 		if at.IsZero() {
@@ -31,8 +27,6 @@ func heldText(h StaleRefreshHold) string {
 	return fmt.Sprintf("%s generation %d held since %s told at %s", h.Token, h.Generation, stamp(h.HeldSince), stamp(h.ToldAt))
 }
 
-// startHold starts the hold of token's launch generation at the moment given, in a transaction of
-// its own, as each teller of the daemon starts it in the transaction it tells in.
 func startHold(t *testing.T, st *Store, token claim.Token, generation uint64, at time.Time) StaleRefreshHold {
 	t.Helper()
 	var hold StaleRefreshHold
@@ -45,7 +39,6 @@ func startHold(t *testing.T, st *Store, token claim.Token, generation uint64, at
 	return hold
 }
 
-// holdOf reads the hold of token's launch generation, and whether one is kept.
 func holdOf(t *testing.T, st *Store, token claim.Token, generation uint64) (StaleRefreshHold, bool) {
 	t.Helper()
 	var hold StaleRefreshHold
@@ -59,7 +52,6 @@ func holdOf(t *testing.T, st *Store, token claim.Token, generation uint64) (Stal
 	return hold, kept
 }
 
-// markTold marks the hold of token's launch generation told at the moment given.
 func markTold(t *testing.T, st *Store, token claim.Token, generation uint64, at time.Time) error {
 	t.Helper()
 	return Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

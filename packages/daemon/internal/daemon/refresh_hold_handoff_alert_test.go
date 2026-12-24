@@ -14,13 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// unheardIssue is the issue of the held role whose telling the tests of this file queue: no
-// architect is found for it, which is an undelivered ending, so its owner's row ends after the
-// message and the alert are queued.
 const unheardIssue = "LEGION-9"
 
-// unheardIssueTelling is the telling of the implementer of unheardIssue, and unheardIssueWant what its
-// message and alert say.
 func unheardIssueTelling() record.Notice {
 	return unheardTelling(claim.RoleImplementer, unheardIssue, phase.Implementing, "outbox:41")
 }
@@ -31,30 +26,23 @@ func unheardIssueWant(t *testing.T) unheardWant {
 		commands: unheardCommands(mustClaimToken(t, unheardIssue, claim.RoleImplementer), false)}
 }
 
-// suspendedOwner suspends the root's architect by the operator, whose topic no live session holds:
-// the ending where the owner's row keeps waiting after the message and the alert are queued.
 func suspendedOwner(r *unheardRig) {
 	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)})
 	rootUnheld(r)
 }
 
-// suspendedWant is what the message and the alert of the implementer of LEGION-2's telling say,
-// which waits on the suspended owner.
 func suspendedWant(t *testing.T) unheardWant {
 	return unheardWant{told: unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41"),
 		sentences: unheardSentences(claim.RoleImplementer, "LEGION-2", "outbox:41"), issue: "LEGION-2", architect: "LEGION-1",
 		why: "its architect's claim is suspended", commands: unheardCommands(mustClaimToken(t, "LEGION-2", claim.RoleImplementer), false)}
 }
 
-// refuseAlerts has the alert topic refuse every publish from now on, or take them again.
 func (r *unheardRig) refuseAlerts(refusing bool) {
 	r.topic.mu.Lock()
 	defer r.topic.mu.Unlock()
 	r.topic.refusing = refusing
 }
 
-// wantNothingQueued fails the test unless no message row, no alert row and no once-only mark of the
-// telling under key stand, while the owner's telling row does.
 func (r *unheardRig) wantNothingQueued(key string) {
 	r.t.Helper()
 	if messages, alerts := r.messages(), r.alerts(); len(messages) != 0 || len(alerts) != 0 {

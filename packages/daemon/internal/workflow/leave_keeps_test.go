@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// leaveJudged is one claim whose issue's leave a test of LeaveKeeps judges, in the state a rig of
-// this package built for it: the rig's pool and engine, the project token and the key of the claim's
-// issue, and the claim, stored so that a leave that does not spare it reaches it.
 type leaveJudged struct {
 	pool    *pgxpool.Pool
 	engine  *Engine
@@ -95,9 +92,6 @@ func TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares(t *testing.T) {
 	}
 }
 
-// statusMove is a move of an issue out of the workflow to a status that is not done: a person's in
-// Dispatch, or the controller's set_status, whose own write's event names the daemon as its actor
-// (intake.OwnStatusWrite).
 type statusMove struct {
 	name       string
 	status     string
@@ -112,7 +106,6 @@ var statusMoves = []statusMove{
 
 func (m statusMove) personsBacklog() bool { return m.status == "backlog" && !m.controller }
 
-// event is the Dispatch event of m on key, as the record holds key now, at the next sequence.
 func (m statusMove) event(t *testing.T, pool *pgxpool.Pool, key string) intake.DispatchIssue {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
@@ -128,9 +121,6 @@ func (m statusMove) event(t *testing.T, pool *pgxpool.Pool, key string) intake.D
 	return event
 }
 
-// observedDone records that Dispatch shows key done at sequence seq, as admission does after the
-// engine (admit's recordObservation), which the rigs' admission stub leaves out: a later move of key
-// then finds it closed, as in the daemon.
 func observedDone(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, seq int64) {
 	t.Helper()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -172,8 +162,6 @@ func TestLeaveKeepsAClaimOfAnIssueTheRecordDoesNotHold(t *testing.T) {
 	}
 }
 
-// reachedSince says whether a supervise row of op queued on issue after mark reaches token, read as
-// the executor reads the claim a row stands for (record.SuperviseRequest.ClaimOf) in project.
 func reachedSince(t *testing.T, pool *pgxpool.Pool, project, issue string, mark int64, op record.SuperviseOp, token claim.Token) bool {
 	t.Helper()
 	for _, row := range supervisesSince(t, pool, issue, mark) {
@@ -191,8 +179,6 @@ func reachedSince(t *testing.T, pool *pgxpool.Pool, project, issue string, mark 
 	return false
 }
 
-// openCheckWorker is the claim the newest open production check of issue runs its looks on
-// (checkWorker), failing the test where issue has no open check.
 func openCheckWorker(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) claim.Token {
 	t.Helper()
 	var worker claim.Token
@@ -211,16 +197,12 @@ func openCheckWorker(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 	return worker
 }
 
-// legionRoleClaim stores the claim of role on key in the root's tree, working, serving run
-// generation (seedRunClaim), and answers its token.
 func legionRoleClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, generation uint64) claim.Token {
 	t.Helper()
 	seedRunClaim(t, pool, key, role, generation, "working", "", "ses-"+string(role)+"-"+key)
 	return claim.Token(treeRoleToken(t, key, role))
 }
 
-// retroAgentAfterClose is the agent of the retro after the close of the child: a person's
-// done on the child in testing owes its run's retro, which opens after the close on the implementer.
 func retroAgentAfterClose(t *testing.T) leaveJudged {
 	t.Helper()
 	r := newRetroRig(t)
@@ -237,8 +219,6 @@ func retroAgentAfterClose(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-209", token: agent}
 }
 
-// retroAgentBesideMerge is the agent of the retro beside the merge of the child: the pass
-// of its run's last step moves it into merging and opens the retro on the implementer.
 func retroAgentBesideMerge(t *testing.T) leaveJudged {
 	t.Helper()
 	r := newRetroRig(t)
@@ -252,9 +232,6 @@ func retroAgentBesideMerge(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-209", token: agent}
 }
 
-// rootsRetroAgentBesideMerge is the agent of the retro beside the merge of the root: the
-// pass of its run's last step moves it into merging and opens the retro on the implementer, while
-// its tree does not linger.
 func rootsRetroAgentBesideMerge(t *testing.T) leaveJudged {
 	t.Helper()
 	r := newRetroRig(t)
@@ -270,8 +247,6 @@ func rootsRetroAgentBesideMerge(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-208", token: agent}
 }
 
-// lingeringRootsCheckWorker is the tester of the root, a person's close of which, after
-// its merge, lingers its tree with the root's check open on that tester (rootCheckRig).
 func lingeringRootsCheckWorker(t *testing.T) leaveJudged {
 	t.Helper()
 	rig := rootCheckRig(t)
@@ -284,8 +259,6 @@ func lingeringRootsCheckWorker(t *testing.T) leaveJudged {
 	return leaveJudged{pool: rig.pool, engine: rig.engine, project: "legion", issue: "LEGION-208", token: tester}
 }
 
-// lingeringRootsArchitect is the architect of the root whose tree lingers after a
-// person's close (rootCheckRig): a role neither a retro nor a check keeps.
 func lingeringRootsArchitect(t *testing.T) leaveJudged {
 	t.Helper()
 	rig := rootCheckRig(t)
@@ -295,8 +268,6 @@ func lingeringRootsArchitect(t *testing.T) leaveJudged {
 	return leaveJudged{pool: rig.pool, engine: rig.engine, project: "legion", issue: "LEGION-208", token: architect}
 }
 
-// verifyingRootsCheckWorker is the tester of the root, whose merge in merging stood it in
-// verifying, where its production check is open on that tester.
 func verifyingRootsCheckWorker(t *testing.T) leaveJudged {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -311,8 +282,6 @@ func verifyingRootsCheckWorker(t *testing.T) leaveJudged {
 	return leaveJudged{pool: rig.pool, engine: rig.engine, project: "legion", issue: waitRoot, token: tester}
 }
 
-// operatorTreesArchitect is the architect of the root, waiting for its slot, under whose
-// key the operator runs a tree: the operator's tree shares the root's tokens.
 func operatorTreesArchitect(t *testing.T) leaveJudged {
 	t.Helper()
 	pool := migratedPool(t)
@@ -326,19 +295,12 @@ func operatorTreesArchitect(t *testing.T) leaveJudged {
 	return leaveJudged{pool: pool, engine: engine, project: "legion", issue: root.Key, token: architect}
 }
 
-// doneChildsOpenCheckWorker is the tester of the child, which a person closed after its
-// merge, with its production check open on that tester (childCheckRig).
 func doneChildsOpenCheckWorker(t *testing.T) leaveJudged {
 	t.Helper()
 	rig := childCheckRig(t)
 	return doneChildsCheckWorker(t, rig, rig.engine)
 }
 
-// doneChildsCheckWorkerWithTheCheckOff is the tester of the done child of
-// childCheckRig, its check open on that tester, under a daemon rebuilt with the project's
-// production check off: the check keeps the role it opened with for the rest of its looks
-// (TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff), and a park of the child spares no
-// checking worker (parkCheckWorker).
 func doneChildsCheckWorkerWithTheCheckOff(t *testing.T) leaveJudged {
 	t.Helper()
 	rig := childCheckRig(t)
@@ -347,9 +309,6 @@ func doneChildsCheckWorkerWithTheCheckOff(t *testing.T) leaveJudged {
 	return doneChildsCheckWorker(t, rig, off)
 }
 
-// doneChildsCheckWorker is the tester of childCheckRig's done child for engine, as the
-// record holds it once admission took the person's done: closed, with its merge in hand, and its
-// check open on that tester.
 func doneChildsCheckWorker(t *testing.T, rig checkRig, engine *Engine) leaveJudged {
 	t.Helper()
 	issueStandsIn(t, rig.pool, "LEGION-209", phase.Done)
@@ -364,7 +323,6 @@ func doneChildsCheckWorker(t *testing.T, rig checkRig, engine *Engine) leaveJudg
 	return leaveJudged{pool: rig.pool, engine: engine, project: "legion", issue: "LEGION-209", token: tester}
 }
 
-// mergeHistoryClass is what key's record shows of its merge (record.Store.MergeHistoryOf).
 func mergeHistoryClass(t *testing.T, pool *pgxpool.Pool, key string) record.MergeHistoryClass {
 	t.Helper()
 	var history record.MergeHistoryRow
@@ -375,11 +333,6 @@ func mergeHistoryClass(t *testing.T, pool *pgxpool.Pool, key string) record.Merg
 	return history.Class
 }
 
-// earlierCheckWorkerBesideALinkedMerge is the tester of the child, whose run 3 started
-// with the check of its run 2 still open on that tester, as a re-entry keeps it, and whose linked
-// acme/deploy#6990 GitHub merged during run 3: a merge of the issue's set, beside a check of no merge
-// of this run, which the leave closes as not run before it judges what it spares
-// (closeCheckOfARunThatLeft).
 func earlierCheckWorkerBesideALinkedMerge(t *testing.T) leaveJudged {
 	t.Helper()
 	const child = "LEGION-209"
@@ -427,7 +380,6 @@ func doneUnmergedChildsTester(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-209", token: tester}
 }
 
-// childsPhaseWorker is the implementer of the child, whose run stands in implementing.
 func childsPhaseWorker(t *testing.T) leaveJudged {
 	t.Helper()
 	r := newRetroRig(t)
@@ -438,7 +390,6 @@ func childsPhaseWorker(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-209", token: implementer}
 }
 
-// rootsPhaseWorker is the implementer of the root, whose run stands in implementing.
 func rootsPhaseWorker(t *testing.T) leaveJudged {
 	t.Helper()
 	r := newRetroRig(t)
@@ -448,7 +399,6 @@ func rootsPhaseWorker(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-208", token: implementer}
 }
 
-// childsArchitect is the architect of the child, whose run stands in implementing.
 func childsArchitect(t *testing.T) leaveJudged {
 	t.Helper()
 	r := newRetroRig(t)
@@ -459,7 +409,6 @@ func childsArchitect(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-209", token: architect}
 }
 
-// rootsArchitect is the architect of the root, whose run stands in implementing.
 func rootsArchitect(t *testing.T) leaveJudged {
 	t.Helper()
 	r := newRetroRig(t)
