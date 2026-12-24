@@ -94,8 +94,10 @@ private theorem authorEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     RuleRunner.Step Original s .agent (.fleet (label (.authorAsk id 3))) (authored s id) := by
   have native : Original.permitsNativeFleet s (label (.authorAsk id 3)) (authored s id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], ask, by simp [authored, update, world, fleet, put],
+    refine ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], ask, ?_,
       cut.current, cut.admitted, cut.architect, ownsWaitWriter cut⟩
+    · change put (world s).agents.personAskIntents id (some ask) id = some ask
+      simp [put]
     all_goals intro _ h; cases h
   refine lift (.authorAsk _ id 0 3 ask row cut.found rfl rfl newAsk cut.architect cut.slot)
     rfl trivial trivial trivial trivial cut.gap cut.mode native ?_
