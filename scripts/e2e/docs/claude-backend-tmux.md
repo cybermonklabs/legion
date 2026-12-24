@@ -22,7 +22,7 @@ LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM priva
   bash scripts/e2e/claude-backend-tmux.sh     # the same through an Anthropic-compatible model gateway: no Anthropic key
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same on the proxy route: no review App key command, both roles the implement App
-LEGION_E2E_PROOF_HUMAN_SECRET="${proof_profile:?set the deployment's proof App profile}" \
+LEGION_E2E_PROOF_HUMAN_SECRET="${LEGION_E2E_PROOF_HUMAN_SECRET:?set the deployment proof App profile}" \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<the in-cluster model gateway's base URL> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same from a Legion issue pod, on the proxy route, whose gh is not the proof human
 ```
@@ -181,11 +181,11 @@ The listener and Dispatch run outside any proxy run.
 The daemon is on `dispatch_token_broker`, as a daemon that configures `dispatch_url` must be: it trades a placeholder machine identity at this checkout's `packages/dispatch/e2e/fake-broker.ts` ([`lib/dispatch-broker.sh`](./lib/dispatch-broker.md#libdispatch-brokersh)) for a token of `legion-daemon:<project>`, which the run's Dispatch reads back there, and `dispatch_token_file` is the panes' bearer alone.
 That trade environment is set with `env` right before `legion start`, inside the proxy run, and each role's `token_command` first gives its `agent-secrets` this shell's own broker and identity back (`github_apps_client_preamble`).
 On either route `prerequisites` proves each App from a token of its own ([`read_app_logins`](./lib/workflow.md#libworkflowsh)) before the run's first write, and the run's notes name in one line each role's App, by its login and id, and its broker profile, and the proof human's App and profile (`note_github_route`).
-The proof human is the devbox's ordinary `gh` acting as `sjawhar-agent[bot]` ([`require_proof_human`](./lib/workflow.md#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
+The proof human is the devbox's ordinary `gh` acting as the proof App’s bot account ([`require_proof_human`](./lib/workflow.md#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
 A Legion issue pod has no such session, and its `gh` acts as the pod's own role App, so there `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, in the form `agent-secrets <NAME> --target <owner>/<repo> -- <command>` takes:
 `agent-secrets` puts a placeholder, never a token, in the variable `<NAME>` and points its command's `HTTPS_PROXY` and CA variables at the broker's proxy, which puts the App's token in place of the placeholder on the smoke repository's calls alone.
 The run writes a `gh` of its own into a 0700 directory of its work directory, which runs the real `gh` (the first on `PATH` that is the program itself, past the pod's `/opt/legion/bin/gh`, a wrapper that refuses `GH_TOKEN`) under `agent-secrets <NAME> --target sjawhar/legion-smoke --ttl 2h`, with `GH_TOKEN` the placeholder and a 0700 `GH_CONFIG_DIR` of its own, and puts that directory first on the driver's `PATH`:
-every `gh` call of the driver and its libraries, under `timeout` too, then acts as the proof human, which `require_proof_human` holds to `sjawhar-agent[bot]` as on a devbox.
+every `gh` call of the driver and its libraries, under `timeout` too, then acts as the proof human, which `require_proof_human` checks against the proof App’s bot account as on a devbox.
 The run's notes name the profile and the real `gh`.
 The daemon, the listener and Dispatch are given the `PATH` from before, so none of them, and no pane, finds that `gh`: each keeps its own credentials.
 A value that is not letters, digits and underscores, at most 64 and not beginning with a digit, is refused without being printed.
