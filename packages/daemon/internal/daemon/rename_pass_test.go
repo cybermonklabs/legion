@@ -408,6 +408,9 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	default:
 		t.Errorf("the pod end woke no read of the live records, want one: its pass wrote %s's rows", key)
 	}
+	if _, err := rig.pool.Exec(ctx, "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", key); err != nil {
+		t.Fatalf("bring %s back to work for its next pod: %v", key, err)
+	}
 	rig.w.records = rig.issues
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.w.refreshCacheRepositories(ctx, tx) }); err != nil {
 		t.Fatalf("read the live records again: %v", err)
