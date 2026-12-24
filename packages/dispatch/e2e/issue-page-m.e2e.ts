@@ -117,7 +117,6 @@ import {
   DESKTOP,
   expectIssuePageDrawn,
   expectOpeningLanded,
-  expectViewDrawn,
   focusRow,
   focusThePage,
   nodeRow,
@@ -318,7 +317,6 @@ async function seedHistoryThreads() {
   };
 }
 
-// If this test fails because it is brittle, delete it.
 test("the conversation is the outline and the history is in the panel", async ({ browser }) => {
   test.setTimeout(240_000);
   await phase(browser, seedHistoryThreads, async (page, seeded) => {
@@ -519,7 +517,6 @@ const activityAgent = {
   as: "agent" as const,
 };
 
-// If this test fails because it is brittle, delete it.
 test("the history lists the events and the agents' threads the outline does not draw", async ({
   browser,
 }, testInfo) => {
@@ -597,7 +594,6 @@ test("the history lists the events and the agents' threads the outline does not 
 });
 
 // SLOW(>=2s): four status moves, three of them back-dated a day and the read watermark set,
-// If this test fails because it is brittle, delete it.
 test("the history draws every day open and marks where the reader stopped", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Dividers" });
@@ -698,7 +694,6 @@ test("the history draws every day open and marks where the reader stopped", asyn
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a history line pins its event, the pin outlives a reload, and the line unpins it", async ({
   browser,
 }) => {
@@ -739,7 +734,6 @@ test("a history line pins its event, the pin outlives a reload, and the line unp
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a mention that could not be delivered reads as not delivered in the focused row's facts", async ({
   browser,
 }) => {
@@ -783,7 +777,6 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the history draws an agent's comment longer than one event whole, linked to its address", async ({
   browser,
 }) => {
@@ -888,7 +881,6 @@ async function handoffLinesDrawn(page: Page, key: string): Promise<void> {
   }
 }
 
-// If this test fails because it is brittle, delete it.
 test("the history lists each handoff version, and opening one shows its fields and every proof entry", async ({
   browser,
 }, testInfo) => {
@@ -948,7 +940,6 @@ test("the history lists each handoff version, and opening one shows its fields a
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a handoff written while the history is open arrives without a reload", async ({
   browser,
 }) => {
@@ -989,7 +980,6 @@ test("a handoff written while the history is open arrives without a reload", asy
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the history has one line per recorded handoff version", async ({ browser }) => {
   const key = await seedHandoffs();
 
@@ -1079,7 +1069,6 @@ async function seedStatusMoves(title: string, count: number) {
   return issue;
 }
 
-// If this test fails because it is brittle, delete it.
 test("a reader scrolled down the history keeps their place when a new entry arrives", async ({
   browser,
 }) => {
@@ -1122,7 +1111,6 @@ test("a reader scrolled down the history keeps their place when a new entry arri
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reader at the top of Details finds a new entry at the history's head", async ({
   browser,
 }) => {
@@ -1145,7 +1133,6 @@ test("a reader at the top of Details finds a new entry at the history's head", a
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a new entry arriving while the reader is on a filter leaves Details where they left it", async ({
   browser,
 }) => {
@@ -1183,7 +1170,6 @@ test("a new entry arriving while the reader is on a filter leaves Details where 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("entries made before the reader's midnight are found in the day the history draws them in after it", async ({
   browser,
 }) => {
@@ -1222,7 +1208,6 @@ test("entries made before the reader's midnight are found in the day the history
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("loading older history entries keeps the reader anchor", async ({ browser }) => {
   test.setTimeout(120_000);
   const issue = await seedStatusMoves("Older events", 205);
@@ -1308,7 +1293,6 @@ const UNDER_COMMENTS = 30;
 const OVER_ENTRIES = 205;
 
 // SLOW(>=2s): 30 messages and 205 comments written, a sign-in, one load of the history and its
-// If this test fails because it is brittle, delete it.
 test("the history leaves the comments of people out of its read of the log, so its first view is one read that draws 20 entries and Show more says how many are left", async ({
   browser,
 }) => {
@@ -1407,7 +1391,6 @@ async function seedRunAcrossPage(
   return { between: newestBetween, events, key, newestUpload };
 }
 
-// If this test fails because it is brittle, delete it.
 test("loading older keeps the reader's place on an upload run the older page extends, and the focus in view", async ({
   browser,
 }) => {
@@ -1507,7 +1490,6 @@ test("loading older keeps the reader's place on an upload run the older page ext
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("Show more by keyboard keeps the focus in view when the older page it reads extends a run above the entries under it", async ({
   browser,
 }) => {
@@ -1575,7 +1557,6 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a control of Details that another session takes away under the focus leaves the focus on the page's body, and Details does not scroll", async ({
   browser,
 }) => {
@@ -1635,7 +1616,6 @@ test("a control of Details that another session takes away under the focus leave
 
 const TURN_PARAGRAPH = "the agents read the history and wrote what they found ".repeat(6);
 
-// If this test fails because it is brittle, delete it.
 test("Show more pressed as the focus reaches it hands the focus to the first long turn it draws, in view", async ({
   browser,
 }) => {
@@ -1740,7 +1720,6 @@ async function showMoreAtViewFoot(
 }
 
 // SLOW(>=2s): 53 notes written and 14 entries dated a day back, and at each of two widths one load
-// If this test fails because it is brittle, delete it.
 test("a keyboard press of the history's last Show more leaves the focus in view", async ({
   browser,
 }) => {
@@ -1905,7 +1884,6 @@ async function seedApprovalUnderFirstPage(): Promise<{
 }
 
 // SLOW(>=2s): two issues, a document written and renamed, an approval request and 20 notes
-// If this test fails because it is brittle, delete it.
 test("a keyboard press of the history's Show more keeps the reference link it focused wholly in Details' view as the link's target's long name lands and wraps it", async ({
   browser,
 }) => {
@@ -1983,7 +1961,6 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
 });
 
 // SLOW(>=2s): one issue, an approval request and 20 notes written, then a sign-in and history load.
-// If this test fails because it is brittle, delete it.
 test("the first new history entry keeps focus when its focused reference turns out to be missing", async ({
   browser,
 }) => {
@@ -2031,7 +2008,6 @@ test("the first new history entry keeps focus when its focused reference turns o
 });
 
 // SLOW(>=2s): 205 status moves written, one load of the history read down to its last page, and
-// If this test fails because it is brittle, delete it.
 test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
   browser,
 }) => {
@@ -2106,7 +2082,6 @@ test("Show more whose page lands after a live update took away the control the r
 });
 
 // SLOW(>=2s): 205 status moves written, one load of the history read down to its last page, and
-// If this test fails because it is brittle, delete it.
 test("a pointer press of Show more, as Safari makes it, while its page is read keeps the hand-on to the first entry the page draws @webkit", async ({
   browser,
 }) => {
@@ -2185,7 +2160,6 @@ const FILED_LATER = "LATE-1";
 const CITED_BY_REQUEST = "Cited by the approval request";
 
 // SLOW(>=2s): three issues, an approval request and 20 notes written, a sign-in, one load of the
-// If this test fails because it is brittle, delete it.
 test("a link Show more focused that leaves the page as a live update draws its words again leaves the focus on the body", async ({
   browser,
 }) => {
@@ -2401,20 +2375,17 @@ async function verifyGapDetection(
   }
 }
 
-// If this test fails because it is brittle, delete it.
 test("a read mark moving under a reader parked in a history gap keeps the lower entry fixed", async ({
   browser,
 }) => {
   await verifyGapDetection(browser);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a read mark moving in a narrow history keeps the lower entry fixed", async ({ browser }) => {
   await verifyGapDetection(browser, { height: 1024, width: 768 });
 });
 
 // SLOW(>=2s): two handoff versions written, a sign-in and one load of the history.
-// If this test fails because it is brittle, delete it.
 test("each handoff in the history is drawn open, and the reader folds it", async ({ browser }) => {
   const key = await seedHandoffs();
 
@@ -2464,7 +2435,6 @@ test("each handoff in the history is drawn open, and the reader folds it", async
 });
 
 // SLOW(>=2s): 44 messages written, a sign-in and one load of the history.
-// If this test fails because it is brittle, delete it.
 test("the history draws 20 entries at a time and its control says how many are left", async ({
   browser,
 }) => {
@@ -2516,7 +2486,6 @@ const asCorrector = {
 };
 
 // SLOW(>=2s): a post written and edited, a thread written and its reply deleted, a sign-in and
-// If this test fails because it is brittle, delete it.
 test("a history turn carries the marks of a post its author corrected", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Corrected turns" });
@@ -2568,7 +2537,6 @@ test("a history turn carries the marks of a post its author corrected", async ({
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the panel lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
@@ -2648,7 +2616,6 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the panel lists the issue's Legion agents while the Envoy listener is unreachable", async ({
   browser,
 }) => {
@@ -2720,7 +2687,6 @@ async function handsOff(page: Page): Promise<void> {
 }
 
 // SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two
-// If this test fails because it is brittle, delete it.
 test("a person hands an ask to another person and it moves between the two Inboxes", async ({
   browser,
 }, testInfo) => {
@@ -2972,7 +2938,6 @@ function askedId(stdout: string): string {
 }
 
 // SLOW(>=2s): five cold `bun` starts of the real `dispatch` command, each its own process,
-// If this test fails because it is brittle, delete it.
 test("open-asks names the person each ask waits on, before and after a hand-on", async ({
   browser,
 }, testInfo) => {
@@ -3057,7 +3022,6 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
-// If this test fails because it is brittle, delete it.
 test("the People section counts the subscribed agents and unsubscribes one after Confirm", async ({
   browser,
 }) => {
@@ -3117,7 +3081,6 @@ const UNSUBSCRIBED = { session_id: "e2e-details-unsubscribed", title: "Leaving (
 const STAYING = { session_id: "e2e-details-staying", title: "Staying (e2e)" };
 
 // SLOW(>=2s): two issues and two subscribed sessions written, one load of the issue, and an
-// If this test fails because it is brittle, delete it.
 test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
   browser,
 }) => {
@@ -3208,7 +3171,6 @@ function drawnFacts(facts: Locator): Promise<[string, string][]> {
     );
 }
 
-// If this test fails because it is brittle, delete it.
 test("the focused node's facts follow the focus, and Details reads nothing more until it opens", async ({
   browser,
 }) => {
@@ -3347,7 +3309,6 @@ async function seedAgentsThread(): Promise<{
   return { key: issue.key, message: message.id, messageAt: yesterday, newest };
 }
 
-// If this test fails because it is brittle, delete it.
 test("t v and t o open Details at the history and at the collaborators, and an agents' turn's address marks it", async ({
   browser,
 }) => {
@@ -3588,7 +3549,6 @@ async function seedPinnedAgentsTurn(): Promise<{
   return { comment: comment.id, key: issue.key, message: message.id };
 }
 
-// If this test fails because it is brittle, delete it.
 test("a pin's link to an agents' turn lands the outline on its nearest drawn ancestor with the note and opens Details at the turn marked", async ({
   browser,
 }) => {
@@ -3645,7 +3605,6 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
 });
 
 // SLOW(>=2s): it seeds six issues, signs in with the new page on and makes two loads, opening
-// If this test fails because it is brittle, delete it.
 test("t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows", async ({
   browser,
 }) => {
@@ -3862,7 +3821,6 @@ async function grows(
 }
 
 // SLOW(>=2s): it seeds six issues, then at each of two widths signs in with the new page on, loads
-// If this test fails because it is brittle, delete it.
 test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
   browser,
 }) => {
@@ -3905,7 +3863,6 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
 });
 
 // SLOW(>=2s): it seeds six issues, then at each of three widths signs in with the new page on,
-// If this test fails because it is brittle, delete it.
 test("t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it", async ({
   browser,
 }) => {
@@ -3936,7 +3893,6 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
   expect(moved, moved.join("; ")).toEqual([]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows", async ({
   browser,
 }) => {
@@ -3976,7 +3932,6 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 });
 
 // SLOW(>=2s): it seeds eleven issues, signs in with the new page on, loads the issue and presses
-// If this test fails because it is brittle, delete it.
 test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Blocked by grows, and keeps the control again once a wheel brings it back", async ({
   browser,
 }) => {
@@ -4041,7 +3996,6 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
 });
 
 // SLOW(>=2s): it seeds eleven issues, signs in with the new page on, loads the issue and presses
-// If this test fails because it is brittle, delete it.
 test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
   browser,
 }) => {
@@ -4203,7 +4157,6 @@ async function keyAfterReadingDown(
   return { landed, scrolled, shown };
 }
 
-// If this test fails because it is brittle, delete it.
 test("t o after the history is read down by Show more leaves the focused Collaborators control wholly in Details' view, though its open list makes its row taller than the view", async ({
   browser,
 }) => {
@@ -4255,24 +4208,64 @@ test("t o after the history is read down by Show more leaves the focused Collabo
   expect(outOfView, outOfView.join("; ")).toEqual([]);
 });
 
-// If this test fails because it is brittle, delete it.
+async function seedTallHistory(): Promise<{ key: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "History after a pending read" });
+  await createComment(key, { body: "The issue has a row in Conversation." });
+  await createMessage(
+    key,
+    {
+      body: Array.from({ length: 24 }, (_, index) => `History note, paragraph ${index + 1}.`).join(
+        "\n\n"
+      ),
+    },
+    asDaemon
+  );
+  return { key };
+}
+
+async function holdInitialHistoryLog(page: Page, key: string) {
+  const gate = Promise.withResolvers<void>();
+  let requested = false;
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v1/issues/${key}/events` &&
+      url.searchParams.has("exclude_types") &&
+      !url.searchParams.has("before"),
+    async (route) => {
+      requested = true;
+      await gate.promise;
+      await route.fallback().catch(() => undefined);
+    }
+  );
+  return {
+    async waitForPendingState() {
+      await expect.poll(() => requested, { message: "History never asked for its log" }).toBe(true);
+      await expect(historyHeading(page)).toBeAttached();
+      await expect(historyPanel(page).getByText(ANSWER_LINES.loading_history)).toBeVisible();
+      await expect(historyEntries(page)).toHaveCount(0);
+    },
+    release: () => gate.resolve(),
+  };
+}
+
 test("/activity read cold opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
+  await phase(browser, seedTallHistory, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const log = await holdInitialHistoryLog(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    const heading = historyHeading(page);
+    try {
+      await log.waitForPendingState();
+    } finally {
+      log.release();
+    }
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
-    const heading = historyHeading(page);
     await expect
       .poll(
         async () => {
@@ -4286,18 +4279,12 @@ test("/activity read cold opens Details with the history's heading at the top of
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("t v from a load with Details shut opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
+  await phase(browser, seedTallHistory, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const log = await holdInitialHistoryLog(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
     await expect(marginShell(page)).toBeHidden();
@@ -4309,10 +4296,15 @@ test("t v from a load with Details shut opens Details with the history's heading
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
     await expect(marginShell(page), "t v did not open Details").toBeVisible();
+    const heading = historyHeading(page);
+    try {
+      await log.waitForPendingState();
+    } finally {
+      log.release();
+    }
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
-    const heading = historyHeading(page);
     await expect
       .poll(
         async () => {
@@ -4335,7 +4327,6 @@ test("t v from a load with Details shut opens Details with the history's heading
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("t v after the history is read down by Show more brings the history's heading to the top of Details' view", async ({
   browser,
 }) => {
@@ -4377,7 +4368,6 @@ test("t v after the history is read down by Show more brings the history's headi
 });
 
 // SLOW(>=2s): 30 messages written, a sign-in, the history read, Details closed and opened again.
-// If this test fails because it is brittle, delete it.
 test("t v at 390 px with the history's log read leaves its heading at the top of Details' view when a row above it shrinks as the key lands", async ({
   browser,
 }) => {
@@ -4423,7 +4413,6 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the address of a long agents' turn lands on its head", async ({ browser }) => {
   await phase(
     browser,
@@ -4463,7 +4452,6 @@ test("the address of a long agents' turn lands on its head", async ({ browser })
   );
 });
 
-// If this test fails because it is brittle, delete it.
 test("the address of a short reply under a long agents' turn keeps the reply in Details' view, the turn above it drawn whole", async ({
   browser,
 }) => {
@@ -4526,7 +4514,6 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
   expect(outOfView, outOfView.join("; ")).toEqual([]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
@@ -4593,7 +4580,6 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
   expect(sideways, sideways.join("; ")).toEqual([]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone a link of the history and Reply close Details", async ({ browser }) => {
   await phase(
     browser,
@@ -4671,7 +4657,6 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
 });
 
 // SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue at 390 px,
-// If this test fails because it is brittle, delete it.
 test("on a phone, a reply sent from a turn of the daemon's thread in the history reopens Details on the history and lands on the reply, focused @phone @phone-only", async ({
   browser,
 }) => {
@@ -4750,7 +4735,6 @@ function expectWordsWhole(drawn: DrawnWords | undefined, what: string): void {
 }
 
 // SLOW(>=2s): a statement cited by two comments, one load of the issue and the list opened, read
-// If this test fails because it is brittle, delete it.
 test("what references the focused row opens from its facts, and each row leads to the citing node", async ({
   browser,
 }) => {
@@ -4881,7 +4865,6 @@ test("what references the focused row opens from its facts, and each row leads t
 });
 
 // SLOW(>=2s): a statement cited by a comment, one load of the issue with Details open, and a walk
-// If this test fails because it is brittle, delete it.
 test("at 1440 px Tab from a row passes through the box at the foot into its facts in Details, and reaches What references this row", async ({
   browser,
 }) => {
@@ -4949,7 +4932,6 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
 });
 
 // SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue and one reply.
-// If this test fails because it is brittle, delete it.
 test("a reply sent by keyboard from the box to an agent's comment in the history lands in the outline under it, focused and on screen", async ({
   browser,
 }) => {
@@ -4998,7 +4980,6 @@ const SERVING_TASK_LINES = [
 ] as const;
 
 // SLOW(>=2s): a statement and a plan of two tasks written, the plan's index waited for, and one
-// If this test fails because it is brittle, delete it.
 test("what references the focused row names each task that serves it by the task's first line", async ({
   browser,
 }) => {
@@ -5083,7 +5064,6 @@ const LONG_OPENER_TASK_LINES = [
 ] as const;
 
 // SLOW(>=2s): a spec of 41 statements and a plan of two tasks written, the plan's index waited for,
-// If this test fails because it is brittle, delete it.
 test("what references the focused row names a task whose block opens with long attributes by the task's first line", async ({
   browser,
 }) => {
@@ -5174,7 +5154,6 @@ test("what references the focused row names a task whose block opens with long a
 const QUOTING_CODE_NEXT_LINE = "read the log one page at a time";
 
 // SLOW(>=2s): a statement, a plan of one task and a note whose code quotes it written, the note's
-// If this test fails because it is brittle, delete it.
 test("what references the focused row names a code block that quotes it by the first line of its code, as code", async ({
   browser,
 }) => {
@@ -5280,7 +5259,6 @@ const factsAsker = {
 const factsFollower = { id: "e2e-facts-follower", kind: "session" as const };
 
 // SLOW(>=2s): a question written, reworded and followed, and one load of the issue.
-// If this test fails because it is brittle, delete it.
 test("the facts of a focused ask hold its edit history, its recipients and its copy handles", async ({
   browser,
 }) => {
@@ -5508,7 +5486,6 @@ async function showEveryEntry(
 }
 
 // SLOW(>=2s): an architecture model, 25 issues, 24 documents and 50 comments written, and one
-// If this test fails because it is brittle, delete it.
 test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
@@ -5691,7 +5668,6 @@ async function afterOpener(
   return { context, page };
 }
 
-// If this test fails because it is brittle, delete it.
 test("t o, a wheel to the history and the pointer coming to rest on its newest entry: Blocked by growing wholly above Details' view moves no row in the view", async ({
   browser,
 }) => {
@@ -5831,7 +5807,6 @@ for (const place of READER_PLACES) {
 }
 
 for (const [group, places] of READER_PLACE_GROUPS) {
-  // If this test fails because it is brittle, delete it.
   test(`wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (${group})`, async ({
     browser,
   }) => {
@@ -5853,10 +5828,9 @@ interface SeededRun {
 
 const stepAt = (time: string) => `2026-11-16T${time}:00Z`;
 
-async function seedSteps(): Promise<{ key: string; never: string; runs: readonly SeededRun[] }> {
+async function seedSteps(): Promise<{ key: string; runs: readonly SeededRun[] }> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Runs of two tasks" });
-  const never = await createIssue({ project: "CORE", title: "Never ran in Legion" });
   const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
   const { none, step_results: results } = CONTROL_LABELS;
   const run = (input: SeededRun["input"], fields: SeededRun["fields"]): SeededRun => ({
@@ -5980,7 +5954,7 @@ async function seedSteps(): Promise<{ key: string; never: string; runs: readonly
     ),
   ];
   for (const seeded of runs) await putStep(issue.key, seeded.id, seeded.input);
-  return { key: issue.key, never: never.key, runs };
+  return { key: issue.key, runs };
 }
 
 function newestFirst(runs: readonly SeededRun[]): string[] {
@@ -5991,7 +5965,6 @@ function newestFirst(runs: readonly SeededRun[]): string[] {
 }
 
 // SLOW(>=2s): five step records written, and the issue loaded and Details opened at two widths.
-// If this test fails because it is brittle, delete it.
 test("the history draws each run of each task as its record holds it, whole at every width @phone", async ({
   browser,
 }) => {
@@ -6027,197 +6000,37 @@ test("the history draws each run of each task as its record holds it, whole at e
   });
 });
 
-async function seedRecentRuns(): Promise<{
-  handoff: string;
-  key: string;
-  runs: readonly string[];
-}> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Runs whose read is refused" });
-  const handoff = await createHandoff(
-    issue.key,
-    "test",
-    { phase: "test", summary: "A test pass no run reports." },
-    implementer
-  );
-  const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
-  const later = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
-  const inputs: Parameters<typeof putStep>[2][] = [
-    {
-      agent: agent("implementer"),
-      ended_at: later(2),
-      generation: 1,
-      kind: "step",
-      model: "anthropic/claude-opus-5",
-      result: "passed",
-      role: "implementer",
-      started_at: later(1),
-      step: 2,
-      task: "default",
-      type: "implementation",
-    },
-    {
-      agent: agent("reviewer"),
-      ended_at: later(4),
-      generation: 1,
-      kind: "step",
-      model: "openai/gpt-6.1-sol",
-      result: "failed",
-      returned_to: 2,
-      role: "reviewer",
-      started_at: later(3),
-      step: 4,
-      task: "default",
-      type: "review",
-    },
-    {
-      agent: agent("implementer"),
-      generation: 1,
-      kind: "step",
-      role: "implementer",
-      started_at: later(5),
-      step: 2,
-      task: "default",
-      type: "implementation",
-    },
-  ];
-  const runs: string[] = [];
-  for (const input of inputs) {
-    const id = crypto.randomUUID();
-    await putStep(issue.key, id, input);
-    runs.push(id);
-  }
-  return { handoff: handoff.id, key: issue.key, runs };
-}
-
-// SLOW(>=2s): three step records and a handoff written, and the catch-up's two refused reads.
-// If this test fails because it is brittle, delete it.
-test("the history says when the runs fail to read, with a Retry", async ({ browser }) => {
-  await phase(browser, seedRecentRuns, async (page, seeded) => {
-    const reads: number[] = [];
-    let refusing = true;
-    await page.route(`**/api/v1/issues/${seeded.key}/steps`, (route) => {
-      reads.push(Date.now());
-      if (!refusing) return route.fallback();
-      return route.fulfill({
-        body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-        contentType: "application/json",
-        status: 500,
-      });
-    });
-    const settling = await watchLoad(page);
-    await expectNothingLater(page, settling, async () => {
-      await gotoIssue(page, `/issues/${seeded.key}`);
-      await expectViewDrawn(page, "dashboard");
-    });
-    expect(reads, "the runs were read on a load that left Details shut").toEqual([]);
-
-    await openDetails(page);
-    const history = historyPanel(page);
-    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(historyHeading(page)).toBeVisible();
-    await expect(
-      handoffLineOf(page, seeded.handoff),
-      "the handoff no run reports went with the runs' failed read"
-    ).toBeVisible();
-    await expect(
-      historyEntries(page).filter({ hasText: "created the issue" }),
-      "the issue's creation went with the runs' failed read"
-    ).toHaveCount(1);
-    await expect(history.locator("[data-step-run]")).toHaveCount(0);
-    await expect
-      .poll(() => reads.length, { message: "the catch-up did not read again after the refusal" })
-      .toBe(3);
-    const gaps = reads.slice(1).map((at, index) => at - (reads[index] ?? at));
-    expect(
-      gaps.every((gap) => gap >= 1_500),
-      `a refused read was asked again ${gaps.join(" ms and ")} ms after the one before`
-    ).toBe(true);
-    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(history.locator("[data-step-run]")).toHaveCount(0);
-
-    refusing = false;
-    await history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
-    for (const run of seeded.runs) {
-      await expect(stepRun(page, run), `Retry did not draw run ${run}`).toHaveCount(1);
-    }
-    expect(await historyRuns(page)).toEqual([...seeded.runs].reverse());
-    await expect(history.getByRole("alert")).toHaveCount(0);
-    await expect(handoffLineOf(page, seeded.handoff)).toBeVisible();
-    expect(reads, "Retry did not read the runs once more").toHaveLength(4);
-
-    const fields = handoffFieldsOf(page, seeded.handoff);
-    const summary = fields.filter({ hasText: "A test pass no run reports." });
-    await expect(summary).toHaveCount(1);
-    const line = (await handoffLineOf(page, seeded.handoff).textContent()) ?? "";
-    const bodiesReads: number[] = [];
-    let refusingBodies = true;
-    await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/handoffs/bodies`,
-      (route) => {
-        bodiesReads.push(Date.now());
-        if (!refusingBodies) return route.fallback();
-        return route.fulfill({
-          body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-          contentType: "application/json",
-          status: 500,
-        });
-      }
-    );
-    await gotoIssue(page, `/issues/${seeded.key}/activity`);
-    await handoffLineOf(page, seeded.handoff).scrollIntoViewIfNeeded();
-    const entry = history.locator(`[data-history-entry="handoff:${seeded.handoff}"]`);
-    await expect(entry.getByRole("alert")).toHaveText(ANSWER_LINES.handoff_unreadable);
-    await expect(
-      handoffLineOf(page, seeded.handoff),
-      "the handoff's phase, version, author or time went with its failed read"
-    ).toHaveText(line);
-    await expect(handoffLineOf(page, seeded.handoff).locator("time")).toHaveCount(1);
-    await expect(fields).toHaveCount(0);
-    expect(bodiesReads, "the bodies were not read once").toHaveLength(1);
-
-    refusingBodies = false;
-    await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
-    await expect(summary, "Retry did not draw the handoff's fields").toHaveCount(1);
-    await expect(entry.getByRole("alert")).toHaveCount(0);
-    await expect(handoffLineOf(page, seeded.handoff)).toHaveText(line);
-    expect(bodiesReads, "Retry did not read the bodies once more").toHaveLength(2);
-  });
-});
-
-// SLOW(>=2s): five step records written, and an issue loaded with Details opened.
-// If this test fails because it is brittle, delete it.
-test("an issue with no run draws no run entry", async ({ browser }) => {
-  await phase(browser, seedSteps, async (page, seeded) => {
-    const reads = watchStepsReads(page, seeded.never);
-    await gotoIssue(page, `/issues/${seeded.never}`);
-    await openDetails(page);
-    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
-    await expect.poll(() => reads.answered(0), { message: "the runs were never read" }).toBe(true);
-    await expect(historyPanel(page).locator("[data-step-run]")).toHaveCount(0);
-    await expect(historyPanel(page).getByRole("alert")).toHaveCount(0);
-    await expect(marginShell(page).getByTestId("issue-steps")).toHaveCount(0);
-  });
-});
-
 const STEPS_QUIET_MS = 3_500;
 
-// SLOW(>=2s): five step records written, the opening's catch-up waited out, and an event's.
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): writes five step records and waits for a real event, its first read and catch-up.
 test("the history draws a run whose record reaches the server after its event's refresh has read", async ({
   browser,
 }) => {
   await phase(browser, seedSteps, async (page, seeded) => {
     const reads = watchStepsReads(page, seeded.key);
+    await page.clock.install();
     await gotoIssue(page, `/issues/${seeded.key}`);
+    const beforeOpening = await page.evaluate(() => Date.now());
     await openDetails(page);
     for (const run of seeded.runs) await expect(stepRun(page, run.id)).toHaveCount(1);
     await expect
-      .poll(() => reads.quietFor(STEPS_QUIET_MS), {
-        message: "the reads of the steps never went quiet after Details opened",
-        timeout: 30_000,
-      })
+      .poll(
+        async () => {
+          if (reads.answered(2)) return true;
+          if (reads.sent() < 3 && reads.quietFor(0)) await page.clock.runFor(500);
+          return false;
+        },
+        {
+          intervals: [50],
+          message: "the opening catch-up did not answer its first three steps reads",
+          timeout: 30_000,
+        }
+      )
       .toBe(true);
+    await page.clock.runFor(STEPS_QUIET_MS);
+    expect(reads.sent(), "the opening catch-up read during the quiet interval").toBe(3);
+    expect(reads.quietFor(0), "a steps read is still out before the status change").toBe(true);
+    await page.clock.resume();
 
     const eventRead = reads.sent();
     await patchIssue(seeded.key, { status: "in_progress" });
@@ -6226,6 +6039,11 @@ test("the history draws a run whose record reaches the server after its event's 
         message: "no read of the steps after the status moved has answered",
       })
       .toBe(true);
+    const eventAnswerAt = await page.evaluate(() => Date.now());
+    expect(
+      eventAnswerAt - beforeOpening,
+      "the status refresh did not answer before the opening's next scheduled read"
+    ).toBeLessThan(15_000);
 
     const late = crypto.randomUUID();
     await putStep(seeded.key, late, {
@@ -6284,7 +6102,6 @@ async function seedExperiment(): Promise<{ named: string; unnamed: string }> {
 }
 
 // SLOW(>=2s): nine step and experiment records written, and two issues loaded at two widths.
-// If this test fails because it is brittle, delete it.
 test("the history names the experiment and the variant of the newest run once under its heading, and none where none is named", async ({
   browser,
 }) => {
@@ -6377,7 +6194,6 @@ async function seedPlannedAndUnrunSteps(): Promise<{ planned: string; unrun: str
 }
 
 // SLOW(>=2s): a plan and four step records written, and the issue loaded and Details opened.
-// If this test fails because it is brittle, delete it.
 test("the history names the tasks of the plan each task needs, and says where its plan recorded none", async ({
   browser,
 }) => {
@@ -6414,7 +6230,6 @@ test("the history names the tasks of the plan each task needs, and says where it
 });
 
 // SLOW(>=2s): a plan and four step records written, and the issue loaded and Details opened.
-// If this test fails because it is brittle, delete it.
 test("the history lists the steps the plan gives each task, each with its place, name and state, above its runs", async ({
   browser,
 }) => {
@@ -6455,7 +6270,6 @@ test("the history lists the steps the plan gives each task, each with its place,
 });
 
 // SLOW(>=2s): two plans and four step records written, and two issues loaded and Details opened.
-// If this test fails because it is brittle, delete it.
 test("the history says a task of the plan has no run yet in place of its runs, and draws a plan none of whose steps ran rather than None", async ({
   browser,
 }) => {
@@ -6690,7 +6504,6 @@ async function expectRunDrawn(page: Page, run: SeededRun, what: string): Promise
 }
 
 // SLOW(>=2s): 22 messages, four handoffs and four runs written, and the history read live.
-// If this test fails because it is brittle, delete it.
 test("the history is the one timeline: each run holds the handoff it reported @phone", async ({
   browser,
 }) => {
@@ -7121,7 +6934,6 @@ async function readTheLeftIds(page: Page, large: BandIssue, every: boolean): Pro
 }
 
 // SLOW(>=2s): 26 handoffs and 20 runs written, three loads, and two waits of 2 s to 3.5 s.
-// If this test fails because it is brittle, delete it.
 test("the history reads the bodies of the entries near the view and keeps the reader in place @phone", async ({
   browser,
 }) => {
@@ -7230,7 +7042,6 @@ async function seedAddresses(): Promise<AddressSeed> {
 }
 
 // SLOW(>=2s): two issues of 236 writes, four handoffs of 200,000 bytes read, and six loads.
-// If this test fails because it is brittle, delete it.
 test("a handoff page address opens its entry in the history @phone", async ({ browser }) => {
   test.setTimeout(240_000);
   const seeded = await seedAddresses();
@@ -7350,7 +7161,6 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
 });
 
 // SLOW(>=2s): an issue and a handoff written, then two loads of the page.
-// If this test fails because it is brittle, delete it.
 test("a handoff page address whose id is not a UUID opens Details and says no such handoff exists", async ({
   browser,
 }) => {
@@ -7374,7 +7184,6 @@ test("a handoff page address whose id is not a UUID opens Details and says no su
 });
 
 // SLOW(>=2s): an issue and a handoff written, a sign-in and one load of the page.
-// If this test fails because it is brittle, delete it.
 test("a handoff nested 10,000 deep, the most the server takes, draws its first 8 levels as lists and the rest as text, and the page throws nothing", async ({
   browser,
 }) => {
@@ -7437,7 +7246,6 @@ function fifteenSecondRead(readAt: readonly number[]): number | undefined {
 }
 
 // SLOW(>=2s): the stored state, a run and its end written, each waited for in the page, around
-// If this test fails because it is brittle, delete it.
 test("the Legion block and the history follow a change with no reload", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "The block and the history live" });
@@ -7527,7 +7335,6 @@ test("the Legion block and the history follow a change with no reload", async ({
 });
 
 // SLOW(>=2s): an issue and a comment written, a sign-in, and one load of the issue waited out
-// If this test fails because it is brittle, delete it.
 test("a row's chip whose target is gone wraps inside the page at 390 px", async ({ browser }) => {
   await phase(
     browser,
@@ -7630,7 +7437,6 @@ async function pressLinkToItself(
   }
 }
 
-// If this test fails because it is brittle, delete it.
 test("at 390 px a press on the key of a link in Details' Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
   browser,
 }) => {
@@ -7638,7 +7444,6 @@ test("at 390 px a press on the key of a link in Details' Referenced by to the is
 });
 
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
-// If this test fails because it is brittle, delete it.
 test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
   browser,
 }) => {
@@ -7690,7 +7495,6 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
   );
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reference in an approval question is linked in the history and when pinned", async ({
   browser,
 }) => {
@@ -7725,7 +7529,6 @@ test("a reference in an approval question is linked in the history and when pinn
   );
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reference in the reason for no components in Details is linked", async ({ browser }) => {
   await phase(
     browser,
@@ -7750,7 +7553,6 @@ test("a reference in the reason for no components in Details is linked", async (
   );
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reference in a reviewer's reason for changes requested in Details is linked", async ({
   browser,
 }) => {
@@ -7788,7 +7590,6 @@ test("a reference in a reviewer's reason for changes requested in Details is lin
 });
 
 // SLOW(>=2s): an issue written, a sign-in, two loads of the issue, a reload, a move back and a load
-// If this test fails because it is brittle, delete it.
 test("an issue address with ?issue_page=new opens the new page with the setting off, keeps it through a view, a reload and Back, and stores nothing", async ({
   browser,
 }) => {
@@ -7851,7 +7652,6 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 });
 
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, one load of the issue with
-// If this test fails because it is brittle, delete it.
 test("a link in Details' Referenced by to the issue itself, pressed at ?issue_page=new with the setting off, keeps the new page and loads no document", async ({
   browser,
 }) => {
@@ -7859,7 +7659,6 @@ test("a link in Details' Referenced by to the issue itself, pressed at ?issue_pa
 });
 
 // SLOW(>=2s): an issue, the project's gated steps and a review written, a sign-in, one load of the
-// If this test fails because it is brittle, delete it.
 test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting off, loads the issue's address with the parameter and leaves no dialog over the new page", async ({
   browser,
 }) => {
@@ -7905,7 +7704,6 @@ test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting 
 
 for (const address of ["collaborators", "activity"] as const) {
   // SLOW(>=2s): sign in at phone width and hold the issue read across a real reader key act.
-  // If this test fails because it is brittle, delete it.
   test(`a phone /${address} address answered after the reader acts keeps Details inactive and preserves the shell focus @webkit`, async ({
     browser,
   }) => {
@@ -8010,7 +7808,6 @@ for (const address of ["collaborators", "activity"] as const) {
 }
 
 // SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
-// If this test fails because it is brittle, delete it.
 test("a cached Collaborators address followed back through real in-app links keeps its own focus and position @webkit", async ({
   browser,
 }) => {

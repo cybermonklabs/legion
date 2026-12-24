@@ -468,3 +468,52 @@ func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T)
 		}
 	}
 }
+
+func TestIssueListingCarriesAuthoritativeClaimLiveness(t *testing.T) {
+	seen := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
+	handler, stalled := serveStalledSession(t, seen)
+	key := claimIssueKey(t, handler, "todo")
+	if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+		"actor": claimActorBody("session-one", "Implementer"),
+	}); response.Code != http.StatusOK {
+		t.Fatalf("the holder's claim: status=%d body=%s", response.Code, response.Body.String())
+	}
+	for _, state := range []string{envoy.StateUnresponsive, envoy.StateGone} {
+		stalled.set(state, seen)
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			response := dispatchRequest(t, handler, http.MethodGet, prefix+"/issues?limit=100", nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("list issue %s: status=%d body=%s", key, response.Code, response.Body.String())
+			}
+			var row struct {
+				Key           string              `json:"key"`
+				ClaimLiveness *issueClaimLiveness `json:"claim_liveness"`
+			}
+			list := decodeBody[struct {
+				Issues json.RawMessage `json:"issues"`
+				Items  json.RawMessage `json:"items"`
+			}](t, response)
+			raw := list.Issues
+			if len(raw) == 0 {
+				raw = list.Items
+			}
+			var rows []json.RawMessage
+			if err := json.Unmarshal(raw, &rows); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, encoded := range rows {
+				if err := json.Unmarshal(encoded, &row); err != nil {
+					t.Fatal(err)
+				}
+				if row.Key == key {
+					found = true
+					break
+				}
+			}
+			if !found || row.ClaimLiveness == nil || row.ClaimLiveness.HolderState == nil || *row.ClaimLiveness.HolderState != state {
+				t.Errorf("GET %s: claim liveness for %s = %+v, want %q", prefix, key, row.ClaimLiveness, state)
+			}
+		}
+	}
+}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A repository a private project names after Dispatch starts stops reading through the event
+  store's public GitHub and CI views (`events.github_deliveries_public` and the CI lane's
+  `_public` views) within seconds, not at Dispatch's next restart. Dispatch stored each project's
+  visibility and repositories (`events.project_visibility`'s snapshot rows) only at boot. It now
+  stores a project's snapshot row again whenever the project's visibility, its newest visibility
+  event or its repositories change, read at each commit of a Dispatch event (at most once each 5
+  seconds) and at least each minute. A project made private with no event reaches the store the
+  same way.
+time: 2026-12-23T23:45:00Z
+custom:
+    Issue: INFRA-979
