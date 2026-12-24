@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -110,4 +110,16 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test_part(
+    name = "scan_frontier_race_test",
+    of = "scan_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheFrontierIsOwnedByThePartitionGoroutine"]),
+    ],
+    deadline = 120,
+    race = "on",
 )

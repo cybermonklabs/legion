@@ -201,7 +201,8 @@ type heldSource struct {
 
 // owed is a decided source and the copies and markers it owes, in order: stored of them are
 // stored. before is the core's state before it decided the source, kept where the source may have
-// changed it, which is the state as of the source before it; refusal is why its last store failed.
+// changed it, which is the state as of the source before it; refusal is why its last store failed;
+// wakes are its mark wakes, which go once each of its writes is stored (routeWakes).
 type owed struct {
 	src      protocol.Source
 	writes   []protocol.Write
@@ -210,6 +211,7 @@ type owed struct {
 	before   *snapshot
 	refusal  error
 	retained uint64
+	wakes    []protocol.Write
 }
 
 func (o *owed) settled() bool { return o.stored == len(o.writes) }
@@ -394,6 +396,10 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 			p.log.Warn("the partition's owner stopped", "term", owner.Term(), "error", err)
 		}
 	}()
+	// The marks reconcile reads no source record, so a partition held for damage still runs it and
+	// records its gate; what it settles waits in the views hand-off until the core is built.
+	p.marks.startReconcile()
+	p.marks.startZero()
 	if err := owner.HoldDamaged(ctx); err != nil {
 		return nil, err
 	}
@@ -437,6 +443,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	}
 	p.marks.loadViews(ctx)
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
+	p.activateFrontier(ctx, rec.Checkpoint)
 	if rec.Checkpoint != nil && rec.Checkpoint.RecoveryID != "" && rec.Checkpoint.RestoredThrough != nil {
 		p.restore = listenerwire.RecoveryLink{RecoveryID: rec.Checkpoint.RecoveryID, RestoredThrough: *rec.Checkpoint.RestoredThrough}
 	}
@@ -758,6 +765,8 @@ func (p *Partition) Start(ctx context.Context) error {
 	}
 	p.core.PresenceMaxAge(p.presence.MaxAge())
 	p.marks.start()
+	p.marks.startEnds()
+	p.noteCopyAges()
 	p.started = true
 	if err := p.CommitStep(ctx); err != nil {
 		return err
@@ -809,6 +818,7 @@ func (p *Partition) State() protocol.State { return p.core.State() }
 // passes meanwhile, so a rebuilt repository event the core holds for a pass gets one.
 func (p *Partition) Process(ctx context.Context, src protocol.Source) error {
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	if err := p.decide(ctx, src); err != nil {
 		return err
 	}
@@ -927,13 +937,16 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	if k := p.kept; k != nil {
 		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes
 	}
+	p.observeAtCommit(through)
+	frontier, _ := p.marks.EndsFrontierAt()
 	changed, next, err := p.changes(state.state, through)
 	if err != nil {
 		return err
 	}
 	weighed := p.positions.Weighed()
 	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
-		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID {
+		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID &&
+		frontier.Equal(p.checkpoint.EndsFrontierAt) {
 		return nil
 	}
 	if mailboxes == "" {
@@ -942,6 +955,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		}
 	}
 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: identity, SourceSeq: through, MailboxStreamID: mailboxes}
+	checkpoint.EndsFrontierAt = frontier
 	if p.restore.RecoveryID != "" {
 		restored := p.restore.RestoredThrough
 		checkpoint.RecoveryID, checkpoint.RestoredThrough = p.restore.RecoveryID, &restored
@@ -965,6 +979,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		return err
 	}
 	p.committed, p.accepted, p.saved, p.weighed = true, through, next, weighed
+	p.marks.frontierLanded(checkpoint.EndsFrontierAt)
 	p.dropJoined(through)
 	p.marks.pruneCopies(through)
 	if len(p.window) >= p.batch() && !p.lowSettledAt.IsZero() {
@@ -1115,6 +1130,7 @@ func (p *Partition) Run(ctx context.Context) error {
 			return err
 		}
 		p.serveMarks()
+		p.observeFrontier(ctx)
 		if err := p.owner.HoldDamaged(ctx); err != nil {
 			return err
 		}
@@ -1328,6 +1344,7 @@ func (p *Partition) decideNext(ctx context.Context) error {
 		p.maxAboveCheckpoint.Store(n)
 	}
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	return p.decide(ctx, src)
 }
 
@@ -1586,6 +1603,9 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 			p.stepMark(src, marked, w)
 		}
 	}
+	if cls.Class == protocol.ClassContextRecord && src.Context != nil {
+		p.marks.checkEndC(cls.Session)
+	}
 	if result.Pending != nil {
 		p.held = &heldSource{src: src, before: before}
 		return p.resolve(ctx)
@@ -1612,10 +1632,12 @@ func (p *Partition) confirms(cls protocol.Classification, known *protocol.Contex
 }
 
 // owedOf is what result, src's, owes: its copies and markers, in order, but a held session's,
-// which its hold writes again (sessionHold). A wake and a retirement request are no part of this
-// arm: the core's decision that one is owed is all it builds.
+// which its hold writes again (sessionHold). A project wake and a retirement request are no part of
+// this arm: the core's decision that one is owed is all it builds; its mark wakes go on their owner's
+// lane once its writes are stored (routeWakes).
 func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *snapshot, backfill *store.Backfill) *owed {
 	o := &owed{src: src, before: before, backfill: backfill}
+	p.routeWakes(o, result.Writes)
 	for _, w := range result.Writes {
 		if w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker {
 			continue
@@ -1674,6 +1696,7 @@ func (p *Partition) report(src protocol.Source, result protocol.Result) {
 func (p *Partition) enqueue(o *owed) {
 	if len(p.queue) == 0 && len(o.writes) == 0 && p.settles(o.src.Seq) {
 		p.settled = o.src.Seq
+		p.storeOwedWakes(o)
 		return
 	}
 	p.queue = append(p.queue, o)
@@ -1804,6 +1827,7 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 		p.cleanUpFence(ctx)
 	}
 	o.refusal = nil
+	p.storeOwedWakes(o)
 	return nil
 }
 

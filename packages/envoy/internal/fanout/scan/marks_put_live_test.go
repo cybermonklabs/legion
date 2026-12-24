@@ -357,9 +357,12 @@ func TestATimedOutPutIsSettledOnlyByItsAnswer(t *testing.T) {
 	pendingMark := writtenBack(w.notifications, 1)
 	scripts.set(pendingEnd, &putScript{write: copyOnly(unknown, func(ctx context.Context) error { return w.putRecord(ctx, pendingEnd, deposedCreate(pendingMark)) })})
 
-	cfg := w.marksConfig("fanout-a", marksOn())
+	loop := marksOn()
+	release := holdEndReader(loop)
+	cfg := w.marksConfig("fanout-a", loop)
 	cfg.Clock, cfg.CheckpointEvery, cfg.MarksHooks = fake, 100*time.Millisecond, scripts.hooks()
 	a := w.activate(t, 0, cfg, 0)
+	t.Cleanup(release)
 	awaitGate(t, a.Partition)
 	for _, c := range registered {
 		w.awaitRegistered(t, c)

@@ -149,6 +149,7 @@ func (p *Partition) Turn(ctx context.Context) error {
 		return err
 	}
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	if err := p.recoverAfterHold(ctx); err != nil {
 		return err
 	}
@@ -230,6 +231,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		return errNotStarted
 	}
 	p.serveMarks()
+	p.observeFrontier(ctx)
 	p.marks.loadViews(ctx)
 	owed, err := p.presence.CheckAbsence(ctx, p.core, now)
 	if err != nil {
@@ -237,6 +239,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	}
 	p.presenceAt = p.presence.Applied()
 	p.readAges(ctx)
+	p.noteCopyAges()
 	again, err := p.owner.ResolveRetirements(ctx, now)
 	if err != nil {
 		if stop := p.stopped(ctx); stop != nil {
@@ -244,5 +247,5 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		}
 		p.log.Warn("the owner could not resolve its kept retirement requests; it resolves them again at its next check", "error", err)
 	}
-	return p.dispatchAbsence(ctx, owed, again)
+	return p.dispatchAbsence(ctx, now, owed, again)
 }
