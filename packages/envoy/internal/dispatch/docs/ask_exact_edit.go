@@ -7,7 +7,6 @@ import (
 	"errors"
 	"maps"
 	"reflect"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +15,8 @@ import (
 )
 
 var ErrExactApprovalMoved = errors.New("the approved document package changed; open a new exact-edit ask")
+
+var errExactTypedBlockChanged = errors.New("the replacement changes the placement, type or attributes of a typed block")
 
 // ExactApprovedDocument is the settled text and the person's review that still covers it.
 type ExactApprovedDocument struct {
@@ -59,13 +60,13 @@ func (l *Ledger) ReadExactApprovedDocument(ctx context.Context, artifactID strin
 	}, nil
 }
 
-// CheckExactRendering keeps typed block identities and attributes outside the wording choice.
+// CheckExactRendering requires byte-exact readback without changing typed block attributes or embedded asks.
 func CheckExactRendering(before, after string) error {
 	prior, err := pmdoc.ParseRendering(before)
 	if err != nil {
 		return err
 	}
-	result, _, err := parseWrittenReplacing(prior, after)
+	result, _, err := parseExactReplacing(prior, after)
 	if err != nil {
 		return err
 	}
@@ -76,18 +77,47 @@ func CheckExactRendering(before, after string) error {
 	if rendered != after {
 		return errors.New("the replacement does not read back as the displayed Markdown")
 	}
-	if !slices.EqualFunc(exactTypedBlocks(prior), exactTypedBlocks(result), func(a, b exactTypedBlock) bool {
-		return a.kind == b.kind && a.id == b.id && a.parent == b.parent &&
-			maps.EqualFunc(a.attributes, b.attributes, reflect.DeepEqual)
-	}) {
-		return errors.New("the replacement changes the placement, type or attributes of a typed block")
-	}
 	return nil
 }
 
+func parseExactReplacing(prior *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	result, read, err := parseWrittenReplacing(prior, markdown)
+	if err != nil {
+		return nil, pmdoc.WrittenReadBack{}, err
+	}
+	held, proposed := exactTypedBlocks(prior), exactTypedBlocks(result)
+	if len(held) != len(proposed) {
+		return nil, pmdoc.WrittenReadBack{}, errExactTypedBlockChanged
+	}
+	for i, block := range proposed {
+		before, after := held[i].node, block.node
+		if before.Type != after.Type || before.ID() != after.ID() || held[i].parent != block.parent {
+			return nil, pmdoc.WrittenReadBack{}, errExactTypedBlockChanged
+		}
+		for _, name := range pmdoc.ServerAttributes(before.Type) {
+			if value, ok := before.Attrs.Block[name]; ok {
+				if after.Attrs.Block == nil {
+					after.Attrs.Block = make(pmdoc.BlockValues)
+				}
+				after.Attrs.Block[name] = value
+			} else {
+				delete(after.Attrs.Block, name)
+			}
+		}
+		if !maps.EqualFunc(before.Attrs.Block, after.Attrs.Block, reflect.DeepEqual) {
+			return nil, pmdoc.WrittenReadBack{}, errExactTypedBlockChanged
+		}
+		if pmdoc.TypeWaitsOnPerson(before.Type) && !before.Equal(after) &&
+			!pmdoc.StripAnchorMarks(before).Equal(after) {
+			return nil, pmdoc.WrittenReadBack{}, errors.New("the replacement changes an embedded ask")
+		}
+	}
+	return result, read, nil
+}
+
 type exactTypedBlock struct {
-	kind, id, parent string
-	attributes       pmdoc.BlockValues
+	node   *pmdoc.Node
+	parent string
 }
 
 func exactTypedBlocks(tree *pmdoc.Node) []exactTypedBlock {
@@ -95,7 +125,7 @@ func exactTypedBlocks(tree *pmdoc.Node) []exactTypedBlock {
 	var walk func(*pmdoc.Node, string)
 	walk = func(node *pmdoc.Node, parent string) {
 		if pmdoc.IsTypedBlock(node.Type) {
-			blocks = append(blocks, exactTypedBlock{node.Type, node.ID(), parent, node.Attrs.Block})
+			blocks = append(blocks, exactTypedBlock{node, parent})
 			parent = node.ID()
 		}
 		for _, child := range node.Children {
@@ -114,11 +144,20 @@ func ExactDocumentSnapshot(id string, version int, markdown string) model.AskExa
 
 // WriteExactDocument queues only the offered rendering, without carrying an older review by similarity.
 func (l *Ledger) WriteExactDocument(ctx context.Context, base ExactApprovedDocument, result model.AskExactDocument, markdown string, actor model.Actor, askID string, anchor *model.Anchor) (VersionResult, error) {
-	written, err := WriteDocumentText(WithPersonScope(ctx), l.service, base.Snapshot.ArtifactID, markdown, actor, nil, false, &base.base)
+	ctx = WithPersonScope(ctx)
+	artifactID := base.Snapshot.ArtifactID
+	stored, err := l.service.replaceText(ctx, artifactID, markdown, actor, &base.base, parseExactReplacing)
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if written.Markdown != markdown || ExactDocumentSnapshot(result.ArtifactID, written.Version.Number, written.Markdown) != result {
+	if stored.Markdown != markdown {
+		return VersionResult{}, ErrExactApprovalMoved
+	}
+	written, err := l.recordDocumentText(ctx, l.service, artifactID, stored, actor, nil, false)
+	if err != nil {
+		return VersionResult{}, err
+	}
+	if ExactDocumentSnapshot(artifactID, written.Version.Number, stored.Markdown) != result {
 		return VersionResult{}, ErrExactApprovalMoved
 	}
 	if anchor != nil {

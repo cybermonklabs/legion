@@ -42,6 +42,84 @@ import (
 const statusChangeRule = "Dispatch keeps a parent's status in line with its children's: a closed issue has no open " +
 	"issue below it."
 
+func TestExactOfferOpenedDuringAStatusChangeKeepsItsDecisionAndCompletedSteps(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		takeOver bool
+	}{{name: "same attempt"}, {name: "resumed attempt", takeOver: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRepeatRig(t)
+			rig.served.deps.ExactEditOffers = true
+			registerExactEditTestProcess(t, rig.database.Pool, rig.served.deps.BuildCommit)
+			root := rig.file(t, "Release with a child", "in_progress", "")
+			child := rig.file(t, "Child closed first", "todo", root)
+			spec := uploadFormDocument(t, rig.handler, root, "spec.md", "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n")
+			checks := uploadFormDocument(t, rig.handler, root, "verification.md", "# Verification\n\nRead the release.\n")
+			for _, doc := range []model.Artifact{spec, checks} {
+				if r := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/reviews", map[string]any{"state": "approved"}, "alice"); r.Code != http.StatusCreated {
+					t.Fatalf("approve the document: %d %s", r.Code, r.Body.String())
+				}
+			}
+			awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
+			write := statusChangeOf(root, map[string]any{"status": "done", "include_children": true})
+			const key = "close-before-late-offer"
+			finish := rig.stopAfterStep(t, write, key, 0)
+			rig.requireIssue(t, child, "done", root)
+			rig.requireIssue(t, root, "in_progress", "")
+			opened := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+root+"/asks", exactEditTestOffer())
+			if opened.Code != http.StatusCreated {
+				t.Fatalf("offer after first committed step: %d %s", opened.Code, opened.Body.String())
+			}
+			held := decodeBody[model.Ask](t, opened)
+			heldAt := rig.seqs(t, root, child)
+			approved := exactEditVersionsAndReviews(t, rig.database.Pool, spec.ID, checks.ID)
+			askPath := "/api/v1/asks/" + held.ID
+			var refused *httptest.ResponseRecorder
+			if tc.takeOver {
+				rig.lapse(t, key)
+				refused = rig.keyedStatusChange(t, write, key)
+				stopped := finish()
+				if code := responseCode(t, stopped); stopped.Code != http.StatusConflict ||
+					(code != contracts.IdempotencyKeyInFlight && code != "ASK_KIND_FIXED") {
+					t.Fatalf("previous holder tried to continue: %d %s", stopped.Code, stopped.Body.String())
+				}
+			} else {
+				refused = finish()
+			}
+			got := decodeBody[statusChangeRefusal](t, refused)
+			if refused.Code != http.StatusConflict || got.Code != "ASK_KIND_FIXED" ||
+				len(got.Changed) != 1 || got.Changed[0].Key != child || got.Changed[0].Status != "done" {
+				t.Fatalf("refusal must name the one completed step: %d %s", refused.Code, refused.Body.String())
+			}
+			if read := readBlockAsk(t, rig.handler, held.ID); read.State != "open" || read.Answer != nil || read.Resolution != nil {
+				t.Fatalf("refused close consumed the offer: %+v", read)
+			}
+			if !maps.Equal(rig.seqs(t, root, child), heldAt) ||
+				exactEditVersionsAndReviews(t, rig.database.Pool, spec.ID, checks.ID) != approved {
+				t.Fatal("refusal changed the issues, documents or standing approvals")
+			}
+			if r := dispatchRequest(t, rig.handler, http.MethodPost, askPath+"/resolve", map[string]any{
+				"kind": "retracted", "reason": "The choice is no longer needed.",
+			}, "alice"); r.Code != http.StatusOK {
+				t.Fatalf("retract explicitly: %d %s", r.Code, r.Body.String())
+			}
+			if replay := rig.keyedStatusChange(t, write, key); replay.Code != refused.Code || replay.Body.String() != refused.Body.String() || !replayed(replay) {
+				t.Fatalf("same key must replay the recorded partial refusal: %d %s", replay.Code, replay.Body.String())
+			}
+			if fresh := rig.keyedStatusChange(t, write, "close-after-retraction"); fresh.Code != http.StatusOK {
+				t.Fatalf("fresh close after retraction: %d %s", fresh.Code, fresh.Body.String())
+			} else if changed := decodeBody[statusChangeAnswer](t, fresh).Changed; len(changed) != 1 || changed[0].Key != root || changed[0].Status != "done" {
+				t.Fatalf("fresh close must finish only the remaining issue: %s", fresh.Body.String())
+			}
+			rig.requireIssue(t, root, "done", "")
+			if issueLastSeq(t, rig.database, child) != heldAt[child] {
+				t.Fatal("fresh close repeated a completed child step")
+			}
+		})
+	}
+}
+
 type statusChangeRig struct {
 	ruleRig
 	served        *server

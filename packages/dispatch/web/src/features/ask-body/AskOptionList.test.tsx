@@ -42,8 +42,14 @@ test("keeps the before and after text with the option that was chosen", async ()
     label: "Move the window",
     exact_edit: {
       replacements: [{ block_id: "r-window", before: "Run at `dawn`.", after: "Run at `dusk`." }],
-      base: [{ artifact_id: "spec-doc", version: 2, content_sha256: "a".repeat(64) }],
-      result: [{ artifact_id: "spec-doc", version: 3, content_sha256: "b".repeat(64) }],
+      base: [
+        { artifact_id: "spec-doc", version: 2, content_sha256: "a".repeat(64) },
+        { artifact_id: "checks-doc", version: 5, content_sha256: "c".repeat(64) },
+      ],
+      result: [
+        { artifact_id: "spec-doc", version: 3, content_sha256: "b".repeat(64) },
+        { artifact_id: "checks-doc", version: 5, content_sha256: "c".repeat(64) },
+      ],
       affected_requirements: [
         { artifact_id: "spec-doc", block_id: "r-window", text: "Run at `dawn`." },
       ],
@@ -60,6 +66,9 @@ test("keeps the before and after text with the option that was chosen", async ()
   );
   try {
     const [chosen, unchanged] = view.getAllByRole("listitem");
+    expect(chosen?.textContent).toContain("Approved base: spec-doc@v2, checks-doc@v5");
+    expect(chosen?.textContent).toContain("Result: spec-doc@v3, checks-doc@v5");
+    expect(unchanged?.textContent).not.toContain("spec-doc@v3");
     expect(chosen?.textContent).toContain("Run at `dawn`.");
     expect(chosen?.textContent).toContain("Run at `dusk`.");
     expect(chosen?.textContent).toContain("Wait for the window.");

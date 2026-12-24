@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -456,4 +460,178 @@ func exactEditVersionsAndReviews(t *testing.T, q queryer, spec, verification str
 		t.Fatal(err)
 	}
 	return counts
+}
+
+func TestExactEditKeepsAnOrdinarySettledAsk(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	served.deps.ExactEditOffers = true
+	registerExactEditTestProcess(t, database.Pool, served.deps.BuildCommit)
+
+	const spec = "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n\n" +
+		":::requirement{#notes}\nPublish notes.\n:::\n\n" + transportAsk
+	issue := createInteractionIssue(t, handler, "EXACT", "Exact change beside a settled ask", spec)
+	artifact := issue.PrimaryArtifactID
+	awaitIndexedAskBlock(t, handler, artifact, "decision", "Which transport?")
+	ordinaryID := blockAskID(t, handler, issue.Key, "decision")
+	ordinaryPath := "/api/v1/asks/" + ordinaryID
+	const words = "REST first."
+	ordinary := dispatchRequest(t, handler, http.MethodPost, ordinaryPath+"/answer", map[string]any{
+		"selected": []string{"REST"}, "text": words, "expected_edited_at": readBlockAsk(t, handler, ordinaryID).EditedAt,
+	}, "alice")
+	if ordinary.Code != http.StatusOK {
+		t.Fatalf("answer ordinary ask: %d %s", ordinary.Code, ordinary.Body.String())
+	}
+	settleIssue(t, deps.Docs.(*docs.Service), issue.Key)
+	readAnswer := func() answerHistoryRead {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, ordinaryPath, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read ordinary ask: %d %s", response.Code, response.Body.String())
+		}
+		return decodeBody[answerHistoryRead](t, response)
+	}
+	beforeAnswer := readAnswer()
+	if beforeAnswer.Ask.State != "answered" || len(beforeAnswer.Answers) != 1 {
+		t.Fatalf("ordinary ask was not answered: %+v", beforeAnswer)
+	}
+	answer := beforeAnswer.Answers[0]
+	if answer.User != "alice" || answer.At.IsZero() || !reflect.DeepEqual(answer.Selected, []string{"REST"}) ||
+		answer.Text == nil || *answer.Text != words {
+		t.Fatalf("ordinary answer did not record all fields: %+v", answer)
+	}
+	readStoredAnswer := func() model.AskAnswer {
+		t.Helper()
+		var state string
+		var raw []byte
+		if err := database.Pool.QueryRow(t.Context(), `select state, answer from asks where id = $1`, ordinaryID).Scan(&state, &raw); err != nil || state != "answered" {
+			t.Fatalf("read the settled ask row: state=%s error=%v", state, err)
+		}
+		var stored model.AskAnswer
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			t.Fatalf("read the stored ordinary answer: %v", err)
+		}
+		return stored
+	}
+	storedAnswer := readStoredAnswer()
+	if storedAnswer.User != answer.User || !storedAnswer.At.Equal(answer.At) ||
+		!reflect.DeepEqual(storedAnswer.Selected, answer.Selected) || !reflect.DeepEqual(storedAnswer.Text, answer.Text) {
+		t.Fatalf("stored ordinary answer = %+v, want the published choice, response, actor and time: %+v", storedAnswer, answer)
+	}
+	type textWithAsks struct {
+		Markdown string          `json:"markdown"`
+		Asks     []model.TextAsk `json:"asks"`
+	}
+	readTextWithAsks := func() textWithAsks {
+		t.Helper()
+		read := textRead(t, handler, "/api/v1/artifacts/"+artifact+"/text", true)
+		if read.Code != http.StatusOK {
+			t.Fatalf("read spec text and asks: %d %s", read.Code, read.Body.String())
+		}
+		return decodeBody[textWithAsks](t, read)
+	}
+	beforeText := readTextWithAsks()
+	expectedAsk := model.TextAsk{
+		BlockID: "decision", State: "answered", AnsweredBy: "alice", AnsweredAt: answer.At.UTC().Format(time.RFC3339Nano),
+		Selected: &[]string{"REST"}, Answer: new(words),
+	}
+	if beforeText.Markdown != spec || !reflect.DeepEqual(beforeText.Asks, []model.TextAsk{expectedAsk}) {
+		t.Fatalf("spec text and asks did not carry the ordinary answer: %+v", beforeText)
+	}
+
+	verificationText := "# Verification\n\n:::check{#review serves=\"dispatch://" + issue.Key + "/spec#b-release\"}\nRead the release.\n:::\n"
+	verification := uploadFormDocument(t, handler, issue.Key, "verification.md", verificationText)
+	for _, id := range []string{artifact, verification.ID} {
+		r := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]any{"state": "approved"}, "alice")
+		if r.Code != http.StatusCreated {
+			t.Fatalf("approve %s: %d %s", id, r.Code, r.Body.String())
+		}
+	}
+	beforeMarkdown := documentMarkdown(t, handler, artifact)
+	if !strings.Contains(beforeMarkdown, `state="answered" answered_by="alice" answered_at="`+answer.At.UTC().Format(time.RFC3339Nano)+`"`) {
+		t.Fatalf("approved spec did not hold the settled ask:\n%s", beforeMarkdown)
+	}
+
+	offerPath := "/api/v2/issues/" + issue.Key + "/asks"
+	questionBlockID := blockIDsByText(t, handler, artifact)["Which transport?"]
+	if questionBlockID == "" || questionBlockID == "decision" {
+		t.Fatalf("read the paragraph within the ask: block=%q", questionBlockID)
+	}
+	counts := exactEditVersionsAndReviews(t, database.Pool, artifact, verification.ID)
+	for _, control := range []struct{ block, before, after string }{
+		{"release", "Publish notes.", "Hide notes."},
+		{questionBlockID, "Which transport?", "Which protocol?"},
+		{"decision", `answered_by="alice"`, `answered_by="bob"`},
+	} {
+		forged := exactEditTestOffer()
+		option := forged["options"].([]map[string]any)[0]
+		option["exact_edit"] = map[string]any{"replacements": []map[string]string{
+			{"block_id": control.block, "before": control.before, "after": control.after},
+		}}
+		r := sessionRequest(t, handler, http.MethodPost, offerPath, forged)
+		if r.Code != http.StatusBadRequest || responseCode(t, r) != "INVALID_ASK" {
+			t.Fatalf("offer for %q in %s: %d %s", control.before, control.block, r.Code, r.Body.String())
+		}
+	}
+	if got := exactEditVersionsAndReviews(t, database.Pool, artifact, verification.ID); got != counts {
+		t.Fatalf("refused offers changed versions or reviews: before=%v after=%v", counts, got)
+	}
+	opened := sessionRequest(t, handler, http.MethodPost, offerPath, exactEditTestOffer())
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("offer beside a settled ask: %d %s", opened.Code, opened.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, opened)
+	if len(ask.Options) != 3 {
+		t.Fatalf("exact offer did not retain its options: %s", opened.Body.String())
+	}
+	preview := ask.Options[0].ExactEdit
+	wantMarkdown := strings.Replace(beforeMarkdown, "Ship together.", "Ship separately.", 1)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(wantMarkdown)))
+	if preview == nil || len(preview.Base) != 2 || len(preview.Result) != 2 ||
+		preview.Result[0] != (model.AskExactDocument{ArtifactID: artifact, Version: preview.Base[0].Version + 1, ContentSHA256: digest}) ||
+		preview.Result[1] != preview.Base[1] || versionMarkdown(t, handler, artifact, preview.Base[0].Version) != beforeMarkdown {
+		t.Fatalf("unexpected offered base or result: %+v", preview)
+	}
+	chosen := dispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "selected": []string{"Split"}, "expected_edited_at": nil, "exact_edit_version": 1,
+	}, "alice")
+	if chosen.Code != http.StatusOK {
+		t.Fatalf("apply the choice beside a settled ask: %d %s", chosen.Code, chosen.Body.String())
+	}
+	settleIssue(t, deps.Docs.(*docs.Service), issue.Key)
+	if got := documentMarkdown(t, handler, artifact); got != wantMarkdown {
+		t.Fatalf("live spec:\n%s\nwant:\n%s", got, wantMarkdown)
+	}
+	if stored := versionMarkdown(t, handler, artifact, preview.Result[0].Version); stored != wantMarkdown {
+		t.Fatalf("stored spec:\n%s\nwant:\n%s", stored, wantMarkdown)
+	}
+	approval := readApproval(t, handler, artifact).Approval
+	if approval == nil || approval.State != "approved" || approval.Version == nil || *approval.Version != preview.Result[0].Version ||
+		approval.AskID == nil || *approval.AskID != ask.ID {
+		t.Fatalf("standing approval did not name the exact choice and result: %+v", approval)
+	}
+	var approvedDigest string
+	if err := database.Pool.QueryRow(t.Context(), `select content_sha256 from artifact_reviews where ask_id = $1`, ask.ID).
+		Scan(&approvedDigest); err != nil || approvedDigest != digest {
+		t.Fatalf("stored approval digest=%q error=%v, want %s", approvedDigest, err, digest)
+	}
+	if got := exactEditVersionsAndReviews(t, database.Pool, artifact, verification.ID); got != [4]int{counts[0] + 1, counts[1] + 1, counts[2], counts[3]} {
+		t.Fatalf("the choice did not write exactly one spec version and approval: before=%v after=%v", counts, got)
+	}
+	afterText := readTextWithAsks()
+	if afterText.Markdown != strings.Replace(spec, "Ship together.", "Ship separately.", 1) || !reflect.DeepEqual(afterText.Asks, beforeText.Asks) {
+		t.Fatalf("spec text and asks changed outside the chosen wording: before=%+v after=%+v", beforeText, afterText)
+	}
+	if got := readStoredAnswer(); !reflect.DeepEqual(got, storedAnswer) {
+		t.Fatalf("stored ordinary answer changed: got %+v, want %+v", got, storedAnswer)
+	}
+	if after := readAnswer(); !reflect.DeepEqual(after, beforeAnswer) {
+		t.Fatalf("ordinary ask read changed: before=%+v after=%+v", beforeAnswer, after)
+	}
+
+	forgedUpload := strings.Replace(transportAsk, `multiple="false"}`, `multiple="false" state="answered" answered_by="bob" answered_at="2026-09-12T13:20:00Z" selected="[&#x22;gRPC&#x22;]" answer="gRPC first."}`, 1)
+	uploaded := uploadFormDocument(t, handler, issue.Key, "upload-control.md", forgedUpload)
+	if got := versionMarkdown(t, handler, uploaded.ID, 1); got != transportAsk {
+		t.Fatalf("ordinary upload kept forged answer attributes:\n%s", got)
+	}
 }

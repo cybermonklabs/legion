@@ -162,6 +162,8 @@ export const ASK_RECORD_WORDS = Object.freeze({
   reworded_by: "Reworded by",
   option_selected: "Selected",
   exact_edit: Object.freeze({
+    approved_base: "Approved base:",
+    result: "Result:",
     before: "Before",
     after: "After",
     requirement: "Requirement",

@@ -246,8 +246,7 @@ type WrittenText struct {
 // approval moves the replacement makes.
 func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown string, actor model.Actor, summary *string, created bool, precondition *model.EditPrecondition) (WrittenText, error) {
 	ledger := ledgerFrom(ctx)
-	tx, joined := txFromContext(ctx)
-	if !joined {
+	if ledger == nil || ledger.tx == nil {
 		return WrittenText{}, errUnjoined
 	}
 	var stored Stored
@@ -260,23 +259,27 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	version, err := ledger.QueueVersion(ctx, artifactID, stored.Markdown, []model.Actor{actor}, summary, ledger.SchemaVersionOf(artifactID, stored.Markdown))
+	return ledger.recordDocumentText(ctx, documents, artifactID, stored, actor, summary, created)
+}
+
+func (l *Ledger) recordDocumentText(ctx context.Context, documents API, artifactID string, stored Stored, actor model.Actor, summary *string, created bool) (WrittenText, error) {
+	version, err := l.QueueVersion(ctx, artifactID, stored.Markdown, []model.Actor{actor}, summary, l.SchemaVersionOf(artifactID, stored.Markdown))
 	if err != nil {
 		return WrittenText{}, err
 	}
-	ledger.WroteVersion(artifactID, version)
-	if err := RecordTaskProgress(ctx, tx, artifactID, stored.Tree); err != nil {
+	l.WroteVersion(artifactID, version)
+	if err := RecordTaskProgress(ctx, l.tx, artifactID, stored.Tree); err != nil {
 		return WrittenText{}, err
 	}
 	changes, blocks, err := documents.IndexDocumentReferences(ctx, artifactID, version.Number, stored.Markdown)
 	if err != nil {
 		return WrittenText{}, err
 	}
-	owes := !created || ledger.seedOwes(artifactID)
+	owes := !created || l.seedOwes(artifactID)
 	return WrittenText{
-		Markdown: stored.Markdown, Version: version, ReadBack: ledger.ReadBackOf(artifactID, stored.Markdown),
+		Markdown: stored.Markdown, Version: version, ReadBack: l.ReadBackOf(artifactID, stored.Markdown),
 		Changes: changes, Blocks: blocks, OwesSettlement: owes,
-		Repaired: ledger.repairedOf(artifactID, stored.Markdown),
+		Repaired: l.repairedOf(artifactID, stored.Markdown),
 	}, nil
 }
 

@@ -45,6 +45,8 @@ Keep a compatible answer route and the database guard until each outstanding off
 An earlier process must not close an exact offer as an ordinary question.
 Answer or explicitly retract each open exact offer before closing its issue.
 A status change that closes several issues checks them all for open exact offers before its first write.
+If an offer opens after planning, the close stops at the issue that holds it and reports the steps that already committed.
+After the offer is answered or explicitly retracted, start a new close request to finish the remaining issues. A retry with the old request key returns the recorded refusal.
 
 **The release that moves live updates to `/ws/live` and adds keyed writes deploys with no server of the earlier release running**, because of its API rather than its schema.
 An earlier server ignores the `Idempotency-Key` header and keeps no key, so while both serve one database a write can run twice:

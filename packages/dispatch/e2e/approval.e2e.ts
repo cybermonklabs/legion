@@ -152,7 +152,7 @@ test("a spec's approval is a human review pinned to its version: requested by th
 });
 
 // SLOW(>=2s): two browser surfaces answer different choices against one approved package.
-test("exact edit options show the affected check and only the accepted replacement carries approval", async ({
+test("exact edit options show both versions and preserve an unrelated answered question", async ({
   browser,
 }) => {
   const corpus = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
@@ -165,10 +165,32 @@ test("exact edit options show the affected check and only the accepted replaceme
   await createProject({ key: "GATE", name: "Gate" });
   const issue = await createIssue({
     project: "GATE",
-    spec: `# ${anchorQuote}\n\n${readFileSync(new URL("editor-frames-requirement.md", corpus), "utf8")}`,
+    spec: `# ${anchorQuote}\n\n${readFileSync(new URL("editor-frames-requirement.md", corpus), "utf8")}\n\n${waveAsk}`,
     title: "Exact requirements choice",
   });
   const spec = issue.primary_artifact_id;
+  const priorQuestion = async () =>
+    (await listIssueAsks(issue.key)).find((ask) => ask.block_id === "wave");
+  await expect.poll(priorQuestion).toBeDefined();
+  const embedded = await priorQuestion();
+  if (!embedded) throw new Error("The embedded question was not indexed");
+  await answerAsk(
+    embedded.id,
+    { expected_edited_at: null, selected: ["Two"], text: "Start with the two listed regions." },
+    approver
+  );
+  const embeddedBefore = (await getAsk(embedded.id, approver)).ask;
+  expect(embeddedBefore.state).toBe("answered");
+  expect(embeddedBefore.answer?.selected).toEqual(["Two"]);
+  expect(embeddedBefore.answer?.text).toBe("Start with the two listed regions.");
+  await expect
+    .poll(async () => {
+      const version = (await getArtifact(spec, approver)).versions?.[0]?.number;
+      return version === undefined
+        ? ""
+        : (await getArtifactVersion(spec, version, approver)).markdown;
+    })
+    .toContain('state="answered"');
   const { artifact: verification } = await createIssueArtifact(issue.key, {
     content: readFileSync(new URL("editor-frames-check.md", corpus), "utf8").replace(
       "#c-frames}",
@@ -186,6 +208,12 @@ test("exact edit options show the affected check and only the accepted replaceme
   expect(approvedChecks.approval?.state).toBe("approved");
   const specBefore = (await getArtifactText(spec, approver)).markdown;
   const checksBefore = (await getArtifactText(verification.id, approver)).markdown;
+  const approvedVersion = approved.approval?.version ?? 0;
+  const checksVersion = approvedChecks.approval?.version ?? 0;
+  expect(approvedVersion).toBeGreaterThan(0);
+  expect(checksVersion).toBeGreaterThan(0);
+  const baseLine = `Approved base: ${spec}@v${approvedVersion}, ${verification.id}@v${checksVersion}`;
+  const resultLine = `Result: ${spec}@v${approvedVersion + 1}, ${verification.id}@v${checksVersion}`;
   const offer = {
     kind: "exact_edit",
     anchor: { artifact: "spec", quote: anchorQuote },
@@ -211,6 +239,8 @@ test("exact edit options show the affected check and only the accepted replaceme
     const inbox = inboxPane(page);
     await expect(inbox.getByRole("radio", { name: /Keep intact/ })).toBeVisible();
     await expect(inbox).toContainText(after);
+    await expect(inbox.getByText(baseLine, { exact: true }).first()).toBeVisible();
+    await expect(inbox.getByText(resultLine, { exact: true }).first()).toBeVisible();
     await inbox.getByRole("radio", { name: "Make no change" }).check();
     await inbox.getByRole("button", { name: "Answer", exact: true }).click();
     await expect
@@ -226,12 +256,14 @@ test("exact edit options show the affected check and only the accepted replaceme
     await expect(card).toContainText(check);
     await expect(card).toContainText(after);
     await expect(card).toContainText(other);
+    await expect(card.getByText(baseLine, { exact: true }).first()).toBeVisible();
+    await expect(card.getByText(resultLine, { exact: true }).first()).toBeVisible();
     await card.getByRole("radio", { name: /^Keep intact/ }).check();
     await card.getByRole("button", { name: "Answer", exact: true }).click();
     await expect.poll(async () => (await getAsk(change.id, approver)).ask.state).toBe("answered");
     const result = await getArtifact(spec, approver);
     expect(result.approval?.state).toBe("approved");
-    expect(result.approval?.version).toBe((approved.approval?.version ?? 0) + 1);
+    expect(result.approval?.version).toBe(approvedVersion + 1);
     await expect(
       page.getByRole("button", { name: `Approved v${result.approval?.version}` })
     ).toBeVisible();
@@ -246,6 +278,13 @@ test("exact edit options show the affected check and only the accepted replaceme
     expect((await getArtifact(verification.id, approver)).approval).toEqual(
       approvedChecks.approval
     );
+    const embeddedAfter = (await getAsk(embedded.id, approver)).ask;
+    expect(embeddedAfter.state).toBe("answered");
+    expect(embeddedAfter.answer).toEqual(embeddedBefore.answer);
+    const approvedText = (await getArtifactVersion(spec, approvedVersion, approver)).markdown;
+    const resultText = (await getArtifactVersion(spec, approvedVersion + 1, approver)).markdown;
+    expect(approvedText).toContain(`answered_at="${embeddedBefore.answer?.at}"`);
+    expect(resultText).toBe(approvedText.replace(before, after));
   } finally {
     await alice.close();
   }

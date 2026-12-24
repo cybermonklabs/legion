@@ -76,6 +76,21 @@ function OptionText({
       )}
       {option.exact_edit === undefined ? null : (
         <span className={`mt-2 block space-y-2 text-sm ${tones.description}`}>
+          {(
+            [
+              [ASK_RECORD_WORDS.exact_edit.approved_base, option.exact_edit.base],
+              [ASK_RECORD_WORDS.exact_edit.result, option.exact_edit.result],
+            ] as const
+          ).map(([label, documents]) =>
+            documents && documents.length > 0 ? (
+              <span className="block break-all" key={label}>
+                {label}{" "}
+                {documents
+                  .map(({ artifact_id, version }) => `${artifact_id}@v${version}`)
+                  .join(", ")}
+              </span>
+            ) : null
+          )}
           {(option.exact_edit.replacements ?? []).map(({ block_id, before, after }) => (
             <span className="block" key={`${block_id}:${before}`}>
               <span className="block font-medium">{block_id}</span>
