@@ -17,8 +17,10 @@ import (
 // TestTheAuditRequiresObservedRequestsAndCompleteRuns holds the audit's judgments to their inputs,
 // without a hub: a server-observed request needs a confirmed record of its own connection and
 // subject, a trace line the rig cannot read or tie to a connection fails, a serving start that exits
-// before the target stops it fails, a missing-store hold needs two persisted retries after the
-// naming line, and an aliased call keeps its site. Each row fails where its judgment is removed.
+// before the target stops it fails, a missing-store hold needs two persisted retries, or two
+// redeliveries of the relay's, after the naming line, a kick waits until every candidate has ended
+// and fails naming one that never does, and an aliased call keeps its site. Each row fails where its
+// judgment is removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	t.Run("confirmed exact socket requests", func(t *testing.T) {
 		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
@@ -163,10 +165,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		const store = "KV_envoy_sessions"
 		only := map[string]missingMessage{store: missingMessages(t, list, p.Name, settings)[store]}
 		names := func(line string) bool { return namesMissing(line, only) }
-		// One attempt of the driven event as the head Dispatch binary writes it on a hub that lacks
-		// KV_envoy_sessions (storeaudit_test_shard_4 at 2ff783b2, test.log 82483-82491): the read of
-		// the role's holder names the store, and the publish then fails on the relay, which is the
-		// failure the outbox stores.
+		// One attempt of the driven event as Dispatch writes it on a hub that lacks
+		// KV_envoy_sessions: the read of the role's holder names the store, and the publish then fails
+		// on the relay, which is the failure the outbox stores.
 		const failure = "read role holder session: KV_envoy_sessions: bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: nats: bucket not found"
 		attemptLines := func(at string, published string) string {
 			return `time=` + at + ` level=ERROR msg="dispatch outbox: a role's holder cannot be read while a store it needs is missing" role=reviewer error="` + failure + `"` + "\n" +
@@ -198,6 +199,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			{"retries with no naming line of their own", first, written, 4, nil},
 			{"naming lines with no attempt", first + second + third, written[:1], 4, nil},
 			{"an attempt before the naming line", second + third, written, 5, []int{6}},
+			{"a naming line credits only the attempt it precedes", first + third, written, 4, []int{6}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				named, err := namingMoments(row.output, names)
@@ -214,18 +216,23 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 				}
 			})
 		}
+		named, err := namingMoments(first+second+third, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again := retryProgress{EventID: 3, Final: 6}
+		again.count(written, named)
+		again.count(written, named)
+		if again.Failures != 2 || !slices.Equal(again.Ordinals, []int{5, 6}) {
+			t.Fatalf("a second count of the same attempts gave %+v, want the retries 5 and 6 once", again)
+		}
 		proof = retryProgress{Initial: 0, Final: 2}
 		if proof.complete() {
 			t.Fatal("an unknown event counted as retry evidence")
 		}
-		for _, line := range []string{
-			strings.TrimSuffix(second, "\n"),
-			`{"time":"2026-12-24T04:57:17.097Z","msg":"dispatch outbox: a role's holder cannot be read while a store it needs is missing","error":"` + failure + `"}`,
-		} {
-			at, err := namingMoment(line, store, names)
-			if err != nil || at.Format(time.RFC3339Nano) != "2026-12-24T04:57:17.097Z" {
-				t.Fatalf("naming moment = %s (%v)", at, err)
-			}
+		at, err := namingMoment(strings.TrimSuffix(second, "\n"), store, names)
+		if err != nil || at.Format(time.RFC3339Nano) != "2026-12-24T04:57:17.097Z" {
+			t.Fatalf("naming moment = %s (%v)", at, err)
 		}
 		rowForm := store + notMadeByTheVariable + topologyJobRepair + " (stream not found)"
 		if _, err := namingMoment(`time=2026-12-24T04:57:17.097Z level=ERROR error="`+rowForm+`"`, store, names); err == nil {
@@ -236,6 +243,125 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		if got := repeatedEventsReaching(list, p.Name, settings, store); !slices.Equal(got, []string{"role-routed-outbox"}) {
 			t.Fatalf("repeated events = %v", got)
+		}
+	})
+	t.Run("relay redeliveries after a restart", func(t *testing.T) {
+		list := register(t)
+		p := processNamed(t, list, storesites.WebhookListener)
+		settings := productionRun(p, appliedHub, untagged, true).settings
+		const store = "ENVOY_CI_COPIES"
+		only := map[string]missingMessage{store: missingMessages(t, list, p.Name, settings)[store]}
+		names := func(line string) bool { return namesMissing(line, only) }
+		// The relay's line for a reference it could not resolve, as the listener's JSON handler writes
+		// it (cmd/listener's session relay), with the error resolveCICopy returns for a missing copy
+		// stream under ENVOY_STREAMS_OPERATOR_MADE=1.
+		naming := func(at string) string {
+			line, err := json.Marshal(struct {
+				Time      string `json:"time"`
+				Level     string `json:"level"`
+				Msg       string `json:"msg"`
+				MachineID string `json:"machine_id"`
+				Instance  string `json:"instance"`
+				SessionID string `json:"session_id"`
+				Subject   string `json:"subject"`
+				StreamSeq uint64 `json:"stream_seq"`
+				Error     string `json:"error"`
+			}{at, "WARN", "listener could not resolve a CI copy reference; the consumer will retry it", "gke", "storeaudit",
+				"storeaudit-ci-follower", "notifications.github.storeaudit.audit.ci.workflow_job.completed", 7,
+				store + notMadeByTheVariable + topologyJobRepair + " (nats: stream not found)"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(line) + "\n"
+		}
+		clock := func(at string) time.Time {
+			parsed, err := time.Parse(time.RFC3339Nano, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return parsed
+		}
+		// A restarted listener's first read of a reference the durable redelivers, then the durable's
+		// next two redeliveries at the relay's longest delay.
+		gets := []time.Time{clock("2026-12-24T09:00:00.100Z"), clock("2026-12-24T09:00:30.110Z"), clock("2026-12-24T09:01:00.120Z")}
+		named := naming("2026-12-24T09:00:00.104Z")
+		for _, row := range []struct {
+			name     string
+			output   string
+			gets     []time.Time
+			initial  int
+			ordinals []int
+		}{
+			{"a redelivered reference named after the restart", named, gets, 1, []int{2, 3}},
+			{"redeliveries with no naming line after the restart", "", gets, 0, nil},
+			{"one redelivery after the naming line", named, gets[:2], 1, []int{2}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				lines, err := relayNamingLines(row.output, names)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var p retryProgress
+				p.countRedeliveries(row.gets, lines)
+				if p.Initial != row.initial || !slices.Equal(p.Ordinals, row.ordinals) {
+					t.Fatalf("counted %+v, want the naming read %d and the redeliveries %v", p, row.initial, row.ordinals)
+				}
+				if want := len(row.ordinals) >= 2; p.complete() != want {
+					t.Fatalf("complete = %t for %+v, want %t", p.complete(), p, want)
+				}
+			})
+		}
+		textForm := `time=2026-12-24T09:00:00.104Z level=WARN msg="listener could not resolve a CI copy reference; the consumer will retry it" error="` + store + notMadeByTheVariable + topologyJobRepair + ` (nats: stream not found)"`
+		if _, err := relayNamingLines(textForm, names); err == nil {
+			t.Fatal("a naming line in another form than the listener's gave a time")
+		}
+		if got := repeatedEventsReaching(list, p.Name, settings, store); !slices.Equal(got, []string{"ci-copy-reference"}) {
+			t.Fatalf("repeated events = %v", got)
+		}
+	})
+	t.Run("a kick waits for every candidate's terminal line", func(t *testing.T) {
+		candidate := `{"id":1,"event":"candidate","subject":"$JS.API.STREAM.INFO.KV_envoy_merge_state","store":"KV_envoy_merge_state","local_addr":"127.0.0.1:40001","remote_addr":"127.0.0.1:4222"}` + "\n"
+		ended := `{"id":1,"event":"confirmed"}` + "\n"
+		path := filepath.Join(t.TempDir(), "sites.jsonl")
+		if err := os.WriteFile(path, []byte(candidate), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kicked := make(chan bool, 1)
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			if _, err := os.Stat(path + ".gate"); err != nil {
+				t.Error("the recorder's gate was open while a candidate was still open")
+			}
+			select {
+			case <-kicked:
+				t.Error("the kick came before the open candidate's terminal line")
+			default:
+			}
+			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = file.WriteString(ended)
+			_ = file.Close()
+		}()
+		if open := gatedKick(t, path, 10*time.Second, func() { kicked <- true }); len(open) > 0 {
+			t.Fatalf("a candidate that ended was still open at the kick: %s", describeCandidates(open))
+		}
+		select {
+		case <-kicked:
+		default:
+			t.Fatal("no kick once every candidate had ended")
+		}
+		if _, err := os.Stat(path + ".gate"); err == nil {
+			t.Fatal("the gate stayed after the kick")
+		}
+		if err := os.WriteFile(path, []byte(candidate), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		open := gatedKick(t, path, 300*time.Millisecond, func() { t.Fatal("kicked while a candidate was still open") })
+		if got := describeCandidates(open); got != "KV_envoy_merge_state ($JS.API.STREAM.INFO.KV_envoy_merge_state) on 127.0.0.1:40001 to 127.0.0.1:4222" {
+			t.Fatalf("the candidates open at the bound are %q", got)
 		}
 	})
 	t.Run("listed aliases keep attribution", func(t *testing.T) {

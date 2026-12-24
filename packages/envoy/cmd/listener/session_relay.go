@@ -229,6 +229,8 @@ type sessionRelays struct {
 	reMarkMu          sync.Mutex
 	reMarking         map[string]bool
 	reMarkAgain       map[string]bool
+	unresolvedMu      sync.Mutex
+	unresolved        map[string]bool
 
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
@@ -2270,7 +2272,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
 		if err != nil {
 			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
-			if msg.Delivered <= 1 || nakErr != nil {
+			// Delivered is the durable's count and survives a restart, so a listener that starts with
+			// a redelivered reference pending names the failure on its own first one.
+			if first := m.firstUnresolvedCopy(sessionID); msg.Delivered <= 1 || first || nakErr != nil {
 				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
 					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))

@@ -562,37 +562,51 @@ func TestAFenceConfirmsOnlyOnTheCandidatesSocket(t *testing.T) {
 	}
 }
 
-// TestAFenceTheCloseEndedWaitsForTheSocketsClose: nats.go's Close ends a fence's flush before it
-// writes its outbound buffer to the socket and shuts it, so the fence waits for the socket to
-// close, and a close with no failed write wrote what was published on it. It fails where a flush the
-// close ended drops its candidates.
-func TestAFenceTheCloseEndedWaitsForTheSocketsClose(t *testing.T) {
-	for _, row := range []struct {
-		name  string
-		close func(*Source)
-		want  bool
-	}{
-		{"a clean close", func(s *Source) { s.Closed = true }, true},
-		{"a close after a failed write", func(s *Source) { s.Closed, s.WriteFailed = true, true }, false},
-		{"a newer socket", func(s *Source) { s.Socket = new(int) }, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var mu sync.Mutex
-			socket := new(int)
-			source := Source{Socket: socket, LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
-			state := &connection{transport: Transport{Snapshot: func() Source {
-				mu.Lock()
-				defer mu.Unlock()
-				return source
-			}}}
-			cleanly := make(chan bool, 1)
-			go func() { cleanly <- closedCleanly(testwait.Context(t), state, socket) }()
-			mu.Lock()
-			row.close(&source)
-			mu.Unlock()
-			if got := testwait.Receive(t, "the fence's wait for the socket's close", cleanly); got != row.want {
-				t.Fatalf("closed cleanly = %t, want %t", got, row.want)
-			}
-		})
+// TestARequestStartedAtTheClosedGateGoesOnTheNewConnection: while the gate file beside the record
+// file stands, a request waits before its record opens and before it is sent, as one a periodic
+// task starts while the rig waits to kick; the rig kicks the connection, and once the connection is
+// back on a new socket it removes the gate, and the request is sent and confirmed there. It fails
+// where a request passes the closed gate, since its candidate then opens on the socket the kick
+// closes.
+func TestARequestStartedAtTheClosedGateGoesOnTheNewConnection(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	plain, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.AddStream(&nats.StreamConfig{Name: "S", Subjects: []string{"s.>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	conn, dialer := tracedConnection(t, uri, nats.ReconnectWait(50*time.Millisecond))
+	js := tracedContext(t, conn, nats.MaxWait(5*time.Second))
+	if err := os.WriteFile(path+".gate", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kicked := dialer.source()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := js.StreamInfo("S")
+		sent <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if lines := recorderLines(t, path); len(lines) != 0 {
+		t.Fatalf("the request opened %v while the gate stood", lines)
+	}
+	dialer.kick()
+	testwait.Until(t, "the connection to come back on a new socket", func() (struct{}, bool) {
+		return struct{}{}, conn.IsConnected() && dialer.source().Socket != kicked.Socket
+	})
+	if err := os.Remove(path + ".gate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the held request to return", sent); err != nil {
+		t.Fatalf("the held request failed: %v", err)
+	}
+	candidates, ends := awaitEnded(t, path)
+	fresh := dialer.source()
+	if len(candidates) != 1 || candidates[0].Subject != "$JS.API.STREAM.INFO.S" || ends[candidates[0].ID] != "confirmed" || candidates[0].LocalAddr != fresh.LocalAddr {
+		t.Fatalf("candidates %+v ending %v, want the one request confirmed on the new socket %s", candidates, ends, fresh.LocalAddr)
 	}
 }

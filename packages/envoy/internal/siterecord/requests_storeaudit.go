@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -255,19 +256,52 @@ func openRequest(c *connection, s *scope, subject string) *candidate {
 	if s == nil {
 		s = &scope{frames: framesOf(append(callers(1), adopted()...))}
 	}
-	source := c.source()
-	verb, store := streamSubject(subject)
-	r := &candidate{id: nextCandidate.Add(1), path: path, connection: c, socket: source.Socket, localAddr: source.LocalAddr,
-		remoteAddr: source.RemoteAddr, goroutine: id, subject: subject, scope: s}
-	requests.Lock()
-	defer requests.Unlock()
-	requests.open[r.id] = r
-	write(path, record{ID: r.id, Event: "candidate", Time: time.Now().UnixNano(), Package: s.callee.pkg, Type: s.callee.declaring,
-		Method: s.method, Subject: subject, Verb: verb, Store: store, LocalAddr: source.LocalAddr, RemoteAddr: source.RemoteAddr, Frames: s.frames})
-	if source.Closed || c != nil && c.refusing.Load() || s.ctx != nil && s.ctx.Err() != nil {
-		terminalLocked(r, "dropped")
-	}
+	var r *candidate
+	gated(path, func() {
+		source := c.source()
+		verb, store := streamSubject(subject)
+		r = &candidate{id: nextCandidate.Add(1), path: path, connection: c, socket: source.Socket, localAddr: source.LocalAddr,
+			remoteAddr: source.RemoteAddr, goroutine: id, subject: subject, scope: s}
+		requests.Lock()
+		defer requests.Unlock()
+		requests.open[r.id] = r
+		write(path, record{ID: r.id, Event: "candidate", Time: time.Now().UnixNano(), Package: s.callee.pkg, Type: s.callee.declaring,
+			Method: s.method, Subject: subject, Verb: verb, Store: store, LocalAddr: source.LocalAddr, RemoteAddr: source.RemoteAddr, Frames: s.frames})
+		if source.Closed || c != nil && c.refusing.Load() || s.ctx != nil && s.ctx.Err() != nil {
+			terminalLocked(r, "dropped")
+		}
+	})
 	return r
+}
+
+// gated runs open, which opens a request's record before the request is sent, once the gate file
+// beside the record file (path with ".gate") is absent, holding a shared lock of path with ".lock"
+// across the check and open. The rig makes the gate, then takes that lock exclusively, then waits
+// for every candidate to end and kicks the process's connections: once it holds the lock, each
+// request that found no gate has its candidate line, and each later one waits for the gate to go,
+// so a request a periodic task starts meanwhile is sent on the new connection, not cut off.
+func gated(path string, open func()) {
+	for {
+		lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			open()
+			return
+		}
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); err != nil {
+			_ = lock.Close()
+			open()
+			return
+		}
+		_, err = os.Stat(path + ".gate")
+		if err != nil {
+			open()
+		}
+		_ = lock.Close()
+		if err != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // streamSubject is the verb and the store of a $JS.API.STREAM. subject. A list or names request
@@ -430,35 +464,8 @@ func scheduleFence(c *connection, socket any, inspectParked bool) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), c.transport.Timeout)
 		defer cancel()
-		err := c.conn.FlushWithContext(ctx)
-		if errors.Is(err, nats.ErrConnectionClosed) && closedCleanly(ctx, c, socket) {
-			err = nil
-		}
-		finishFence(c, batch, err)
+		finishFence(c, batch, c.conn.FlushWithContext(ctx))
 	}()
-}
-
-// closedCleanly waits, within ctx, for socket to close, and reports whether it closed with no failed
-// write. nats.go's Close ends a fence's flush with ErrConnectionClosed, then writes its outbound
-// buffer to the socket and closes it, so a request published on a socket its connection's Close
-// shut with no failed write was written to it.
-func closedCleanly(ctx context.Context, c *connection, socket any) bool {
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for {
-		source := c.source()
-		switch {
-		case source.Socket != socket:
-			return false
-		case source.Closed:
-			return !source.WriteFailed
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-tick.C:
-		}
-	}
 }
 
 // finishFence reads the socket only after the PONG, since a flush begun while nats.go reconnects

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -247,9 +248,17 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		conn.github = githubStandIn(t)
 	}
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
-	var retries *retryObserver
+	var retries retryWatch
+	var outbox *retryObserver
 	if len(r.retryEvents) > 0 {
-		retries = newRetryObserver(t, conn.database, r.retryStore, r.retryNames, r.retryEvents)
+		if slices.ContainsFunc(r.retryEvents, func(event string) bool { return eventRetries[event] == redeliveryRetry }) {
+			admin := c.admin(t, acc, 0)
+			defer admin.Close()
+			retries = newRedeliveryObserver(t, admin, r.retryStore, r.retryNames)
+		} else {
+			outbox = newRetryObserver(t, conn.database, r.retryStore, r.retryNames, r.retryEvents)
+			retries = outbox
+		}
 		defer retries.close()
 	}
 	began := time.Now()
@@ -289,7 +298,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			report.ReadinessRead = r.process.Readiness != nil
 		}
 		if i == 0 && !served.IsZero() {
-			driven, remade := c.drive(t, list, acc, r, l, s, retries)
+			driven, remade := c.drive(t, list, acc, r, l, s, outbox, recordPath)
 			res.Events, res.remade = append(res.Events, driven...), remade
 		}
 		if r.process.ServingPoint == "" {
@@ -344,16 +353,26 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 					if r.sample != nil && !s.exited() {
 						r.sample(t)
 					}
+					if retries != nil && namedAt.IsZero() {
+						// Before its naming line a restart names the store only at the outbox's next
+						// attempt, which the first start's attempts may have put past the window.
+						if due, ok := retries.nextAttemptDue(t); ok {
+							if until := due.Add(retryMargin); until.After(end) {
+								end = until
+								wait.Reset(time.Until(end))
+							}
+						}
+					}
 					if retries == nil || namedAt.IsZero() {
 						continue
 					}
 					if pollRetries() && time.Since(namedAt) >= r.untilHold {
 						break window
 					}
-					// The driven event's next two retries come on the outbox's backoff from its
-					// naming attempt, which a restart inherits, so the start runs until they are due.
+					// The driven event's next two retries come on a backoff from its naming attempt,
+					// which a restart inherits, so the start runs until they are due.
 					if len(proof) == 1 && proof[0].Initial > 0 {
-						if due := namedAt.Add(retryWindow(proof[0].Initial)); due.After(end) {
+						if due := retries.due(proof[0], namedAt); due.After(end) {
 							end = due
 							wait.Reset(time.Until(end))
 						}
@@ -386,7 +405,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			}
 			if retries != nil {
 				if namedAt.IsZero() {
-					proof = retries.read(t, []retryProgress{{EventID: retries.eventID}}, s.Output.String())
+					proof = retries.read(t, []retryProgress{{}}, s.Output.String())
 					report.Retries = proof
 					t.Errorf("%s start %d never named %s before its observation deadline: initial/final event attempts %+v", r.process.Name, i+1, r.retryStore, proof)
 				} else {
@@ -647,7 +666,7 @@ func namingLines(out string, stores []string) []string {
 // first start serves, and answers each it drove, and each store an event deleted and made again,
 // which the process may then name as missing in that start: a failure names an event the rig has
 // no driver for.
-func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries *retryObserver) (driven, remade []string) {
+func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries *retryObserver, recordPath string) (driven, remade []string) {
 	t.Helper()
 	for _, event := range list.Events {
 		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
@@ -655,9 +674,27 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 		}
 		switch event.Name {
 		case "reconnect":
-			n := c.kick(t, acc.name, l.id.user())
+			if r.build != storeaudit {
+				n := c.kick(t, acc.name, l.id.user())
+				time.Sleep(10 * time.Second)
+				driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
+				continue
+			}
+			var n int
+			var reconnected bool
+			open := gatedKick(t, recordPath, kickSettle, func() {
+				seen := len(s.Output.String())
+				n = c.kick(t, acc.name, l.id.user())
+				reconnected = awaitReconnects(s, seen, n, kickSettle)
+			})
+			if len(open) > 0 {
+				t.Errorf("%s %s on %s: %d candidates had no terminal line %s after the recorder's gate closed, so the rig did not kick: %s",
+					r.process.Name, r.build, acc.name, len(open), kickSettle, describeCandidates(open))
+				driven = append(driven, "reconnect: not driven, candidates open at the bound")
+				continue
+			}
 			time.Sleep(10 * time.Second)
-			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
+			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped once every candidate had ended; each reconnected before the gate opened: %t", n, reconnected))
 		case "ci-copy-reference":
 			driven = append(driven, "ci-copy-reference: "+c.ciCopyReference(t, acc, l, s))
 		case "role-routed-outbox":
@@ -674,13 +711,72 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 	return driven, remade
 }
 
+// kickSettle bounds a storeaudit run's wait, before its kick, for every candidate of the process to
+// end, and then for its connections to come back: a candidate ends within the recorder's fence
+// timeout, and the bound stays well inside a shard's deadline.
+const kickSettle = 30 * time.Second
+
+// gatedKick runs kick once every candidate the record file at path holds has its terminal line, so
+// the kick cuts off no store request: it makes the gate file the recorder holds each new request at
+// (siterecord's gated), takes the recorder's lock exclusively, so that each request that found no
+// gate has its candidate line, waits up to bound for the open candidates to end, kicks, and removes
+// the gate. At the bound it removes the gate without kicking and answers the candidates still open.
+func gatedKick(t *testing.T, path string, bound time.Duration, kick func()) []siteRecord {
+	t.Helper()
+	gate := path + ".gate"
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Remove(gate); err != nil {
+			t.Errorf("remove the recorder's gate: %v", err)
+		}
+	}()
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Add(bound)
+	for {
+		open := openCandidates(t, path)
+		if len(open) == 0 {
+			kick()
+			return nil
+		}
+		if !time.Now().Before(end) {
+			return open
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// awaitReconnects waits up to bound for s's output after its first seen bytes to log n
+// reconnects, one for each connection a kick dropped, and answers whether it did.
+func awaitReconnects(s *started, seen, n int, bound time.Duration) bool {
+	end := time.Now().Add(bound)
+	for time.Now().Before(end) {
+		if strings.Count(s.Output.String()[seen:], "envoy nats reconnected") >= n {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
 // ciCopyReference registers, through l's API with the rig's bearer, a session that follows a CI
 // subject, and publishes as acc's admin one copy reference on that subject, which l's relay for the
 // session resolves by reading the copy from ENVOY_CI_COPIES (cmd/listener's resolveCICopy). The
 // reference names a copy no hub of the rig holds: a hub with the stream answers that it lacks the
 // message, and the relay withholds the frame; a hub without it answers that the stream is missing.
-// A reference published before the session's consumer exists reaches no relay, so it publishes
-// again, up to three times, until l's output shows the resolve. It answers each step, for the report.
+// Either way the relay logs a line with the reference's subject. A reference published before the
+// session's consumer exists reaches no relay, so it publishes again, up to three times, until l's
+// output shows that line. It answers each step, for the report.
 func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *started) string {
 	t.Helper()
 	const session, owner, repo = "storeaudit-ci-follower", "storeaudit", "audit"
@@ -693,22 +789,10 @@ func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(s.port)+"/v1/interests/subscribe", bytes.NewReader(registration))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+l.apiToken)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-	if err != nil {
-		return "subscribe: " + err.Error()
-	}
-	var answer bytes.Buffer
-	_, _ = answer.ReadFrom(response.Body)
-	response.Body.Close()
-	out := []string{fmt.Sprintf("subscribe %d", response.StatusCode)}
-	if response.StatusCode != http.StatusOK {
-		return out[0] + ": " + answer.String()
+	status, answer := s.call(t, http.MethodPost, "/v1/interests/subscribe", string(registration), map[string]string{"Authorization": "Bearer " + l.apiToken})
+	out := []string{fmt.Sprintf("subscribe %d", status)}
+	if status != http.StatusOK {
+		return out[0] + ": " + answer
 	}
 	const raw = `{"action":"completed","repository":{"full_name":"` + owner + "/" + repo + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "storeaudit-delivery", EventID: "raw", TraceID: "storeaudit"}
@@ -731,6 +815,7 @@ func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *s
 	}
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
+	logged := `"subject":"` + reference.Topic + `"`
 	for range 3 {
 		seen := len(s.Output.String())
 		if err := conn.Publish(reference.Topic, data); err != nil {
@@ -742,7 +827,7 @@ func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *s
 		end := time.Now().Add(10 * time.Second)
 		for time.Now().Before(end) {
 			for line := range strings.Lines(s.Output.String()[seen:]) {
-				if strings.Contains(line, "CI copy reference") || strings.Contains(line, "ci_copy_absent") {
+				if strings.Contains(line, logged) {
 					return strings.Join(append(out, "published "+reference.Topic, "resolved: "+strings.TrimSpace(line)), ", ")
 				}
 			}
@@ -781,7 +866,7 @@ func roleRoutedComment(t *testing.T, s *started, retries *retryObserver) string 
 	if key == "" {
 		return strings.Join(out, ", ")
 	}
-	status, body := s.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`)
+	status, body := s.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`, dispatchPerson)
 	out = append(out, fmt.Sprintf("comment %d", status))
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Errorf("post the role-routed comment: %d %s", status, body)
@@ -812,7 +897,7 @@ func ciVerificationRead(t *testing.T, s *started) string {
 		return strings.Join(out, ", ")
 	}
 	path := "/api/v1/ci-verification?issue=" + key + "&owner=" + ciReadOwner + "&repo=" + ciReadRepo + "&number=1&sha=" + strings.Repeat("a", 40)
-	status, body := s.call(t, http.MethodGet, path, "")
+	status, body := s.call(t, http.MethodGet, path, "", dispatchPerson)
 	out = append(out, fmt.Sprintf("GET %s %d", path, status))
 	if status != http.StatusNotFound {
 		t.Errorf("read the CI verification of a head the CI record bucket holds no record of: %d %s, want 404", status, body)
@@ -881,15 +966,20 @@ func awaitCount(t *testing.T, s *started, text string, n int) {
 	}
 }
 
-// call sends one request to Dispatch's API as the person the rig's identity header names, and
-// answers its status and body, or 0 and the error where no answer came.
-func (s *started) call(t *testing.T, method, path, body string) (int, string) {
+// dispatchPerson is the identity header with which the rig calls Dispatch's API as a person.
+var dispatchPerson = map[string]string{"X-Dispatch-User": "storeaudit"}
+
+// call sends one JSON request to s's API with header, and answers its status and body, or 0 and the
+// error where no answer came.
+func (s *started) call(t *testing.T, method, path, body string, header map[string]string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(s.port)+path, bytes.NewBufferString(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("X-Dispatch-User", "storeaudit")
+	for name, value := range header {
+		request.Header.Set(name, value)
+	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
@@ -906,9 +996,9 @@ func (s *started) call(t *testing.T, method, path, body string) (int, string) {
 // key, "" where the create failed, which fails t, and each call's status, for the report.
 func newIssue(t *testing.T, s *started, project, fields string) (string, []string) {
 	t.Helper()
-	status, _ := s.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"Store audit `+project+`"}`)
+	status, _ := s.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"Store audit `+project+`"}`, dispatchPerson)
 	out := []string{fmt.Sprintf("project %d", status)}
-	status, body := s.call(t, http.MethodPost, "/api/v1/issues", `{"project":"`+project+`",`+fields+`,"force":true}`)
+	status, body := s.call(t, http.MethodPost, "/api/v1/issues", `{"project":"`+project+`",`+fields+`,"force":true}`, dispatchPerson)
 	out = append(out, fmt.Sprintf("issue %d", status))
 	var issue struct {
 		Key string `json:"key"`

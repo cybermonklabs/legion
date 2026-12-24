@@ -167,29 +167,31 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	}
 	streams := []struct {
 		name string
-		want func(*testing.T, nats.StreamConfig)
+		// admin is whether only the admin reads the stream, which jsread's grant leaves out.
+		admin bool
+		want  func(*testing.T, nats.StreamConfig)
 	}{
-		{"KV_envoy_listener", func(t *testing.T, got nats.StreamConfig) {
+		{"KV_envoy_listener", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_listener.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Equal(t, 20*time.Minute, got.MaxAge, "age")
 		}},
-		{"ENVOY_MEASURE", func(t *testing.T, got nats.StreamConfig) {
+		{"ENVOY_MEASURE", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy-measure.>"}, got.Subjects, "subjects")
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
 			require.Equal(t, int64(1<<20), got.MaxBytes, "byte limit")
 		}},
-		{"KV_legion_tasks", func(t *testing.T, got nats.StreamConfig) {
+		{"KV_legion_tasks", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.legion_tasks.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
-		{"KV_envoy_private_projects", func(t *testing.T, got nats.StreamConfig) {
+		{"KV_envoy_private_projects", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Zero(t, got.MaxAge, "age")
 		}},
-		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
+		{"ENVOY_CI_EVENTS", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
 			require.Equal(t, nats.DiscardOld, got.Discard, "discard policy")
@@ -197,19 +199,19 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
 			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
 		}},
-		{"KV_envoy_merge_state", func(t *testing.T, got nats.StreamConfig) {
+		{"KV_envoy_merge_state", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_merge_state.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Zero(t, got.MaxAge, "age limit")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
-		{"KV_envoy_webhook_redelivery", func(t *testing.T, got nats.StreamConfig) {
+		{"KV_envoy_webhook_redelivery", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_webhook_redelivery.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
-		{"KV_envoy_presence", func(t *testing.T, got nats.StreamConfig) {
+		{"KV_envoy_presence", false, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_presence.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Equal(t, time.Hour, got.MaxAge, "age")
@@ -217,7 +219,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
-		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
+		{intakeStream, true, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)
 			require.Equal(t, nats.InterestPolicy, got.Retention)
 			require.Equal(t, nats.DiscardNew, got.Discard)
@@ -227,7 +229,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.EqualValues(t, 1_600_000, got.MaxMsgs)
 			require.EqualValues(t, 1<<20, got.MaxMsgSize)
 		}},
-		{bodyStream, func(t *testing.T, got nats.StreamConfig) {
+		{bodyStream, true, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$O.envoy_intake_bodies.C.>", "$O.envoy_intake_bodies.M.>"}, got.Subjects)
 			require.Equal(t, nats.LimitsPolicy, got.Retention)
 			require.Equal(t, nats.DiscardNew, got.Discard)
@@ -236,7 +238,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Zero(t, got.MaxAge)
 			require.EqualValues(t, 3181<<20, got.MaxBytes)
 		}},
-		{"ENVOY_CI_COPIES", func(t *testing.T, got nats.StreamConfig) {
+		{"ENVOY_CI_COPIES", true, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.ci.copies.>"}, got.Subjects)
 			require.Equal(t, nats.LimitsPolicy, got.Retention)
 			require.Equal(t, nats.DiscardNew, got.Discard)
@@ -247,7 +249,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)
 		}},
-		{"ENVOY_CI_RECEIPTS", func(t *testing.T, got nats.StreamConfig) {
+		{"ENVOY_CI_RECEIPTS", true, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.ci.receipts.>"}, got.Subjects)
 			require.Equal(t, nats.LimitsPolicy, got.Retention)
 			require.Equal(t, nats.DiscardNew, got.Discard)
@@ -276,8 +278,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
-			if stream.name == intakeStream || stream.name == bodyStream ||
-				stream.name == "ENVOY_CI_COPIES" || stream.name == "ENVOY_CI_RECEIPTS" {
+			if stream.admin {
 				probe = admin
 			}
 			got := probe.stream(t, stream.name)

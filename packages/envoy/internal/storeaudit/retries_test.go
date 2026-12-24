@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/storesites"
@@ -81,7 +83,6 @@ type retryObserver struct {
 	names     func(line string) bool
 	eventID   int64
 	startedAt time.Time
-	namedAt   time.Time
 }
 
 func newRetryObserver(t *testing.T, database, store string, names func(line string) bool, events []string) *retryObserver {
@@ -135,6 +136,23 @@ func (o *retryObserver) track(t *testing.T, issue string) {
 	}
 }
 
+// nextAttemptDue is when the outbox's next attempt of the driven event is due, on the database's
+// clock, where the event is known and has one due.
+func (o *retryObserver) nextAttemptDue(t *testing.T) (time.Time, bool) {
+	t.Helper()
+	if o.eventID == 0 {
+		return time.Time{}, false
+	}
+	var due *time.Time
+	if err := o.conn.QueryRow(testwait.Context(t), `select next_attempt_at from events where id = $1`, o.eventID).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	if due == nil {
+		return time.Time{}, false
+	}
+	return *due, true
+}
+
 func (o *retryObserver) baseline(t *testing.T, output string) []retryProgress {
 	t.Helper()
 	namedAt, err := namingMoment(output, o.store, o.names)
@@ -152,6 +170,7 @@ func (o *retryObserver) read(t *testing.T, proof []retryProgress, output string)
 		return proof
 	}
 	p := &proof[0]
+	p.EventID = o.eventID
 	named, err := namingMoments(output, o.names)
 	if err != nil {
 		t.Fatal(err)
@@ -182,16 +201,24 @@ func (o *retryObserver) read(t *testing.T, proof []retryProgress, output string)
 	return proof
 }
 
-// eventRetries says, of each event the rig drives, whether the open it drives comes again as an
-// attempt the database records (the outbox's), two of which a run that lacks the store holds for
-// (retryObserver). A copy reference the relay could not resolve comes again as the server's
-// redelivery, which no database records.
-var eventRetries = map[string]bool{
-	"role-routed-outbox":   true,
-	"ci-verification-read": false,
-	"ci-state-recreated":   false,
-	"ci-copy-reference":    false,
-	"reconnect":            false,
+// retryKind is how an event the rig drives opens its store again after a try that found it missing,
+// and so what a run that lacks the store holds for after its naming line: the outbox's attempts,
+// which Dispatch's database records (retryObserver), the relay's redeliveries of a copy reference
+// it could not resolve, each a MSG.GET of the store the hub sees (redeliveryObserver), or none.
+type retryKind int
+
+const (
+	noRetry retryKind = iota
+	outboxRetry
+	redeliveryRetry
+)
+
+var eventRetries = map[string]retryKind{
+	"role-routed-outbox":   outboxRetry,
+	"ci-verification-read": noRetry,
+	"ci-state-recreated":   noRetry,
+	"ci-copy-reference":    redeliveryRetry,
+	"reconnect":            noRetry,
 }
 
 func repeatedEventsReaching(list storesites.List, process string, settings storesites.Settings, store string) []string {
@@ -202,7 +229,7 @@ func repeatedEventsReaching(list storesites.List, process string, settings store
 		}
 		for _, reach := range reachesOf(site, process, settings) {
 			event, isEvent := strings.CutPrefix(reach.By, storesites.ByEvent)
-			if reach.Use == storesites.UseOpen && isEvent && eventRetries[event] && !slices.Contains(repeated, event) {
+			if reach.Use == storesites.UseOpen && isEvent && eventRetries[event] != noRetry && !slices.Contains(repeated, event) {
 				repeated = append(repeated, event)
 			}
 		}
@@ -212,7 +239,158 @@ func repeatedEventsReaching(list storesites.List, process string, settings store
 }
 
 func retryDescription(event string) string {
+	if eventRetries[event] == redeliveryRetry {
+		return fmt.Sprintf("event:%s: two redeliveries after naming, each a MSG.GET of the missing store the hub sees", event)
+	}
 	return fmt.Sprintf("event:%s: two persisted retries of the same event after naming, each after a line of its own that names the missing store", event)
+}
+
+// retryWatch is what a run that lacks its store reads, after the naming line, of the retries of the
+// event that opens the store again: retryObserver for the outbox's, redeliveryObserver for the
+// relay's.
+type retryWatch interface {
+	beginStart(t *testing.T)
+	baseline(t *testing.T, output string) []retryProgress
+	read(t *testing.T, proof []retryProgress, output string) []retryProgress
+	// nextAttemptDue is when the event's next retry is due before the naming line, where known.
+	nextAttemptDue(t *testing.T) (time.Time, bool)
+	// due is when p's next two retries after the naming line at namedAt are due at the latest.
+	due(p retryProgress, namedAt time.Time) time.Time
+	close()
+}
+
+func (o *retryObserver) due(p retryProgress, namedAt time.Time) time.Time {
+	return namedAt.Add(retryWindow(p.Initial))
+}
+
+// relayRedeliveryMax is the longest delay before the relay's next redelivery of a reference it could
+// not resolve (cmd/listener's relayNakDelayMax).
+const relayRedeliveryMax = 30 * time.Second
+
+// redeliveryObserver keeps the time of each MSG.GET of store the hub sees, as acc's admin
+// subscribed to the request's subject, so a hold after the naming line counts the relay's
+// redeliveries of a copy reference it could not resolve, each of which reads store again.
+type redeliveryObserver struct {
+	sub       *nats.Subscription
+	names     func(line string) bool
+	mu        sync.Mutex
+	gets      []time.Time
+	startedAt time.Time
+}
+
+func newRedeliveryObserver(t *testing.T, conn *nats.Conn, store string, names func(line string) bool) *redeliveryObserver {
+	t.Helper()
+	o := &redeliveryObserver{names: names}
+	sub, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+store, func(*nats.Msg) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.gets = append(o.gets, time.Now())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	o.sub = sub
+	return o
+}
+
+func (o *redeliveryObserver) close() { _ = o.sub.Unsubscribe() }
+
+func (o *redeliveryObserver) beginStart(*testing.T) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.startedAt = time.Now()
+}
+
+func (o *redeliveryObserver) nextAttemptDue(*testing.T) (time.Time, bool) { return time.Time{}, false }
+
+func (o *redeliveryObserver) due(_ retryProgress, namedAt time.Time) time.Time {
+	return namedAt.Add(2*relayRedeliveryMax + retryMargin)
+}
+
+func (o *redeliveryObserver) baseline(t *testing.T, output string) []retryProgress {
+	t.Helper()
+	lines, err := relayNamingLines(output, o.names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) == 0 {
+		t.Fatal("no naming line of the relay with its time and stream sequence")
+	}
+	return o.read(t, []retryProgress{{NamedAt: lines[0].at.Format(time.RFC3339Nano)}}, output)
+}
+
+func (o *redeliveryObserver) read(t *testing.T, proof []retryProgress, output string) []retryProgress {
+	t.Helper()
+	if len(proof) != 1 {
+		return proof
+	}
+	lines, err := relayNamingLines(output, o.names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	var gets []time.Time
+	for _, at := range o.gets {
+		if !at.Before(o.startedAt) {
+			gets = append(gets, at)
+		}
+	}
+	o.mu.Unlock()
+	proof[0].countRedeliveries(gets, lines)
+	return proof
+}
+
+// relayNamingLine is a line of the relay's JSON output that names the missing store: its time and
+// the stream sequence of the reference it could not resolve.
+type relayNamingLine struct {
+	at  time.Time
+	seq int64
+}
+
+// relayNamingLines is each line of output that names a store with names, in order, as the listener
+// writes it through slog's JSON handler; a naming line in another form fails to parse.
+func relayNamingLines(output string, names func(line string) bool) ([]relayNamingLine, error) {
+	var lines []relayNamingLine
+	for line := range strings.Lines(output) {
+		if !names(line) {
+			continue
+		}
+		var entry struct {
+			Time      time.Time `json:"time"`
+			StreamSeq int64     `json:"stream_seq"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Time.IsZero() {
+			return nil, fmt.Errorf("parse the relay's missing-store line: %v: %s", err, line)
+		}
+		lines = append(lines, relayNamingLine{at: entry.Time, seq: entry.StreamSeq})
+	}
+	return lines, nil
+}
+
+// countRedeliveries sets p from the MSG.GETs of the store the hub saw in this start and the relay's
+// naming lines. The naming attempt (Initial) is the last GET at or before the first naming line, whose
+// failure that line names, and the reference's stream sequence identifies the event (EventID); each
+// later GET is a redelivery that read the store again (Failures). A start whose GETs come with no
+// naming line names nothing and counts none.
+func (p *retryProgress) countRedeliveries(gets []time.Time, named []relayNamingLine) {
+	p.EventID, p.Initial, p.Failures, p.Ordinals = 0, 0, 0, nil
+	p.Final = len(gets)
+	if len(named) == 0 {
+		return
+	}
+	p.EventID = named[0].seq
+	for i, at := range gets {
+		switch {
+		case !at.After(named[0].at):
+			p.Initial = i + 1
+		case p.Initial > 0:
+			p.Failures++
+			p.Ordinals = append(p.Ordinals, i+1)
+		}
+	}
 }
 
 // namingMoment is the time of the first line of output that names store with names.
@@ -227,24 +405,15 @@ func namingMoment(output, store string, names func(line string) bool) (time.Time
 	return named[0], nil
 }
 
-// namingMoments is the time of each line of output that names a store with names, in order.
+// namingMoments is the time of each line of output that names a store with names, in order. Dispatch
+// writes the line through slog's text handler, so a naming line in another form fails to parse.
 func namingMoments(output string, names func(line string) bool) ([]time.Time, error) {
 	var named []time.Time
 	for line := range strings.Lines(output) {
 		if !names(line) {
 			continue
 		}
-		var timestamp string
-		if strings.HasPrefix(line, "time=") {
-			timestamp, _, _ = strings.Cut(strings.TrimPrefix(line, "time="), " ")
-		} else {
-			var entry struct {
-				Time string `json:"time"`
-			}
-			if err := json.Unmarshal([]byte(line), &entry); err == nil {
-				timestamp = entry.Time
-			}
-		}
+		timestamp, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
 		at, err := time.Parse(time.RFC3339Nano, timestamp)
 		if err != nil {
 			return nil, fmt.Errorf("parse the missing-store naming line's time: %w: %s", err, line)

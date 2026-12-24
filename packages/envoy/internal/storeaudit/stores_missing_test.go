@@ -108,7 +108,7 @@ func eachNeededStoreMissingAloneIsNamed(t *testing.T, name string, k int) {
 						"no readiness read: a run on a hub that lacks a store the process needs judges none",
 					}
 					if len(r.retryEvents) > 0 {
-						r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; elapsed hold and attempts are in each start's report, within the unchanged %s window", store, why, r.window(t))
+						r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(t))
 					}
 					res := c.execute(t, list, acc, r, fill)
 					judgeRun(t, res)
@@ -161,10 +161,11 @@ var loopRetry = map[string]time.Duration{
 // holdAfterNaming is how long a start of p under run on a hub that lacks store runs on after it names
 // the store: two retry intervals of the store, the longest period after which an open of it that p
 // reaches comes again, so that a create on a later try shows; and the line that says why. An open
-// that an event reaches comes again only where p retries the event (eventRetries), on a backoff the
-// event's attempts persist rather than on a period, so the run holds until the database shows two
-// retries of that event naming the store (retryObserver). An event that p does not retry comes no
-// more once the run drives it, and nor does the open of a start that ends.
+// that an event reaches comes again only where p retries the event (eventRetries), on a backoff
+// rather than on a period, so the run holds until two retries of that event read the store: the
+// outbox's persisted attempts (retryObserver) or the relay's redeliveries (redeliveryObserver). An
+// event that p does not retry comes no more once the run drives it, and nor does the open of a start
+// that ends.
 func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, run storesites.Settings, store string) (time.Duration, string) {
 	t.Helper()
 	var interval time.Duration
@@ -194,7 +195,7 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 				if !known {
 					t.Fatalf("the rig knows no retry behavior of event %s of %s", event, p.Name)
 				}
-				if retries && !slices.Contains(repeated, event) {
+				if retries != noRetry && !slices.Contains(repeated, event) {
 					repeated = append(repeated, event)
 				}
 				continue
@@ -213,7 +214,7 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 		return 2 * interval, strings.Join(why, "; ")
 	}
 	if interval == 0 {
-		return 0, "no open of it comes again that the rig holds for: no driven event records its retries, and a start of " + p.Name + " that lacks a store it opens ends"
+		return 0, "no open of it comes again: the driven events do not retry, and a start of " + p.Name + " that lacks a store it opens ends"
 	}
 	var by []string
 	for _, reach := range slices.Sorted(maps.Keys(periods)) {

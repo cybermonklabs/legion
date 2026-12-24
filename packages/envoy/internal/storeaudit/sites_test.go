@@ -2,6 +2,7 @@ package storeaudit_test
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,51 @@ func readRecords(t *testing.T, path string) []siteRecord {
 		t.Fatal(err)
 	}
 	return records
+}
+
+// openCandidates is each candidate of the record file at path that no terminal line ends yet, in
+// order. A last line the recorder is still writing is left for the next read.
+func openCandidates(t *testing.T, path string) []siteRecord {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = data[:bytes.LastIndexByte(data, '\n')+1]
+	open := map[uint64]siteRecord{}
+	var order []uint64
+	for line := range bytes.Lines(data) {
+		var r siteRecord
+		if err := json.Unmarshal(line, &r); err != nil {
+			t.Fatalf("read a record of %s: %v: %s", path, err, line)
+		}
+		switch r.Event {
+		case "candidate":
+			open[r.ID] = r
+			order = append(order, r.ID)
+		case "confirmed", "dropped":
+			delete(open, r.ID)
+		}
+	}
+	var still []siteRecord
+	for _, id := range order {
+		if r, ok := open[id]; ok {
+			still = append(still, r)
+		}
+	}
+	return still
+}
+
+// describeCandidates names each candidate by its store, subject and connection, for a failure.
+func describeCandidates(candidates []siteRecord) string {
+	var named []string
+	for _, r := range candidates {
+		named = append(named, fmt.Sprintf("%s (%s) on %s to %s", r.Store, r.Subject, r.LocalAddr, r.RemoteAddr))
+	}
+	return strings.Join(named, "; ")
 }
 
 // resolveRecords is each candidate that a confirmed line ends, with a problem for each line out of
