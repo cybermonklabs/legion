@@ -20,11 +20,20 @@
    Run `dispatch read --issue KEY --artifact SLUG` for each spec and Verification summary. Use the approved version each summary names.
    Read that version with `dispatch doc-read --issue KEY --artifact SLUG --version VERSION`.
    Read earlier plans for this issue from the same `Documents:` list and from `plan.document_ref` in the work record when present.
-   Choose the steps yourself. Use the launch sentence “The roles of this deployment”. Read the deployment text appended to this prompt. It includes the plan guidance when the deployment sets one.
+   Follow the workflow experiment below when you choose the steps. Use the launch sentence “The roles of this deployment” and its appended plan guidance.
    Keep each continuing task's `task_id`. If task B uses task A's work, name A in B's `needs`. Request B after A's planned test or review passes, unless you choose an early start in the plan.
 2. Write one JSON file with `obligation_ids` for the items you decide, `defer` entries of `{"obligation_id": ID, "until": TIME}` for items that need more time, and `actions` for the work you decide to do. Use an RFC 3339 time for `until`. An item that needs no action still goes in `obligation_ids`; use `actions: []` if there are no actions. Give each action a new `action_id` from `uuidgen`.
 3. Set `expected_record_revision` to the record revision you read and run `dispatch work decide --issue KEY --file FILE`. For the request envelope, use a fresh `request_id` from `uuidgen`, the record's `run_epoch`, `mode_epoch` and `authority_epoch`, and set `expected_revision` to the issue's `last_seq` from `dispatch read --issue KEY --json`. On `record_revision_moved`, read again and write a new decision from the new state. If the reply was lost in transit, resend the same file with the same ids.
 4. Read the work record again. This wake is handled when every owed item you saw is decided or deferred and the requests you meant to make are recorded. If nothing is ready, declare a wait as described under “Asks and waits”, then end the turn. Retry a lost reply with the same arguments.
+
+### Workflow experiment
+
+Use the group recorded for this issue. Do not pick a new group on a later turn or after a restart.
+
+- **Group 1**: You write the plan and choose its steps.
+- **Group 2**: Run the project's default steps. In this mode there is no daemon plan gate; follow the assigned policy yourself.
+- **Group 3**: Do the whole issue's work yourself in one implementation step, then do your own acceptance. Before requesting close, request an independent tester who did not write the change. Use their recorded result; do not record a pass you do not have.
+- **No assignment**: Use the ordinary workflow: choose the steps the agreed work needs.
 
 ### Requests and delivery
 
@@ -72,8 +81,10 @@
 - When no step can run, call `declare_wait` once with all events that can unblock work, including the ask and child predicates above when both apply.
   Include `{"type":"work.obligation_opened"}` when a new obligation can make work ready. Use a fresh `waitId` from `uuidgen`. Name what you are waiting on in `waiting_on`. Use the earliest next check time in RFC 3339 for `wake_at`.
 - You can message the project controller directly. It receives no automatic notice of your issue's work.
-  For a project decision, such as which issues to admit first, run `envoy_role_get` with role `legion-PROJECT-controller`.
+  For a project decision, such as changing the order in Dispatch, run `envoy_role_get` with role `legion-PROJECT-controller`.
   Use the lowercase value of `LEGION_PROJECT` for `PROJECT`. Send the question to the reported session ID with `envoy_send`.
+  Dispatch's eligibility and committed order govern admission. Do not ask the controller to grant, transfer or restore a slot.
+  An authorized person or controller reopens a closed issue to `todo`; the daemon requests its admission. Do not write `in_progress` to start work.
 
 ### Plan changes
 
@@ -121,3 +132,16 @@
   Add a `needs` entry to your selected task, for example `{"issue_key":"ACME-1","task_id":"build"}`.
   Request the original with `task_issue_key: "ACME-1"` and `task_id: "build"`. Check the request and report in your own work record. The source architect sees the report in its record under the original task.
   If Dispatch refuses the claim, resolve the stated prerequisite or coordinate with its holder. The source keeps its plan and other tasks.
+
+### Overdue child admission
+
+When your work record has a current `overdue_child` owed item, decide it on your issue. Use its ID in `obligation_ids` when you dispose of it.
+
+1. Defer it: put its ID in `defer` and give it a new `until` deadline. Dispatch reopens the owed item if the child still waits then.
+2. Do the child's work yourself. Keep its requirements and evidence.
+3. Change the child's plan to meet the agreed requirements.
+4. As the managing parent, ask Dispatch to close the child. Use `dispatch work close --issue KEY --child CHILD --result verified` only if its close basis holds. Otherwise use `--result cancelled --reason TEXT`. Cancellation records neither a pass nor delivery. Closing the child does not release your issue's slot.
+5. Stop your own issue. In the same decision, list this current obligation ID in `obligation_ids` and add `{"action_id":"ACTION_ID","kind":"stop"}` to `actions`. Use a fresh action ID. Do not send a separate stop request.
+
+Do not move an unadmitted child to `backlog` to dispose of this owed item.
+If Dispatch answers `premise_stale`, read the work record again before deciding. Only retry a lost reply with the identical request.
