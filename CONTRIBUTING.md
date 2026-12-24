@@ -11,8 +11,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
-  Bazel-diff selects the affected targets. It can miss package defaults such as `package(features = ...)`
-  and source-file visibility changes, such as a narrower `exports_files` entry.
+  Bazel-diff selects the affected targets.
+  It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
