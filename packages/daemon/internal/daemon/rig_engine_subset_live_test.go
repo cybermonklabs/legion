@@ -14,17 +14,6 @@ import (
 
 func init() { registerEngineContractCase("partial-work-claim", testEnginePartialWorkClaim) }
 
-// testEnginePartialWorkClaim is the API case of v-partial-work-claim, in one parent-child
-// composition. The parent's architect, the contributor, needs the original task of a child whose
-// own manager keeps running another task with its worker. The contributor's plan claims that task,
-// and the contributor executes and reviews it from the parent's record, while the source manager
-// keeps scheduling its unrelated tasks and its plan stays its own. A second task of the source is
-// raced between the contributor's claim and the source manager's own start, and runs once. A report
-// without the current claim is refused. The source keeps the original task's reports by their
-// authors, its manager accepts the task, and the contributor's dependent consumes those results.
-// Last, a source whose spec approval is pending and a source in another project join the
-// composition: the parent's approval starts neither, and once both sources are approved only the
-// source the contributor may execute in starts.
 func testEnginePartialWorkClaim(t *testing.T) {
 	c := startWorkCustody(t)
 	c.call(http.MethodPost, "/api/v1/projects", map[string]string{"key": "OTHER", "name": "Scratch other project"}, signedInAsThePerson, http.StatusCreated)
@@ -59,7 +48,6 @@ func testEnginePartialWorkClaim(t *testing.T) {
 		t.Fatalf("the contributor rewrote the source plan: HTTP %d %+v", status, answer)
 	}
 
-	// The contributor's claim of race and the source manager's own start of it run together.
 	ctx, cancel := replyContext(t)
 	defer cancel()
 	raced := custodyTask("uses-race", custodyNeed(source.Key, "race"))
@@ -99,7 +87,6 @@ func testEnginePartialWorkClaim(t *testing.T) {
 		t.Fatalf("the source manager's race start answered HTTP %d %+v", sourceStart.status, sourceStart.answer)
 	}
 
-	// The contributor executes the original task as the source's plan states it.
 	ref := "legion/" + parent.Key + "-original"
 	implementationID, _ := c.start(parent.Key, contributor, custodyStart("original", &source.Key, "implementer", ref))
 	if n := c.executions(source.Key, "original", "implementer"); n != 1 {
@@ -109,7 +96,6 @@ func testEnginePartialWorkClaim(t *testing.T) {
 	implementationAttempt := c.running(parent.Key, implementationID, implementerID, "implementer")
 	tested := custodyCommit('e')
 	evidence := engineevent.EngineReportEvidence{StartCommit: new(custodyCommit('d')), EndCommit: &tested}
-	// The claim lapses, as when the contributor's run ends, and its worker's completion is refused.
 	if _, err := c.db.Exec(t.Context(), `delete from work_task_claims where source_issue = $1 and task_id = 'original'`, source.Key); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +149,6 @@ func testEnginePartialWorkClaim(t *testing.T) {
 		t.Fatalf("the contributor's record holds tasks %v, want only its own dependent and uses-race", own)
 	}
 
-	// The source manager accepts the task, and the dependent consumes its original results.
 	c.committed(source.Key, manager, custodyTerminal("original", "done"))
 	_, handle := c.start(parent.Key, contributor, custodyStart("dependent", nil, "implementer", "legion/"+parent.Key+"-dependent", implementation, review))
 	var runtime engineevent.EngineRuntimeHandle
@@ -186,7 +171,6 @@ func testEnginePartialWorkClaim(t *testing.T) {
 		t.Fatalf("the dependent's need %+v is not the source's done original task", needs)
 	}
 
-	// The source's own worker finishes its task, and the source stays open for its remaining work.
 	continued := c.credited(c.report(source.Key, sourceWorker, continuingID, continuingAttempt, engineevent.EngineReportEvidence{EndCommit: new(custodyCommit('f'))}))
 	final := c.record(source.Key)
 	var continuedBy string
@@ -207,7 +191,6 @@ func testEnginePartialWorkClaim(t *testing.T) {
 		t.Fatalf("the source did not stay open under its own manager: status %s, closed %v, custodian %v", still.Status, still.ClosedAt, final.Custodian)
 	}
 
-	// A source whose spec approval is pending, and one in a project the contributor cannot execute in.
 	gatedManagerID, gatedManager := c.session("LEGION")
 	gated := c.issue(map[string]any{"project": "LEGION", "title": "Gated source", "spec": "The gated source waits for its spec approval.",
 		"parent": parent.Key})
@@ -262,7 +245,6 @@ func testEnginePartialWorkClaim(t *testing.T) {
 		parent.Key, source.Key, source.Key, gated.Key, foreign.Key)
 }
 
-// holds reports whether claimant holds the live claim of task of source.
 func (c *workCustodyRig) holds(source, task, claimant string) bool {
 	c.t.Helper()
 	var held bool

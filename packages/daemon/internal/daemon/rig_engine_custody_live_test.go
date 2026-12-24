@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 )
 
-// custodyRepo is the repository every task of the custody cases checks out, and the project
-// default an issue with no repository of its own resolves to.
 const custodyRepo = "example/workflow-source"
 
-// workCustodyRig is the engine contract rig of the handover and subset cases: one scratch Dispatch
-// with project LEGION, its database for the stored rows no route answers, and the person's, the
-// daemon's and the runtime's credentials. Each architect and worker is a session of its own,
-// minted by session.
 type workCustodyRig struct {
 	*engineContractRig
 	db                      *pgx.Conn
@@ -46,7 +40,6 @@ func startWorkCustody(t *testing.T) *workCustodyRig {
 		person: r.token("person", "LEGION"), daemon: r.token("daemon", "LEGION"), runtime: r.token("runtime", "LEGION")}
 }
 
-// session mints the credential of a new session scoped to project and answers its id.
 func (c *workCustodyRig) session(project string) (string, func(*http.Request)) {
 	c.t.Helper()
 	id := uuid.NewString()
@@ -57,7 +50,6 @@ func (c *workCustodyRig) session(project string) (string, func(*http.Request)) {
 	return id, present
 }
 
-// call sends one request and requires HTTP want; it answers the body.
 func (c *workCustodyRig) call(method, route string, body any, who func(*http.Request), want int) []byte {
 	c.t.Helper()
 	status, answer := dispatchAnswerWith(c.t, c.dispatch.base, method, route, body, who)
@@ -74,7 +66,6 @@ func (c *workCustodyRig) decode(wire []byte, into any) {
 	}
 }
 
-// custodyIssue is the part of an issue the custody cases read back.
 type custodyIssue struct {
 	Key               string   `json:"key"`
 	Status            string   `json:"status"`
@@ -88,11 +79,8 @@ type custodyIssue struct {
 	PrimaryArtifactID string   `json:"primary_artifact_id"`
 }
 
-// custodySameInt reports whether a and b are both nil or hold one value.
 func custodySameInt(a, b *int) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
-// issue files an issue as the person and makes it an A2 issue in progress, as the daemon's
-// admission would; the admission itself is outside these cases.
 func (c *workCustodyRig) issue(fields map[string]any) custodyIssue {
 	c.t.Helper()
 	fields["force"] = true
@@ -114,7 +102,6 @@ func (c *workCustodyRig) read(key string) custodyIssue {
 	return issue
 }
 
-// claim takes custody of key for the session id through its own credential.
 func (c *workCustodyRig) claim(key, id string, who func(*http.Request)) {
 	c.t.Helper()
 	c.call(http.MethodPut, "/api/v2/issues/"+key+"/claim", map[string]any{
@@ -127,8 +114,6 @@ func (c *workCustodyRig) approve(artifact string) {
 	c.call(http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, signedInAsThePerson, http.StatusCreated)
 }
 
-// custodyFence is what a request names to pass the issue's fences: its epochs, its revision and
-// its work record's revision, read from the row so a refusal comes from the rule under test.
 type custodyFence struct{ run, mode, revision, record int64 }
 
 func (c *workCustodyRig) fence(key string) custodyFence {
@@ -158,7 +143,6 @@ func (c *workCustodyRig) decision(key string, actions ...any) engineevent.Engine
 		ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{}, Actions: raw}
 }
 
-// decide posts one decision of actions on key as who and answers Dispatch's status and answer.
 func (c *workCustodyRig) decide(key string, who func(*http.Request), actions ...any) (int, engineevent.EngineHTTPAnswer) {
 	c.t.Helper()
 	status, wire := dispatchAnswerWith(c.t, c.dispatch.base, http.MethodPost, "/api/v2/issues/"+key+"/work-record/decisions",
@@ -168,7 +152,6 @@ func (c *workCustodyRig) decide(key string, who func(*http.Request), actions ...
 	return status, answer
 }
 
-// committed requires the decision to commit and answers its result.
 func (c *workCustodyRig) committed(key string, who func(*http.Request), actions ...any) engineevent.EngineRequestWorkDecisionResult {
 	c.t.Helper()
 	status, answer := c.decide(key, who, actions...)
@@ -180,7 +163,6 @@ func (c *workCustodyRig) committed(key string, who func(*http.Request), actions 
 	return result
 }
 
-// start commits one session request and answers its request id and runtime handle.
 func (c *workCustodyRig) start(key string, who func(*http.Request), action engineevent.EngineSessionRequestAction) (string, string) {
 	c.t.Helper()
 	result := c.committed(key, who, action)
@@ -190,8 +172,6 @@ func (c *workCustodyRig) start(key string, who func(*http.Request), action engin
 	return *result.Actions[0].RequestID, *result.Actions[0].RuntimeHandle
 }
 
-// custodyRefusal answers the refusal reason of an answer Dispatch refused, or "" for any other
-// answer.
 func custodyRefusal(answer engineevent.EngineHTTPAnswer) string {
 	if answer.Answer != "refused" || answer.Reason == nil {
 		return ""
@@ -199,7 +179,6 @@ func custodyRefusal(answer engineevent.EngineHTTPAnswer) string {
 	return *answer.Reason
 }
 
-// claimRefusal answers the holder and the unmet condition a refused session request names.
 func (c *workCustodyRig) claimRefusal(answer engineevent.EngineHTTPAnswer) (string, string) {
 	c.t.Helper()
 	var detail engineevent.EngineRequestWorkClaimRefusalResult
@@ -230,7 +209,6 @@ func custodyNeed(issue, task string) engineevent.EnginePlanNeed {
 	return engineevent.EnginePlanNeed{IssueKey: &issue, TaskID: task}
 }
 
-// custodyStart is a session request for task, of the issue source names when source is not nil.
 func custodyStart(task string, source *string, role, ref string, inputs ...string) engineevent.EngineSessionRequestAction {
 	return engineevent.EngineSessionRequestAction{ActionID: uuid.NewString(), Kind: "session_request", TaskID: task, TaskIssueKey: source,
 		Role: role, WorkLabel: role + " of " + task, AgentKey: new("engine-" + role), Brief: "Run " + task + " as its plan states.",
@@ -246,10 +224,8 @@ func custodyAcknowledge(parent string) engineevent.EngineHandoverAcknowledgeActi
 	return engineevent.EngineHandoverAcknowledgeAction{ActionID: uuid.NewString(), Kind: "handover_acknowledge", ParentIssue: parent}
 }
 
-// custodyCommit is a commit id made of one hex digit.
 func custodyCommit(digit byte) string { return strings.Repeat(string(digit), 40) }
 
-// fact records, as the project's daemon, the session fact of attempt of request on key.
 func (c *workCustodyRig) fact(key, request, attempt string, session *string, role, state, cause string) {
 	c.t.Helper()
 	f := c.fence(key)
@@ -264,7 +240,6 @@ func (c *workCustodyRig) fact(key, request, attempt string, session *string, rol
 	}, c.daemon, http.StatusOK)
 }
 
-// running records that session runs a new attempt of request on key and answers the attempt.
 func (c *workCustodyRig) running(key, request, session, role string) string {
 	c.t.Helper()
 	attempt := uuid.NewString()
@@ -272,8 +247,6 @@ func (c *workCustodyRig) running(key, request, session, role string) string {
 	return attempt
 }
 
-// report posts who's passing report of attempt of request on key and answers Dispatch's status
-// and answer.
 func (c *workCustodyRig) report(key string, who func(*http.Request), request, attempt string, evidence engineevent.EngineReportEvidence, attests ...string) (int, engineevent.EngineHTTPAnswer) {
 	c.t.Helper()
 	f := c.fence(key)
@@ -289,7 +262,6 @@ func (c *workCustodyRig) report(key string, who func(*http.Request), request, at
 	return status, answer
 }
 
-// credited requires a report to commit and answers its report id.
 func (c *workCustodyRig) credited(status int, answer engineevent.EngineHTTPAnswer) string {
 	c.t.Helper()
 	var result engineevent.EngineRequestReportResult
@@ -302,7 +274,6 @@ func (c *workCustodyRig) credited(status int, answer engineevent.EngineHTTPAnswe
 	return result.ReportID
 }
 
-// recordWire is key's work record as the person reads it, byte for byte.
 func (c *workCustodyRig) recordWire(key string) []byte {
 	c.t.Helper()
 	return c.call(http.MethodGet, "/api/v2/issues/"+key+"/work-record", nil, c.person, http.StatusOK)
@@ -315,8 +286,6 @@ func (c *workCustodyRig) record(key string) engineevent.EngineWorkRecord {
 	return record
 }
 
-// executions counts the session requests, in any issue, that run task of source in role ("" for
-// any role).
 func (c *workCustodyRig) executions(source, task, role string) int {
 	c.t.Helper()
 	var n int
@@ -327,8 +296,6 @@ func (c *workCustodyRig) executions(source, task, role string) int {
 	return n
 }
 
-// prepared is a decision request of actions on key, signed as who, for a send that must not stop
-// the test from another goroutine.
 func (c *workCustodyRig) prepared(ctx context.Context, key string, who func(*http.Request), actions ...any) *http.Request {
 	c.t.Helper()
 	wire, err := json.Marshal(c.decision(key, actions...))
@@ -344,7 +311,6 @@ func (c *workCustodyRig) prepared(ctx context.Context, key string, who func(*htt
 	return request
 }
 
-// custodySent is one prepared request's answer, read on the goroutine that sent it.
 type custodySent struct {
 	status int
 	answer engineevent.EngineHTTPAnswer
@@ -368,9 +334,6 @@ func sendPrepared(request *http.Request) custodySent {
 	return sent
 }
 
-// custodyPosition is the work a record holds, in a form two records compare by: its plan, each
-// task with its steps, each session request with its attempt and session, and each report with
-// its author and evidence. Custody, the parent and the issue's revision are not part of it.
 func custodyPosition(record engineevent.EngineWorkRecord) string {
 	var b strings.Builder
 	if record.Plan == nil {

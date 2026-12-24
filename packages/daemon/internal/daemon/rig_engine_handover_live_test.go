@@ -16,21 +16,8 @@ import (
 
 func init() { registerEngineContractCase("workflow-handover", testEngineWorkflowHandover) }
 
-// custodyReceivingRepo is the receiving team's own repository. It differs from the project
-// default the adopted workflows resolve to, so a takeover that let them inherit it shows.
 const custodyReceivingRepo = "example/workflow-receiving"
 
-// testEngineWorkflowHandover is the API case of v-workflow-handover. A receiving team's architect
-// takes over two workflows by moving each under its own issue. The first ran on its own and its
-// manager has released it: a done task with its credited report, branch, commits and pull request,
-// a task whose step failed to start, an unclaimed task, a failed check verdict and an open
-// question; the receiving architect claims it after the move. The second is a child with a live
-// manager whose worker runs its current step; the receiving architect's move is refused until
-// that manager acknowledges the handover, and the move itself transfers custody. Dispatch
-// restarts after the acknowledgement and again after both custody changes commit. Then each old
-// manager's late plan or acceptance is refused and the current worker's completion is credited to
-// its own attempt. The separate single-node case (architect-a2-e4) runs a real worker and pushes
-// the branch.
 func testEngineWorkflowHandover(t *testing.T) {
 	c := startWorkCustody(t)
 	if _, err := c.db.Exec(t.Context(), `update projects set default_repo = $1 where key = 'LEGION'`, custodyRepo); err != nil {
@@ -41,7 +28,6 @@ func testEngineWorkflowHandover(t *testing.T) {
 		"repo": custodyReceivingRepo, "priority": 3})
 	c.claim(team.Key, receiverID, receiver)
 
-	// The first workflow ran on its own until its manager stopped.
 	formerID, former := c.session("LEGION")
 	independent := c.issue(map[string]any{"project": "LEGION", "title": "Independent workflow", "spec": "The independent workflow builds the parser.",
 		"labels": []string{"handover-proof"}, "priority": 2})
@@ -91,8 +77,6 @@ func testEngineWorkflowHandover(t *testing.T) {
 		t.Fatalf("the released workflow holds verdicts %v, want the one planted fail", verdicts)
 	}
 
-	// The second workflow is a child that inherits its priority and repository, has a live
-	// manager, and its worker runs the current step.
 	origin := c.issue(map[string]any{"project": "LEGION", "title": "Origin team", "spec": "The origin team started the formatter work.",
 		"priority": 1})
 	managerID, manager := c.session("LEGION")
@@ -167,9 +151,6 @@ func testEngineWorkflowHandover(t *testing.T) {
 		metadataAfter.PrimaryArtifactID != metadataBefore.PrimaryArtifactID || inheritedAfter.PrimaryArtifactID != inheritedBefore.PrimaryArtifactID {
 		t.Fatalf("takeover changed the adopted workflows' requirements or human metadata: %+v became %+v", metadataBefore, metadataAfter)
 	}
-	// R30: adoption keeps the effective repository and the human metadata a workflow inherited,
-	// unless a separately authorized change alters them. The receiving issue names another
-	// repository and priority, so inheriting either from it would change them.
 	for _, row := range []struct {
 		key           string
 		before, after custodyIssue
@@ -233,7 +214,6 @@ func testEngineWorkflowHandover(t *testing.T) {
 		independent.Key, live.Key, team.Key)
 }
 
-// custodyTaskOf is the task id of record, or a task in state "missing" when record has none.
 func custodyTaskOf(record engineevent.EngineWorkRecord, id string) engineevent.EngineWorkTask {
 	for _, task := range record.Tasks {
 		if task.TaskID == id {
@@ -243,8 +223,6 @@ func custodyTaskOf(record engineevent.EngineWorkRecord, id string) engineevent.E
 	return engineevent.EngineWorkTask{TaskID: id, State: "missing"}
 }
 
-// custodyWork is record without what a change of manager changes: its custodian, its architect
-// kind and its authority epoch.
 func custodyWork(t *testing.T, record engineevent.EngineWorkRecord) []byte {
 	t.Helper()
 	record.Custodian, record.ArchitectKind, record.AuthorityEpoch = nil, nil, 0
@@ -255,7 +233,6 @@ func custodyWork(t *testing.T, record engineevent.EngineWorkRecord) []byte {
 	return wire
 }
 
-// verdicts are the verdicts of the results recorded for key's checks, oldest first.
 func (c *workCustodyRig) verdicts(key string) []string {
 	c.t.Helper()
 	rows, err := c.db.Query(c.t.Context(), `select verdict from check_results where check_issue_key = $1 order by created_at, id`, key)
