@@ -196,8 +196,6 @@ type declaredGoTest struct {
 func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*declaredGoTest, error) {
 	const key = "MODELS_GO_TEST_BINARY"
 	raw := s.env[key]
-	// The declared artifact is a build of the unpatched, untagged package, not
-	// a build of a Lean harness, a fuzz target, or a different source tree.
 	if raw == "" || m.Kind != "quint" || len(test.Tags) != 0 || test.Fuzz != "" {
 		return nil, nil
 	}
@@ -232,7 +230,6 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 		argv = append(argv, "-test.parallel="+strconv.Itoa(test.Parallel))
 	}
 	env := s.goEnv(m, s.Root, "", depth)
-	// This process reports to the model runner, not to the outer Bazel test.
 	env["GO_TEST_WRAP"] = "0"
 	delete(env, "GO_TEST_RUN_FROM_BAZEL")
 	delete(env, "TESTBRIDGE_TEST_ONLY")
@@ -263,6 +260,10 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
+	if err := s.linkLeanBuild(m, exe, tree, env); err != nil {
+		row.Verdict = noResult(err.Error())
+		return row, nil
+	}
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
 		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})

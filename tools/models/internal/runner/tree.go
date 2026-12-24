@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -28,10 +30,78 @@ func (s *session) inputs(model manifest.Model, use string) []string {
 	var paths []string
 	for _, input := range model.Inputs {
 		if input.Use == use && manifest.InputAt(input.Depth, s.options.Depth) {
-			paths = append(paths, input.Path)
+			paths = append(paths, filepath.Clean(input.Path))
 		}
 	}
 	return paths
+}
+
+func (s *session) linkLeanBuild(m manifest.Model, exe, tree string, env checker.Env) error {
+	if !m.Lean.Cgo {
+		return nil
+	}
+	if exe == "" {
+		return errors.New("Lean build did not pass")
+	}
+	build := filepath.Dir(filepath.Dir(exe))
+	dir := filepath.Dir(filepath.Dir(build))
+	source := filepath.Join(build, "cgo")
+	if info, err := os.Stat(source); err != nil || !info.IsDir() {
+		return errors.New("lake build did not produce .lake/build/cgo")
+	}
+	rel := filepath.Join(m.Dir, ".lake", "build", "cgo")
+	dest := filepath.Join(tree, rel)
+	if filepath.Clean(dest) != filepath.Clean(source) {
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		if err := os.Symlink(source, dest); err != nil {
+			return err
+		}
+	}
+	hash := sha256.New()
+	add := func(path, name string) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		sum := sha256.New()
+		if _, err := io.Copy(sum, f); err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%q %x\n", name, sum.Sum(nil))
+		return nil
+	}
+	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path == filepath.Join(dir, ".lake") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		return add(path, name)
+	}); err != nil {
+		return err
+	}
+	for _, input := range s.inputs(m, "lean-source") {
+		name, err := filepath.Rel(m.Dir, input)
+		if err != nil {
+			return err
+		}
+		if err := add(filepath.Join(dir, name), name); err != nil {
+			return err
+		}
+	}
+	env["CGO_CFLAGS"] = fmt.Sprintf("%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), hash.Sum(nil))
+	return nil
 }
 
 func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
@@ -47,6 +117,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
+	if opts.lean {
+		paths = append(paths, s.inputs(model, "lean-source")...)
+	}
 	if model.Kind == "quint" {
 		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
 		if err != nil {

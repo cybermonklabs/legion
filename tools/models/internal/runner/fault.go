@@ -234,8 +234,9 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	}
 	rebuild := false
 	if exe != "" {
+		inputs := s.inputs(m, "lean-source")
 		for p := range patched {
-			if manifest.Within(m.Dir, p) {
+			if manifest.Within(m.Dir, p) || slices.Contains(inputs, p) {
 				rebuild = true
 				break
 			}
@@ -244,7 +245,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if !rebuild {
 		warm = ""
 	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched})
+	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, lean: rebuild, warm: warm, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
 	}

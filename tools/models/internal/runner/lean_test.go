@@ -33,6 +33,67 @@ func leanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer) {
 	return r, m, &stdout
 }
 
+func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
+	r, m, out := leanFixture(t)
+	m.Lean.Cgo = true
+	m.Properties = []manifest.Property{{Name: "agrees", GoTest: "comparison"}}
+	m.Stages = []string{"go-tests"}
+	m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}}}
+	m.Inputs = []manifest.Input{{Use: "lean-source", Depth: "ci", Path: "./wire/answer.h"}}
+	file(t, r.Root, "wire/answer.h", "#define ANSWER 42\n")
+	file(t, r.Root, "lean/go.mod", "module fixture.test/model\ngo 1.27.3\n")
+	file(t, r.Root, "lean/link.go", `//go:build leanlink
+
+package model
+// #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
+// #include "answer.h"
+import "C"
+func answer() int { return C.ANSWER }
+`)
+	file(t, r.Root, "lean/link_test.go", `package model
+import "testing"
+func TestComparison(t *testing.T) {
+	if got := answer(); got != 42 { t.Fatal(got) }
+}
+`)
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if !slices.Equal(c.Args, []string{"lake", "build"}) {
+			return checker.Capture(ctx, c)
+		}
+		b, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "answer.h"))
+		if err != nil {
+			return checker.Output{Code: 1, Text: err.Error()}
+		}
+		file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+		file(t, c.Dir, ".lake/build/cgo/include/answer.h", string(b))
+		return checker.Output{Text: "Build completed successfully.\n"}
+	}
+	t.Run("run", func(t *testing.T) {
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+		file(t, r.Root, "wire/answer.h", "#define ANSWER 43\n")
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "FAIL airlock agrees go-tests") {
+			t.Fatal(out)
+		}
+		file(t, r.Root, "wire/answer.h", "#define ANSWER 42\n")
+	})
+	t.Run("build-go", func(t *testing.T) {
+		if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("fault", func(t *testing.T) {
+		file(t, r.Root, "fault.patch", `--- a/wire/answer.h
++++ b/wire/answer.h
+@@ -1 +1 @@
+-#define ANSWER 42
++#define ANSWER 43
+`)
+		m.Faults = []manifest.Fault{{Name: "changed-library", Patch: "fault.patch", Violates: "agrees"}}
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+	})
+}
+
 func lakeOutput(t *testing.T, c checker.Command) checker.Output {
 	t.Helper()
 	if slices.Equal(c.Args, []string{"lake", "build"}) {

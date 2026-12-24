@@ -70,6 +70,7 @@ go_test(
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
         ]),
     ],  # keep
     data = glob(["testdata/**"]),
@@ -149,4 +150,22 @@ go_test_part(
     ],
     deadline = 180,
     tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "runner_linked_lean_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestLeanGoCheckCompilesAgainstLakeOutput"]),
+    ],
+    deadline = 60,
+    tools = [
+        "cc",
+        "git",
+        "go",
+    ],
 )
