@@ -133,12 +133,23 @@ func TestSecretsBrokerContainersRefusals(t *testing.T) {
 
 func TestRoleServiceProvisionContainersRenderTheProvisioningJob(t *testing.T) {
 	const address = "postgres://role_generation_provision@example.cluster-test.example-region-1.rds.amazonaws.com:5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem"
+	const bucketsSeed = placeholderArn + "nats/buckets"
 	containers := renderedContainers(t, "role-service-provision-containers", "--image", exampleImage,
 		"--nats-url", "nats://example-nats.internal.example:4222", "--nats-audience", "envoy-nats", "--authority-address", address,
-		"--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
+		"--buckets-seed-secret-arn", bucketsSeed, "--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
 	require.Len(t, containers, 2)
 	require.Equal(t, false, containers["nats-token-writer"]["essential"])
-	script := commandOf(containers["provision"])
-	require.Contains(t, script, "--token-file /run/envoy-nats-token/token --max-replicas 1")
-	require.Contains(t, script, "envoy-infra roles generation advance --object '"+address+"' --recovery-id bootstrap --create-at 1")
+	job := containers["provision"]
+	require.Equal(t, []any{map[string]any{"name": "PROVISION_BUCKETS_NKEY_SEED", "valueFrom": bucketsSeed}}, job["secrets"])
+	lines := strings.Split(commandOf(job), "\n")
+	require.Len(t, lines, 5)
+	require.True(t, strings.HasPrefix(lines[1], `NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats nats://example-nats.internal.example:4222 --replicas 1 `), lines[1])
+	require.Equal(t, "envoy-infra topology apply --servers nats://example-nats.internal.example:4222 --token-file /run/envoy-nats-token/token", lines[3])
+	require.Equal(t, "envoy-infra roles generation advance --object '"+address+"' --recovery-id bootstrap --create-at 1", lines[4])
+
+	_, stderr, code := run("role-service-provision-containers", "--image", exampleImage,
+		"--nats-url", "nats://example-nats.internal.example:4222", "--nats-audience", "envoy-nats", "--authority-address", address,
+		"--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
+	require.Equal(t, 2, code)
+	require.Contains(t, stderr, "--buckets-seed-secret-arn is required")
 }

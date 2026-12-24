@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>] [--max-replicas <n>]
-       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--max-replicas <n>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
     settings without deleting anything or lowering a limit. While every failure of a run is a
@@ -40,6 +39,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
   Neither reads, reports or changes a stream the table does not declare.
+  Both take each store's and consumer's copies from the hub: on a server in no cluster, whose
+    INFO names no cluster, the smaller of the declared count and 1; on a clustered hub the
+    declared count, also while a member is down. apply still never lowers a count the hub holds.
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
@@ -55,18 +57,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     --admit-wait's 0: a member that stays down, or a hub that stays without a leader, then holds
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
-  --max-replicas, a whole number from 1 to 5, has apply and check make, compare and update each
-    declared stream, bucket and object store, and each declared consumer, at the smaller of its
-    declared replica count and n; a consumer that declares no count follows its stream. A hub of
-    one server in no cluster, which refuses a count above 1, takes 1. apply still never lowers a
-    count the hub holds. Without it each keeps its declared count.
   --help prints this help.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
 `
 
 const admissionInterval = 10 * time.Second
-
-const serverMaxReplicas = 5
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
@@ -103,12 +98,6 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
-	maxReplicas := flags.String("max-replicas", "", "the most replicas of each declared store and consumer")
-	given := func(name string) bool {
-		found := false
-		flags.Visit(func(f *flag.Flag) { found = found || f.Name == name })
-		return found
-	}
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -146,16 +135,12 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if *placementWait < 0 {
 		return usage("--placement-wait must be 0 or greater")
 	}
-	if word == "check" && given("placement-wait") {
-		return usage("--placement-wait is a flag of apply alone")
-	}
-	stores := topology.Declared()
-	if given("max-replicas") {
-		most, err := strconv.Atoi(*maxReplicas)
-		if err != nil || most < 1 || most > serverMaxReplicas {
-			return usage(fmt.Sprintf("--max-replicas must be a whole number from 1 to %d", serverMaxReplicas))
+	if word == "check" {
+		set := false
+		flags.Visit(func(f *flag.Flag) { set = set || f.Name == "placement-wait" })
+		if set {
+			return usage("--placement-wait is a flag of apply alone")
 		}
-		reconcile.CapReplicas(stores, most)
 	}
 
 	work, cancel := context.WithCancelCause(ctx)
@@ -175,6 +160,10 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer conn.Close()
+	stores := topology.Declared()
+	if conn.ConnectedClusterName() == "" {
+		reconcile.CapReplicas(stores, 1)
+	}
 	if word == "apply" {
 		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 			return reconcile.Apply(ctx, conn, stores)

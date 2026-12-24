@@ -1648,8 +1648,10 @@ deliveries in progress finish, then exits with a non-zero code so a restart poli
 `packages/envoy/deploy/compose/single-node.compose.yml` runs Envoy on one machine as production runs it, behind the NATS auth callout.
 It runs the auth service (`envoy-broker`) on a Postgres of its own, the machine's token issuer (`envoy-identity issuer`), one NATS server with JetStream, three one-shot jobs (`init`, which writes the setup's keys and passwords, the database job and the provisioning job), and the listener.
 The services talk over a Docker network of the setup's own.
-Only what a session on the machine needs is published, on `127.0.0.1` alone: the hub's client port (`NATS_PORT`, `4222`), the auth service's port (`ENVOY_BROKER_PORT`, `9030`), where a session trades its token, and the listener's port (`ENVOY_LISTENER_PORT`, `9020`).
-The hub admits no connection that the auth service does not admit, and the listener serves no request that carries no session's broker token.
+Only what a session on the machine needs is published, on `127.0.0.1` alone: the hub's client port (`NATS_PORT`, `422`), the auth service's port (`ENVOY_BROKER_PORT`, `930`), where a session trades its token, and the listener's port (`ENVOY_LISTENER_PORT`, `920`).
+Each is below 1024, where only root binds a port on Linux, so no local user can take one while its service is down and read the tokens a client sends it.
+That closes the window with no key to manage and no edit to Dispatch's compose file, so the setup serves plain HTTP and NATS on loopback and no TLS; TLS stays the route if the setup ever runs on macOS or serves other hosts.
+The hub admits no connection that the auth service does not admit, and the listener serves no request that carries neither a session's broker token nor Dispatch's identity token.
 No GitHub or Slack webhook arrives, so no pull request or check events reach the sessions.
 The setup stores no agent secrets: its auth service runs with no secret store (`BROKER_SECRETS_STORE=none`), so it answers each read or write of a secret with a refusal, and a session that needs a secret gets it some other way.
 
@@ -1659,30 +1661,38 @@ The stores need disk: the hub takes the byte limits that production's stores dec
 `envoy-infra topology list --json` prints `fileStore`, the bytes the declared stores can reserve, about 1.5 TB; the stores use what traffic writes into them, so watch the free space of the disk that holds Docker's volumes.
 A full disk stops JetStream's writes, and every message send then fails until there is room.
 
-1. Write the machine's settings:
+1. Copy the release's compose directory into a directory only root can write, and write the machine's settings there:
 
    ```sh
-   cd packages/envoy/deploy/compose
-   cp -n single-node.env.example .env
+   git -C <checkout> checkout <release>
+   sudo install -d -m 0755 /opt/envoy-single-node
+   sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/
+   cd /opt/envoy-single-node
+   sudo cp -n single-node.env.example .env
+   sudoedit .env
    ```
 
-   Set `ENVOY_IMAGE_TAG` to a published release and `ENVOY_MACHINE_ID` to what `hostname -s` prints.
-   The other compose files here read the same `.env`, so `cp -n` leaves one that already exists alone (it may print `not replacing`): add to it the template's settings it lacks.
+   Set `ENVOY_IMAGE_TAG` to the release you checked out, and `ENVOY_MACHINE_ID` to what `hostname -s` prints.
+   The compose files and the image must come from the same release: the compose file runs commands and flags of its own release's image, such as `envoy-identity` and `init`'s `--buckets-seed`, which an image of another release lacks or takes otherwise.
+   The copy is root's because the install script refuses a compose directory or `.env` that a user other than root, the setup's user and the user who starts Dispatch can write, who could then choose the next image or move Dispatch's token directories; a checkout your user owns is such a directory.
+   The user who starts Dispatch may write them, as INFRA-9886's auto-deployer writes `.env` as that user.
+   Run the install script and every `docker compose` command below from `/opt/envoy-single-node`.
+   The glob copies no dotfile, so a `.env` in the checkout stays there; the other compose files here read the same `.env`, so `cp -n` leaves one that already exists alone (it may print `not replacing`): add to it the template's settings it lacks.
 
-2. Prepare the machine, once, as root, naming the OS user your sessions run as:
+2. Prepare the machine, once, as root, naming the OS user your sessions run as and the user who starts Dispatch:
 
    ```sh
-   sudo ./single-node-install.sh --sessions-user <user>
+   sudo ./single-node-install.sh --sessions-user <user> --dispatch-user <user>
    ```
 
    It reserves the setup's own uid, the system user `envoy-single-node`, which every service of the setup but `init` runs as, and which is never the uid of the image's user `envoy`, which Dispatch's container runs as.
-   It makes the group `envoy-sessions`, whose one member is the sessions' user, and the state directory, `/var/lib/envoy-single-node` unless `--state-dir` names another.
-   In it go the issuer's socket directory, which only the setup's user and that group can enter, and below it a directory the sessions' user cannot enter, which holds Dispatch's token directory.
-   It writes their paths and the setup's uid into `.env`.
-   It refuses a rootless Docker Engine or one with a user-namespace remap, a state directory on a tmpfs or under `/run`, `/dev/shm`, `/tmp` or `/var/tmp`, which a reboot or a logout empties, and any of its directories or `.env` that a user other than root and the setup's user can write.
+   It makes the group `envoy-sessions`, whose one member is the sessions' user, the group `envoy-dispatch`, whose one member is the user who starts Dispatch, and the state directory, `/var/lib/envoy-single-node` unless `--state-dir` names another, owned by root with mode 0711, so that both users can pass through it and neither can list or write it.
+   In it go the issuer's socket directory, which only the setup's user and `envoy-sessions` can enter, and `private/`, which only the setup's user and `envoy-dispatch` can enter and which holds Dispatch's two token directories: `dispatch-nats/` for its NATS token and `dispatch-account/` for its identity at the listener.
+   It writes their paths and the setup's uid into `.env`, as `ENVOY_STATE_DIR`, `ENVOY_SOCKET_DIR`, `DISPATCH_NATS_TOKEN_DIR`, `ENVOY_ACCOUNT_TOKEN_DIR`, `ENVOY_UID` and `ENVOY_GID`.
+   It refuses a rootless Docker Engine or one with a user-namespace remap; a published port at or above `net.ipv4.ip_unprivileged_port_start`, naming the setting; the sessions' user as the user who starts Dispatch; either group with another member; `ENVOY_ACCOUNT_TOKEN_DIR` and `DISPATCH_NATS_TOKEN_DIR` as one directory; a state directory on a tmpfs or under `/run`, `/dev/shm`, `/tmp` or `/var/tmp`, which a reboot or a logout empties; any of its directories that a user other than root and the setup's user can write; and a compose directory or `.env` that a user other than root, the setup's user and the user who starts Dispatch can write, naming that writer.
    It warns where the sessions' user is root or in the group `docker`.
-   Run it again after you change the machine's users; it checks every owner and mode and never makes a directory again.
-   The sessions' user takes its new group at its next login.
+   Run it again after you change the machine's users or the ports; it checks every owner and mode and never makes a directory again.
+   Each user takes its new group at its next login.
 
 3. Start it:
 
@@ -1692,10 +1702,11 @@ A full disk stops JetStream's writes, and every message send then fails until th
 
    `init` writes each key and password that is not there and renders the hub's configuration, which sets JetStream's `sync_interval: always`, so a write the hub acknowledged survives a power loss.
    Postgres starts, and the database job makes the auth service's database and the generation authority's, each with its own users, and sets each password from its file.
-   The issuer writes each service's token, then the auth service starts, and the provisioning job makes the listener's buckets and the declared stores through the callout, at one copy each, and the generation authority's first copy.
+   The issuer writes each service's token, then the auth service starts.
+   The provisioning job makes the listener's buckets as the hub's static user `buckets`, whose seed `init` wrote onto the job's own volume and whose grant is only what that step needs, then the declared stores through the callout, at one copy each, and the generation authority's first copy.
    Then the listener starts.
    `--wait` returns once each one-shot job has exited 0 and each service passes its health check.
-   When something else on the machine uses one of the three ports, set it in `.env`, and use that port wherever a command or a setting below names the default.
+   When something else on the machine uses one of the three ports, set another port below 1024 in `.env`, run the install script again, and use that port wherever a command or a setting below names the default.
 
 4. Give each session one environment file, such as `~/.config/legion/envoy-single-node.env`:
 
@@ -1703,7 +1714,7 @@ A full disk stops JetStream's writes, and every message send then fails until th
    NATS_AUTH=broker
    AGENT_SECRETS_MACHINE_IDENTITY=issuer-socket
    AGENT_SECRETS_ISSUER_SOCKET=/var/lib/envoy-single-node/sessions/issuer.sock
-   AGENT_SECRETS_URL=http://127.0.0.1:9030
+   AGENT_SECRETS_URL=http://127.0.0.1:930
    AGENT_SECRETS_KEY_DIR=/home/<user>/.local/state/envoy-single-node
    ```
 
@@ -1714,8 +1725,8 @@ A full disk stops JetStream's writes, and every message send then fails until th
      "dispatch": { "enabled": false },
      "envoy": {
        "enabled": true,
-       "url": "http://127.0.0.1:9020",
-       "natsUrls": ["nats://127.0.0.1:4222"]
+       "url": "http://127.0.0.1:920",
+       "natsUrls": ["nats://127.0.0.1:422"]
      }
    }
    ```
@@ -1729,10 +1740,15 @@ The setup separates its principals only from processes that can neither run Dock
 A process that can do either can read every volume, and so every service's token, key and password.
 Sessions of one OS user can read each other's key directory, and any process of that user can reach the issuer's socket and get a token for any session id.
 So run sessions as an OS user with no Docker access, and run nothing else as that user.
-A Dispatch beside the setup (`dispatch.compose.yml`, with `DISPATCH_NATS_TOKEN_DIR` as the install script wrote it and `NATS_URLS=nats://127.0.0.1:4222`) uses the host's network, so its token crosses the hub's published port, where a local user who took that port while the hub was down could read it.
+Two more ways get past the separation: a process that holds `CAP_NET_BIND_SERVICE`, and any process once `net.ipv4.ip_unprivileged_port_start` is lowered after the install.
+Either can take a published port while its service is down, and read what a client then sends there.
+A Dispatch beside the setup runs from `dispatch.compose.yml`, started by the user you named with `--dispatch-user`, with `DISPATCH_NATS_TOKEN_DIR` and `ENVOY_ACCOUNT_TOKEN_DIR` as the install script wrote them and `NATS_URLS=nats://127.0.0.1:422`.
+The issuer writes Dispatch two tokens for its one account, `system:serviceaccount:envoy:dispatch`: one in each directory, each `token` with mode 0644.
+The first carries the callout's audience and connects Dispatch to the hub; the second carries the audience the listener trusts from the setup's issuer (`envoy-listener`), which the hub refuses, and is Dispatch's identity at the listener (`ENVOY_DISPATCH_PRINCIPAL`).
+Dispatch uses the host's network, so its tokens cross the published ports.
 
 After a reboot, Docker starts each long-running service by itself, in no order, and runs no one-shot job again: each service waits until what it needs answers, its token among them, and each job's output is on a volume, which a restart keeps.
-An upgrade sets a new `ENVOY_IMAGE_TAG` and runs `docker compose -f single-node.compose.yml up -d --wait`, which runs the jobs again: each changes nothing that is in place, and the provisioning job makes what the new release declares.
+An upgrade checks out the new release, copies its compose directory over the old one (`sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/`, which leaves `.env` alone), sets `ENVOY_IMAGE_TAG` in `.env` to that release, runs the install script again and runs `docker compose -f single-node.compose.yml up -d --wait`, which runs the jobs again: each changes nothing that is in place, and the provisioning job makes what the new release declares.
 
 NATS keeps the event stream, Envoy's buckets and the role stores in the `envoy-single-node_nats-data` volume, and Postgres keeps the auth service's state and the generation authority in `envoy-single-node_postgres-data`.
 After you restore either volume, and after the machine stopped without a clean shutdown, raise the role holder generation before sessions use the setup again, with a recovery id of your own for each recovery:
@@ -1746,9 +1762,9 @@ docker compose -f single-node.compose.yml run --rm --no-deps --entrypoint envoy-
 `docker compose -f single-node.compose.yml down -v`, or a restore of the whole machine, is a new installation: its keys, passwords, stores and generation authority start again.
 The role service's clients then lose the state they stored, unless you make the authority's first copy above the highest holder generation any destination recorded before you start the rest: run `docker compose -f single-node.compose.yml up -d --wait database`, then the command above with `--create-at <that generation plus one>`, then `docker compose -f single-node.compose.yml up -d --wait`.
 
-| Task | Command, from `packages/envoy/deploy/compose` |
+| Task | Command, from `/opt/envoy-single-node` |
 | --- | --- |
-| Upgrade | set `ENVOY_IMAGE_TAG` in `.env`, then `docker compose -f single-node.compose.yml up -d --wait` |
+| Upgrade | `git -C <checkout> checkout <release>`, `sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/`, set `ENVOY_IMAGE_TAG` to that release in `.env` (`sudoedit .env`), `sudo ./single-node-install.sh --sessions-user <user> --dispatch-user <user>`, then `docker compose -f single-node.compose.yml up -d --wait` |
 | Read the logs | `docker compose -f single-node.compose.yml logs -f` |
 | Stop it, keeping its data | `docker compose -f single-node.compose.yml down` |
 | Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (a new installation, above) |

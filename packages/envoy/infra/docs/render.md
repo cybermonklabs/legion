@@ -142,7 +142,7 @@ whose `natsAudience` is set; this adds its token writer's filter,
 ```text
 envoy-infra render dispatch-containers --name <n> --image <ref> --public-url <url> --nats-url <url> --envoy-url <url> --files-bucket <b> --region <r> --log-group <g> --credentials-secret-arn <arn> --signing-key-secret-arn <arn> --agent-token-secret-arn <arn> --envoy-api-token-secret-arn <arn> [--nats-audience <aud>] [flags]
 envoy-infra render secrets-broker-containers --name <n> --image <ref> --public-url <url> --secrets-prefix <p> --kms-key-arn <arn> --database-url <url> --region <r> --log-group <g> [--nats-url <url>... --nats-seed-secret-arn <arn> --nats-issuer-seed-secret-arn <arn> --nats-xkey-seed-secret-arn <arn> --sts-issuer <url> --nats-audience <aud> [--nats-service <kind>/<machine id or ->=<role ARN>]...] [flags]
-envoy-infra render role-service-provision-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --region <r> --log-group <g>
+envoy-infra render role-service-provision-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>
 ```
 
 Each prints the `containerDefinitions` JSON of one task, exactly as its component registers it, then a newline: `aws:Dispatch`'s service task, `aws:SecretsBroker`'s service task, and `aws:RoleService`'s provisioning task.
@@ -151,6 +151,6 @@ A flag group the component takes whole, such as `dispatch-containers`' sign-in, 
 
 With `--nats-audience`, `dispatch-containers` prints Dispatch's container with `NATS_SERVICE_TOKEN_FILE=/run/envoy-nats-token/token`, the `nats-token` volume mounted read-only and a start that waits for the writer, and the `nats-token-writer` container that runs `/usr/local/bin/envoy-identity sts --audience <aud> --token-file /run/envoy-nats-token/token` ([The token writer](aws-roles.md#the-token-writer)).
 `secrets-broker-containers` with the NATS flags prints the auth service's `BROKER_NATS_*`, `BROKER_AWS_STS_ISSUER` and `BROKER_NATS_SERVICES` settings, and refuses a `--nats-service` that names a role another one names.
-`role-service-provision-containers` prints the provisioning job, which runs the three steps in [The provisioning job](aws-roles.md#the-provisioning-job) against `--authority-address`, and its writer, which is not essential.
+`role-service-provision-containers` prints the provisioning job, which runs the steps in [The provisioning job](aws-roles.md#the-provisioning-job) against `--authority-address`, with the buckets user's seed from `--buckets-seed-secret-arn` as its one secret, `PROVISION_BUCKETS_NKEY_SEED`, and its writer, which is not essential.
 
 A program can run what these print under Docker: give each writer `AWS_ENDPOINT_URL_STS` naming a fake issuer that answers `GetWebIdentityToken`, credentials for it, and `AWS_REGION`, and give each container the secrets as plain variables.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/nats-io/nkeys"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/efs"
@@ -14,6 +15,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
+	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
@@ -28,6 +30,7 @@ type NatsServiceArgs struct {
 	ConfigHeader  []string           `pulumi:"configHeader,optional"`
 	ServerArgs    []string           `pulumi:"serverArgs,optional"`
 	ConfigPath    *string            `pulumi:"configPath,optional"`
+	BucketsNkey   string             `pulumi:"bucketsNkey,optional"`
 
 	NatsImage              string             `pulumi:"natsImage,optional"`
 	TailscaleImage         string             `pulumi:"tailscaleImage"`
@@ -393,10 +396,23 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	}); err != nil {
 		return rendering.Launch{}, err
 	}
+	if args.BucketsNkey != "" {
+		if args.Authorization == nil {
+			return rendering.Launch{}, core.InputErrorf("bucketsNkey", "bucketsNkey is given without authorization: only the configuration authorization renders names the buckets user")
+		}
+		if !nkeys.IsValidPublicUserKey(args.BucketsNkey) {
+			return rendering.Launch{}, core.InputErrorf("bucketsNkey", "bucketsNkey %q is not a user public key (U and 55 base32 characters with a valid checksum): give the public key of the buckets user's seed, never the seed", args.BucketsNkey)
+		}
+	}
 	var authorization *core.Authorization
 	configPath := ""
 	if args.Authorization != nil {
 		authorization, configPath = args.Authorization.core(), *args.ConfigPath
+		if args.BucketsNkey != "" {
+			user := buckets.HubUser(args.BucketsNkey)
+			user.HasSeed = true
+			authorization.Users = append(authorization.Users, user)
+		}
 	}
 	serverArgs := args.ServerArgs
 	if serverArgs == nil {

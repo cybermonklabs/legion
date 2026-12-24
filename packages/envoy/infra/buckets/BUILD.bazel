@@ -2,15 +2,17 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "buckets",
-    srcs = ["buckets.go"],
+    srcs = [
+        "buckets.go",
+        "hub_user.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/buckets",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -23,34 +25,25 @@ go_test(
         "break_glass_test.go",
         "buckets_test.go",
         "create_test.go",
+        "hub_user_test.go",
         "recreate_test.go",
         "restore_test.go",
     ],
-    data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":buckets"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
     shards = 3,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

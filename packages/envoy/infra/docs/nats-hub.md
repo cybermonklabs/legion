@@ -218,15 +218,13 @@ named as `aws:NatsService`'s users name it, so the two components spell a user's
 alike.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
-stores of the public `topology` table, and `envoy-infra buckets create` to make the buckets a
-listener copies, is no kind of `users`. On a hub with `authCallout` it is a
+stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
 service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user
 for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
 `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
-the declared streams and their declared consumers by name, reads and creates each copied bucket's
-stream (`KV_<bucket>` of `bus.CopiedBuckets()`) by name and updates none, and a create or update
-carries a configuration of its holder's choosing ([Permission sets](../README.md#permission-sets)
-says what that reaches).
+the declared streams and their declared consumers by name, and a create or update carries a
+configuration of its holder's choosing ([Permission sets](../README.md#permission-sets) says what
+that reaches).
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
 `EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's

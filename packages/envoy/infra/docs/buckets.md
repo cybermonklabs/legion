@@ -49,29 +49,11 @@ what the command and the restore after `check` send, and nothing more (`buckets.
   `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
-
-With `--token-file <path>` the run connects instead as the topology service, through the auth
-service's callout, with the token the file holds, as `envoy-infra topology apply --token-file`
-does ([`envoy-infra topology`](topology.md)): the callout answers it with `natsgrant.Topology()`,
-which reads and creates each copied bucket's stream and updates none, and the run takes its replies
-under `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), that grant's one subscribe. It is the
-run's one credential: it is refused with exit 2, before any connection, beside any of
-`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` and
-`NATS_SERVICE_GOOGLE_AUDIENCE` in the environment, beside `--inbox-prefix`, and with
-`--break-glass`. A token file that cannot be read fails the run with exit 1 before it connects.
-`check` takes it too, but that grant reads no `ENVOY_NOTIFICATIONS`, so `--first-deployment`
-blocks under it. A provisioning job runs:
-
-```sh
-envoy-infra buckets create --nats nats://<hub>:4222 --token-file <the job's token file> \
-  --replicas 1 --admit-wait <duration>
-```
-
-`--admit-wait <duration>`, 0 by default, bounds how long a run waits while the server refuses its
-credential at the start, as it does while the auth service has not reached the hub yet: each
-refusal is tried again, first after a second and at most 10 seconds apart, until the duration
-passes, and the run then exits 1 with the last refusal. With 0 the connect makes its own ten tries,
-a second apart. It applies to every credential, and a negative value is a usage error.
+The one-machine setup (`deploy/compose/single-node.compose.yml`) and the AWS components keep it on
+their hubs, beside the callout: the topology service's grant there does not reach the copied
+buckets, so each runs `buckets create` as its hub's static user `buckets` (`buckets.HubUser`, with
+exactly `buckets.Grant()` as its rules). Its key is one of the callout's `auth_users`, so the auth
+service never judges it, and the step that runs it has `NATS_NKEY_SEED_FILE` alone, no token.
 
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
@@ -125,9 +107,9 @@ creates the same, so there the run prints
 The create never raises or changes a bucket. It sends no stream update even when the server
 answers "stream name already in use", where nats.go's own create updates a stream that differs
 only in its discard policy and direct get. That is what lets a provisioning step that runs on
-every start, such as the single-node compose file's `buckets` service, and a Job that runs on
-every apply run beside the listeners they provision. `create` takes none of the proof's flags
-below, and refuses each with exit 2: it would check nothing with them.
+every start, such as the provisioning job of the one-machine setup and of the AWS components, and
+a Job that runs on every apply run beside the listeners they provision. `create` takes none of the
+proof's flags below, and refuses each with exit 2: it would check nothing with them.
 
 A read or a create the server refuses under the run's grant (`Permissions Violation for Publish`)
 is sent again every 5 seconds, for up to 180 seconds from the run's start, and only then fails the

@@ -3,6 +3,8 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
 
+# gazelle:exclude rendered_role_send_test.go
+
 go_library(
     name = "aws",
     srcs = [
@@ -53,11 +55,13 @@ go_library(
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cloudwatch",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cognito",
@@ -134,6 +138,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/pulumitest",

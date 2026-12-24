@@ -134,6 +134,20 @@ func (h *commandHub) settle(t *testing.T) {
 	}
 }
 
+func (h *commandHub) requireConfiguredCopies(t *testing.T, copies func(declared int) int) {
+	t.Helper()
+	for _, store := range topology.Declared() {
+		stream, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.Equal(t, copies(store.Config().Replicas), stream.Config.Replicas, store.Name())
+		for _, consumer := range store.Consumers {
+			held, err := h.admin.ConsumerInfo(store.Name(), consumer.Config.Durable, nats.Context(testwait.Context(t)))
+			require.NoError(t, err)
+			require.Equal(t, copies(consumer.Config.Replicas), held.Config.Replicas, consumer.Config.Durable)
+		}
+	}
+}
+
 func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
 }
@@ -227,6 +241,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	h.requireConfiguredCopies(t, func(declared int) int { return declared })
 	h.settle(t)
 	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
 	stdout.Reset()
@@ -307,35 +322,21 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 }
 
 //nolint:paralleltest // each hub runs alone in the shared issue pod.
-func TestTopologyMaxReplicasMakesEachStoreOnAHubOfOneServer(t *testing.T) {
+func TestTopologyMakesEachStoreAtOneCopyOnAServerInNoCluster(t *testing.T) {
 	h := startHubOn(t, calloutBinary(t), startServer, false)
-	ctx := testwait.Context(t)
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 1, command.Command(ctx, h.args("apply"), &stdout, &stderr), "a server of no cluster refuses each declared count above 1")
-	require.Empty(t, stdout.String())
-	require.Contains(t, stderr.String(), "error code 10074")
-	stderr.Reset()
-	require.Equal(t, 0, command.Command(ctx, h.args("apply", "--max-replicas", "1"), &stdout, &stderr), stderr.String())
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(), lines(stdout.String()))
 	require.Empty(t, stderr.String())
-	for _, store := range topology.Declared() {
-		stream, err := h.admin.StreamInfo(store.Name(), nats.Context(ctx))
-		require.NoError(t, err)
-		require.Equal(t, 1, stream.Config.Replicas, store.Name())
-		for _, consumer := range store.Consumers {
-			held, err := h.admin.ConsumerInfo(store.Name(), consumer.Config.Durable, nats.Context(ctx))
-			require.NoError(t, err)
-			require.Equal(t, min(consumer.Config.Replicas, 1), held.Config.Replicas, consumer.Config.Durable)
-		}
-	}
+	h.requireConfiguredCopies(t, func(declared int) int { return min(declared, 1) })
 	watch := h.watchWrites(t)
 	for _, word := range []string{"apply", "check"} {
 		stdout.Reset()
-		require.Equal(t, 0, command.Command(ctx, h.args(word, "--max-replicas", "1"), &stdout, &stderr), stderr.String())
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args(word), &stdout, &stderr), stderr.String())
 		require.Empty(t, stdout.String(), word)
 		require.Empty(t, stderr.String(), word)
 	}
-	require.Empty(t, watch.take(t), "a store made at the cap needs no update at the same cap")
+	require.Empty(t, watch.take(t), "a store made at one copy needs no update on the same server")
 }
 
 type admissionClock struct {
@@ -585,7 +586,7 @@ func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
 	})
 }
 
-func TestTopologyRefusesAFlagValueItCannotTake(t *testing.T) {
+func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		args    []string
@@ -593,12 +594,6 @@ func TestTopologyRefusesAFlagValueItCannotTake(t *testing.T) {
 	}{
 		{[]string{"check", "--placement-wait", "0"}, "--placement-wait is a flag of apply alone"},
 		{[]string{"apply", "--placement-wait", "-1s"}, "--placement-wait must be 0 or greater"},
-		{[]string{"apply", "--max-replicas", "0"}, "--max-replicas"},
-		{[]string{"check", "--max-replicas", "6"}, "--max-replicas"},
-		{[]string{"apply", "--max-replicas", "-1"}, "--max-replicas"},
-		{[]string{"check", "--max-replicas", "1.5"}, "--max-replicas"},
-		{[]string{"apply", "--max-replicas", "three"}, "--max-replicas"},
-		{[]string{"check", "--max-replicas="}, "--max-replicas"},
 	} {
 		t.Run(strings.Join(row.args, " "), func(t *testing.T) {
 			url, finish := connectionProbe(t)
@@ -606,19 +601,9 @@ func TestTopologyRefusesAFlagValueItCannotTake(t *testing.T) {
 			args := append([]string{row.args[0], "--servers", url, "--token-file", "unread-token"}, row.args[1:]...)
 			require.Equal(t, 2, command.Command(testwait.Context(t), args, &stdout, &stderr))
 			require.Empty(t, stdout.String())
-			require.Contains(t, strings.SplitN(stderr.String(), "\n", 2)[0], row.problem)
+			require.Contains(t, stderr.String(), row.problem)
 			finish()
 		})
-	}
-	for _, word := range []string{"apply", "check"} {
-		for _, most := range []string{"1", "5"} {
-			t.Run(word+" --max-replicas "+most, func(t *testing.T) {
-				var stdout, stderr bytes.Buffer
-				args := []string{word, "--servers", "nats://" + testport.Refused(t), "--token-file", "unread-token", "--max-replicas", most}
-				require.Equal(t, 1, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
-				require.Contains(t, strings.SplitN(stderr.String(), "\n", 2)[0], "connect:")
-			})
-		}
 	}
 }
 
@@ -629,7 +614,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 0, command.Command(context.Background(), args, &stdout, &stderr))
 		require.Empty(t, stdout.String())
-		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--placement-wait", "--max-replicas"} {
+		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--placement-wait"} {
 			require.Contains(t, stderr.String(), text)
 		}
 	}

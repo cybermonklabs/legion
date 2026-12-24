@@ -52,6 +52,7 @@ envoy_packages=(
   internal/redact
   internal/redirects
   internal/serverwait
+  internal/singlenodetest
   internal/store
   internal/testnats
   internal/testnats/cmd/calloutd
@@ -145,10 +146,10 @@ list() {
   # shellcheck disable=SC2016 # the template's $dir is go's, not the shell's
   (cd "$module" && go list -e -tags "$tags" -f '{{$dir := .Dir}}{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}go{{else}}none{{end}} {{$dir}}{{"\n"}}{{range .TestGoFiles}}file {{$dir}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}file {{$dir}}/{{.}}{{"\n"}}{{end}}' "${@/#/./}")
 }
-list natslive,race packages/envoy "${envoy_packages[@]}" >"$scratch/envoy-natslive" ||
-  refuse "go list of packages/envoy's in-scope packages under natslive,race failed"
-list natslive,race packages/envoy/infra "${infra_packages[@]}" >"$scratch/infra-natslive" ||
-  refuse "go list of packages/envoy/infra's in-scope packages under natslive,race failed"
+list natslive,onemachine,race packages/envoy "${envoy_packages[@]}" >"$scratch/envoy-natslive" ||
+  refuse "go list of packages/envoy's in-scope packages under natslive,onemachine,race failed"
+list natslive,aws_scenario,race packages/envoy/infra "${infra_packages[@]}" >"$scratch/infra-natslive" ||
+  refuse "go list of packages/envoy/infra's in-scope packages under natslive,aws_scenario,race failed"
 list odatrace,race packages/envoy "${envoy_packages[@]}" >"$scratch/envoy-odatrace" ||
   refuse "go list of packages/envoy's in-scope packages under odatrace,race failed"
 
@@ -170,7 +171,7 @@ for package in "${envoy_packages[@]}"; do git ls-files -- ":(glob)packages/envoy
 for package in "${infra_packages[@]}"; do git ls-files -- ":(glob)packages/envoy/infra/$package/*_test.go"; done >>"$scratch/tracked"
 sed -n "s|^file $root/||p" "$scratch/envoy-natslive" "$scratch/infra-natslive" "$scratch/envoy-odatrace" | sort -u >"$scratch/loaded"
 while IFS= read -r file; do
-  echo "::error file=$file::this in-scope test file is behind a build constraint that neither natslive,race nor odatrace,race satisfies on Linux, so the sleep pass cannot read it; give it a constraint one of them satisfies, or add a pass for its tags to $self"
+  echo "::error file=$file::this in-scope test file is behind a build constraint that none of natslive,onemachine,race and odatrace,race in packages/envoy and natslive,aws_scenario,race in packages/envoy/infra satisfies on Linux, so the sleep pass cannot read it; give it a constraint one of them satisfies, or add a pass for its tags to $self"
   status=1
 done < <(sort -u "$scratch/tracked" | comm -23 - "$scratch/loaded")
 
@@ -182,8 +183,8 @@ pass() {
   (cd "$module" && "$golangci" run -c "$config" --build-tags "$tags" --new-from-merge-base="$BASE" "$@") ||
     { echo "::error file=$self::the $tags pass in $module failed; see its findings or package-loading error above (base $BASE)"; status=1; }
 }
-pass natslive,race packages/envoy .golangci-test-sleep.yml "${envoy_patterns[@]}"
-pass natslive,race packages/envoy/infra ../.golangci-test-sleep.yml "${infra_patterns[@]}"
+pass natslive,onemachine,race packages/envoy .golangci-test-sleep.yml "${envoy_patterns[@]}"
+pass natslive,aws_scenario,race packages/envoy/infra ../.golangci-test-sleep.yml "${infra_patterns[@]}"
 if [ "${#odatrace_patterns[@]}" -eq 0 ]; then
   echo "check-test-sleeps-since-base.sh: no in-scope package of packages/envoy has a test file only odatrace,race loads, so no odatrace pass runs"
 else

@@ -568,7 +568,7 @@ func TestSchemaServesTheAWSRoleServiceComponent(t *testing.T) {
 	require.True(t, roles.IsComponent)
 	require.ElementsMatch(t, []string{
 		"image", "natsUrls", "natsAudience", "provisionTaskRoleArn", "authorityEndpoint", "authorityResourceId",
-		"authoritySecurityGroupId", "hubFileSystemId", "clusterArn", "subnetIds", "securityGroupId",
+		"authoritySecurityGroupId", "hubFileSystemId", "bucketsSeedSecretArn", "clusterArn", "subnetIds", "securityGroupId",
 	}, roles.RequiredInputs)
 	for name, input := range roles.InputProperties {
 		require.False(t, input.Secret, "%s is not a secret input", name)

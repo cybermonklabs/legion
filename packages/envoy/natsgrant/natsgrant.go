@@ -850,9 +850,6 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	for _, bucket := range bus.CopiedBuckets() {
-		publish = append(publish, jsAPI+"STREAM.INFO.KV_"+bucket, jsAPI+"STREAM.CREATE.KV_"+bucket)
-	}
 	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
 }
 

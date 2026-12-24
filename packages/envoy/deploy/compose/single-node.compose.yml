@@ -20,6 +20,7 @@ services:
       - --owner=${ENVOY_UID}:${ENVOY_GID}
       - --hub-config=/init/hub-config
       - --callout-keys=/init/callout-keys
+      - --buckets-seed=/init/provision-seed
       - --issuer-key=/init/issuer-key/key.pem
       - --superuser-database=/init/superuser-database
       - --broker-database=/init/broker-database
@@ -32,6 +33,7 @@ services:
     volumes:
       - hub-config:/init/hub-config
       - callout-keys:/init/callout-keys
+      - provision-seed:/init/provision-seed
       - issuer-key:/init/issuer-key
       - superuser-database:/init/superuser-database
       - broker-database:/init/broker-database
@@ -100,7 +102,7 @@ services:
       - --jetstream
       - --store_dir=/data
     ports:
-      - "127.0.0.1:${NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${NATS_PORT:-422}:4222"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
       interval: 10s
@@ -127,6 +129,7 @@ services:
       - --token=envoy-broker=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/broker
       - --token=envoy-nats=system:serviceaccount:envoy:topology=/run/envoy/tokens/provision/nats
       - --readable-token=envoy-nats=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch/token
+      - --readable-token=envoy-listener=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch-account/token
       - --socket=/run/envoy/sessions/issuer.sock
       - --broker=http://broker:9030
       - --registrar=system:serviceaccount:envoy:identity
@@ -150,6 +153,11 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${ENVOY_ACCOUNT_TOKEN_DIR:?run single-node-install.sh, which sets ENVOY_ACCOUNT_TOKEN_DIR}
+        target: /run/envoy/tokens/dispatch-account
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${ENVOY_SOCKET_DIR:?run single-node-install.sh, which sets ENVOY_SOCKET_DIR}
         target: /run/envoy/sessions
         bind:
@@ -168,7 +176,7 @@ services:
         condition: service_healthy
     entrypoint: ["envoy-broker"]
     ports:
-      - "127.0.0.1:${ENVOY_BROKER_PORT:-9030}:9030"
+      - "127.0.0.1:${ENVOY_BROKER_PORT:-930}:9030"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9030/healthz"]
       interval: 10s
@@ -178,7 +186,7 @@ services:
     environment:
       BROKER_DATABASE_URL: postgres://broker@postgres:5432/broker?sslmode=disable&passfile=/run/envoy/database/pgpass
       BROKER_LISTEN_ADDR: 0.0.0.0:9030
-      BROKER_PUBLIC_URL: http://127.0.0.1:${ENVOY_BROKER_PORT:-9030}
+      BROKER_PUBLIC_URL: http://127.0.0.1:${ENVOY_BROKER_PORT:-930}
       BROKER_SIGNIN: "off"
       BROKER_SECRETS_STORE: none
       BROKER_SECRETS_PREFIX: none/
@@ -214,10 +222,11 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        envoy-infra buckets create --nats nats://nats:4222 --token-file /run/envoy/token/nats --admit-wait 2m --replicas 1 --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state
-        envoy-infra topology apply --servers nats://nats:4222 --token-file /run/envoy/token/nats --admit-wait 2m --max-replicas 1
+        NATS_NKEY_SEED_FILE=/run/envoy/seed/buckets.seed envoy-infra buckets create --nats nats://nats:4222 --replicas 1 --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state
+        envoy-infra topology apply --servers nats://nats:4222 --token-file /run/envoy/token/nats --admit-wait 2m
         envoy-infra roles generation advance --object 'postgres://role_generation@postgres:5432/role_generation?sslmode=disable&passfile=/run/envoy/database/pgpass' --recovery-id bootstrap --create-at 1
     volumes:
+      - provision-seed:/run/envoy/seed:ro
       - provision-token:/run/envoy/token:ro
       - provision-database:/run/envoy/database:ro
 
@@ -229,7 +238,7 @@ services:
       provision:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:${ENVOY_LISTENER_PORT:-9020}:9020"
+      - "127.0.0.1:${ENVOY_LISTENER_PORT:-920}:9020"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:9020/healthz"]
       interval: 10s
@@ -239,25 +248,24 @@ services:
     environment:
       PORT: "9020"
       ENVOY_LISTEN_HOST: 0.0.0.0
-      ENVOY_PUBLIC_URL: http://127.0.0.1:${ENVOY_LISTENER_PORT:-9020}
+      ENVOY_PUBLIC_URL: http://127.0.0.1:${ENVOY_LISTENER_PORT:-920}
       ENVOY_MACHINE_ID: ${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}
       NATS_URLS: nats://nats:4222
       ENVOY_ALLOW_REMOTE_NATS: "1"
       NATS_SERVICE_TOKEN_FILE: /run/envoy/token/nats
       ENVOY_AGENT_SECRETS_URL: http://broker:9030
       ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: /run/envoy/token/broker
-      ENVOY_OIDC_ISSUER: ${ENVOY_OIDC_ISSUER:-}
-      ENVOY_OIDC_AUDIENCE: ${ENVOY_OIDC_AUDIENCE:-}
-      ENVOY_OIDC_ACCOUNTS: ${ENVOY_OIDC_ACCOUNTS:-}
-      ENVOY_OIDC_GOOGLE_AUDIENCE: ${ENVOY_OIDC_GOOGLE_AUDIENCE:-}
-      ENVOY_OIDC_GOOGLE_ACCOUNTS: ${ENVOY_OIDC_GOOGLE_ACCOUNTS:-}
-      ENVOY_DISPATCH_PRINCIPAL: ${ENVOY_DISPATCH_PRINCIPAL:-}
+      ENVOY_OIDC_ISSUER: http://issuer:8080
+      ENVOY_OIDC_AUDIENCE: envoy-listener
+      ENVOY_OIDC_ACCOUNTS: system:serviceaccount:envoy:dispatch
+      ENVOY_DISPATCH_PRINCIPAL: system:serviceaccount:envoy:dispatch
     volumes:
       - listener-token:/run/envoy/token:ro
 
 volumes:
   hub-config:
   callout-keys:
+  provision-seed:
   issuer-key:
   superuser-database:
   broker-database:

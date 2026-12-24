@@ -3,17 +3,17 @@
 [Envoy infrastructure](../README.md) · [AWS NATS service and webhook listener](aws-nats-and-webhooks.md) · [aws:SecretsBroker](aws-secrets-broker.md) · [aws:Dispatch](aws-dispatch.md) · [`envoy-infra render`](render.md)
 
 On AWS each Envoy service connects to the hub through the auth service's NATS callout, with an identity token that its own task role gets from STS.
-No service connects with a static user's seed.
+No service connects with a static user's seed; the provisioning job's bucket step alone connects as the hub's static buckets user.
 This page says what the account needs, how the roles, the hub, the auth service and the provisioning job fit together, and what to run after a restore.
 `aws:RoleService` holds the shared provisioning job; this version runs no role service task.
 
 A program sets them up in this order:
 
 1. Turn on the account's outbound identity federation, once.
-2. Make a task role for the listener, one for Dispatch and one for the provisioning job.
-3. `aws:NatsService` with the auth service's `callout` and the default `natsImage`.
+2. Make a task role for the listener, one for Dispatch and one for the provisioning job, and a seed for the hub's buckets user in Secrets Manager ([NATS seeds](nats-seeds.md)).
+3. `aws:NatsService` with the auth service's `callout`, the buckets user's public key in `bucketsNkey`, and the default `natsImage`.
 4. `aws:SecretsBroker` with the NATS inputs, naming each service's role in `natsServices`.
-5. `aws:RoleService`, with the authority's outputs from `aws:SecretsBroker` and the hub's `efsId`.
+5. `aws:RoleService`, with the authority's outputs from `aws:SecretsBroker`, the hub's `efsId` and the buckets user's seed secret.
 6. `aws:WebhookListener` and `aws:Dispatch`, each with its `taskRoleArn`, `natsAudience` and `natsProvisioned`.
 
 ### The account's outbound identity federation
@@ -62,6 +62,12 @@ In `aws:Dispatch`'s task the `broker-caller` and `tailscale-sidecar` containers 
 It refuses `noAuthUser` beside the callout, since a client presenting no credential would become that user without the auth service seeing it.
 `aws:WebhookListener` refuses `seedSecretArn` beside `natsAudience`, so the listener has no static user either.
 
+The hub's one static client user is `buckets`, which `bucketsNkey` adds with exactly the rights `envoy-infra buckets create` needs (`buckets.Grant()`: JetStream's account info and the notification stream's info, the info, create and restore requests of each copied bucket's stream, and replies on `_INBOX_envoy_buckets`).
+It stands beside the callout, which does not judge it, since `auth_users` lists every keyed user.
+The topology service's grant through the callout makes no bucket.
+`bucketsNkey` is refused without `authorization`, and when it is not a user public key; a user of `authorization.users` named `buckets` is refused as a repeated name.
+A hub with `privateProjects` refuses the buckets user, as it refuses every static client user.
+
 The hub's configuration sets JetStream's `sync_interval` to `always` ([`nats-start-script`](render.md#nats-start-script)).
 `aws:NatsService` keeps JetStream's store on EFS, which stores a write durably at each sync, so a write the server acknowledged survives a lost task, and each write waits for its sync.
 
@@ -87,14 +93,19 @@ The component's outputs `authorityEndpoint`, `authorityResourceId` and `authorit
 ### The provisioning job
 
 `envoy-infra:aws:RoleService` runs the provisioning job as a run-once task, `<N>-provision`, as `provisionTaskRoleArn` with its own token writer.
-The job runs, under `/bin/sh -ec` and through the callout as the `topology` service:
+ECS injects the buckets user's seed from `bucketsSeedSecretArn` as `PROVISION_BUCKETS_NKEY_SEED`, and only the task's execution role reads that secret (`<N>-provision-execution-buckets-seed-read`).
+The job runs under `/bin/sh -ec`:
 
 ```text
-envoy-infra buckets create --nats <natsUrls> --token-file /run/envoy-nats-token/token --replicas 1 --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state
-envoy-infra topology apply --servers <natsUrls> --token-file /run/envoy-nats-token/token --max-replicas 1
+seed=$PROVISION_BUCKETS_NKEY_SEED; unset PROVISION_BUCKETS_NKEY_SEED
+NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats <natsUrls> --replicas 1 --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state
+unset seed
+envoy-infra topology apply --servers <natsUrls> --token-file /run/envoy-nats-token/token
 envoy-infra roles generation advance --object '<address>' --recovery-id bootstrap --create-at 1
 ```
 
+The bucket step connects as the buckets user, with the seed in its own environment alone: no token file is named there, and no later step holds the seed.
+`topology apply` connects through the callout as the `topology` service with the writer's token, and makes each declared store with one copy, since it reads from the hub that a server in no cluster holds one.
 `<address>` is `postgres://role_generation_provision@<authorityEndpoint>:5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem`, signed in with an RDS IAM token.
 Over a provisioned store each step changes nothing and exits 0.
 The task runs again when its task definition, `hubFileSystemId` or `authorityEndpoint` changes, so a release that declares a new store makes it.
@@ -106,6 +117,7 @@ The task runs again when its task definition, `hubFileSystemId` or `authorityEnd
 | `provisionTaskRoleArn` | required | The job's task role, which `natsServices` names as `topology`. |
 | `authorityEndpoint`, `authorityResourceId`, `authoritySecurityGroupId` | required | `aws:SecretsBroker`'s outputs of the same names. |
 | `hubFileSystemId` | required | `aws:NatsService`'s `efsId`: a new store runs the job again. |
+| `bucketsSeedSecretArn` | required | The secret holding the seed of the hub's buckets user, whose public key `aws:NatsService`'s `bucketsNkey` names. |
 | `clusterArn`, `subnetIds`, `securityGroupId` | required | Where the task runs. The group must reach the hub on 4222 (make it a `clients` entry of `aws:NatsService`) and STS on 443. |
 | `region` | the provider's | The task's region. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix`, `baseTags`, `logRetentionDays` | none, `/`, none, `{}`, `30` | As for `aws:NatsService`; the component makes only the task's execution role. |

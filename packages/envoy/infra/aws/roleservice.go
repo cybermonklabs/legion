@@ -25,6 +25,7 @@ type RoleServiceArgs struct {
 	AuthorityResourceId      pulumi.StringInput `pulumi:"authorityResourceId"`
 	AuthoritySecurityGroupId pulumi.StringInput `pulumi:"authoritySecurityGroupId"`
 	HubFileSystemId          pulumi.StringInput `pulumi:"hubFileSystemId"`
+	BucketsSeedSecretArn     pulumi.StringInput `pulumi:"bucketsSeedSecretArn"`
 
 	ClusterArn      pulumi.StringInput   `pulumi:"clusterArn"`
 	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds"`
@@ -63,6 +64,7 @@ func (args *RoleServiceArgs) validate(name string) error {
 		{"authorityEndpoint", args.AuthorityEndpoint != nil}, {"authorityResourceId", args.AuthorityResourceId != nil},
 		{"authoritySecurityGroupId", args.AuthoritySecurityGroupId != nil},
 		{"hubFileSystemId", args.HubFileSystemId != nil}, {"clusterArn", args.ClusterArn != nil},
+		{"bucketsSeedSecretArn", args.BucketsSeedSecretArn != nil},
 		{"securityGroupId", args.SecurityGroupId != nil}, {"subnetIds", len(args.SubnetIds) > 0},
 	} {
 		if !in.set {
@@ -79,9 +81,10 @@ func (args *RoleServiceArgs) validate(name string) error {
 }
 
 // NewRoleService registers the role service's component: the shared provisioning job, a run-once task as the task role
-// it is given, with its own token writer, which makes the listener's copied buckets, the declared stores and the
-// generation authority, and runs again when its task definition, the hub's file system or the authority's endpoint
-// changes. The listener and Dispatch wait on its natsProvisioned output.
+// it is given, with its own token writer, which makes the listener's copied buckets as the hub's buckets user, the
+// declared stores and the generation authority, and runs again when its task definition, the hub's file system or the
+// authority's endpoint changes. Only its execution role reads the buckets user's seed. The listener and Dispatch wait on
+// its natsProvisioned output.
 func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opts ...pulumi.ResourceOption) (*RoleService, error) {
 	if err := refuseSeededName(roleServiceType, name); err != nil {
 		return nil, err
@@ -114,6 +117,11 @@ func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opt
 	if err != nil {
 		return nil, err
 	}
+	seedRead, err := newInlinePolicy(ctx, name+"-provision-execution-buckets-seed-read", execution.Name,
+		args.BucketsSeedSecretArn.ToStringOutput().ApplyT(func(arn string) string { return secretReadPolicy(arn) }).(pulumi.StringOutput), child)
+	if err != nil {
+		return nil, err
+	}
 	taskRoleName := args.ProvisionTaskRoleArn.ToStringOutput().ApplyT(roleNameOf).(pulumi.StringOutput)
 	identity, err := newInlinePolicy(ctx, name+"-provision-sts-identity-token", taskRoleName, pulumi.String(identityTokenPolicy(args.NatsAudience)), child)
 	if err != nil {
@@ -132,10 +140,11 @@ func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opt
 	if err != nil {
 		return nil, err
 	}
-	definitions := pulumi.All(args.NatsUrls.ToStringArrayOutput(), args.AuthorityEndpoint, logs.Name, region).ApplyT(func(v []any) string {
+	definitions := pulumi.All(args.NatsUrls.ToStringArrayOutput(), args.AuthorityEndpoint, logs.Name, region, args.BucketsSeedSecretArn).ApplyT(func(v []any) string {
 		return rendering.ProvisionContainerDefinitions(rendering.Provision{
 			Image: args.Image, Audience: args.NatsAudience, NatsURLs: v[0].([]string),
-			AuthorityAddress: rendering.AuthorityAddress(v[1].(string)), LogGroup: v[2].(string), Region: v[3].(string),
+			AuthorityAddress: rendering.AuthorityAddress(v[1].(string)), BucketsSeedArn: v[4].(string),
+			LogGroup: v[2].(string), Region: v[3].(string),
 		})
 	}).(pulumi.StringOutput)
 	taskArgs := fargateTask{
@@ -145,7 +154,7 @@ func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opt
 	}.args()
 	taskArgs.Volumes = scratchVolumes(rendering.NatsTokenVolume)
 	task, err := ecs.NewTaskDefinition(ctx, name+"-provision-task", taskArgs,
-		append(slices.Clip(child), pulumi.DependsOn(append(policies, identity, connect)))...)
+		append(slices.Clip(child), pulumi.DependsOn(append(policies, identity, connect, seedRead)))...)
 	if err != nil {
 		return nil, err
 	}

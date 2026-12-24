@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The generation authority's database on aws:SecretsBroker's cluster, and the IAM database user the provisioning job
-// makes its tables as.
+// The generation authority's database on aws:SecretsBroker's cluster, the IAM database user the provisioning job
+// makes its tables as, and the variable ECS injects the buckets user's seed into.
 const (
 	AuthorityDatabase      = "role_generation"
 	AuthorityProvisionUser = "role_generation_provision"
 	ProvisionContainerName = "provision"
+	ProvisionBucketsSeed   = "PROVISION_BUCKETS_NKEY_SEED"
 	rdsCABundle            = "/etc/ssl/rds/global-bundle.pem"
 )
 
@@ -24,10 +25,10 @@ func AuthorityAddress(endpoint string) string {
 		"?sslmode=verify-full&sslrootcert=" + rdsCABundle
 }
 
-// ProvisionScript is what the provisioning job runs under /bin/sh -ec, as the topology service through the
-// callout with its own token: the buckets the listener copies, the declared topology with each store and consumer
-// at one copy, then the authority, created at generation 1 where it is missing. Over a provisioned store each step
-// changes nothing and exits 0.
+// ProvisionScript is what the provisioning job runs under /bin/sh -ec: the buckets the listener copies, as the hub's
+// static buckets user, whose seed only that step's environment holds, since a token file in the same environment would
+// be read first; then, as the topology service through the callout with its own token, the declared topology; then the
+// authority, created at generation 1 where it is missing. Over a provisioned store each step changes nothing and exits 0.
 func ProvisionScript(natsURLs []string, authorityAddress string) string {
 	servers := core.ShellQuote(strings.Join(natsURLs, ","))
 	buckets := ""
@@ -35,19 +36,22 @@ func ProvisionScript(natsURLs []string, authorityAddress string) string {
 		buckets += " --bucket " + b
 	}
 	return strings.Join([]string{
-		"envoy-infra buckets create --nats " + servers + " --token-file " + NatsTokenFile + " --replicas 1" + buckets,
-		"envoy-infra topology apply --servers " + servers + " --token-file " + NatsTokenFile + " --max-replicas 1",
+		"seed=$" + ProvisionBucketsSeed + "; unset " + ProvisionBucketsSeed,
+		`NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats ` + servers + " --replicas 1" + buckets,
+		"unset seed",
+		"envoy-infra topology apply --servers " + servers + " --token-file " + NatsTokenFile,
 		"envoy-infra roles generation advance --object " + core.ShellQuote(authorityAddress) + " --recovery-id bootstrap --create-at 1",
 	}, "\n")
 }
 
 // Provision is the provisioning job's one-shot task, every value resolved: the job, ProvisionContainerName, beside
 // its token writer for Audience, which is not essential, so the task ends when the job does. Its one volume is
-// NatsTokenVolume.
+// NatsTokenVolume; BucketsSeedArn is the secret ECS injects as ProvisionBucketsSeed.
 type Provision struct {
 	Image, Audience  string
 	NatsURLs         []string
 	AuthorityAddress string
+	BucketsSeedArn   string
 	LogGroup, Region string
 }
 
@@ -60,6 +64,7 @@ func ProvisionContainerDefinitions(p Provision) string {
 		{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 		{Key: "command", Value: []string{ProvisionScript(p.NatsURLs, p.AuthorityAddress)}},
 		{Key: "environment", Value: []core.Object{environment("AWS_REGION", p.Region)}},
+		{Key: "secrets", Value: []core.Object{secret(ProvisionBucketsSeed, p.BucketsSeedArn)}},
 		{Key: "mountPoints", Value: []core.Object{reader.mount()}},
 		reader.dependsOn(),
 		{Key: "logConfiguration", Value: logConfiguration(p.LogGroup, p.Region, ProvisionContainerName)},

@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-const authorityEndpoint = "agent-secrets.cluster-test.us-west-2.rds.amazonaws.com"
+const (
+	authorityEndpoint = "agent-secrets.cluster-test.us-west-2.rds.amazonaws.com"
+	bucketsSeedArn    = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/buckets"
+)
 
 func exampleRoleServiceArgs() *envoyaws.RoleServiceArgs {
 	return &envoyaws.RoleServiceArgs{
@@ -27,6 +30,7 @@ func exampleRoleServiceArgs() *envoyaws.RoleServiceArgs {
 		ClusterArn:               pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example"),
 		SubnetIds:                []pulumi.StringInput{pulumi.String("subnet-a"), pulumi.String("subnet-b")},
 		SecurityGroupId:          pulumi.String("sg-example"),
+		BucketsSeedSecretArn:     pulumi.String(bucketsSeedArn),
 	}
 }
 
@@ -66,12 +70,27 @@ func TestRoleServiceProvisionsAsItsOwnTaskRole(t *testing.T) {
 		"the job starts once its writer reports a token")
 	require.Equal(t, true, mountsOf(job)["nats-token"]["readOnly"])
 	script := toStrings(job["command"])[0]
-	lines := strings.Split(script, "\n")
-	require.Len(t, lines, 3)
-	require.True(t, strings.HasPrefix(lines[0], "envoy-infra buckets create --nats nats://example-nats.internal.example:4222 --token-file /run/envoy-nats-token/token --replicas 1"), lines[0])
-	require.Equal(t, "envoy-infra topology apply --servers nats://example-nats.internal.example:4222 --token-file /run/envoy-nats-token/token --max-replicas 1", lines[1])
-	require.Equal(t, "envoy-infra roles generation advance --object 'postgres://role_generation_provision@"+authorityEndpoint+
-		":5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem' --recovery-id bootstrap --create-at 1", lines[2])
+	require.Equal(t, strings.Join([]string{
+		`seed=$PROVISION_BUCKETS_NKEY_SEED; unset PROVISION_BUCKETS_NKEY_SEED`,
+		`NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats nats://example-nats.internal.example:4222 --replicas 1` +
+			" --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state",
+		`unset seed`,
+		"envoy-infra topology apply --servers nats://example-nats.internal.example:4222 --token-file /run/envoy-nats-token/token",
+		"envoy-infra roles generation advance --object 'postgres://role_generation_provision@" + authorityEndpoint +
+			":5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem' --recovery-id bootstrap --create-at 1",
+	}, "\n"), script, "the buckets step alone holds the buckets user's seed, and the topology step alone the token")
+	require.Equal(t, []any{map[string]any{"name": "PROVISION_BUCKETS_NKEY_SEED", "valueFrom": bucketsSeedArn}}, job["secrets"])
+	for _, e := range job["environment"].([]any) {
+		require.NotContains(t, e.(map[string]any)["name"], "NATS_", "the job's environment names no NATS credential")
+	}
+	read := inputsOf(t, children, "example-roles-provision-execution-buckets-seed-read")
+	require.Equal(t, "example-roles-provision-execution-role-autonamed", read["role"], "the execution role, which injects the seed, reads it")
+	require.Contains(t, read["policy"], bucketsSeedArn)
+	for name, c := range children {
+		if c.Type == "aws:iam/rolePolicy:RolePolicy" && name != "example-roles-provision-execution-buckets-seed-read" {
+			require.NotContains(t, c.Inputs["policy"].StringValue(), bucketsSeedArn, "%s grants the buckets seed", name)
+		}
+	}
 	role, statement := identityPolicyOf(t, children, "example-roles-provision-sts-identity-token")
 	require.Equal(t, "example-provision-task", role, "the job's grant is on the task role it is given")
 	requireTheCalloutsAudienceAlone(t, statement, "envoy-nats")
@@ -110,6 +129,7 @@ func TestRoleServiceRefusesWhatItCannotRun(t *testing.T) {
 		{"no task role", "provisionTaskRoleArn", func(a *envoyaws.RoleServiceArgs) { a.ProvisionTaskRoleArn = nil }},
 		{"no hub store", "hubFileSystemId", func(a *envoyaws.RoleServiceArgs) { a.HubFileSystemId = nil }},
 		{"no way to the authority", "authoritySecurityGroupId", func(a *envoyaws.RoleServiceArgs) { a.AuthoritySecurityGroupId = nil }},
+		{"no buckets user's seed", "bucketsSeedSecretArn", func(a *envoyaws.RoleServiceArgs) { a.BucketsSeedSecretArn = nil }},
 		{"an audience STS cannot take", "natsAudience", func(a *envoyaws.RoleServiceArgs) { a.NatsAudience = "" }},
 		{"an image by tag", "image", func(a *envoyaws.RoleServiceArgs) { a.Image = "example.registry/envoy:latest" }},
 	} {

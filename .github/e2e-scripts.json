@@ -1059,6 +1059,30 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "one-machine-compose-role-send.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "jj": false,
+      "dispatch_only": true,
+      "evidence_variable": "ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "A GitHub-hosted ubuntu-24.04 runner gives it a rootful Docker Engine with Compose, passwordless sudo, Go, git, python3 and bun with this repository's node_modules, and it is discarded after the job. The proof builds the Envoy image of its checkout's commit from packages/envoy/docker/Dockerfile, pulls the hub image testnats.HubImage names and the setup's pinned PostgreSQL from this repository's ghcr.io package by digest, makes the sessions' user, the user who starts Dispatch and another user with useradd, runs the real install script through sudo from a root-owned copy of the compose directory, runs the real packages/envoy/deploy/compose/single-node.compose.yml on the default ports below 1024, and runs TestOneMachineComposeRoleSend (go test -tags onemachine in packages/envoy) with its session and probe as host processes under those users; it needs no secret. It refuses a machine that already has the setup's users or groups. It is dispatch_only because it proves the head of the branch it runs on, whose image it builds. timeout_minutes is an estimate, not yet measured: about 15 minutes for the image, 5 to compile and 20 to run."
+    },
+    {
+      "script": "aws-rendered-role-send.sh",
+      "go_version_file": "packages/envoy/infra/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "jj": false,
+      "dispatch_only": true,
+      "evidence_variable": "AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "A GitHub-hosted ubuntu-24.04 runner gives it Docker, Go, git and python3. It builds the Envoy image of its checkout's commit from packages/envoy/docker/Dockerfile, pulls aws:NatsService's default hub image and the CI copy of PostgreSQL 16 with pgvector by digest, and runs TestAwsRenderedRoleSend (go test -tags aws_scenario in packages/envoy/infra) against a fake STS it builds itself, so it needs no AWS account and no secret. It is dispatch_only because it proves the head of the branch it runs on, whose image it builds. timeout_minutes is an estimate (about 10 min image, 5-10 compile, 6 run), not yet measured."
     }
   ],
   "elsewhere": [

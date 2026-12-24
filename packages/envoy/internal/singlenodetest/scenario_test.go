@@ -1,0 +1,612 @@
+//go:build onemachine
+
+package singlenodetest
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	envoyImageVariable = "ONEMACHINE_ENVOY_IMAGE"
+	projectVariable    = "ONEMACHINE_PROJECT"
+	envoyRepository    = "ghcr.io/cybermonklabs/legion/envoy"
+	ciRepository       = "ghcr.io/cybermonklabs/legion/ci"
+	machineID          = "scenario-machine"
+	setupUser          = "envoy-single-node"
+	sessionsGroup      = "envoy-sessions"
+	dispatchGroup      = "envoy-dispatch"
+	sessionsUser       = "envoy-scenario-session"
+	probeUser          = "envoy-scenario-probe"
+	dispatchUser       = "envoy-scenario-dispatch"
+	monitor            = "http://127.0.0.1:8222"
+	signInPerson       = "ada@example.com"
+	signInIssuer       = "https://accounts.example"
+	signInClient       = "scenario-signin-client"
+	issuerLifetime     = time.Minute
+	accessTokenLife    = time.Minute
+	commandBound       = 5 * time.Minute
+	upBound            = 15 * time.Minute
+	opBound            = 3 * time.Minute
+	scanBound          = 20 * time.Minute
+	readyBound         = 5 * time.Minute
+)
+
+type scenario struct {
+	project     string
+	root        string
+	composeDir  string
+	binDir      string
+	composeFile string
+	envFile     string
+	override    string
+	envoyImage  string
+	stateDir    string
+	socketDir   string
+	dispatchDir string
+	settings    map[string]string
+	config      composeConfig
+	ids         map[string]string
+	session     *process
+	signInPath  string
+}
+
+type composeConfig struct {
+	Services map[string]composeService `json:"services"`
+	Volumes  map[string]struct {
+		Name string `json:"name"`
+	} `json:"volumes"`
+	Networks map[string]struct {
+		Name string `json:"name"`
+	} `json:"networks"`
+}
+
+type composeService struct {
+	Image     string                     `json:"image"`
+	Command   []string                   `json:"command"`
+	DependsOn map[string]json.RawMessage `json:"depends_on"`
+}
+
+type container struct {
+	ID    string `json:"Id"`
+	State struct {
+		Status    string `json:"Status"`
+		Running   bool   `json:"Running"`
+		StartedAt string `json:"StartedAt"`
+	} `json:"State"`
+	RestartCount int `json:"RestartCount"`
+	Config       struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+	HostConfig struct {
+		RestartPolicy struct {
+			Name string `json:"Name"`
+		} `json:"RestartPolicy"`
+		PortBindings map[string][]struct {
+			HostIP   string `json:"HostIp"`
+			HostPort string `json:"HostPort"`
+		} `json:"PortBindings"`
+	} `json:"HostConfig"`
+	Mounts []struct {
+		Type   string `json:"Type"`
+		Name   string `json:"Name"`
+		Source string `json:"Source"`
+	} `json:"Mounts"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			IPAddress string `json:"IPAddress"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
+}
+
+func (c container) longRunning() bool {
+	return c.HostConfig.RestartPolicy.Name == "always" || c.HostConfig.RestartPolicy.Name == "unless-stopped"
+}
+
+func command(stdin io.Reader, bound time.Duration, name string, args ...string) (string, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = stdin
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func must(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	stdout, stderr, err := command(nil, commandBound, name, args...)
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s%s", name, strings.Join(args, " "), err, stdout, stderr)
+	}
+	return stdout
+}
+
+func mustDocker(t *testing.T, args ...string) string {
+	t.Helper()
+	return must(t, "docker", args...)
+}
+
+func mustSudo(t *testing.T, args ...string) string {
+	t.Helper()
+	return must(t, "sudo", append([]string{"-n"}, args...)...)
+}
+
+func word(t *testing.T) string {
+	t.Helper()
+	random := make([]byte, 4)
+	_, err := rand.Read(random)
+	require.NoError(t, err)
+	return hex.EncodeToString(random)
+}
+
+func parseSettings(text string) map[string]string {
+	settings := map[string]string{}
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if name, value, found := strings.Cut(line, "="); found {
+			settings[name] = value
+		}
+	}
+	return settings
+}
+
+func exitCode(err error) int {
+	var exited *exec.ExitError
+	if errors.As(err, &exited) {
+		return exited.ExitCode()
+	}
+	if err != nil {
+		return -1
+	}
+	return 0
+}
+
+func bringUp(t *testing.T) *scenario {
+	t.Helper()
+	source := os.Getenv(envoyImageVariable)
+	if source == "" {
+		t.Skipf("%s is not set: it names an Envoy image built from this checkout (docker build -f packages/envoy/docker/Dockerfile .), which scripts/e2e/one-machine-compose-role-send.sh builds and sets; run that script, on a disposable machine", envoyImageVariable)
+	}
+	if stdout, stderr, err := command(nil, commandBound, "sudo", "-n", "true"); err != nil {
+		t.Fatalf("the proof runs the install script and its users through sudo, which asks for a password here: %v\n%s%s", err, stdout, stderr)
+	}
+	for _, name := range []string{setupUser, sessionsUser, probeUser, dispatchUser} {
+		_, _, err := command(nil, commandBound, "getent", "passwd", name)
+		require.Error(t, err, "this machine already has the user %s: the proof makes and removes the setup's users and groups, so it runs on a disposable machine with no installation", name)
+	}
+	for _, name := range []string{sessionsGroup, dispatchGroup} {
+		_, _, err := command(nil, commandBound, "getent", "group", name)
+		require.Error(t, err, "this machine already has the group %s: the proof runs on a disposable machine with no installation", name)
+	}
+	here, err := os.Getwd()
+	require.NoError(t, err)
+	checkout := filepath.Join(here, "..", "..", "deploy", "compose")
+	bunPath, err := exec.LookPath("bun")
+	require.NoError(t, err, "the session's client is the TypeScript one, which bun bundles and runs")
+	bunPath, err = filepath.EvalSymlinks(bunPath)
+	require.NoError(t, err)
+
+	project := os.Getenv(projectVariable)
+	if project == "" {
+		project = "onemachine-" + word(t)
+	}
+	work := t.TempDir()
+	s := &scenario{
+		project:    project,
+		root:       "/opt/" + project,
+		stateDir:   "/var/lib/" + project,
+		override:   filepath.Join(work, "override.json"),
+		envoyImage: envoyRepository + ":" + project,
+	}
+	s.composeDir, s.binDir = s.root+"/compose", s.root+"/bin"
+	s.composeFile, s.envFile = s.composeDir+"/single-node.compose.yml", s.composeDir+"/.env"
+
+	bundle := filepath.Join(work, "session.js")
+	if stdout, stderr, err := command(nil, commandBound, bunPath, "build", filepath.Join(here, "session.ts"), "--outfile", bundle, "--target", "bun"); err != nil {
+		t.Fatalf("bun build session.ts (after bun install in this checkout): %v\n%s%s", err, stdout, stderr)
+	}
+	env := filepath.Join(work, "env")
+	require.NoError(t, os.WriteFile(env, fmt.Appendf(nil, "ENVOY_IMAGE_TAG=%s\nENVOY_MACHINE_ID=%s\n", project, machineID), 0o600))
+
+	t.Cleanup(func() {
+		for _, args := range [][]string{
+			{"sudo", "-n", "rm", "-rf", s.root, s.stateDir},
+			{"sudo", "-n", "userdel", "-r", sessionsUser},
+			{"sudo", "-n", "userdel", "-r", probeUser},
+			{"sudo", "-n", "userdel", "-r", dispatchUser},
+			{"sudo", "-n", "userdel", setupUser},
+			{"sudo", "-n", "groupdel", sessionsGroup},
+			{"sudo", "-n", "groupdel", dispatchGroup},
+			{"docker", "image", "rm", s.envoyImage},
+		} {
+			if stdout, stderr, err := command(nil, commandBound, args[0], args[1:]...); err != nil {
+				t.Logf("%s: %v\n%s%s", strings.Join(args, " "), err, stdout, stderr)
+			}
+		}
+	})
+	for _, user := range []string{sessionsUser, probeUser, dispatchUser} {
+		mustSudo(t, "useradd", "--create-home", "--user-group", "--shell", "/usr/sbin/nologin", user)
+	}
+	mustSudo(t, "install", "-d", "-o", "root", "-g", "root", "-m", "0755", s.root, s.composeDir, s.binDir)
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", filepath.Join(checkout, "single-node.compose.yml"), s.composeFile)
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0755", filepath.Join(checkout, "single-node-install.sh"), s.composeDir+"/single-node-install.sh")
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", env, s.envFile)
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0755", bunPath, s.binDir+"/bun")
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", bundle, s.binDir+"/session.js")
+	mustDocker(t, "tag", source, s.envoyImage)
+
+	installed, stderr, err := s.install(s.stateDir)
+	t.Logf("sudo single-node-install.sh:\n%s%s", installed, stderr)
+	require.NoError(t, err, "the install script refused the installation")
+	written, err := os.ReadFile(s.envFile)
+	require.NoError(t, err)
+	s.settings = parseSettings(string(written))
+	require.Equal(t, s.stateDir, s.settings["ENVOY_STATE_DIR"], "the state directory the install script wrote into the env file")
+	s.socketDir, s.dispatchDir = s.settings["ENVOY_SOCKET_DIR"], s.settings["DISPATCH_NATS_TOKEN_DIR"]
+	require.NotEmpty(t, s.socketDir, "the env file names no ENVOY_SOCKET_DIR")
+	require.NotEmpty(t, s.dispatchDir, "the env file names no DISPATCH_NATS_TOKEN_DIR")
+
+	resolved, stderr, err := command(nil, commandBound, "docker", "compose", "-p", s.project, "-f", s.composeFile, "--env-file", s.envFile, "config", "--format", "json")
+	require.NoError(t, err, "docker compose config: %s", stderr)
+	require.NoError(t, json.Unmarshal([]byte(resolved), &s.config))
+	s.writeOverride(t)
+
+	t.Cleanup(func() {
+		if t.Failed() {
+			logs, stderr, err := s.composeRun(upBound, "logs", "--no-color", "--timestamps", "--tail", "400")
+			t.Logf("the setup's logs (error %v):\n%s%s", err, logs, stderr)
+		}
+		if stdout, stderr, err := s.composeRun(upBound, "down", "-v", "--remove-orphans", "--timeout", "30"); err != nil {
+			t.Logf("docker compose down: %v\n%s%s", err, stdout, stderr)
+		}
+	})
+	if stdout, stderr, err := s.composeRun(upBound, "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(upBound/time.Second))); err != nil {
+		listed, _, _ := s.composeRun(commandBound, "ps", "-a")
+		t.Fatalf("docker compose up --wait: %v\n%s%s\n%s", err, stdout, stderr, listed)
+	}
+	s.ids = map[string]string{}
+	for service, c := range s.containers(t) {
+		s.ids[service] = c.ID
+	}
+
+	home := "/home/" + sessionsUser
+	s.session = s.start(t, sessionsUser, s.sessionEnv(t))
+	t.Cleanup(func() { s.session.stop(t) })
+	var signedIn struct {
+		Path string `json:"path"`
+	}
+	s.session.do(t, map[string]any{"op": "sign-in", "person": signInPerson}, &signedIn)
+	require.True(t, strings.HasPrefix(signedIn.Path, home+"/"), "the sign-in record %s is outside the sessions' user's home", signedIn.Path)
+	s.signInPath = signedIn.Path
+	return s
+}
+
+func (s *scenario) install(stateDir string) (string, string, error) {
+	return command(nil, commandBound, "sudo", "-n", s.composeDir+"/single-node-install.sh",
+		"--sessions-user", sessionsUser, "--dispatch-user", dispatchUser, "--state-dir", stateDir)
+}
+
+func (s *scenario) sessionEnv(t *testing.T) []string {
+	t.Helper()
+	home := "/home/" + sessionsUser
+	return []string{
+		"HOME=" + home,
+		"NATS_AUTH=broker",
+		"AGENT_SECRETS_MACHINE_IDENTITY=issuer-socket",
+		"AGENT_SECRETS_ISSUER_SOCKET=" + s.socketPath(),
+		"AGENT_SECRETS_URL=" + s.brokerURL(t, ""),
+		"AGENT_SECRETS_KEY_DIR=" + s.keyDir(),
+		"AGENT_SECRETS_SIGNIN_ISSUER=" + signInIssuer,
+		"AGENT_SECRETS_SIGNIN_CLIENT_ID=" + signInClient,
+		"AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=" + home + "/signin-client-secret",
+	}
+}
+
+func (s *scenario) keyDir() string {
+	return "/home/" + sessionsUser + "/.local/state/envoy-single-node"
+}
+
+func (s *scenario) writeOverride(t *testing.T) {
+	t.Helper()
+	hub := s.config.Services["nats"].Image
+	_, pinned, _ := strings.Cut(hub, "@")
+	_, wanted, _ := strings.Cut(testnats.HubImage, "@")
+	require.NotEmpty(t, pinned, "the compose file's hub image %s names no digest", hub)
+	require.Equal(t, wanted, pinned, "the compose file pins the hub at %s, and testnats.HubImage at %s", hub, testnats.HubImage)
+	services := map[string]any{}
+	for name, service := range s.config.Services {
+		entry := map[string]any{"cpus": 1, "mem_limit": "1g"}
+		switch {
+		case name == "nats":
+			entry["image"] = testnats.HubImage
+		case service.Image == s.envoyImage:
+			entry["pull_policy"] = "never"
+		case strings.HasPrefix(service.Image, ciRepository+"@sha256:"):
+		default:
+			t.Fatalf("the compose file runs %s from %s, outside this repository's image package, which a hosted runner may not pull from", name, service.Image)
+		}
+		switch name {
+		case "postgres":
+			entry["cpus"], entry["mem_limit"] = 2, "2g"
+		case "issuer":
+			entry["command"] = append(slices.Clone(service.Command), "--lifetime="+issuerLifetime.String())
+		case "broker":
+			entry["environment"] = map[string]string{"BROKER_ACCESS_TOKEN_SECONDS": strconv.Itoa(int(accessTokenLife / time.Second))}
+		}
+		services[name] = entry
+	}
+	written, err := json.Marshal(map[string]any{"services": services})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(s.override, written, 0o600))
+}
+
+func (s *scenario) composeRun(bound time.Duration, args ...string) (string, string, error) {
+	return command(nil, bound, "docker", append([]string{"compose", "-p", s.project, "-f", s.composeFile, "-f", s.override, "--env-file", s.envFile}, args...)...)
+}
+
+func (s *scenario) containers(t *testing.T) map[string]container {
+	t.Helper()
+	ids := strings.Fields(mustDocker(t, "ps", "-a", "-q", "--filter", "label=com.docker.compose.project="+s.project))
+	require.NotEmpty(t, ids, "the compose project %s has no container", s.project)
+	var inspected []container
+	require.NoError(t, json.Unmarshal([]byte(mustDocker(t, append([]string{"inspect"}, ids...)...)), &inspected))
+	byService := map[string]container{}
+	for _, c := range inspected {
+		byService[c.Config.Labels["com.docker.compose.service"]] = c
+	}
+	return byService
+}
+
+func (s *scenario) exec(t *testing.T, service string, args ...string) string {
+	t.Helper()
+	return mustDocker(t, append([]string{"exec", s.ids[service]}, args...)...)
+}
+
+func (s *scenario) network() string {
+	return s.config.Networks["envoy"].Name
+}
+
+func (s *scenario) address(t *testing.T, service string) string {
+	t.Helper()
+	address := s.containers(t)[service].NetworkSettings.Networks[s.network()].IPAddress
+	require.NotEmpty(t, address, "%s has no address on the network %s", service, s.network())
+	return address
+}
+
+func (s *scenario) published(t *testing.T, service, port string) string {
+	t.Helper()
+	bindings := s.containers(t)[service].HostConfig.PortBindings[port]
+	require.Len(t, bindings, 1, "%s publishes %s %d times", service, port, len(bindings))
+	return bindings[0].HostPort
+}
+
+func (s *scenario) brokerURL(t *testing.T, path string) string {
+	t.Helper()
+	return "http://127.0.0.1:" + s.published(t, "broker", "9030/tcp") + path
+}
+
+func (s *scenario) listenerURL(t *testing.T, path string) string {
+	t.Helper()
+	return "http://127.0.0.1:" + s.published(t, "listener", "9020/tcp") + path
+}
+
+func (s *scenario) socketPath() string {
+	return s.socketDir + "/issuer.sock"
+}
+
+func (s *scenario) volumePath(t *testing.T, key string) string {
+	t.Helper()
+	name := s.config.Volumes[key].Name
+	require.NotEmpty(t, name, "the compose file has no volume %s", key)
+	return strings.TrimSpace(mustDocker(t, "volume", "inspect", "-f", "{{.Mountpoint}}", name))
+}
+
+func (s *scenario) monitorJSON(t *testing.T, path string, into any) {
+	t.Helper()
+	body := s.exec(t, "nats", "wget", "-qO-", monitor+path)
+	require.NoError(t, json.Unmarshal([]byte(body), into), "the hub's monitor answered %s with %s", path, body)
+}
+
+func (s *scenario) superuserQuery(t *testing.T, database, query string) string {
+	t.Helper()
+	return strings.TrimSpace(s.exec(t, "postgres", "sh", "-c",
+		`PGPASSWORD="$(cat /run/envoy/superuser/password)" exec psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "$0" -tAc "$1"`,
+		database, query))
+}
+
+func (s *scenario) psqlAs(volume, user, database, query string) (string, error) {
+	stdout, stderr, err := command(nil, commandBound, "docker", "run", "--rm", "--label", "legion-e2e-run="+s.project,
+		"--network", s.network(), "--user", s.settings["ENVOY_UID"]+":"+s.settings["ENVOY_GID"],
+		"--cpus", "1", "--memory", "256m",
+		"--mount", "type=volume,src="+s.config.Volumes[volume].Name+",dst=/run/envoy/database,readonly",
+		"--entrypoint", "sh", s.config.Services["postgres"].Image, "-c",
+		`PGPASSWORD="$(cut -d: -f5 /run/envoy/database/pgpass)" exec psql -X -v ON_ERROR_STOP=1 -h postgres -U "$0" -d "$1" -tAc "$2"`,
+		user, database, query)
+	return stdout + stderr, err
+}
+
+func (s *scenario) waitReady(t *testing.T, bound time.Duration, what string) {
+	t.Helper()
+	ready := s.listenerURL(t, "/readyz")
+	client := http.Client{Timeout: 10 * time.Second}
+	if !testwait.Holds(bound, time.Second, func() bool {
+		answer, err := client.Get(ready)
+		if err != nil {
+			return false
+		}
+		_ = answer.Body.Close()
+		return answer.StatusCode == http.StatusOK
+	}) {
+		listed, _, _ := s.composeRun(commandBound, "ps", "-a")
+		t.Fatalf("the listener's /readyz did not answer 200 within %s %s:\n%s", bound, what, listed)
+	}
+}
+
+func waitPast(t *testing.T, end time.Time, what string) {
+	t.Helper()
+	t.Logf("waiting until %s, past %s", end.Format(time.RFC3339), what)
+	if !testwait.Holds(time.Until(end)+time.Minute, time.Second, func() bool { return time.Now().After(end) }) {
+		t.Fatalf("the clock did not pass %s", end)
+	}
+}
+
+func startOrder(services map[string]composeService) []string {
+	var order []string
+	placed := map[string]bool{}
+	var place func(name string)
+	place = func(name string) {
+		if placed[name] {
+			return
+		}
+		placed[name] = true
+		for _, dependency := range slices.Sorted(maps.Keys(services[name].DependsOn)) {
+			place(dependency)
+		}
+		order = append(order, name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(services)) {
+		place(name)
+	}
+	return order
+}
+
+type process struct {
+	user    string
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	replies chan string
+	exited  chan struct{}
+	output  syncBuffer
+	mu      sync.Mutex
+}
+
+type syncBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
+func (s *scenario) start(t *testing.T, user string, env []string) *process {
+	t.Helper()
+	args := []string{"-n", "-u", user, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DO_NOT_TRACK=1"}
+	args = append(append(args, env...), s.binDir+"/bun", s.binDir+"/session.js")
+	p := &process{user: user, cmd: exec.Command("sudo", args...), replies: make(chan string), exited: make(chan struct{})}
+	var err error
+	p.stdin, err = p.cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := p.cmd.StdoutPipe()
+	require.NoError(t, err)
+	p.cmd.Stderr = &p.output
+	require.NoError(t, p.cmd.Start())
+	go func() {
+		defer close(p.exited)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64<<10), 4<<20)
+		for scanner.Scan() {
+			if reply, found := strings.CutPrefix(scanner.Text(), "reply "); found {
+				p.replies <- reply
+			} else {
+				_, _ = p.output.Write([]byte(scanner.Text() + "\n"))
+			}
+		}
+		_ = p.cmd.Wait()
+	}()
+	return p
+}
+
+func (s *scenario) startAs(t *testing.T, user string, env ...string) *process {
+	t.Helper()
+	p := s.start(t, user, append([]string{"HOME=/home/" + user}, env...))
+	t.Cleanup(func() { p.stop(t) })
+	return p
+}
+
+func (p *process) do(t *testing.T, op map[string]any, reply any) {
+	t.Helper()
+	p.doWithin(t, opBound, op, reply)
+}
+
+func (p *process) doWithin(t *testing.T, bound time.Duration, op map[string]any, reply any) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	line, err := json.Marshal(op)
+	require.NoError(t, err)
+	if _, err := p.stdin.Write(append(line, '\n')); err != nil {
+		t.Fatalf("send %s to %s's process: %v\n%s", op["op"], p.user, err, p.output.String())
+	}
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case answer := <-p.replies:
+		var failed struct {
+			Failed string `json:"failed"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(answer), &failed), "%s's process answered %s", p.user, answer)
+		if failed.Failed != "" {
+			t.Fatalf("%s's process could not run %s: %s\n%s", p.user, op["op"], failed.Failed, p.output.String())
+		}
+		require.NoError(t, json.Unmarshal([]byte(answer), reply), "%s's process answered %s", p.user, answer)
+	case <-p.exited:
+		t.Fatalf("%s's process ended before it answered %s:\n%s", p.user, op["op"], p.output.String())
+	case <-timer.C:
+		t.Fatalf("%s's process did not answer %s within %s:\n%s", p.user, op["op"], bound, p.output.String())
+	}
+}
+
+func (p *process) stop(t *testing.T) {
+	t.Helper()
+	_ = p.stdin.Close()
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-p.exited:
+	case <-timer.C:
+		if stdout, stderr, err := command(nil, commandBound, "sudo", "-n", "pkill", "-KILL", "-u", p.user); err != nil {
+			t.Logf("sudo pkill -u %s: %v\n%s%s", p.user, err, stdout, stderr)
+		}
+		<-p.exited
+	}
+	if t.Failed() {
+		t.Logf("%s's process wrote:\n%s", p.user, p.output.String())
+	}
+}

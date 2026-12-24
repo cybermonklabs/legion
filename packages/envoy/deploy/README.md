@@ -105,8 +105,11 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   service on a Postgres of its own, the token issuer (`envoy-identity issuer`), a JetStream NATS
   of its own, the one-shot `init`, database and provisioning jobs, and the listener, on a Docker
   network of its own that publishes only the hub's, the auth service's and the listener's ports, on
-  `127.0.0.1`. `compose/single-node-install.sh` prepares the machine once, as root. The site's Envoy
-  page ("Running Envoy on one machine") walks through it.
+  `127.0.0.1` and below 1024 (422, 930 and 920 by default). `compose/single-node-install.sh`
+  prepares the machine once, as root, for the sessions' OS user and the user who starts Dispatch;
+  it and `docker compose` run from a copy of `compose/` that only root can write, taken from the
+  release that `ENVOY_IMAGE_TAG` names. The site's Envoy page ("Running Envoy on one machine")
+  walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
 - `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
@@ -773,6 +776,14 @@ since Dispatch publishes it on the session's subject itself (`queueForUnknownSes
   it found at start, so a writer that replaces it by rename needs the container restarted), and set
   the listener's `ENVOY_DISPATCH_PRINCIPAL` to its subject (`system:serviceaccount:<namespace>:<name>`
   for a Kubernetes token).
+- **On the one-machine setup:** `single-node.compose.yml` sets this for you. Its listener trusts
+  the setup's own issuer (`ENVOY_OIDC_ISSUER=http://issuer:8080`, `ENVOY_OIDC_AUDIENCE=envoy-listener`)
+  for one account, `system:serviceaccount:envoy:dispatch`, which is also Dispatch's account at the
+  hub (`ENVOY_OIDC_ACCOUNTS` and `ENVOY_DISPATCH_PRINCIPAL`). The issuer writes Dispatch's token for
+  it as `token`, mode 0644, in `ENVOY_ACCOUNT_TOKEN_DIR`, the directory that `single-node-install.sh`
+  makes beside `DISPATCH_NATS_TOKEN_DIR` and writes into `compose/.env`. That directory carries the
+  same duties as `DISPATCH_NATS_TOKEN_DIR` (its entry in `compose/dispatch.env.example`), and the two
+  are never one directory. The token's audience is not the callout's, so the hub refuses it.
 
 Every one of Dispatch's direct messages needs both, `session:` routes included. The listener's
 start log names whom its send route takes source `dispatch` from on its `listener role marks:`
@@ -793,8 +804,9 @@ the settings from `docker compose config`, so `NAME=""` and `NAME="${UNSET:-}"` 
 the container would get them); started by hand,
 the refusal shows only in `docker compose ps` and `logs`. `listener.compose.yml` passes the
 listener's verifier, principal and shared token from the same file; `single-node.compose.yml`
-passes its verifier and principal, and no shared token, since its listener takes a session only
-on that session's broker token. On a Google Cloud VM, whose service account is Dispatch's identity:
+sets its verifier and principal from the setup's own issuer, and no shared token, since its
+listener takes a session only on that session's broker token. On a Google Cloud VM, whose service
+account is Dispatch's identity:
 
 ```bash
 cd packages/envoy/deploy

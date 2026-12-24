@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -112,12 +110,6 @@ check nothing:
 
   --nats URL           the NATS server, as a user that may read and create the buckets'
                        streams (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED in the environment)
-  --token-file PATH    connect instead as the topology service, through the auth service's
-                       callout, with the token PATH holds; its replies come on
-                       _INBOX_envoy._topology, and it is refused beside a credential variable,
-                       --inbox-prefix or --break-glass
-  --admit-wait D       wait up to D while the server refuses the credential at the start,
-                       trying again at most 10s apart (default 0: the connect's own ten tries)
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
@@ -160,8 +152,7 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 	flags.SetOutput(&parsed)
 	var f fence
 	var buckets stringList
-	var natsURL, operator, inboxPrefix, tokenFile string
-	var admitWait time.Duration
+	var natsURL, operator, inboxPrefix string
 	var breakGlass bool
 	replicas := 0
 	flags.Var((*stringList)(&f.kubeContexts), "kube-context", "a Kubernetes context to check")
@@ -176,8 +167,6 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
 	flags.BoolVar(&breakGlass, "break-glass", false, "run create as a listener's NATS user")
 	flags.StringVar(&operator, "operator", "", "who runs a --break-glass create")
-	flags.StringVar(&tokenFile, "token-file", "", "the topology service's token file")
-	flags.DurationVar(&admitWait, "admit-wait", 0, "the bound on waiting while the server refuses the credential")
 	err := flags.Parse(args[1:])
 	if action == "check" {
 		stderrf(stderr, "%s", bestEffortWarning)
@@ -231,15 +220,8 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
 		return 2
 	}
-	if refusal := credentialUsage(flags, tokenFile, breakGlass, admitWait); refusal != "" {
-		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
-		return 2
-	}
 	if breakGlass {
 		inboxPrefix = nats.InboxPrefix
-	}
-	if tokenFile != "" {
-		inboxPrefix = natsgrant.TopologyInbox
 	}
 	inbox, ok := inboxOption(inboxPrefix)
 	if !ok {
@@ -260,22 +242,17 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 		stderrf(stderr, "envoy-infra buckets: %v\n", err)
 		return 2
 	}
-	if action == "check" && len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
+	if action == "create" {
+		return createCommand(ctx, clk, stdout, stderr, natsURL, inbox, breakGlass, operator, buckets, replicas)
+	}
+	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		stderrf(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too\n")
 		return 2
-	}
-	options, err := credentialOptions(clk, inbox, tokenFile, admitWait)
-	if err != nil {
-		stderrf(stderr, "envoy-infra buckets: connect: %v\n", err)
-		return 1
-	}
-	if action == "create" {
-		return createCommand(ctx, clk, stdout, stderr, natsURL, options, breakGlass, operator, buckets, replicas)
 	}
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk)}, options...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk)}, inbox...)...)
 	if nc == nil {
 		return 1
 	}
@@ -339,49 +316,6 @@ func createUsage(flags *flag.FlagSet, action string, breakGlass bool, operator s
 	return ""
 }
 
-func credentialUsage(flags *flag.FlagSet, tokenFile string, breakGlass bool, admitWait time.Duration) string {
-	if admitWait < 0 {
-		return "--admit-wait must be 0 or greater"
-	}
-	if tokenFile == "" {
-		return ""
-	}
-	if breakGlass {
-		return "--break-glass runs as a listener's NATS user (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) and --token-file as the topology service: give one"
-	}
-	inboxSet := false
-	flags.Visit(func(set *flag.Flag) { inboxSet = inboxSet || set.Name == "inbox-prefix" })
-	if inboxSet {
-		return "--token-file takes its replies on " + natsgrant.TopologyInbox + ", the topology service's inbox prefix, already: leave --inbox-prefix off"
-	}
-	var set []string
-	for _, name := range []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar} {
-		if _, ok := operatorEnvironment(name); ok {
-			set = append(set, name)
-		}
-	}
-	if len(set) > 0 {
-		named := strings.Join(set, " and ")
-		return "--token-file and " + named + " each name a credential, and a run connects to NATS as one identity: unset " + named + " or leave --token-file off"
-	}
-	return ""
-}
-
-func credentialOptions(clk clock.Clock, inbox []bus.ConnectOption, tokenFile string, admitWait time.Duration) ([]bus.ConnectOption, error) {
-	options := inbox
-	if tokenFile != "" {
-		reader := natscred.ServiceFile(tokenFile, "--token-file")
-		if _, err := reader.Read(); err != nil {
-			return nil, err
-		}
-		options = append(options, bus.WithCredential(natscred.Service(reader)))
-	}
-	if admitWait > 0 {
-		options = append(options, bus.WithCredentialWait(admitWait, nil, nil), bus.WithStartClock(clk))
-	}
-	return options, nil
-}
-
 func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	prefix = strings.TrimSuffix(prefix, ".")
 	if prefix == "" || strings.ContainsAny(prefix, "*>") || strings.ContainsFunc(prefix, unicode.IsSpace) || slices.Contains(strings.Split(prefix, "."), "") {
@@ -393,12 +327,12 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, options []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
+func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
 	name := connectionName
 	if breakGlass {
 		name += "-break-glass"
 	}
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, options...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
 	if nc == nil {
 		return 1
 	}

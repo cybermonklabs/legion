@@ -3,7 +3,8 @@
 //
 // `init`, the one container of the setup that runs as root, gives each of the setup's named
 // volumes the setup's uid and mode 0700, since Docker makes a new volume owned by root. It writes
-// each secret only where none is there: the auth callout's seeds, the issuer's ES256 key and a
+// each secret only where none is there: the auth callout's seeds, the seed of the hub's static user
+// buckets (whose grant the topology service's does not widen to), the issuer's ES256 key and a
 // password for each database user, each in the volume of the one service that reads it, mode
 // 0600. A secret counts as there only where it parses, and each is written to a temporary file,
 // synced, renamed and its directory synced, since a lost key or password does not come back. It
@@ -36,11 +37,12 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/core"
 )
 
 const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --hub-config <dir> --callout-keys <dir>
-           --issuer-key <file> --superuser-database <dir> --broker-database <dir>
+           --buckets-seed <dir> --issuer-key <file> --superuser-database <dir> --broker-database <dir>
            --provision-database <dir> --role-service-database <dir> [--volume <dir>]...
        envoy-infra single-node database --address <postgres URL> --broker-database <dir>
            --provision-database <dir> --role-service-database <dir> [--wait <d>]
@@ -49,11 +51,13 @@ const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --hub
     file and volume gets its owner and mode again. Every file is mode 0600, owned by --owner,
     the setup's uid, and every directory a flag names, and each --volume, mode 0700.
   --hub-config gets rendered.conf, the hub's whole configuration (core.Authorization.ServerConfig,
-    which envoy-infra render nats-config prints): the auth callout's public keys and JetStream's
-    block; and nats.conf, which the hub runs: rendered.conf, with the monitor port bound to
-    loopback inside the hub's container (` + monitorAddress + `).
-  --callout-keys gets service.seed, issuer.seed and xkey.seed; --issuer-key the token issuer's
-    ES256 key (a PKCS #8 PEM P-256 key).
+    which envoy-infra render nats-config prints): the auth callout's public keys, the static user
+    buckets, and JetStream's block; and nats.conf, which the hub runs: rendered.conf, with the
+    monitor port bound to loopback inside the hub's container (` + monitorAddress + `).
+  --callout-keys gets service.seed, issuer.seed and xkey.seed; --buckets-seed gets buckets.seed,
+    the seed of the hub's user buckets (buckets.HubUser), which envoy-infra buckets create signs
+    in as with exactly buckets.Grant() and which the callout does not judge; --issuer-key gets the
+    token issuer's ES256 key (a PKCS #8 PEM P-256 key).
   --superuser-database gets password, Postgres's superuser password (POSTGRES_PASSWORD_FILE), and
     pgpass, the same password for the database job; --broker-database, --provision-database and
     --role-service-database each get pgpass, the password of the database user broker, of
@@ -100,6 +104,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&owner, "owner", "", "")
 	fs.StringVar(&s.hubConfig, "hub-config", "", "")
 	fs.StringVar(&s.callout, "callout-keys", "", "")
+	fs.StringVar(&s.bucketsSeed, "buckets-seed", "", "")
 	fs.StringVar(&s.issuerKey, "issuer-key", "", "")
 	fs.StringVar(&s.superuser, "superuser-database", "", "")
 	fs.StringVar(&s.broker, "broker-database", "", "")
@@ -126,7 +131,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() > 0 {
 		return usage(fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 	}
-	for _, required := range []string{s.hubConfig, s.callout, s.issuerKey, s.superuser, s.broker, s.provision, s.roleService} {
+	for _, required := range []string{s.hubConfig, s.callout, s.bucketsSeed, s.issuerKey, s.superuser, s.broker, s.provision, s.roleService} {
 		if required == "" {
 			return usage("every flag but --volume is required")
 		}
@@ -156,10 +161,10 @@ func parseOwner(value string) (owner, error) {
 }
 
 type setup struct {
-	owner                                                                    owner
-	hubConfig, callout, issuerKey, superuser, broker, provision, roleService string
-	volumes                                                                  []string
-	log                                                                      io.Writer
+	owner                                                                                 owner
+	hubConfig, callout, bucketsSeed, issuerKey, superuser, broker, provision, roleService string
+	volumes                                                                               []string
+	log                                                                                   io.Writer
 }
 
 type databaseUser struct {
@@ -175,7 +180,7 @@ func databaseUsers(broker, provision, roleService string) []databaseUser {
 }
 
 func (s setup) init() error {
-	dirs := append([]string{s.hubConfig, s.callout, filepath.Dir(s.issuerKey), s.superuser, s.broker, s.provision, s.roleService}, s.volumes...)
+	dirs := append([]string{s.hubConfig, s.callout, s.bucketsSeed, filepath.Dir(s.issuerKey), s.superuser, s.broker, s.provision, s.roleService}, s.volumes...)
 	for _, dir := range dirs {
 		if err := own(dir, s.owner, 0o700); err != nil {
 			return err
@@ -191,15 +196,17 @@ func (s setup) init() error {
 		}},
 		Callout: &core.AuthCallout{ServiceUser: calloutServiceUser},
 	}
+	var bucketsKey string
 	for _, key := range []struct {
-		name   string
-		create func() (nkeys.KeyPair, error)
-		prefix nkeys.PrefixByte
-		public *string
+		dir, name string
+		create    func() (nkeys.KeyPair, error)
+		prefix    nkeys.PrefixByte
+		public    *string
 	}{
-		{"service.seed", nkeys.CreateUser, nkeys.PrefixByteUser, &authorization.Users[0].NKey},
-		{"issuer.seed", nkeys.CreateAccount, nkeys.PrefixByteAccount, &authorization.Callout.Issuer},
-		{"xkey.seed", nkeys.CreateCurveKeys, nkeys.PrefixByteCurve, &authorization.Callout.XKey},
+		{s.callout, "service.seed", nkeys.CreateUser, nkeys.PrefixByteUser, &authorization.Users[0].NKey},
+		{s.callout, "issuer.seed", nkeys.CreateAccount, nkeys.PrefixByteAccount, &authorization.Callout.Issuer},
+		{s.callout, "xkey.seed", nkeys.CreateCurveKeys, nkeys.PrefixByteCurve, &authorization.Callout.XKey},
+		{s.bucketsSeed, "buckets.seed", nkeys.CreateUser, nkeys.PrefixByteUser, &bucketsKey},
 	} {
 		parse := func(raw []byte) (string, error) {
 			prefix, _, err := nkeys.DecodeSeed(bytes.TrimSpace(raw))
@@ -212,7 +219,7 @@ func (s setup) init() error {
 			}
 			return pair.PublicKey()
 		}
-		public, err := s.secret(filepath.Join(s.callout, key.name), parse, func() ([]byte, error) {
+		public, err := s.secret(filepath.Join(key.dir, key.name), parse, func() ([]byte, error) {
 			pair, err := key.create()
 			if err != nil {
 				return nil, err
@@ -224,6 +231,9 @@ func (s setup) init() error {
 		}
 		*key.public = public
 	}
+	hubUser := buckets.HubUser(bucketsKey)
+	hubUser.HasSeed = true
+	authorization.Users = append(authorization.Users, hubUser)
 	config, err := authorization.ServerConfig([]string{hubHeader})
 	if err != nil {
 		return err

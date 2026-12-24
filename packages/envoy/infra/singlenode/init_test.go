@@ -22,7 +22,7 @@ import (
 )
 
 type initDirs struct {
-	root, hubConfig, callout, issuerKey, superuser, broker, provision, roleService, natsData, listenerToken string
+	root, hubConfig, callout, bucketsSeed, issuerKey, superuser, broker, provision, roleService, natsData, listenerToken string
 }
 
 func newInitDirs(t *testing.T) initDirs {
@@ -39,6 +39,7 @@ func newInitDirs(t *testing.T) initDirs {
 		root:          root,
 		hubConfig:     volume("hub-config"),
 		callout:       volume("callout-keys"),
+		bucketsSeed:   volume("provision-seed"),
 		issuerKey:     filepath.Join(volume("issuer-key"), "key.pem"),
 		superuser:     volume("superuser-database"),
 		broker:        volume("broker-database"),
@@ -54,6 +55,7 @@ func (d initDirs) args() []string {
 		"--owner", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"--hub-config", d.hubConfig,
 		"--callout-keys", d.callout,
+		"--buckets-seed", d.bucketsSeed,
 		"--issuer-key", d.issuerKey,
 		"--superuser-database", d.superuser,
 		"--broker-database", d.broker,
@@ -168,7 +170,7 @@ func TestInitWritesEachSecretForItsOwnReaderAlone(t *testing.T) {
 	runInit(t, d.args())
 
 	for _, private := range []string{
-		filepath.Join(d.callout, "service.seed"), filepath.Join(d.callout, "issuer.seed"), filepath.Join(d.callout, "xkey.seed"),
+		filepath.Join(d.callout, "service.seed"), filepath.Join(d.callout, "issuer.seed"), filepath.Join(d.callout, "xkey.seed"), filepath.Join(d.bucketsSeed, "buckets.seed"),
 		d.issuerKey, filepath.Join(d.hubConfig, "rendered.conf"), filepath.Join(d.hubConfig, "nats.conf"), filepath.Join(d.superuser, "password"), filepath.Join(d.superuser, "pgpass"),
 		filepath.Join(d.broker, "pgpass"), filepath.Join(d.provision, "pgpass"), filepath.Join(d.roleService, "pgpass"),
 	} {
@@ -176,7 +178,7 @@ func TestInitWritesEachSecretForItsOwnReaderAlone(t *testing.T) {
 			t.Errorf("%s has mode %04o, want 0600", private, got)
 		}
 	}
-	for _, dir := range []string{d.hubConfig, d.callout, filepath.Dir(d.issuerKey), d.superuser, d.broker, d.provision, d.roleService, d.natsData, d.listenerToken} {
+	for _, dir := range []string{d.hubConfig, d.callout, d.bucketsSeed, filepath.Dir(d.issuerKey), d.superuser, d.broker, d.provision, d.roleService, d.natsData, d.listenerToken} {
 		if got := mode(t, dir); got != 0o700 {
 			t.Errorf("the volume %s has mode %04o, want 0700", dir, got)
 		}
@@ -216,18 +218,26 @@ func TestInitWritesEachSecretForItsOwnReaderAlone(t *testing.T) {
 		t.Errorf("the hub runs %q, want the rendered configuration with its monitor on loopback alone", got)
 	}
 	config := read(t, filepath.Join(d.hubConfig, "rendered.conf"))
+	bucketsKey := publicOf(t, filepath.Join(d.bucketsSeed, "buckets.seed"))
+	if !strings.HasPrefix(bucketsKey, "U") {
+		t.Fatalf("buckets.seed is the seed of %s, want a user's", bucketsKey)
+	}
 	for _, want := range []string{
 		`issuer: "` + publicOf(t, filepath.Join(d.callout, "issuer.seed")) + `"`,
 		`xkey: "` + publicOf(t, filepath.Join(d.callout, "xkey.seed")) + `"`,
-		`auth_users: ["` + publicOf(t, filepath.Join(d.callout, "service.seed")) + `"]`,
+		`auth_users: ["` + publicOf(t, filepath.Join(d.callout, "service.seed")) + `", "` + bucketsKey + `"]`,
+		"    # buckets\n",
+		`"nkey": "` + bucketsKey + `"`,
+		`"$JS.API.STREAM.CREATE.KV_envoy_sessions"`,
+		`"_INBOX_envoy_buckets.>"`,
 		"sync_interval: always",
 	} {
 		if !bytes.Contains(config, []byte(want)) {
 			t.Errorf("the hub's configuration lacks %s:\n%s", want, config)
 		}
 	}
-	for _, seed := range []string{"service.seed", "issuer.seed", "xkey.seed"} {
-		if bytes.Contains(config, bytes.TrimSpace(read(t, filepath.Join(d.callout, seed)))) {
+	for _, seed := range []string{filepath.Join(d.callout, "service.seed"), filepath.Join(d.callout, "issuer.seed"), filepath.Join(d.callout, "xkey.seed"), filepath.Join(d.bucketsSeed, "buckets.seed")} {
+		if bytes.Contains(config, bytes.TrimSpace(read(t, seed))) {
 			t.Fatalf("the hub's configuration holds the seed of %s", seed)
 		}
 	}
@@ -238,11 +248,12 @@ func TestASecretThatDoesNotParseIsWrittenAgainAndTheHubFollowsIt(t *testing.T) {
 	runInit(t, d.args())
 	brokerPassword := read(t, filepath.Join(d.broker, "pgpass"))
 	for path, broken := range map[string]string{
-		filepath.Join(d.callout, "issuer.seed"): "SUAM" + strings.Repeat("A", 54),
-		d.issuerKey:                             string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{0}})),
-		filepath.Join(d.provision, "pgpass"):    "*:*:broker:broker:" + strings.Repeat("0", 64) + "\n",
-		filepath.Join(d.superuser, "password"):  "short\n",
-		filepath.Join(d.roleService, "pgpass"):  "",
+		filepath.Join(d.callout, "issuer.seed"):      "SUAM" + strings.Repeat("A", 54),
+		filepath.Join(d.bucketsSeed, "buckets.seed"): "SAAM" + strings.Repeat("A", 54),
+		d.issuerKey:                            string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{0}})),
+		filepath.Join(d.provision, "pgpass"):   "*:*:broker:broker:" + strings.Repeat("0", 64) + "\n",
+		filepath.Join(d.superuser, "password"): "short\n",
+		filepath.Join(d.roleService, "pgpass"): "",
 	} {
 		if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
@@ -253,8 +264,8 @@ func TestASecretThatDoesNotParseIsWrittenAgainAndTheHubFollowsIt(t *testing.T) {
 	}
 	runInit(t, d.args())
 
-	for _, seed := range []string{"issuer.seed", "xkey.seed"} {
-		public := publicOf(t, filepath.Join(d.callout, seed))
+	for _, seed := range []string{filepath.Join(d.callout, "issuer.seed"), filepath.Join(d.callout, "xkey.seed"), filepath.Join(d.bucketsSeed, "buckets.seed")} {
+		public := publicOf(t, seed)
 		if !bytes.Contains(read(t, filepath.Join(d.hubConfig, "rendered.conf")), []byte(public)) {
 			t.Errorf("the hub's configuration does not name the new %s's public key %s", seed, public)
 		}

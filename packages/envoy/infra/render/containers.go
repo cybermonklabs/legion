@@ -270,13 +270,14 @@ func secretsBrokerContainers(args []string, stdout, stderr io.Writer) int {
 
 func roleServiceProvisionContainers(args []string, stdout, stderr io.Writer) int {
 	c := newContainerFlags("role-service-provision-containers",
-		"--image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --region <r> --log-group <g>", stderr,
+		"--image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>", stderr,
 		append([]stringFlag{
 			{"nats-audience", "natsAudience", "natsAudience: the audience the job's token writer asks STS for"},
 			{"authority-address", "", "the generation authority's address, postgres://role_generation_provision@<authorityEndpoint>:5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem in the component"},
+			{"buckets-seed-secret-arn", "bucketsSeedSecretArn", "bucketsSeedSecretArn: the secret holding the hub's buckets user's seed, which ECS injects"},
 		}, commonContainerFlags...),
 		[]stringFlag{{"nats-url", "natsUrls", "natsUrls: one hub URL; give it once per URL"}})
-	if code, stop := c.parse(args, "image", "nats-url", "nats-audience", "authority-address", "region", "log-group"); stop {
+	if code, stop := c.parse(args, "image", "nats-url", "nats-audience", "authority-address", "buckets-seed-secret-arn", "region", "log-group"); stop {
 		return code
 	}
 	if err := rendering.CheckNatsAudience("natsAudience", c.get("nats-audience")); err != nil {
@@ -287,6 +288,7 @@ func roleServiceProvisionContainers(args []string, stdout, stderr io.Writer) int
 	}
 	return c.print(stdout, rendering.ProvisionContainerDefinitions(rendering.Provision{
 		Image: c.get("image"), Audience: c.get("nats-audience"), NatsURLs: *c.lists["nats-url"],
-		AuthorityAddress: c.get("authority-address"), LogGroup: c.get("log-group"), Region: c.get("region"),
+		AuthorityAddress: c.get("authority-address"), BucketsSeedArn: c.get("buckets-seed-secret-arn"),
+		LogGroup: c.get("log-group"), Region: c.get("region"),
 	}))
 }

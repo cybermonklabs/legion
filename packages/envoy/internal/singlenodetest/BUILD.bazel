@@ -1,0 +1,6 @@
+load("//bazel/go:defs.bzl", "all_files")
+
+# gazelle:exclude onemachine_test.go
+# gazelle:exclude scenario_test.go
+
+all_files()
