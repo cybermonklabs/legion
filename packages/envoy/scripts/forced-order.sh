@@ -1,71 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-compile <dir>] <package>...
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... -prepare <dir>
-#
-# Runs the forced-order tests of each package on the hooked nats-server: every test named
-# TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
-# carries the hold points internal/testnats/hooks.go drives. The hooks are no fork: the script's
-# preparation, scripts/forced-order-prepare.sh, which it sources and which also runs alone,
-# copies nats-server's module at that version out of the module cache, applies
-# packages/envoy/internal/testnats/testdata/hooked/v<server>/server.patch to the copy, adds the
-# shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
-# package, and points the build at the copy through a replace directive (go refuses an -overlay
-# of a file in the module cache); the script builds the tests there. A module of the
-# workspace (go.work) builds with a private copy of the workspace file that resolves the same
-# `use` paths and adds the replacement, so every other module version is the one CI links, except
-# where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
-# changes no other version. A workspace that does not use the module, or that replaces a
-# module with a directory, is refused. Replacements whose targets are module versions remain in
-# the copied workspace. A module whose build replaces nats-server with a directory is refused,
-# since the hooks patch a released module. One whose build replaces it with a module version (the
-# nats-server fork's release) is hooked at that version: without -server, the script copies the
-# replacement module, and the hooked copy's replace takes the replacement's place.
-# A module with no workspace builds on a copy of its go.mod with the replace added (go test
-# -modfile, which go refuses in a workspace).
-# The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
-# nats-server changes, and no
-# build without this script sees a hook.
-#
-#   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
-#                    directory); packages/envoy by default. The packages are relative to it.
-#   -server <v>      the nats-server the tests link; by default the one the build links: the
-#                    module version that replaces nats-server where the build replaces it (the
-#                    nats-server fork's release, whose VERSION is 2.15.4, today), and otherwise the
-#                    version it requires. 2.10.29, the other hooked version, is always the upstream
-#                    release. A version testdata/hooked
-#                    has no directory for is refused, so a module that moves to a new
-#                    nats-server fails here until its hooks are ported, and so is an empty one,
-#                    so a step written `-server "$V"` with V unset does not test the default.
-#   -drop <point>    removes the hook calls naming that point, exactly, from the patched copy
-#                    before the build, so the point is never reached: the control that a test
-#                    holding there fails without it. A name no hook call of that version's hooks
-#                    passes is refused before the build, so a mistyped point cannot "fail" a test
-#                    on a compile error instead. Repeatable.
-#   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
-#                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
-#                    not take the default.
-#   -prepare <dir>   runs no test and takes no package: builds the hooked copy and the copied
-#                    workspace file in <dir>, an existing directory, as before a test run, and
-#                    prints `GOWORK=<that file>`, so another command (the sleep check, //.github/scripts:check_test_sleeps)
-#                    can load the odatrace files against the hooked nats-server. A missing <dir>
-#                    is refused, and so is a module with no workspace, which no workspace file
-#                    builds.
-#
-#   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
-#                    mode in a build action, then runs the binaries without the Go compiler.
-#
-# It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
-# runs none (every one it declares skipped), so a step that names a package whose tests were
-# renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
-# line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
-# Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
-# The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
-# go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to the refusal of a package whose tests all
-# skipped, and -prepare to its refusal of a missing directory and to the workspace file it prints.
-# The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
-# directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -186,7 +119,7 @@ for point in ${drops[@]+"${drops[@]}"}; do
   echo "forced-order.sh: dropped $removed hook line(s) naming \"$point\"" >&2
 done
 
-echo "forced-order.sh: nats-server v$server ($source_module), hooked by $patch_dir, in $module, built in $build" >&2
+echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
 if [ -n "$preparing" ]; then
   echo "GOWORK=$workfile"
   exit 0

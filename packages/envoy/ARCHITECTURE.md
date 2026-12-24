@@ -150,7 +150,7 @@ The three share one module, which pins their dependency versions, and one image;
   It bounds every letter's encoded body (`MaxBody`) and is the one decoder of a sender notice, so a reader takes the bound from it and keeps no copy of the rule.
   `cmd/listener` and `cmd/role-notice-probe` import it, and a role service, which this module does not hold yet, is to import it too, rather than `cmd/listener`, and render no letter of its own.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role lease read) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role lease read and the role service's chain request and answer) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.

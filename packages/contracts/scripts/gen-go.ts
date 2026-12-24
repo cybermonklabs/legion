@@ -260,6 +260,7 @@ import {
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
+import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderRoleClaimGo, renderRoleClaimSchema } from "./gen-go-role-claim";
@@ -2208,6 +2209,8 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
     rendered: renderEnvoyNativeRolesGo(),
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
+    rendered: renderEnvoyNativeRoleChainGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];

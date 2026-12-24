@@ -141,6 +141,9 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	}
 	if c.Pending != nil {
 		err = p.store.PutClaimAndDeliveryTx(ctx, tx, supervise.StoredClaim(c), *c.Pending)
+		if err == nil {
+			err = markOwnerToldTx(ctx, tx, p.records, c, *c.Pending)
+		}
 	} else {
 		err = p.store.PutClaimTx(ctx, tx, c)
 	}

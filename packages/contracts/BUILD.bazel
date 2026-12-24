@@ -226,7 +226,6 @@ filegroup(
         # src/__tests__/transport.test.ts reads.
         "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
-        "testdata/approval-readers.json",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -306,15 +305,6 @@ filegroup(
 )
 
 all_files()
-
-# keep
-exports_files(
-    ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
 
 # keep
 exports_files(
@@ -489,6 +479,7 @@ exports_files(
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
         "fixtures/envoy-native/role-lease-read.json",
+        "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/transfer.json",
     ],

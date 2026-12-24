@@ -30,6 +30,7 @@ import {
   seedAgents,
   setInterests,
   setLiveSessions,
+  setSessionRecord,
   shownAgentRows,
   toggleAgentGroup,
 } from "./agents";
@@ -4305,7 +4306,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Nobody holds this" });
-  const gone = await createIssue({ project: "CORE", title: "Held by a session that is gone" });
+  const gone = await createIssue({ project: "CORE", title: "The claim holder has stopped" });
   const token = await mintAgentToken("claim-lapsed", "alice");
   const holder = { session_id: "e2e-claim-lapsed", title: "Lapsed holder" };
   await setLiveSessions([holder]);
@@ -4314,7 +4315,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     as: "agent",
     token,
   });
-  await setLiveSessions([]);
+  await setSessionRecord(holder.session_id, "absent");
   let holding = true;
   const held: Route[] = [];
   await page.route(
