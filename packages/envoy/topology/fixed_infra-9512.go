@@ -138,23 +138,25 @@ func markEndedSessions(live, starts uint64) uint64 {
 // live sessions live when the window opens and starts session starts a minute. D = L + M + W × S
 // is the sessions that can hold an ended record within W: each session live when the window opens,
 // each session marked then, which has no presence and so is not live, and each session that starts
-// within the window. A caller passes starts (S) rounded up to the next whole session start a
-// minute.
+// within the window. S is ten times the larger of the busiest 216-hour average and the busiest
+// 312-hour average of the measured session start rate, rounded up to a whole start a minute: D
+// counts starts over W, 216 hours, and T over W and the tombstone keep, 312 hours, so one S serves
+// both.
 func MarkRecordsMaxCount(live, starts uint64) uint64 {
 	return MarkStandingMax + markEndedSessions(live, starts)
 }
 
 // MarkTombstonesMaxCount is T = L + M + (W + the tombstone keep) × S, the most markcopy.<sid>
 // tombstones at once, for live sessions live when the window opens and starts session starts a
-// minute. A caller passes starts (S) rounded up to the next whole session start a minute.
+// minute, S as MarkRecordsMaxCount defines it.
 func MarkTombstonesMaxCount(live, starts uint64) uint64 {
 	return live + MarkStandingMax + (MarkWindowMinutes+MarkTombstoneKeepMinutes)*starts
 }
 
 // EndKeysMaxCount is 2 × O × D, the most end keys at once: an owner key end.<owner>.<sid> and an
 // operator key end.<owner>.<sid>.op for each of owners owners and each session D counts, for live
-// sessions live when the window opens and starts session starts a minute. A caller passes starts
-// (S) rounded up to the next whole session start a minute.
+// sessions live when the window opens and starts session starts a minute, S as MarkRecordsMaxCount
+// defines it.
 func EndKeysMaxCount(live, starts, owners uint64) uint64 {
 	return 2 * owners * markEndedSessions(live, starts)
 }
@@ -163,17 +165,28 @@ func sessionMarksKeyBytes(key, value int) uint64 {
 	return uint64(StoredRecordBytes(len("$KV."+SessionMarksBucket+".")+key, MarkCompareAndSetHeaderBytes, value))
 }
 
-func sessionMarksRecordBytes() uint64 {
+// SessionMarksRecordBytes is the bytes SessionMarksBucket's stream stores for one mark.<sid> record
+// at its bound: the longest key, fan-out's compare-and-set header block and
+// native.MarkRecordMaxBytes, as StoredRecordBytes counts them. SessionMarksNeedBytes counts each
+// record at this size.
+func SessionMarksRecordBytes() uint64 {
 	return sessionMarksKeyBytes(len(native.MarkRecordKeyPrefix)+native.NativeSessionIDMaxBytes, native.MarkRecordMaxBytes)
 }
 
 const sessionEndsOwnerKeyMaxBytes = len("$KV."+SessionEndsBucket+"."+native.EndKeyPrefix) + native.MarkOwnerMaxBytes + len(".") + native.NativeSessionIDMaxBytes
 
-func sessionEndsOwnerKeyBytes() uint64 {
+// SessionEndsOwnerKeyBytes is the bytes SessionEndsBucket's stream stores for one owner's end key
+// end.<owner>.<sid> at its bound: the longest key, the owner's Nats-Msg-Id header block and
+// native.MarkEndMaxBytes. SessionEndsNeedBytes counts each owner key at this size.
+func SessionEndsOwnerKeyBytes() uint64 {
 	return uint64(StoredRecordBytes(sessionEndsOwnerKeyMaxBytes, MarkOwnerEndKeyHeaderBytes, native.MarkEndMaxBytes))
 }
 
-func sessionEndsOperatorKeyBytes() uint64 {
+// SessionEndsOperatorKeyBytes is the bytes SessionEndsBucket's stream stores for one operator's
+// end key end.<owner>.<sid>.op at its bound: the longest key, the operator's compare-and-set
+// header block and native.MarkEndMaxBytes. SessionEndsNeedBytes counts each operator key at this
+// size.
+func SessionEndsOperatorKeyBytes() uint64 {
 	return uint64(StoredRecordBytes(sessionEndsOwnerKeyMaxBytes+len(native.EndOperatorSuffix), MarkCompareAndSetHeaderBytes, native.MarkEndMaxBytes))
 }
 
@@ -194,7 +207,7 @@ func fanoutMarkKeyBytes(key, value int) uint64 {
 func SessionMarksNeedBytes(live, starts uint64) uint64 {
 	records := MarkRecordsMaxCount(live, starts)
 	held := records + MarkTombstonesMaxCount(live, starts)
-	return records*sessionMarksRecordBytes() +
+	return records*SessionMarksRecordBytes() +
 		held*sessionMarksKeyBytes(len(native.HeldKeyPrefix)+native.NativeSessionIDMaxBytes, native.HeldMaxBytes) +
 		sessionMarksKeyBytes(len(native.FanoutIdentityKey), native.IdentityRecordMaxBytes) +
 		sessionMarksKeyBytes(len(native.EndsIdentityKey), native.IdentityRecordMaxBytes) +
@@ -215,8 +228,8 @@ func SessionMarksNeedBytes(live, starts uint64) uint64 {
 // whole session start a minute.
 func SessionEndsNeedBytes(live, starts, owners uint64) uint64 {
 	each := owners * markEndedSessions(live, starts)
-	return each*sessionEndsOwnerKeyBytes() +
-		each*sessionEndsOperatorKeyBytes() +
+	return each*SessionEndsOwnerKeyBytes() +
+		each*SessionEndsOperatorKeyBytes() +
 		uint64(StoredRecordBytes(len("$KV."+SessionEndsBucket+".hold.barrier"), MarkCompareAndSetHeaderBytes, native.MarkEndMaxBytes))
 }
 
