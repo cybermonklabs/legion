@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -182,13 +183,33 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		if len(rows) != bounds+1 || rows[len(rows)-1].nextAt.After(rig.now) {
 			t.Fatalf("check_bound rows of %s after its resume with look 1 open = %d, want %d due now: the resume names the bound its park dropped", waitChild, len(rows), bounds+1)
 		}
+		if _, after := lookStartsAfterTheEnd(t, rig, check); after != 1 {
+			t.Fatalf("look 1 starts of %s queued after the park's end of its %s, at its resume = %d, want 1", waitChild, check.Role, after)
+		}
 		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: 1, Cause: "look bound", OpenedAt: check.OpenedAt})
 		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
 		if got := rig.check(waitChild); got.Looks != 2 || !got.LookOpen || !got.Last || got.LastWakeKind != wakeBound {
 			t.Fatalf("the resumed check of %s after look 1 ended past its bound = %+v, want its last look 2 open, woken by the bound", waitChild, got)
 		}
-		if got := len(rig.lookStarts(waitChild)); got != looks+1 {
-			t.Fatalf("look starts of %s after its resume and its bound = %d, want %d", waitChild, got, looks+1)
+		if got := len(rig.lookStarts(waitChild)); got != looks+2 {
+			t.Fatalf("look starts of %s after its resume and its bound = %d, want %d: the resume's start of look 1 and the bound's look 2", waitChild, got, looks+2)
+		}
+	})
+
+	t.Run("a look whose start and the park's end are both queued at the resume", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		check := rig.check(waitChild)
+		if ended, after := lookStartsAfterTheEnd(t, rig, check); !ended || after != 0 || len(rig.lookStarts(waitChild)) != 1 {
+			t.Fatalf("%s after the park: its %s's end queued %t, look starts after that end %d, look starts %d; want the end queued after look 1's one start",
+				waitChild, check.Role, ended, after, len(rig.lookStarts(waitChild)))
+		}
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		if _, after := lookStartsAfterTheEnd(t, rig, check); after != 1 {
+			t.Fatalf("look %d starts of %s queued after the park's end of its %s, at its resume = %d, want 1: the start queued before that end runs first, and the end then stops its checker",
+				check.Looks, waitChild, check.Role, after)
 		}
 	})
 
@@ -258,4 +279,28 @@ func seedLiveChecker(t *testing.T, rig *waitRig, check record.ProductionCheck) {
 		string(token), int64(waitGeneration), check.Looks, check.OpenedAt, check.LookID); err != nil {
 		t.Fatalf("seed the %s's look task: %v", check.Role, err)
 	}
+}
+
+func lookStartsAfterTheEnd(t *testing.T, rig *waitRig, check record.ProductionCheck) (ended bool, after int) {
+	t.Helper()
+	var end int64
+	var starts []int64
+	for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise") {
+		var request record.SuperviseRequest
+		if err := json.Unmarshal(row.payload, &request); err != nil {
+			t.Fatalf("decode %s's supervise row %d: %v", waitChild, row.id, err)
+		}
+		switch {
+		case request.Op == "end_session" && request.Role == check.Role:
+			end = max(end, row.id)
+		case request.Op == "start" && request.CheckLook == check.Looks && request.LookID == check.LookID:
+			starts = append(starts, row.id)
+		}
+	}
+	for _, id := range starts {
+		if id > end {
+			after++
+		}
+	}
+	return end != 0, after
 }
