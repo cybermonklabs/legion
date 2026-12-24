@@ -26,16 +26,6 @@ import (
 
 const placeholderKey = "read-per-call"
 
-// Run makes one run of the loop. Every outcome of the request is a Result: the model's reply,
-// or a Fault saying why the run ended short of one, each with every step that finished and what
-// those steps spent. The error is for a request the loop cannot run at all, for the caller's
-// context ending, and for a callback that returned an error; the Result then still carries what
-// the calls made so far produced and cost. A reply Request.Check refuses is asked for again
-// inside the same run and the same bounds, at most Request.AskAgain times (doc.go, "Asking
-// again"); a call whose reply the provider cut for length is made again, without that reply, at
-// most Request.CallAgainWhenCut times (doc.go, "A reply cut for length"); and a reply out of form
-// on a call that carried no schema is dropped, and the run's next call is its last (doc.go, "The
-// structured reply").
 func Run(ctx context.Context, req Request) (Result, error) {
 	if err := req.validate(); err != nil {
 		return Result{}, err
@@ -749,8 +739,6 @@ func reasoningReported(usage provider.Usage) bool {
 	return chat.Details != nil && chat.Details.Reasoning != nil
 }
 
-// SumUsage is two usages added, their costs included; the sum is metered where either side is,
-// and its reasoning reported where either side's is.
 func SumUsage(a, b Usage) Usage {
 	return Usage{
 		Input: a.Input + b.Input, Output: a.Output + b.Output,
