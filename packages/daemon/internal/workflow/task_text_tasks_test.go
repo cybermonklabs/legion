@@ -27,8 +27,8 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"planner", "implementer:b"}, agents: []claim.Agent{"planner", "impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: bSteps, agents: []claim.Agent{"planner", "impl-b", "bt"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c", "tester"}, agents: []claim.Agent{"c", "tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -45,10 +45,10 @@ func twoTasks(t *testing.T, root record.Issue, version int, aText, bText string,
 	return laterVersion(t, root.Key, root.Generation, version,
 		plan.Task{ID: "a", Text: aText, Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
 		plan.Task{ID: "b", Text: bText, Steps: steps},
-		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "tester"}}})
+		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester"}}})
 }
 
-var bSteps = []string{"planner", "implementer:b"}
+var bSteps = []string{"planner", "implementer:b", "tester:bt"}
 
 func retextA(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, version int) {
 	t.Helper()
