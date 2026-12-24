@@ -16,21 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// nodeStandIn stands in for nats-server: it says ready, records SIGHUP, and exits 0 on SIGTERM.
 const nodeStandIn = `trap 'echo hup' HUP
 trap 'echo term; exit 0' TERM
 echo ready
 while :; do sleep 0.05; done`
 
-// nodeTestOutput is a stand-in server's output, safe to read while the server writes it.
 type nodeTestOutput struct{ logtest.Buffer }
 
-// lines is how many times word ends a line of the output.
 func (o *nodeTestOutput) lines(word string) int {
 	return strings.Count(o.String(), word+"\n")
 }
 
-// nodeProcState is the state letter of /proc/<pid>/stat, or "" once the process is gone.
 func nodeProcState(pid int) string {
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
@@ -96,7 +92,6 @@ func TestTheNodeSupervisorKillsStopsAndRestartsItsServer(t *testing.T) {
 		t.Errorf("Reload of a killed server: %v, want errNodeNotRunning", err)
 	}
 
-	// Restart of a killed server starts it; of a running one, ends it with SIGTERM first.
 	if err := s.Restart(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +109,6 @@ func TestTheNodeSupervisorKillsStopsAndRestartsItsServer(t *testing.T) {
 	}
 	testwait.Eventually(t, "the server to start a third time", func() bool { return out.lines("ready") == 3 })
 
-	// The control directory: a reload request, then stop-supervisor, each answered in <tag>.done.
 	dir := t.TempDir()
 	for tag, command := range map[string]string{"a": "reload", "b": "stop-supervisor"} {
 		if err := os.WriteFile(filepath.Join(dir, tag+".req"), []byte(command+"\n"), 0o644); err != nil {
@@ -253,7 +247,6 @@ func TestANodeAnswerCarriesTheContainersMemoryAndTheServersGoMemLimit(t *testing
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// The shell's own environment lacks the variable until it execs sleep.
 	testwait.Eventually(t, "the server to exec sleep", func() bool {
 		comm, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(s.PID()), "comm"))
 		return string(comm) == "sleep\n"

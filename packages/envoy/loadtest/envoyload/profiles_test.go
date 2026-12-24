@@ -43,8 +43,6 @@ func resolveTestProfile(t *testing.T, pf *ProfilesFile, scale string, axes map[s
 
 func buildTestProfileSchedule(t *testing.T, resolved ResolvedProfile, seed int64) Schedule {
 	t.Helper()
-	// Twenty minutes represent even the 0.0042/s Slack rate with five events;
-	// its doubled rate has ten, avoiding a one-event quantization error when an axis is doubled.
 	schedule, err := BuildSchedule(resolved, seed, 20*time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -116,8 +114,6 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 	}
 }
 
-// offeredTestStatistics retains every family, recipient kind, route/event and
-// both turnover counts: comparing only totals would hide coupled dimensions.
 func offeredTestStatistics(m OfferedMeasures) map[string]map[string]float64 {
 	webhooks := make(map[string]float64)
 	for route, events := range m.WebhookDeliveriesPerS {
@@ -152,8 +148,6 @@ func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 	pf := committedTestProfiles(t)
 	resolved := resolveTestProfile(t, pf, "1", nil)
 	base := offeredTestStatistics(buildTestProfileSchedule(t, resolved, 731).MeasureOffered())
-	// First hold the unscaled record to the actual committed quantities. This
-	// makes a zero-valued or target-echoing independence test insufficient.
 	target := profileStatistics(&resolved.Axes)
 	for axis, statistics := range base {
 		for statistic, got := range statistics {
@@ -248,7 +242,6 @@ func TestTheTenTimesProfileScalesEachGrowingAxisAndKeepsTheDistributions(t *test
 			t.Fatalf("scale %s changed a kept distribution", scale)
 		}
 	}
-	// Mutating one resolved profile must not mutate the version or another resolve.
 	isolated := resolveTestProfile(t, pf, "10", nil)
 	isolated.Axes.StoredPerSByFamily.Value["github"] = 1
 	isolated.Axes.RecipientsPerMessageByKind.Value["session"][0].Share = 1
@@ -380,7 +373,6 @@ func TestTheCompareCommandNamesEachAxisPastTwentyPercent(t *testing.T) {
 	if err := json.Unmarshal(output.Bytes(), &shown); err != nil || shown.Scale != "fanout" || shown.Version != profileTestVersion {
 		t.Fatalf("show result = %+v, error %v", shown, err)
 	}
-	// The threshold is strict, and a missing family must not disappear in totals.
 	for i := range traffic.Quantities {
 		if traffic.Quantities[i].ID == "T10" {
 			traffic.Quantities[i].Value = 21.9 * 1.2
@@ -439,7 +431,6 @@ func TestTheSameSeedGivesTheSameSchedule(t *testing.T) {
 	if _, err := BuildSchedule(resolved, 0, 5*time.Minute); err == nil || !strings.Contains(err.Error(), "seed") {
 		t.Fatalf("zero seed error = %v", err)
 	}
-	// Measures must respond to the record, rather than echoing the target.
 	before := first.MeasureOffered()
 	first.Registrations = nil
 	first.QuestionMaps = nil
@@ -449,10 +440,6 @@ func TestTheSameSeedGivesTheSameSchedule(t *testing.T) {
 	}
 }
 
-// profileControlSource leaves all schedule/resolver/measurement declarations
-// intact but excludes the YAML loader and CLI. The control compiles those exact
-// declarations using only the standard library, even in an offline sandbox
-// where the Go module cache and the YAML dependency's source are not mounted.
 func profileControlSource(t *testing.T, source []byte) []byte {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -581,8 +568,6 @@ func main() {
 	}
 	environment = append(environment, "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "GOFLAGS=", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
 	profileControlCommand(t, root, environment, "git", "init", "--quiet")
-	// Check and apply the committed patch to the full source, before extracting
-	// its dependency-free executable declarations and before building the copy.
 	profileControlCommand(t, root, environment, "git", "apply", "--check", patchPath)
 	buildAndMeasure := func() []float64 {
 		t.Helper()
@@ -602,8 +587,6 @@ func main() {
 	}
 	unpatched := buildAndMeasure()
 	requireProfileRatio(t, "unpatched registrations after doubling live_sessions", unpatched[1], unpatched[0], 0.01)
-	// Restore the full source: git must patch the committed file, not the
-	// dependency-free AST rendering built above.
 	write(filepath.Join(dir, "profiles.go"), source)
 	profileControlCommand(t, root, environment, "git", "apply", patchPath)
 	patched := buildAndMeasure()

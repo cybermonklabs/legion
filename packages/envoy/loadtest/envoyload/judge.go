@@ -87,8 +87,6 @@ type JudgeInput struct {
 	Record   *EndRecord
 	Job      *ManagerJobRecord
 	Attempt  ObjectReader
-	// Profiles is the profiles file the record's versions are read from; the committed file
-	// where nil.
 	Profiles *ProfilesFile
 }
 
@@ -124,14 +122,11 @@ type JudgeOptions struct {
 	Profiles  *ProfilesFile
 }
 
-// checkContributor is one judge of a check: owner "" judges every clause, a side only its own.
 type checkContributor struct {
 	owner string
 	fn    CheckJudgeFunc
 }
 
-// judgeRegistry holds the checks' judges, the copy kinds and the executors' control-exit judges,
-// which each side fills.
 type judgeRegistry struct {
 	mu           sync.RWMutex
 	checks       map[string][]checkContributor
@@ -143,8 +138,6 @@ func newJudgeRegistry() *judgeRegistry {
 	return &judgeRegistry{checks: map[string][]checkContributor{}, copies: map[string]CopyTransformFunc{}, controlExits: map[string]ControlExitFunc{}}
 }
 
-// defaultJudges is the registry envoy-judge reads: side A's judges, and each other side's
-// registrations at init.
 var defaultJudges = func() *judgeRegistry {
 	r := newJudgeRegistry()
 	registerSideAJudges(r)
@@ -497,8 +490,6 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 	return report, nil
 }
 
-// judgeCopy judges a registered copy of rec. The original must pass on its own: no failed original
-// is rescued by a copy's expected failure.
 func (r *judgeRegistry) judgeCopy(ctx context.Context, check string, rec *EndRecord, opts JudgeOptions, transform CopyTransformFunc) (JudgeReport, error) {
 	kind := opts.CopyKind
 	opts.CopyKind = ""
@@ -529,9 +520,6 @@ func (r *judgeRegistry) judgeCopy(ctx context.Context, check string, rec *EndRec
 	return report, nil
 }
 
-// runContributors runs each judge of the check and gathers its verdicts. A verdict for a clause
-// the manifest lacks, for a clause of the other side, of no known status, or for a clause another
-// judge gave is refused. A judge's error leaves its clauses with no verdict incomplete.
 func runContributors(ctx context.Context, m CheckManifest, contributors []checkContributor, in *JudgeInput) (map[string]ClauseVerdict, map[string]error, error) {
 	verdicts := map[string]ClauseVerdict{}
 	judgeErrs := map[string]error{}
@@ -561,9 +549,6 @@ func runContributors(ctx context.Context, m CheckManifest, contributors []checkC
 	return verdicts, judgeErrs, nil
 }
 
-// reconcileVerdicts gives every required clause its verdict in the manifest's order: incomplete
-// where no judge gave one. On a pre_counter_baseline run a receipt or move comparison must read
-// not_available. An aggregate whose dependency does not pass cannot pass: it fails, blocked by it.
 func reconcileVerdicts(m CheckManifest, variant string, required []string, contributors []checkContributor, verdicts map[string]ClauseVerdict, judgeErrs map[string]error) []ClauseVerdict {
 	out := make([]ClauseVerdict, 0, len(required))
 	index := map[string]int{}
@@ -626,9 +611,6 @@ func missingVerdictDetail(check string, clause ManifestClause, contributors []ch
 	return fmt.Sprintf("no judge of side %s's clauses of %s is registered", clause.Side, check)
 }
 
-// expectedFailures is the run's expect_fail ids of this check, expanded through its aggregates. An
-// id of another check the run serves belongs to that check, even where a check the run does not
-// serve holds it too; an id of no check the run serves is refused.
 func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 	var leaves []string
 	for _, id := range run.ExpectFail {
@@ -652,13 +634,6 @@ func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 	return nonNilSlice(expanded), nil
 }
 
-// evaluateReport decides the check from the reconciled verdicts. Every required clause must pass;
-// a control with expect_fail passes only when exactly its expanded set fails and every other
-// clause passes. An incomplete clause, a not_available clause where the run may not give one, an
-// attempt that did not end complete (but for invalid_build), and an external test that did not
-// succeed never pass, except a control's nonzero child exit that its executor's registered judge
-// (controlExit, nil for none) accepts where the run expects failures and nothing else fails.
-// A pre_counter_baseline record is never a pass of the check.
 func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expected []string, controlExit ControlExitFunc) {
 	var failing, incomplete, unavailable []string
 	for _, v := range report.Clauses {
@@ -770,7 +745,6 @@ func deepCopyRecord(rec *EndRecord) (*EndRecord, error) {
 	return &out, nil
 }
 
-// setMinus is each id of a that b lacks, in a's order.
 func setMinus(a, b []string) []string {
 	var out []string
 	for _, id := range a {
@@ -887,7 +861,6 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 		}
 		rec = &r
 	} else {
-		// The Job's state is checked before storage is read: an active Job's folder is no end.
 		if err := VerifyManagerJobRecord(*opts.JobRecord, *run, nil); err != nil {
 			return err
 		}
@@ -955,9 +928,6 @@ func printJudgeReport(out io.Writer, report JudgeReport, asJSON bool) error {
 	return err
 }
 
-// The record's load sections as side A's judges read them, by testdata/results-v1.schema.json.
-
-// sampled is whether the summary holds a sample: a count, and its p50, p99 and max.
 func (l LatencySummary) sampled() bool {
 	return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
 }
@@ -1200,8 +1170,6 @@ type jvAudit struct {
 	} `json:"whole_run"`
 }
 
-// judgeView is a record's load sections, each decoded once. absent names each section the judges
-// cannot read, with why: a clause that needs one is incomplete.
 type judgeView struct {
 	rec       *EndRecord
 	cluster   *jvCluster
@@ -1251,12 +1219,10 @@ func readJudgeView(rec *EndRecord) *judgeView {
 	return v
 }
 
-// issueList gathers the reasons a clause fails.
 type issueList []string
 
 func (l *issueList) addf(format string, args ...any) { *l = append(*l, fmt.Sprintf(format, args...)) }
 
-// verdictList gathers a judge's verdicts.
 type verdictList []ClauseVerdict
 
 func (l *verdictList) put(id string, status ClauseStatus, detail string) {
@@ -1269,7 +1235,6 @@ func (l *verdictList) putAll(status ClauseStatus, detail string, ids ...string) 
 	}
 }
 
-// rule is id's verdict from its issues: pass with passDetail where it has none, else fail.
 func (l *verdictList) rule(id string, issues []string, passDetail string) {
 	if len(issues) == 0 {
 		l.put(id, ClausePass, passDetail)
@@ -1278,7 +1243,6 @@ func (l *verdictList) rule(id string, issues []string, passDetail string) {
 	l.put(id, ClauseFail, joinIssues(issues))
 }
 
-// from judges id with f once every section it needs reads, and is incomplete otherwise.
 func (l *verdictList) from(v *judgeView, id string, sections []string, f func() ([]string, string)) {
 	for _, s := range sections {
 		if why, absent := v.absent[s]; absent {
@@ -1300,7 +1264,6 @@ func joinIssues(issues []string) string {
 
 func readDone(r TimedRead) bool { return r.Object != nil && r.Error == nil && r.CompletedAt != nil }
 
-// relDiff is |a-b| relative to b; +Inf where b is 0 and a is not.
 func relDiff(a, b float64) float64 {
 	if b == 0 {
 		if a == 0 {
@@ -1315,8 +1278,6 @@ func ratioOf(a, b int64) float64 { return relDiff(float64(a), float64(b)) }
 
 func presentJSON(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 
-// registerSideAJudges registers side A's judges: every clause of its checks, and its event and
-// fault clauses of the sibling issue's h-v-events beside side B's.
 func registerSideAJudges(r *judgeRegistry) {
 	r.addCheck("h-v-job", "", judgeJob)
 	r.addCheck("h-v-profiles", "", judgeProfiles)
@@ -1328,8 +1289,6 @@ func registerSideAJudges(r *judgeRegistry) {
 	r.addCheck("h-v-drive-events", "", judgeDriveEvents)
 	r.addCheck("h-v-production", "", judgeProduction)
 }
-
-// h-v-job
 
 func judgeJob(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
@@ -1357,10 +1316,6 @@ func judgeJob(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	return out, nil
 }
 
-// invalidBuildVerdict fails job.invalid-build where the record is an invalid build's stored
-// failure: failed.json with a build's error and no offered load. It passes where every build was
-// fetched or built, and is incomplete for any other failure, which no invalid-build control may
-// take for its own.
 func invalidBuildVerdict(v *judgeView) ClauseVerdict {
 	rec := v.rec
 	var failed []string
@@ -1381,8 +1336,6 @@ func invalidBuildVerdict(v *judgeView) ClauseVerdict {
 		rec.Status, rec.LoadOffered, len(failed), len(v.phases))}
 }
 
-// clusterVerdicts judges the run's own three NATS servers and the three replicas of each stream
-// its /jsz read shows.
 func clusterVerdicts(out *verdictList, v *judgeView, clusterID, replicasID string) {
 	if why, absent := v.absent["cluster"]; absent {
 		out.putAll(ClauseIncomplete, why, clusterID, replicasID)
@@ -1473,11 +1426,6 @@ func targetIdentityIssues(rec *EndRecord) []string {
 	return issues
 }
 
-// notServedIssues passes each rule reported not_served only for a build with before_counters:
-// true, where it fails nothing; for any other build such a rule, or a workload not run for a
-// route it lacks, fails the run. A not_run rule passes only where the record's run file starts no
-// program of its series (seriesProgram), the programs its program names; a not_run rule whose
-// program the run file starts fails.
 func notServedIssues(v *judgeView) ([]string, string) {
 	var issues issueList
 	before := len(v.rec.Builds) > 0 && !slices.ContainsFunc(v.rec.Builds, func(b BuildResult) bool { return !b.BeforeCounters })
@@ -1524,9 +1472,6 @@ func notServedIssues(v *judgeView) ([]string, string) {
 	return issues, detail
 }
 
-// runFilePrograms is each program the record's run file starts: each program of its programs,
-// but Dispatch where its dispatch is off. ok is false where the record's run file holds no list
-// of programs.
 func runFilePrograms(rec *EndRecord) (started map[string]bool, ok bool) {
 	programs, ok := rec.Run.Effective["programs"].([]any)
 	if !ok {
@@ -1544,9 +1489,6 @@ func runFilePrograms(rec *EndRecord) (started map[string]bool, ok bool) {
 	return started, true
 }
 
-// durableIssues is what keeps the attempt's record from being its complete stored evidence: its
-// end, its event parts, each child's whole output, its finalization and finalizers, and R3's
-// counts and reads.
 func durableIssues(v *judgeView, job *ManagerJobRecord) []string {
 	var issues issueList
 	rec := v.rec
@@ -1639,8 +1581,6 @@ func profileVersionOf(pf *ProfilesFile, name string) (ProfileVersion, bool) {
 	return pf.Versions[i], true
 }
 
-// h-v-production
-
 func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
 	rec := in.Record
@@ -1677,8 +1617,6 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 	out.from(v, "production.profile", []string{"phases"}, func() ([]string, string) { return profileIssues(v, in) })
 	return out, nil
 }
-
-// h-v-event-faults, and side A's clauses of the sibling issue's h-v-events
 
 func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
@@ -1727,9 +1665,6 @@ func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, err
 	return out, nil
 }
 
-// noLossVerdict judges events.no-loss: no phase with no planted fault lost a delivery. A count that
-// ended before its step's settle (settled_at null) holds what was owed at its cut, not what was
-// lost, so it leaves the clause incomplete unless a settled phase fails it.
 func noLossVerdict(v *judgeView) ClauseVerdict {
 	const id = "events.no-loss"
 	if why, absent := v.absent["phases"]; absent {
@@ -1760,10 +1695,6 @@ func noLossVerdict(v *judgeView) ClauseVerdict {
 	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("no delivery lost in the %d settled phase(s) with no planted fault", clean)}
 }
 
-// consumerReadsVerdict judges events.consumer-reads: the consumers are read every 10 seconds, no
-// read is missed, and no two consecutive reads of a step's cadence start more than 1.1 intervals
-// apart, 10% being the time a read takes to start after its tick. A record with no max_gap_s
-// cannot show the reads' cadence: it is incomplete where nothing else fails it.
 func consumerReadsVerdict(v *judgeView) ClauseVerdict {
 	const id = "events.consumer-reads"
 	if why, absent := v.absent["consumer_reads"]; absent {
@@ -1813,8 +1744,6 @@ func r3CountIssues(v *judgeView) []string {
 	return issues
 }
 
-// timingIssues checks each time R3 names: each phase's answer times, and each event's own times,
-// for every event of side A's catalogue the phases name.
 func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, string) {
 	var issues issueList
 	if len(v.phases) == 0 {
@@ -1902,8 +1831,6 @@ func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, 
 		requestCount, len(v.phases), sessionCount, len(v.events["reconnect_all"]), len(v.events["kill_delivering_replica"]))
 }
 
-// visitTimingParts reads the exact stored generations the end record cites. A reference or a
-// summary without readable individual rows cannot establish timing coverage.
 func visitTimingParts(ctx context.Context, in *JudgeInput, refs *ObservationParts, visit func(string, time.Time, json.RawMessage)) []string {
 	var issues issueList
 	if refs == nil || refs.Count < 0 || len(refs.Parts) == 0 {
@@ -1996,7 +1923,7 @@ func requestTimingIssues(ctx context.Context, in *JudgeInput, phase jvPhase) []s
 			return
 		}
 		if answer.Phase == nil || answer.Step == nil || phase.Step == nil || *answer.Phase != phase.Name || *answer.Step != *phase.Step {
-			return // Preparation probes and another step's answers are not this phase's load.
+			return
 		}
 		count++
 		at := answer.At
@@ -2042,8 +1969,6 @@ func requestTimingIssues(ctx context.Context, in *JudgeInput, phase jvPhase) []s
 	return issues
 }
 
-// Timing checks alone decode these transcripts. Other judges retain their raw JSON and do not
-// allocate full registration topics, reply subjects or frame bodies they never use.
 type timingRegistration struct {
 	SessionID        string
 	ListenerInstance string
@@ -2076,8 +2001,6 @@ type timingPhaseHistory struct {
 	stops         []timingStop
 }
 
-// readTimingHistory decodes each relevant scope once, including earlier steps whose live
-// sessions can carry into a recovery before their next heartbeat.
 func readTimingHistory(v *judgeView) ([]timingPhaseHistory, []string) {
 	last := -1
 	frameScopes := map[answerScope]bool{}
@@ -2263,7 +2186,6 @@ func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPh
 	return issues
 }
 
-// phasesWithFault is each phase that plants fault.
 func phasesWithFault(v *judgeView, fault string) []string {
 	var names []string
 	for _, p := range v.phases {
@@ -2274,10 +2196,6 @@ func phasesWithFault(v *judgeView, fault string) []string {
 	return names
 }
 
-// dropVerdict fails events.drop where each planted drop_after_storage shows about its 1/every
-// lost and the run reports it, the control's expected failure. A run with no drop passes; a
-// planted drop that shows no loss passes too, so its control fails; a loss far from 1/every is
-// incomplete.
 func dropVerdict(v *judgeView) ClauseVerdict {
 	const id = "events.drop"
 	if why, absent := v.absent["phases"]; absent {
@@ -2312,9 +2230,6 @@ func dropVerdict(v *judgeView) ClauseVerdict {
 	return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(shown)}
 }
 
-// countAtSendVerdict passes events.count-at-send where each planted count_at_send shows the
-// listener's delivered count above the distinct receipts, from the raw /metrics snapshots and the
-// transcripts.
 func countAtSendVerdict(v *judgeView) ClauseVerdict {
 	const id = "events.count-at-send"
 	if why, absent := v.absent["phases"]; absent {
@@ -2345,11 +2260,6 @@ func countAtSendVerdict(v *judgeView) ClauseVerdict {
 	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("each of %d count_at_send fault(s) counts delivered above the distinct receipts", len(recs))}
 }
 
-// storeFaultsVerdict fails events.drive-faults where every planted store fault's record compares
-// the sender's status, the recipients' transcripts and the committed effect, and shows its fault:
-// the control's expected failure. With no store fault it passes; a fault not shown passes, so its
-// control fails; a record that does not compare all three, or that shows one fault and not
-// another, is incomplete.
 func storeFaultsVerdict(v *judgeView) ClauseVerdict {
 	const id = "events.drive-faults"
 	if why, absent := v.absent["phases"]; absent {
@@ -2385,15 +2295,11 @@ func storeFaultsVerdict(v *judgeView) ClauseVerdict {
 	return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(shown)}
 }
 
-// h-v-memory
-
 type namedRead struct {
 	name string
 	read TimedRead
 }
 
-// stepServerReads is every required read of one server at one step: the heap profile in both
-// forms, /varz, /raftz, memory.current, memory.stat and each /jsz page.
 func stepServerReads(sv StepServerReads) []namedRead {
 	reads := []namedRead{
 		{"heap profile", sv.HeapProfile}, {"debug=1 heap profile", sv.HeapDebug1}, {"/varz", sv.Varz},
@@ -2550,8 +2456,6 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	})
 	return out, nil
 }
-
-// h-v-api-audit
 
 func stepKey(phase string, index int) string { return fmt.Sprintf("%s/%d", phase, index) }
 
@@ -2754,8 +2658,6 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		}
 		return issues, "each server's tally closes at its marker, after its system-account answer"
 	})
-	// Each step's tally, decoded once for every clause that reads it, with its error where it does
-	// not read.
 	type stepTally struct {
 		t    jvAuditTally
 		keys map[string]json.RawMessage
@@ -2870,18 +2772,12 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	return out, nil
 }
 
-// The record that envoy-judge -make-control-record makes for h-v-api-audit's control passes the
-// stepped schedule, as do its two copies. Each copy changes the advisories the tally takes;
-// the servers' reads of api.total stay the record's.
-
 // APIAuditControlRecordDir is where `loadgen envoy-judge -make-control-record` writes the record
 // and its copies, relative to packages/envoy.
 const APIAuditControlRecordDir = "loadtest/envoyload/testdata"
 
-// auditControlChange is a copy's change of the advisories the tally takes.
 type auditControlChange func([]auditControlAdvisory) []auditControlAdvisory
 
-// apiAuditControlFiles are the record and its two copies, each with its run id and its change.
 var apiAuditControlFiles = []struct {
 	file, runID string
 	change      auditControlChange
@@ -2892,25 +2788,20 @@ var apiAuditControlFiles = []struct {
 }
 
 const (
-	// auditControlPerFactor is a step's advisories for each times of its load factor.
 	auditControlPerFactor = 2500
-	// auditControlShutdown is the advisories of the common shutdown, after the last step.
-	auditControlShutdown = 30
-	auditControlListener = "envoy-listener machine-0-a"
-	auditControlHarness  = "harness-admin"
-	auditControlInfo     = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.load-session-00000001"
-	auditControlDelete   = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.load-session-00000001"
+	auditControlShutdown  = 30
+	auditControlListener  = "envoy-listener machine-0-a"
+	auditControlHarness   = "harness-admin"
+	auditControlInfo      = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.load-session-00000001"
+	auditControlDelete    = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.load-session-00000001"
 )
 
 var (
 	auditControlT0       = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	auditControlServers  = []string{"nats-0", "nats-1", "nats-2"}
 	auditControlAccounts = []string{AccountAUDIT, AccountENVOY, AccountSYS}
-	// auditControlQuiet is each server's api.total at its quiet-point read.
-	auditControlQuiet = []int64{1500, 1300, 1200}
-	// auditControlCycle is the order of a step's advisories, ten at a time: the server that answers
-	// each, its subject and its client. nats-0 answers four of ten, and so is the busiest server.
-	auditControlCycle = []struct {
+	auditControlQuiet    = []int64{1500, 1300, 1200}
+	auditControlCycle    = []struct {
 		server          int
 		subject, client string
 	}{
@@ -2927,19 +2818,14 @@ var (
 	}
 )
 
-// auditControlAdvisory is one advisory the record states: the server that answered it, the step it
-// was sent in (len(SteppedSchedulePoints) for the shutdown), and the tally's entry of it.
 type auditControlAdvisory struct {
 	server string
 	step   int
 	entry  auditEntry
 }
 
-// auditControlAt is the record's time d after its start.
 func auditControlAt(d time.Duration) time.Time { return auditControlT0.Add(d) }
 
-// auditControlBounds are each server's reads by now: the quiet point, the end of each step and
-// the system account's answer.
 func auditControlBounds() []time.Time {
 	bounds := []time.Time{auditControlAt(2 * time.Minute)}
 	for i := range SteppedSchedulePoints {
@@ -2948,9 +2834,6 @@ func auditControlBounds() []time.Time {
 	return append(bounds, auditControlAt(64*time.Minute+11*time.Second))
 }
 
-// auditControlAdvisories are the advisories the record states, in the order they were sent: each
-// step's, evenly over its ten minutes, auditControlPerFactor for each times of its load factor in
-// the order of auditControlCycle, then the shutdown's consumer deletes.
 func auditControlAdvisories() ([]auditControlAdvisory, error) {
 	var out []auditControlAdvisory
 	add := func(step, n int, from, to time.Duration, row func(int) (int, string, string)) error {
@@ -2988,7 +2871,6 @@ func auditControlAdvisories() ([]auditControlAdvisory, error) {
 	return out, nil
 }
 
-// auditControlLeaveOutLast leaves the last n advisories of the last step out of the tally.
 func auditControlLeaveOutLast(n int) auditControlChange {
 	return func(advs []auditControlAdvisory) []auditControlAdvisory {
 		last := len(SteppedSchedulePoints) - 1
@@ -3000,8 +2882,6 @@ func auditControlLeaveOutLast(n int) auditControlChange {
 	}
 }
 
-// auditControlMovePastStepEnd moves the timestamps of the n advisories of step nearest its end ten
-// seconds on, past the read that ends the step.
 func auditControlMovePastStepEnd(step, n int) auditControlChange {
 	return func(advs []auditControlAdvisory) []auditControlAdvisory {
 		out := slices.Clone(advs)
@@ -3013,10 +2893,6 @@ func auditControlMovePastStepEnd(step, n int) auditControlChange {
 	}
 }
 
-// apiAuditControlRecord is the record made for h-v-api-audit's control as run runID, its tally
-// taking the stated advisories after change (nil: as stated). Each server's reads of api.total
-// count the stated advisories, so that each step of the record as stated equals its change of
-// api.total. The tally files each advisory as the audit run does (auditServerState).
 func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord, error) {
 	stated, err := auditControlAdvisories()
 	if err != nil {
@@ -3159,7 +3035,6 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 	}, nil
 }
 
-// apiAuditControlJSON is apiAuditControlRecord's record as its committed file holds it.
 func apiAuditControlJSON(runID string, change auditControlChange) ([]byte, error) {
 	rec, err := apiAuditControlRecord(runID, change)
 	if err != nil {
@@ -3186,8 +3061,6 @@ func MakeAPIAuditControlRecords(dir string) error {
 	}
 	return nil
 }
-
-// h-v-replay
 
 func judgeReplay(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
@@ -3244,8 +3117,6 @@ func judgeReplay(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	return out, nil
 }
 
-// publicInputVerdict passes the fixture corpus, which holds only this public repository's committed
-// bodies; a generated corpus's record carries no such proof.
 func publicInputVerdict(v *judgeView) ClauseVerdict {
 	const id = "replay.public-input"
 	if why, absent := v.absent["replay"]; absent {
@@ -3262,9 +3133,6 @@ func publicInputVerdict(v *judgeView) ClauseVerdict {
 	return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("the %s corpus %s carries no proof that another build may read each delivery", c.Source, c.Name)}
 }
 
-// signatureVerdict fails replay.signature where every foreign_secret delivery was refused with 401,
-// the run's expected failure; with none sent it passes, and a foreign delivery accepted passes, so
-// its control fails. A 401 of a delivery signed with the run's secret is incomplete.
 func signatureVerdict(v *judgeView) ClauseVerdict {
 	const id = "replay.signature"
 	if why, absent := v.absent["replay"]; absent {
@@ -3283,10 +3151,6 @@ func signatureVerdict(v *judgeView) ClauseVerdict {
 	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("the intake accepted %d of %d foreign-secret deliveries", fs.Sent-fs.Refused, fs.Sent)}
 }
 
-// h-v-drive-events
-
-// driveClauses are the clauses of h-v-drive-events that one drive's record shows, with the reads
-// the catalogue names for each.
 var driveClauses = []struct {
 	id, drive string
 	reads     []string
@@ -3304,7 +3168,6 @@ var driveClauses = []struct {
 	{"drives.unreadable-role", "unreadable_role_frame_kept", []string{"kept_lane_error_line", "log"}},
 }
 
-// driveRead is the last read of name in a drive's record.
 func driveRead(d jvDrive, name string) (any, bool) {
 	for i := len(d.Reads) - 1; i >= 0; i-- {
 		if d.Reads[i].Name == name {
@@ -3385,7 +3248,6 @@ func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 	return out, nil
 }
 
-// driveSpecificIssues is what a drive's own pass read needs beyond its reads.
 func driveSpecificIssues(id, at string, d jvDrive) []string {
 	var issues issueList
 	read := func(name string) any { value, _ := driveRead(d, name); return value }
@@ -3447,10 +3309,6 @@ func deref(s *string) string {
 	return *s
 }
 
-// h-v-profiles
-
-// profileComponents is each axis of a profile as the record measures it: a scalar under "", each
-// family, kind or route and event apart, and a distribution by its mean.
 func profileComponents(a ProfileAxes) map[string]map[string]float64 {
 	out := map[string]map[string]float64{
 		"live_sessions":                   {"": a.LiveSessions.Value},
@@ -3482,7 +3340,6 @@ func profileComponents(a ProfileAxes) map[string]map[string]float64 {
 	return out
 }
 
-// offeredComponents is the record's offered load in profileComponents's form.
 func offeredComponents(m OfferedMeasures) map[string]map[string]float64 {
 	out := map[string]map[string]float64{
 		"live_sessions":                   {"": m.LiveSessions},
@@ -3507,8 +3364,6 @@ func offeredComponents(m OfferedMeasures) map[string]map[string]float64 {
 	return out
 }
 
-// axisDiffers is each component of axis whose values in a and b differ by more than tolerance,
-// relative to b.
 func axisDiffers(a, b map[string]map[string]float64, axis string, scale, tolerance float64) []string {
 	var keys []string
 	for k := range a[axis] {
@@ -3529,7 +3384,6 @@ func axisDiffers(a, b map[string]map[string]float64, axis string, scale, toleran
 	return out
 }
 
-// doubledAxis is the one axis a phase multiplies, with its multiplier.
 func doubledAxis(p jvPhase) (string, float64, bool) {
 	var axis string
 	var mult float64
@@ -3575,7 +3429,6 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		return out, nil
 	}
 
-	// Each phase's offered load, decoded once for every clause that reads it.
 	offered := make([]phaseOffered, len(v.phases))
 	for i, p := range v.phases {
 		offered[i] = offeredOf(p)
@@ -3716,7 +3569,7 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		measured := offeredComponents(o.measures)
 		for _, other := range profileAxisNames {
 			if !presentJSON(o.keys[other]) {
-				continue // profiles.axes names an axis the offered load lacks.
+				continue
 			}
 			scale := 1.0
 			if other == axis {
@@ -3735,8 +3588,6 @@ func recipientsEqual(a, b map[string][]RecipientBucket) bool {
 	return maps.EqualFunc(a, b, func(x, y []RecipientBucket) bool { return slices.Equal(x, y) })
 }
 
-// phaseOffered is a phase's offered load, decoded once: the axes its record holds, with keysErr
-// where it does not read as an object, and its measures, with err where either decode fails.
 type phaseOffered struct {
 	keys     map[string]json.RawMessage
 	keysErr  error
@@ -3744,7 +3595,6 @@ type phaseOffered struct {
 	err      error
 }
 
-// offeredOf decodes a phase's offered load: the axes its record holds, then its measures.
 func offeredOf(p jvPhase) phaseOffered {
 	var o phaseOffered
 	if o.keysErr = json.Unmarshal(p.Offered, &o.keys); o.keysErr != nil {

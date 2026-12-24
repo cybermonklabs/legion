@@ -13,9 +13,6 @@ import (
 	"github.com/nats-io/nats-server/v2/conf"
 )
 
-// testServerOptions are the options of server i (0 to 2) of a cluster on loopback: ports no
-// other server has, a store directory and pid file of its own, and a route to each other server's
-// cluster port.
 func testServerOptions(i int, nojs bool) ServerConfigOptions {
 	routes := make([]string, 0, 2)
 	for j := range 3 {
@@ -37,7 +34,6 @@ func testServerOptions(i int, nojs bool) ServerConfigOptions {
 	}
 }
 
-// testBlock is the block m holds under key.
 func testBlock(t *testing.T, m map[string]any, key string) map[string]any {
 	t.Helper()
 	block, ok := m[key].(map[string]any)
@@ -47,7 +43,6 @@ func testBlock(t *testing.T, m map[string]any, key string) map[string]any {
 	return block
 }
 
-// asJSON is v as indented JSON, for a failure's message.
 func asJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.MarshalIndent(v, "", "  ")
@@ -112,8 +107,6 @@ func TestEveryAccountOfTheRenderHasAnAuditSubscription(t *testing.T) {
 		}
 	}
 
-	// The parse sees each way an account can lose its subscription: an export that does not name
-	// AUDIT, and an import under a prefix that is not the exporting account's name.
 	accounts, _, err := ParseRenderedAccounts(`accounts: {
   A: {exports: [{stream: "$JS.EVENT.ADVISORY.API", accounts: [B]}]}
   B: {}
@@ -132,9 +125,6 @@ func TestEveryAccountOfTheRenderHasAnAuditSubscription(t *testing.T) {
 	}
 }
 
-// wantServerConfig is the chart's render as nats-server's parser reads it, with what each server
-// changes: its name, loopback host and ports, pid file, cluster name, host, port and routes, store
-// directory, and on IncludeNOJS the account NOJS and AUDIT's import of NOJS's advisories.
 func wantServerConfig(t *testing.T, opts ServerConfigOptions) map[string]any {
 	t.Helper()
 	want, err := parseNATSConf(natsConfTemplate)
@@ -179,7 +169,6 @@ func TestTheNATSConfigIsTheChartsRenderWithEachServersPortsAndRoutes(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The keys nats/values.yaml merges into the render, which each server's config keeps.
 	if got := chart["max_payload"]; got != int64(1048576) {
 		t.Errorf("the chart's render has max_payload %v, not 1048576", got)
 	}
@@ -197,7 +186,6 @@ func TestTheNATSConfigIsTheChartsRenderWithEachServersPortsAndRoutes(t *testing.
 			if err != nil {
 				t.Fatalf("server %s (NOJS %t): %v", opts.ServerName, nojs, err)
 			}
-			// nats-server's own parser reads the config, with no variable left for the environment.
 			got, err := conf.Parse(rendered)
 			if err != nil {
 				t.Fatalf("server %s's config (NOJS %t) does not parse: %v\n%s", opts.ServerName, nojs, err, rendered)
@@ -254,7 +242,6 @@ func TestRenderServerConfigRefusesOptionsAServerCannotStartWith(t *testing.T) {
 		}
 	}
 
-	// A config that already has NOJS gets no second one.
 	withNOJS, err := RenderServerConfig(natsConfTemplate, testServerOptions(0, true))
 	if err != nil {
 		t.Fatal(err)
@@ -295,8 +282,6 @@ func TestTheServerConfigGivesEachAccountItsUsers(t *testing.T) {
 		t.Errorf("ENVOY's max_consumers is %v, not MaxConsumers 50", limit)
 	}
 
-	// With AuthIncludePath, each account's block includes its own file of users, which
-	// nats-server reads relative to the config's directory.
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "auth"), 0o700); err != nil {
 		t.Fatal(err)

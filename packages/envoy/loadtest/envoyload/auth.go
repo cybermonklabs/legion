@@ -1,24 +1,5 @@
 package envoyload
 
-// auth.go is the harness's NATS authorization: the static users of each account of the
-// harness's cluster, each holding a grant natsgrant builds, written as one file of users for each
-// account, which RenderServerConfig's AuthIncludePath includes inside that account's block of
-// nats.conf. A reload rewrites the files alone and sends the servers SIGHUP (NodeSupervisor.Reload),
-// so the accounts, their JetStream limits, exports and imports, which nats.conf holds, are the
-// same before and after every reload: a reload only revokes a user or narrows a grant.
-//
-// Users by account:
-//   - ENVOY: one user for each generation of each measured program, holding the grant that
-//     program's kind holds in a deployment (natsgrant.Listener, Edge or Dispatch), one user for
-//     each simulated session (natsgrant.Session), and the harness's own users: harness-admin,
-//     which sets up and drives a run, and, in a run that selects an observer other than core,
-//     harness-observer, which observes the run for those observers and changes nothing
-//     (NewObserverUser).
-//   - AUDIT: harness-audit, which subscribes every subject of the account and publishes only its
-//     marker, on the advisory subject.
-//   - SYS: harness-sys, which asks each server's VARZ and reads the answers on its inbox.
-//   - NOJS: harness-nojs, where a run file names that account (AuthClusterSpec.IncludeNOJS).
-
 import (
 	"errors"
 	"fmt"
@@ -70,66 +51,37 @@ const (
 )
 
 const (
-	// defaultInboxPrefix is nats.go's inbox prefix before a caller selects its own.
-	defaultInboxPrefix = "_INBOX"
-	// authInboxes is every inbox under defaultInboxPrefix.
-	authInboxes = defaultInboxPrefix + ".>"
-	// harnessAdminInboxPrefix lies inside the existing _INBOX grants so request taps can
-	// attribute even a closed admin connection (runCheck.programs reserves it).
+	defaultInboxPrefix      = "_INBOX"
+	authInboxes             = defaultInboxPrefix + ".>"
 	harnessAdminInboxPrefix = defaultInboxPrefix + "." + HarnessAdminUser
-	// The subject spaces of NATS itself that a refusal's deny names: the JetStream API, a KV
-	// bucket's keys and the stream behind a bucket.
-	authJSAPI    = "$JS.API."
-	authKVKeys   = "$KV."
-	authKVStream = "KV_"
-	// sysVarzRequest is the system account's VARZ request of any server.
-	sysVarzRequest = "$SYS.REQ.SERVER.*.VARZ"
-	// observerInboxPrefix is the inbox prefix of the run's observer connection: its own, apart
-	// from every generation's (runCheck.programs refuses a generation's prefix inside it).
-	observerInboxPrefix = "_OBSERVER"
+	authJSAPI               = "$JS.API."
+	authKVKeys              = "$KV."
+	authKVStream            = "KV_"
+	sysVarzRequest          = "$SYS.REQ.SERVER.*.VARZ"
+	observerInboxPrefix     = "_OBSERVER"
 )
 
-// authInstanceID is the form of an instance id: one word a user name and a connection name can
-// carry, as l0.g1 for the second generation of the first listener.
 var authInstanceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*$`)
 
 // AuthUserSpec is one user of the authorization: its name and password, its account, the grant
 // it holds, and what it is for.
 type AuthUserSpec struct {
-	// Name is the user's name, unique in the authorization.
-	Name string
-	// Password is the user's password.
-	Password string
-	// Account is the account the user is in.
-	Account string
-	// Permissions is the user's grant, as nats-server applies it: each direction's allow list,
-	// then its deny list.
+	Name        string
+	Password    string
+	Account     string
 	Permissions natsgrant.Permissions
-	// Program is the program the user is for (ProgramListener, ...).
-	Program string
-	// InstanceID names the program's process generation, or the session's id. Each generation
-	// has a user of its own, so a denial or a connection names the generation it is of.
-	InstanceID string
-	// MachineID is the machine id the program runs as, which its grant is built for; empty for a
-	// session and the harness.
-	MachineID string
-	// InboxPrefix is the request inbox prefix each connection for this user sets
-	// (nats.CustomInboxPrefix), inside its existing subscribe grant. prepareCluster replaces a
-	// measured generation's default with its run-file prefix. Sessions make no requests and
-	// leave it empty; the admin uses a reserved prefix under _INBOX.
+	Program     string
+	InstanceID  string
+	MachineID   string
 	InboxPrefix string
-	// Measured is whether the user is a measured program's.
-	Measured bool
+	Measured    bool
 }
 
 // AuthClusterSpec is the whole authorization of the cluster: every user, whether the cluster has
 // the account NOJS, and the consumer limit of each account with JetStream limits.
 type AuthClusterSpec struct {
-	Users []AuthUserSpec
-	// IncludeNOJS is whether the cluster has the account NOJS (ServerConfigOptions.IncludeNOJS).
-	IncludeNOJS bool
-	// MaxConsumers, above 0, is the consumer limit of each account with JetStream limits
-	// (ServerConfigOptions.MaxConsumers); 0 keeps the chart's.
+	Users        []AuthUserSpec
+	IncludeNOJS  bool
 	MaxConsumers int
 }
 
@@ -177,9 +129,6 @@ func NewDispatchGenerationUser(instanceID, machineID, password string) (AuthUser
 	return generationUser(ProgramDispatch, instanceID, machineID, password, defaultInboxPrefix, natsgrant.Dispatch(machineID)), nil
 }
 
-// generationUser is the measured user of one generation, instanceID, of program as machine
-// machineID, in ENVOY: it holds grant, and its connections take inboxPrefix. The caller has checked
-// the generation (checkGeneration).
 func generationUser(program, instanceID, machineID, password, inboxPrefix string, grant natsgrant.Permissions) AuthUserSpec {
 	return AuthUserSpec{
 		Name:        program + "-" + instanceID,
@@ -275,18 +224,14 @@ func NewObserverUser(password string, generationPrefixes []string) (AuthUserSpec
 	}, nil
 }
 
-// observerInbox reports whether prefix is the observer's inbox prefix or lies inside it.
 func observerInbox(prefix string) bool {
 	return prefix == observerInboxPrefix || strings.HasPrefix(prefix, observerInboxPrefix+".")
 }
 
-// inboxPrefixesOverlap reports whether a reply under either prefix could be filed under the other.
 func inboxPrefixesOverlap(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+".") || strings.HasPrefix(b, a+".")
 }
 
-// checkGeneration refuses an instance id that is not one word (authInstanceID) and a machine id
-// natsgrant does not take.
 func checkGeneration(program, instanceID, machineID string) error {
 	if !authInstanceID.MatchString(instanceID) {
 		return fmt.Errorf("envoyload: %s generation %q: an instance id is one word of letters, digits and _.:-", program, instanceID)
@@ -328,7 +273,6 @@ func (s AuthClusterSpec) User(name string) (AuthUserSpec, bool) {
 	return s.Users[i], true
 }
 
-// clone is s with lists of its own, so a change to the copy changes no list of s.
 func (s AuthClusterSpec) clone() AuthClusterSpec {
 	users := make([]AuthUserSpec, len(s.Users))
 	for i, u := range s.Users {
@@ -344,10 +288,6 @@ func (s AuthClusterSpec) clone() AuthClusterSpec {
 	return s
 }
 
-// validate refuses an authorization no server should take: a user name twice, a name, password
-// or subject the file cannot hold as written, a user of an account the cluster does not have, an
-// open direction (natsgrant.OpenDirection: an empty allow list admits every subject), two edge
-// generations on one machine id, and a negative consumer limit.
 func (s AuthClusterSpec) validate() error {
 	if s.MaxConsumers < 0 {
 		return fmt.Errorf("MaxConsumers %d is below 0", s.MaxConsumers)
@@ -392,9 +332,6 @@ func (s AuthClusterSpec) validate() error {
 	return nil
 }
 
-// authSubject reports whether entry is a grant entry the file holds between double quotes as it
-// is: printable ASCII with no quote and no backslash, not empty and with no space at either end.
-// A subscribe entry's queue group stands after one space inside it.
 func authSubject(entry string) bool {
 	if entry == "" || strings.TrimSpace(entry) != entry {
 		return false
@@ -407,8 +344,6 @@ func authSubject(entry string) bool {
 	return true
 }
 
-// authWord reports whether value is an authSubject with no space: what a user's name and password
-// are.
 func authWord(value string) bool {
 	return authSubject(value) && !strings.Contains(value, " ")
 }
@@ -439,7 +374,6 @@ func WriteAuthDir(dir string, spec AuthClusterSpec) error {
 	return nil
 }
 
-// renderAccountUsers is account's file of users: `users: [...]`, one user to a line.
 func renderAccountUsers(account string, users []AuthUserSpec) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s.conf: the users of account %s (envoyload.WriteAuthDir), which each reload rewrites.\n", account, account)
@@ -460,7 +394,6 @@ func renderAccountUsers(account string, users []AuthUserSpec) string {
 	return b.String()
 }
 
-// authRules is one direction of a grant: its allow list, and its deny list where it has one.
 func authRules(allow, deny []string) string {
 	quoted := func(entries []string) string {
 		out := make([]string, len(entries))
@@ -475,11 +408,8 @@ func authRules(allow, deny []string) string {
 	return "{allow: [" + quoted(allow) + "], deny: [" + quoted(deny) + "]}"
 }
 
-// authQuote is value between double quotes; validate has refused a value with a quote or a
-// backslash, so it needs no escape.
 func authQuote(value string) string { return `"` + value + `"` }
 
-// writeAuthFile writes data to a temporary file beside path and renames it over path.
 func writeAuthFile(path string, data []byte) (err error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -601,9 +531,6 @@ func RefuseInterestPut(spec AuthClusterSpec, name string) (AuthClusterSpec, erro
 	return refuseGranted(spec, name, "the interest store's put", InterestPutSubjects())
 }
 
-// refuseGranted is DenyPublishSubjects of subjects, each of which the user's publish allow list
-// must hold as written: a deny of a subject the user was never granted would refuse nothing the
-// reload changed, and the cause it is to make would not be the reload's.
 func refuseGranted(spec AuthClusterSpec, name, what string, subjects []string) (AuthClusterSpec, error) {
 	u, ok := spec.User(name)
 	if !ok {

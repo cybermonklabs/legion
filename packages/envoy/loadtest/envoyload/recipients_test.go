@@ -41,13 +41,12 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 		{Name: "paused", FilterSubjects: []string{"notifications.github.>"}},
 	}
 	for _, row := range []struct {
-		name     string
-		sessions []SessionRecord
-		roles    []RoleRecord
-		durables []ServiceDurableRecord
-		excluded [][2]string
-		msg      StoredMessage
-		// want counts each kind it names; a kind it leaves out counts 0.
+		name           string
+		sessions       []SessionRecord
+		roles          []RoleRecord
+		durables       []ServiceDurableRecord
+		excluded       [][2]string
+		msg            StoredMessage
 		want           map[string]int
 		wantRecipients []string
 		wantExcluded   map[string]string
@@ -178,8 +177,6 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 				"service_durable/s-ses_x": exclusionSessionDurable,
 			},
 		},
-		// Each older row the full judgment excludes is declared with its
-		// reason, beside a literal follower of the same subject that receives.
 		{
 			name: "an older row following the team topic by wildcards is excluded beside its literal control",
 			sessions: []SessionRecord{

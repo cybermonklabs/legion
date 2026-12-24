@@ -54,13 +54,10 @@ import (
 
 const captureUsage = `usage: loadgen envoy-capture scrub -in <raw dir> -out <new dir> -rules <file>`
 
-// scrubManifestName is the file the scrub writes at the root of its output.
 const scrubManifestName = "scrub-manifest.json"
 
-// removed stands in for each credential the scrub removes.
 const removed = "<removed>"
 
-// maxDecompressed bounds the content the scrub decompresses from one gzip file to read it.
 const maxDecompressed = 1 << 30
 
 // Capture runs `loadgen envoy-capture`, whose one subcommand is scrub (this file's comment).
@@ -107,14 +104,11 @@ func Capture(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// privateValue is one value of the rules file.
 type privateValue struct {
-	kind string
-	// lower is the value in ASCII lower case: every match ignores ASCII case.
+	kind        string
 	lower       []byte
 	placeholder string
-	// line is the value's line in the rules file, which a message names in its place.
-	line int
+	line        int
 }
 
 var placeholderFormats = map[string]string{
@@ -124,13 +118,6 @@ var placeholderFormats = map[string]string{
 	"identity": "identity-%d",
 }
 
-// parseScrubRules reads a rules file: one "<kind> <value>" a line, `#` comments and blank lines
-// aside. It returns the values in the order they are declared, and refuses a file that declares
-// none (a scrub with no private value would pass a private name it was never told), a kind it
-// does not know, a value under three bytes, one with a byte that is not printable ASCII, a value of
-// digits alone under ten (it could match inside a time), one value declared under two kinds, and
-// a value that is part of the text the scrub writes (a placeholder, or <removed>), which no output
-// could then be told free of. No message names a value: each names its line.
 func parseScrubRules(r io.Reader) ([]*privateValue, error) {
 	var values []*privateValue
 	seen := map[string]*privateValue{}
@@ -185,7 +172,6 @@ func parseScrubRules(r io.Reader) ([]*privateValue, error) {
 	return values, nil
 }
 
-// checkPrivateValue says why value cannot be a private value, or nil.
 func checkPrivateValue(value string) error {
 	if len(value) < 3 {
 		return errors.New("is under three bytes")
@@ -205,10 +191,7 @@ func checkPrivateValue(value string) error {
 	return nil
 }
 
-// scrubber holds the declared values, indexed for substitute.
 type scrubber struct {
-	// declared is in the rules file's order; byFirst holds each value under its first byte,
-	// longest first, so the longest value that fits a position takes it.
 	declared []*privateValue
 	byFirst  [256][]*privateValue
 }
@@ -224,8 +207,6 @@ func newScrubber(declared []*privateValue) *scrubber {
 	return s
 }
 
-// substitute replaces each declared value that stands as a token of its own in data with its
-// placeholder, counting each replacement under its placeholder in counts.
 func (s *scrubber) substitute(data []byte, counts map[string]int) []byte {
 	var out bytes.Buffer
 	last, replaced := 0, false
@@ -248,8 +229,6 @@ func (s *scrubber) substitute(data []byte, counts map[string]int) []byte {
 	return out.Bytes()
 }
 
-// matchAt is the longest declared value that starts at data[i] and stands as a token of its own,
-// or nil.
 func (s *scrubber) matchAt(data []byte, i int) *privateValue {
 	for _, v := range s.byFirst[asciiLowerByte(data[i])] {
 		end := i + len(v.lower)
@@ -263,8 +242,6 @@ func (s *scrubber) matchAt(data []byte, i int) *privateValue {
 	return nil
 }
 
-// tokenStart reports whether data[i] starts a token: its left neighbour is a token edge or a
-// percent-encoded slash (%2F), as Cloud Storage's selfLink and mediaLink encode path separators.
 func tokenStart(data []byte, i int) bool {
 	if tokenEdge(data, i-1) {
 		return true
@@ -272,8 +249,6 @@ func tokenStart(data []byte, i int) bool {
 	return i >= 3 && data[i-3] == '%' && data[i-2] == '2' && (data[i-1] == 'F' || data[i-1] == 'f')
 }
 
-// tokenEdge reports whether data[j] can border a token: it lies outside data or is no ASCII
-// letter or digit.
 func tokenEdge(data []byte, j int) bool {
 	if j < 0 || j >= len(data) {
 		return true
@@ -302,42 +277,19 @@ func asciiLower(b []byte) []byte {
 	return b
 }
 
-// credentialRule finds one form of credential; group is the submatch that holds the credential
-// itself, which the scrub replaces, never the name before it.
 type credentialRule struct {
 	name  string
 	re    *regexp.Regexp
 	group int
 }
 
-// The parts the setting rules of credentialRules share, so that no two of them drift apart.
-// upperSettingName is the name of an upper-case setting named as a credential, with what joins it
-// to its value. settingValue is each form of a setting's value: double-quoted, in escaped quotes
-// (\"...\", as a JSON string holds a quoted value), single-quoted, or bare up to a delimiter.
-// settingValueInJSONString is each form but the double-quoted one, for a setting whose name starts
-// a JSON string, where a quote ends the string.
 const (
-	upperSettingName = `[A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY)[ \t]*[:=][ \t]*`
-	// A double-quoted value starts with none of ",", ":", "]" and "}": inside a JSON string, a
-	// quote followed by one of them is the string's own end and what comes after it, so an empty
-	// setting there keeps its quote. An empty "" is still a value.
+	upperSettingName         = `[A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY)[ \t]*[:=][ \t]*`
 	doubleQuotedSettingValue = `"(?:(?:[^"\\\r\n,:\]}]|\\.)(?:[^"\\\r\n]|\\.)*)?"`
 	settingValueInJSONString = `\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|'[^'\r\n]*'|[^\s,;}\])"'\\]+`
 	settingValue             = doubleQuotedSettingValue + `|` + settingValueInJSONString
 )
 
-// credentialRules are the credential forms the scrub removes, in the order it applies them: a
-// header rule removes a whole "Bearer <token>" value before the bearer rule could. A bare `token`
-// name is no rule of its own: the listener's relay names reply tokens so, and the captures join on
-// them; the token shapes below find the tokens a bearer of one uses. An environment setting whose
-// name is upper-case letters, digits and underscores ending in _TOKEN, _SECRET, _PASSWORD or _KEY
-// loses its value wherever its name starts a token; the rule is case-sensitive, so a lower-case
-// field such as dedupe_key keeps its value. Inside a JSON string (an environment array, a Job's
-// script) a quote ends the string, so a double-quoted value starts with nothing that follows a
-// string's end (doubleQuotedSettingValue): an empty value there keeps the quote and the entry
-// after it. A value in escaped quotes there loses the quotes with it. No unquoted value takes a
-// backslash, so a header or a setting inside a JSON string loses its value and keeps the escape
-// after it, and the JSON still parses.
 var credentialRules = []credentialRule{
 	{"a JSON field named as a credential", regexp.MustCompile(`(?i)"(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|id_token|client_secret|secret|private_key|api_key|apikey|jwt|sig|authorization|proxy-authorization|cookie|set-cookie)"\s*:\s*"((?:[^"\\]|\\.)*)"`), 1},
 	{"a header's value", regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-goog-api-key|x-auth-token|x-amz-security-token|private-token)[ \t]*:[ \t]*([^\r\n"'\\]+)`), 1},
@@ -356,8 +308,6 @@ var credentialRules = []credentialRule{
 	{"a private key", regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)`), 1},
 }
 
-// spans are the credentials r finds in data, each as its start and end offset, in order. A value
-// that is already <removed>, or empty, is none.
 func (r credentialRule) spans(data []byte) [][2]int {
 	var spans [][2]int
 	for _, m := range r.re.FindAllSubmatchIndex(data, -1) {
@@ -370,9 +320,6 @@ func (r credentialRule) spans(data []byte) [][2]int {
 	return spans
 }
 
-// removeCredentials replaces each credential of credentialRules in data with <removed>, and
-// returns the result and how many it replaced. A value that is already <removed>, or empty, is
-// left as it is.
 func removeCredentials(data []byte) ([]byte, int) {
 	n := 0
 	for _, r := range credentialRules {
@@ -394,7 +341,6 @@ func removeCredentials(data []byte) ([]byte, int) {
 	return data, n
 }
 
-// residueRules are names no output may hold, declared or not.
 var residueRules = []struct {
 	re     *regexp.Regexp
 	reason string
@@ -404,16 +350,11 @@ var residueRules = []struct {
 	{regexp.MustCompile(`(?i)\.ts\.net\b`), "names a ts.net host"},
 }
 
-// labelKeyRules find a label or annotation key under a domain: a JSON object key and a YAML
-// mapping key. The first submatch is the domain.
 var labelKeyRules = []*regexp.Regexp{
 	regexp.MustCompile(`"((?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,63})/[^"\s]*"\s*:`),
 	regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?['"]?((?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,63})/[A-Za-z0-9_.-]+['"]?[ \t]*:`),
 }
 
-// publicLabelDomains are the domains whose label and annotation keys a capture may hold: those of
-// Kubernetes, its Job and queue controllers and the cloud's own, and the reserved example names.
-// A key under any other domain is refused until its domain is declared or added here.
 var publicLabelDomains = []string{"kubernetes.io", "k8s.io", "x-k8s.io", "gke.io", "google.com", "googleapis.com", "example", "example.com", "example.net", "example.org"}
 
 func publicLabelDomain(domain string) bool {
@@ -425,19 +366,14 @@ func publicLabelDomain(domain string) bool {
 	return false
 }
 
-// finding is one reason the scrub refuses: a file (by its output path) and a line of it.
 type finding struct {
 	file   string
 	line   int
 	reason string
 }
 
-// residue answers the findings in data, an output file's content (or a byte-exact file's, as it
-// is or decompressed): each declared value, each credential and each name of residueRules and
-// labelKeyRules. exact says the file is copied byte for byte, which the reasons say.
 func (s *scrubber) residue(file string, data []byte, exact bool) []finding {
 	var found []finding
-	// The line index is built at the first finding: most data has none.
 	var lines lineIndex
 	indexed := false
 	add := func(offset int, reason string) {
@@ -485,7 +421,6 @@ func (s *scrubber) residue(file string, data []byte, exact bool) []finding {
 	return found
 }
 
-// lineIndex answers the line of a byte offset.
 type lineIndex []int
 
 func newLineIndex(data []byte) lineIndex {
@@ -503,7 +438,6 @@ func (l lineIndex) at(offset int) int {
 	return i + 1
 }
 
-// scrubManifest is the scrub-manifest.json the scrub writes at the root of its output.
 type scrubManifest struct {
 	Schema             int                `json:"schema"`
 	Placeholders       []scrubPlaceholder `json:"placeholders"`
@@ -517,8 +451,6 @@ type scrubPlaceholder struct {
 	Replacements int    `json:"replacements"`
 }
 
-// scrubFile is one output file. Mode is text, json, jsonl (each nonempty line a JSON value) or
-// exact (copied byte for byte). PathChanged says the scrub replaced a value in its path.
 type scrubFile struct {
 	Path               string         `json:"path"`
 	Mode               string         `json:"mode"`
@@ -529,9 +461,6 @@ type scrubFile struct {
 	CredentialsRemoved int            `json:"credentials_removed,omitempty"`
 }
 
-// scrubTree scrubs the tree in into the new directory out, as this file's comment says. It writes
-// into a directory of its own beside out and renames it to out only when no file has a finding,
-// so a refused scrub leaves nothing behind.
 func scrubTree(in, out string, declared []*privateValue) (scrubManifest, error) {
 	s := newScrubber(declared)
 	if st, err := os.Stat(in); err != nil {
@@ -655,8 +584,6 @@ func scrubTree(in, out string, declared []*privateValue) (scrubManifest, error) 
 	return m, nil
 }
 
-// exactFile reports whether the scrub copies the file at rel byte for byte: a NATS wire capture,
-// a gzip file, or a file that is not UTF-8 text.
 func exactFile(rel string, data []byte) bool {
 	return path.Ext(rel) == ".wire" || isGzip(data) || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0
 }
@@ -665,7 +592,6 @@ func isGzip(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b
 }
 
-// exactResidue reads a byte-exact file, a gzip file decompressed, for residue.
 func (s *scrubber) exactResidue(label string, data []byte) []finding {
 	if !isGzip(data) {
 		return s.residue(label, data, true)
@@ -689,9 +615,6 @@ func (s *scrubber) exactResidue(label string, data []byte) []finding {
 	return append(s.residue(label, data, true), found...)
 }
 
-// scrubText substitutes the declared values in a text file and removes its credentials, and
-// answers the output, its mode, the credentials removed and the findings: residue, and a JSON
-// file or JSON-lines file that no longer parses.
 func (s *scrubber) scrubText(label string, data []byte, counts map[string]int) ([]byte, string, int, []finding) {
 	mode := textMode(data)
 	out, n := removeCredentials(s.substitute(data, counts))
@@ -705,8 +628,6 @@ func (s *scrubber) scrubText(label string, data []byte, counts map[string]int) (
 	return out, mode, n, found
 }
 
-// textMode is json for a JSON value, jsonl for lines that are each a JSON value (blank lines
-// aside, at least one), and text otherwise.
 func textMode(data []byte) string {
 	if json.Valid(data) {
 		return "json"
@@ -727,8 +648,6 @@ func textMode(data []byte) string {
 	return "jsonl"
 }
 
-// refusal is the error of a refused scrub: each finding on a line of its own, in file and line
-// order, at most maxFindings of them.
 func refusal(found []finding) error {
 	slices.SortStableFunc(found, func(a, b finding) int {
 		return cmp.Or(strings.Compare(a.file, b.file), cmp.Compare(a.line, b.line))

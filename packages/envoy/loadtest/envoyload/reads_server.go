@@ -366,10 +366,8 @@ type MemStats struct {
 	MaxRSS        *uint64     `json:"max_rss,omitempty"`
 }
 
-// memStatsHeader opens the MemStats section of a debug=1 heap profile.
 const memStatsHeader = "# runtime.MemStats"
 
-// memStatsRequired is every name of the MemStats section but MaxRSS, in the order Go prints them.
 var memStatsRequired = []string{
 	"Alloc", "TotalAlloc", "Sys", "Lookups", "Mallocs", "Frees", "HeapAlloc", "HeapSys", "HeapIdle",
 	"HeapInuse", "HeapReleased", "HeapObjects", "Stack", "MSpan", "MCache", "BuckHashSys", "GCSys",

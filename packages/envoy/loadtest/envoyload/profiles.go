@@ -25,10 +25,6 @@ import (
 //go:embed profiles.yaml
 var committedProfilesYAML []byte
 
-// profileRecipientKinds are the recipient kinds of recipients_per_message_by_kind, the values of
-// recipients.go's RecipientSession, RecipientRole and RecipientServiceDurable. profiles.go names
-// nothing declared in another file of the package: TestHarnessControlsApplyBeforeTheHarnessBuild
-// builds it alone, the h-v-profiles control's copy.
 var profileRecipientKinds = [...]string{"session", "role", "service_durable"}
 
 // ProfilesFile holds the shared scaling rules and every measured profile version.
@@ -114,7 +110,6 @@ type TopicBucket struct {
 	Share  float64 `yaml:"share" json:"share"`
 }
 
-// profileAxisNames is each axis's name, in the order of ProfileAxes.fields.
 var profileAxisNames = func() []string {
 	fields := (&ProfileAxes{}).fields()
 	names := make([]string, len(fields))
@@ -124,7 +119,6 @@ var profileAxisNames = func() []string {
 	return names
 }()
 
-// profileAxisField gives validation and scaling one exhaustive view of the typed axes.
 type profileAxisField struct {
 	name, source, assumed string
 	value                 any
@@ -166,7 +160,6 @@ func validateProfileShares(values, shares []float64, allowZero bool) error {
 	return nil
 }
 
-// recipientShares is the recipient count and the share of each of buckets, in their order.
 func recipientShares(buckets []RecipientBucket) (values, shares []float64) {
 	values, shares = make([]float64, len(buckets)), make([]float64, len(buckets))
 	for i, bucket := range buckets {
@@ -175,7 +168,6 @@ func recipientShares(buckets []RecipientBucket) (values, shares []float64) {
 	return values, shares
 }
 
-// topicShares is the topic count and the share of each of buckets, in their order.
 func topicShares(buckets []TopicBucket) (values, shares []float64) {
 	values, shares = make([]float64, len(buckets)), make([]float64, len(buckets))
 	for i, bucket := range buckets {
@@ -529,22 +521,16 @@ type ProfileWebhook struct {
 	Route, Event string
 }
 
-// registrationInterval keeps total registrations independent of population:
-// each live session registers once per live_sessions / registrations_per_s seconds.
 func registrationInterval(liveSessions, registrationsPerSec float64) time.Duration {
 	return time.Duration(liveSessions / registrationsPerSec * float64(time.Second))
 }
 
-// profileRNG isolates each draw stream, so changing one axis cannot consume the
-// random draws of another. Sorting map keys also makes schedules process-independent.
 func profileRNG(seed int64, stream string) *rand.Rand {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(stream))
 	return rand.New(rand.NewPCG(uint64(seed), h.Sum64()))
 }
 
-// profileTimes jitters one event within each stratum: integer event counts, not
-// Poisson sampling error, determine the offered rate. Rounding is at most half an event.
 func profileTimes(count int, duration time.Duration, rng *rand.Rand) []time.Duration {
 	times := make([]time.Duration, count)
 	for i := range times {
@@ -603,8 +589,6 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	for i := range s.Sessions {
 		s.Sessions[i] = ProfileSession{i, topics[i], answers[answerRNG.IntN(len(answers))], interval}
 	}
-	// Role i is held by session i (modulo the sessions), so a session that a stepped run carries
-	// from step to step keeps its roles at every scale whose roles do not outnumber its sessions.
 	s.Roles = make([]ProfileRole, roles)
 	for i := range s.Roles {
 		s.Roles[i] = ProfileRole{i, i % n}
@@ -698,7 +682,6 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 			for j := range ids {
 				ids[j] = (start + j) % universe
 			}
-			// Explicit recipient counts, not population or topic counts, choose fanout.
 			s.Messages[i].Recipients[k] = ProfileRecipients{kind, ids}
 		}
 	}
@@ -736,9 +719,7 @@ type OfferedMeasures struct {
 	WebhookDeliveriesPerS      map[string]map[string]float64 `json:"webhook_deliveries_per_s"`
 	Burst                      float64                       `json:"burst"`
 	QuestionMapPerS            float64                       `json:"question_map_per_s"`
-	// KeepAlivesPerS is the sessions' own keep-alive registrations a second, which is no axis:
-	// RegistrationsPerS and TopicsPerSession leave them out.
-	KeepAlivesPerS float64 `json:"keep_alives_per_s"`
+	KeepAlivesPerS             float64                       `json:"keep_alives_per_s"`
 }
 
 // MeasureOffered uses only generated populations, assignments and in-window
@@ -753,8 +734,6 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 		return m
 	}
 	seconds := s.Duration.Seconds()
-	// Paired end/start churn preserves each slot and transfers each role at once.
-	// Thus every 10-second population sample sees these actual assignments.
 	m.LiveSessions = float64(len(s.Sessions))
 	m.RolesHeld = float64(len(s.Roles))
 	for _, churn := range s.Churn {
@@ -1062,8 +1041,6 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 			return nil, fmt.Errorf("traffic: missing %s", axis)
 		}
 		comparison := AxisComparison{Axis: axis, Profile: make(map[string]float64), Traffic: actual, RelativeDifferences: make(map[string]float64)}
-		// Distribution readings may report a subset of mean/quantiles/max; compare
-		// every statistic supplied, but require each recipient kind to be represented.
 		if axis == "recipients_per_message_by_kind" {
 			for _, kind := range slices.Sorted(maps.Keys(resolved.Axes.RecipientsPerMessageByKind.Value)) {
 				found := false

@@ -194,7 +194,6 @@ while :; do sleep 0.05; done`)
 		t.Parallel()
 		store := newMemoryStore().at(AttemptPrefix("folder", "bound", "pod-1"))
 		rec := startedRecorder(t, store, "bound", "pod-1", time.Now().UTC(), ExecutorLoad)
-		// SIGTERM stays ignored across exec, so only the kill after the bound ends the child.
 		stubborn := startHelperChild(t, rec, "stubborn", `trap '' TERM; printf 'stubborn\n'; exec sleep 60`)
 		testwait.Eventually(t, "the child to start", func() bool { return stubborn.Output().Streams[0].Bytes > 0 })
 		ran := false
@@ -238,7 +237,6 @@ func TestTheRunRecordStates(t *testing.T) {
 		return json.RawMessage(`{"at": "` + now.Format(time.RFC3339Nano) + `", "kind": "` + kind + `", "n": 1}`)
 	}
 
-	// A1: started.json before any build.
 	a1 := startedRecorder(t, attempt("a1", "pod-1"), "a1", "pod-1", now, ExecutorLoad)
 	if st := state("a1", false).Newest; st.Row != "A1" || st.State != StatusStarted || st.Started == nil || st.Started.Attempt.PodUID != "pod-1" {
 		t.Errorf("A1: %+v", st)
@@ -247,7 +245,6 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Error("A1: a second started.json did not fail")
 	}
 
-	// A2: event parts in order, from events-0.jsonl.
 	a2 := startedRecorder(t, attempt("a2", "pod-1"), "a2", "pod-1", now, ExecutorLoad)
 	if _, err := a2.WriteEventPart(ctx, 1, []json.RawMessage{line("consumers")}); err == nil {
 		t.Error("A2: events-1.jsonl before events-0.jsonl did not fail")
@@ -267,7 +264,6 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Errorf("A2: events-0.jsonl is %q (%v), want two lines", data, err)
 	}
 
-	// A3: a build that cannot be fetched.
 	a3 := startedRecorder(t, attempt("a3", "pod-1"), "a3", "pod-1", now, ExecutorLoad)
 	fetched := BuildResult{Program: "dispatch", Requested: BuildRequest{Kind: "commit", Value: testHarnessCommit}, BinarySHA256: new(sha256Hex([]byte("bin")))}
 	if _, _, err := a3.WriteFailedBuild(ctx, []BuildResult{fetched}, nil); err == nil {
@@ -288,7 +284,6 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Error("A3: an event part after the end record did not fail")
 	}
 
-	// A4: complete, and incomplete where a finalizer fails.
 	a4 := startedRecorder(t, attempt("a4", "pod-1"), "a4", "pod-1", now, ExecutorLoad)
 	if end, _, err := a4.FinalizeAndPublish(ctx, FinalizeConfig{Bound: 5 * time.Second, LoadOffered: true}); err != nil || end.Status != StatusComplete {
 		t.Fatalf("A4: status %s (%v)", end.Status, err)
@@ -307,7 +302,6 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Errorf("A4 incomplete: %+v", st)
 	}
 
-	// A5: killed, no end object once the Job ended.
 	startedRecorder(t, attempt("a5", "pod-1"), "a5", "pod-1", now, ExecutorLoad)
 	if st := state("a5", false).Newest; st.State != StatusStarted || st.Row != "A1" {
 		t.Errorf("A5 while the Job runs: %+v", st)
@@ -316,7 +310,6 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Errorf("A5: %+v", st)
 	}
 
-	// A6: a retry under a new pod UID; the newest attempt is read and the earlier one named.
 	startedRecorder(t, attempt("a6", "pod-1"), "a6", "pod-1", now.Add(-10*time.Minute), ExecutorLoad)
 	a6 := startedRecorder(t, attempt("a6", "pod-2"), "a6", "pod-2", now, ExecutorLoad)
 	if _, _, err := a6.FinalizeAndPublish(ctx, FinalizeConfig{Bound: 5 * time.Second}); err != nil {
@@ -327,7 +320,6 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Errorf("A6: %+v", st)
 	}
 
-	// A7: the deadline reserve cuts the run short.
 	a7 := startedRecorder(t, attempt("a7", "pod-1"), "a7", "pod-1", now, ExecutorLoad)
 	end, ref, err = a7.FinalizeAndPublish(ctx, FinalizeConfig{Bound: 5 * time.Second, CutShort: true, LoadOffered: true})
 	if err != nil {
@@ -527,7 +519,6 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 	})
 }
 
-// requireStoredRecordSchema validates the bytes a consumer reads, not a struct's field names.
 func requireStoredRecordSchema(t *testing.T, store ObjectReader, object string) {
 	t.Helper()
 	if err := storedRecordSchemaError(t, store, object); err != nil {
@@ -535,8 +526,6 @@ func requireStoredRecordSchema(t *testing.T, store ObjectReader, object string) 
 	}
 }
 
-// resultsSchema is results-v1.schema.json compiled at fragment, the whole schema where fragment
-// is empty.
 func resultsSchema(t *testing.T, fragment string) *jsonschema.Schema {
 	t.Helper()
 	schemaBytes, err := os.ReadFile("testdata/results-v1.schema.json")
@@ -560,7 +549,6 @@ func resultsSchema(t *testing.T, fragment string) *jsonschema.Schema {
 	return schema
 }
 
-// storedRecordSchemaError is the schema's refusal of the stored object, nil where it takes it.
 func storedRecordSchemaError(t *testing.T, store ObjectReader, object string) error {
 	t.Helper()
 	fragment := ""
@@ -582,7 +570,6 @@ func storedRecordSchemaError(t *testing.T, store ObjectReader, object string) er
 	return nil
 }
 
-// loadTestSections are load sections with an observed cluster and no other work.
 func loadTestSections(t *testing.T) LoadSections {
 	t.Helper()
 	return LoadSections{
@@ -606,9 +593,7 @@ func TestSerializedLoadRecordsIncludeAbsentSections(t *testing.T) {
 		{StatusComplete, VariantNormal, []string{"h-v-job"}},
 		{StatusIncomplete, VariantNormal, []string{"h-v-job"}},
 		{StatusCutShort, VariantNormal, []string{"h-v-job"}},
-		// The never-relayed plant control, a run of the one check whose manifest names its variant.
 		{StatusComplete, VariantUnrelayedPlant, []string{"h-v-events"}},
-		// The case runs of the split checks, each a run of the check whose manifest names its variant.
 		{StatusComplete, VariantRepairWindow, []string{"h-v-counters"}},
 		{StatusComplete, VariantGaugeTwoProcess, []string{"h-v-traffic"}},
 		{StatusComplete, VariantGaugeBindingExpiry, []string{"h-v-traffic"}},
@@ -663,7 +648,7 @@ func TestTheSchemaTakesANullClusterOnlyFromARecordThatObservedNone(t *testing.T)
 		run     string
 		status  string
 		offered bool
-		takes   bool // whether the schema takes the record with a null cluster
+		takes   bool
 	}{
 		{"cut-short-without-load", StatusCutShort, false, true},
 		{"incomplete-without-load", StatusIncomplete, false, true},
@@ -702,8 +687,6 @@ func (f finalizationStoreFunc) InsertOnce(ctx context.Context, object, contentTy
 	return f(ctx, object, contentType, data)
 }
 
-// finalizationTestDeadline expires at the test's next channel handshake, not on a wall-clock
-// race. It has DeadlineExceeded semantics, including for context.Cause in derived contexts.
 type finalizationTestDeadline struct {
 	context.Context
 	done chan struct{}

@@ -125,7 +125,6 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 	if cfg.ForeignSecretCount > 0 && (cfg.ForeignSecret == "" || cfg.ForeignSecret == cfg.GitHubSecret || cfg.ForeignSecret == cfg.SlackSecret) {
 		return ReplayResult{}, errors.New("replay: ForeignSecret must be nonempty and different from this run's secrets")
 	}
-	// Keep only the selected deliveries' verified body buffers during replay.
 	bodies := make([][]byte, len(manifest.Deliveries))
 	for i, delivery := range manifest.Deliveries {
 		bodies[i] = files[delivery.BodyFile]
@@ -138,7 +137,6 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 		cfg.Sleep = sleepContext
 	}
 	client := *httpClientOr(cfg.Client)
-	// A webhook redirect must not send this run's signature to another address.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	rng := mathrand.New(mathrand.NewPCG(uint64(cfg.Seed), 0))
 	order := rng.Perm(len(manifest.Deliveries))
@@ -240,8 +238,6 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 	return finish(nil)
 }
 
-// sleepContext waits wait, or until ctx ends, when it answers ctx's error; a wait of 0 or less, on a
-// ctx not yet ended, answers at once.
 func sleepContext(ctx context.Context, wait time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err

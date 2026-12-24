@@ -101,9 +101,6 @@ func timingSamples(observations []SessionTiming) (int, []float64) {
 	return missing, samples
 }
 
-// completeKillTimings selects each recipient's FIRST post-kill frame by receive time, not
-// transcript append order, stream sequence or the post-move stored subset. At step end it runs
-// again over the step's whole transcript, excluding frames received after that boundary.
 func completeKillTimings(record *EventRecord, frames []FrameTranscript, through time.Time) {
 	if record.Name != "kill_delivering_replica" {
 		return
@@ -317,8 +314,6 @@ func (e *EventContext) AddEvidence(r *EventRecord, kind string, value any) {
 	e.evidence(r, kind, value)
 }
 
-// newEvidence is the evidence entry of kind at at: value as JSON, or its encoding error where JSON
-// cannot encode it.
 func newEvidence(at time.Time, kind string, value any) EventEvidence {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -343,7 +338,6 @@ func finishEvent(e *EventContext, record EventRecord, err error) (EventRecord, e
 	return record, err
 }
 
-// markFailed sets err, where it is not nil, as record's error, and turns a made record failed.
 func markFailed(record *EventRecord, err error) {
 	if err == nil {
 		return
@@ -368,10 +362,6 @@ func RunEvent(ctx context.Context, e *EventContext, event ScheduledEvent) (Event
 	return run(ctx)
 }
 
-// runMaker runs event's registered maker alone, inside no bracket hook, and answers a failed
-// record naming the missing maker where none is registered. A planted fault calls it for a maker
-// it uses as part of its own stage (count_at_send's absent_recipients when it arms), which is no
-// event of the step, so no bracket hook runs around it.
 func runMaker(ctx context.Context, e *EventContext, event ScheduledEvent) (EventRecord, error) {
 	maker, ok := LookupEventMaker(event.Name)
 	if !ok {
@@ -380,12 +370,6 @@ func runMaker(ctx context.Context, e *EventContext, event ScheduledEvent) (Event
 	return maker(ctx, e, event)
 }
 
-// bracketed is inner run inside hook. The run hook is given calls inner at most once: a second
-// call, or a call after hook returned, runs nothing and answers an error. Its result is the record
-// inner answered, with what hook appended to its evidence, and inner's error, which hook cannot
-// drop: an error of hook's own is joined to it, as is a second call's. A hook that returns
-// without calling run fails the event, which records that its maker never ran; one that returns a
-// record other than inner's has inner's kept in its place, and fails the event.
 func (e *EventContext) bracketed(event ScheduledEvent, hook EventBracketHook, inner func(context.Context) (EventRecord, error)) func(context.Context) (EventRecord, error) {
 	return func(ctx context.Context) (EventRecord, error) {
 		var (
@@ -436,8 +420,6 @@ func (e *EventContext) bracketed(event ScheduledEvent, hook EventBracketHook, in
 	}
 }
 
-// keptRecord reports whether got is want with evidence appended, as a bracket hook returns the
-// record run answered it.
 func keptRecord(got, want EventRecord) bool {
 	return got.Name == want.Name && got.StartedAt.Equal(want.StartedAt) && len(got.Evidence) >= len(want.Evidence) &&
 		slices.Equal(got.Evidence[:len(want.Evidence)], want.Evidence)
@@ -497,8 +479,6 @@ type NoJSRequests struct {
 	Evidence []EventEvidence
 }
 
-// sideAEventNames are the events of side A's catalogue, each recorded under events.<name>, in the
-// order the judge reads them.
 var sideAEventNames = []string{
 	"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients",
 	"kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "nojs_requests", "run_end_stop",
@@ -514,9 +494,6 @@ func init() {
 	}
 }
 
-// makeNoJSRequests is the maker of nojs_requests: JetStream API requests from NOJS, an
-// account without JetStream, at share of the step's calls. The audit tallies their advisories
-// apart from the comparison with api.total. The run needs audit.nojs: true for the user.
 func makeNoJSRequests(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {
 	record = beginEvent(e, event)
 	defer func() { record, err = finishEvent(e, record, err) }()
@@ -547,9 +524,6 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 	if e.Sessions == nil {
 		return record, errors.New("event: no sessions driver")
 	}
-	// own is the sessions the event acts on through the driver, whose registrations and frames its
-	// evidence keeps (ownRegistrations, ownFrames); kill_nats_server and run_end_stop act on none.
-	// nil keeps every session's, for reconnect_all, which acts on all of them.
 	own := map[string]bool{}
 	switch event.Name {
 	case "kill_delivering_replica", "rolling_restart":
@@ -560,7 +534,6 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if len(replicas) < 2 {
 			return record, errors.New("reconnect_all needs two live replicas")
 		}
-		// Close every connection before opening any replacement connection.
 		connections, ok := e.Sessions.(SessionConnections)
 		if !ok {
 			return record, errors.New("reconnect_all needs connection-only session moves")
@@ -574,7 +547,6 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 			spec.Listener = replicas[(index+1)%len(replicas)].InstanceID
 			moved[i] = spec
 		}
-		// Retain identities and nulls even when a disconnect or move fails partway through.
 		defer func() {
 			if record.Observations == nil {
 				record.Observations = e.registrationTimings(moved, record.StartedAt, minTime(e.now(), record.StartedAt.Add(e.bound())))
@@ -704,7 +676,6 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 				}
 				continue
 			}
-			// A fresh StartSession creates a fresh delivery epoch and connection.
 			if err = e.Sessions.StopSession(ctx, spec.ID); err != nil {
 				return record, err
 			}
@@ -826,8 +797,6 @@ func (e *EventContext) recordWait(ctx context.Context, replica ReplicaProcess, r
 	return nil
 }
 
-// moveReplica moves the sessions of the replica the event names to the replicas that take them, and
-// adds the id of each session it moves to own.
 func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, record *EventRecord, own map[string]bool) (err error) {
 	if e.ReplicaController == nil {
 		return errors.New("move needs a replica controller")
@@ -847,9 +816,6 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	if err != nil {
 		return err
 	}
-	// The controller's assignment must match the driver's population exactly. places is each
-	// session's place in the population, the first where an id is twice; the move adds, drops and
-	// reorders no spec, so the moves below read the same places.
 	places := make(map[string]int, len(e.SessionSpecs))
 	for i, spec := range e.SessionSpecs {
 		if _, ok := places[spec.ID]; !ok {
@@ -964,7 +930,6 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	if err != nil {
 		return err
 	}
-	// Registration, not a delivery frame, gates the first post-move store.
 	if messages > 0 {
 		if len(ids) == 0 || e.StoreMessages == nil {
 			return errors.New("post-move messages need recipients and an independent stream observer")
@@ -994,18 +959,14 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	return nil
 }
 
-// ownRegistrations is the step's registration answers of the sessions in own, in their order, from
-// the step's start: what an event's evidence keeps of them. A nil own keeps every session's.
 func (e *EventContext) ownRegistrations(own map[string]bool) []RegistrationTranscript {
 	return sessionRecords(e.Sessions.Registrations(), own, func(r RegistrationTranscript) string { return r.SessionID })
 }
 
-// ownFrames is the step's frames of the sessions in own, as ownRegistrations is of their answers.
 func (e *EventContext) ownFrames(own map[string]bool) []FrameTranscript {
 	return sessionRecords(e.Sessions.Transcripts(), own, func(f FrameTranscript) string { return f.SessionID })
 }
 
-// sessionRecords is the records of all whose session is in own, in their order; a nil own keeps all.
 func sessionRecords[T any](all []T, own map[string]bool, session func(T) string) []T {
 	if own == nil {
 		return all
@@ -1049,9 +1010,6 @@ func observeRegistration(observation *SessionTiming, answer RegistrationTranscri
 	}
 }
 
-// waitRegistrations retains each moved session's first successful registration at its new
-// listener, or a null observation through the settle bound or early failure. It reads only the
-// answers past the last check, and returns those same observations to the event's summary.
 func (e *EventContext) waitRegistrations(ctx context.Context, moved []SessionSpec, since time.Time) ([]SessionTiming, error) {
 	deadline := since.Add(e.bound())
 	observations := make([]SessionTiming, len(moved))
@@ -1076,10 +1034,6 @@ func (e *EventContext) waitRegistrations(ctx context.Context, moved []SessionSpe
 	return observations, err
 }
 
-// waitMovedFrames waits until each of messages has a frame at its session's new listener (the first
-// of moved with its id, none where moved has no such session), at or after its storage and within
-// the settle bound, and answers how many have none and the latency from storage of each one's first
-// such frame, in messages' order. As in waitRegistrations, each check reads only the new frames.
 func (e *EventContext) waitMovedFrames(ctx context.Context, moved []SessionSpec, messages []MovedMessage) (int, []float64, error) {
 	deadline := e.now().Add(e.bound())
 	listeners := make(map[string]string, len(moved))
@@ -1116,9 +1070,6 @@ func (e *EventContext) waitMovedFrames(ctx context.Context, moved []SessionSpec,
 	})
 }
 
-// awaitChecks runs check every 10ms until it finds none missing or deadline passes, and answers its
-// last count of those missing and the latencies it found; missing ones at the deadline are an error
-// that names them as what.
 func (e *EventContext) awaitChecks(ctx context.Context, deadline time.Time, what string, check func() (int, []float64)) (int, []float64, error) {
 	for {
 		missing, latency := check()
@@ -1134,8 +1085,6 @@ func (e *EventContext) awaitChecks(ctx context.Context, deadline time.Time, what
 	}
 }
 
-// firstLatencies is how many keys found does not mark, and the latency of each marked one, in key
-// order.
 func firstLatencies(found []bool, latency []float64) (int, []float64) {
 	missing, out := 0, make([]float64, 0, len(found))
 	for i, ok := range found {
@@ -1151,27 +1100,15 @@ func firstLatencies(found []bool, latency []float64) (int, []float64) {
 // ScheduleRunOptions supplies only the operations outside Sessions. A schedule
 // naming one of these operations without its executor fails rather than omits it.
 type ScheduleRunOptions struct {
-	Events      *EventContext
-	Webhook     func(context.Context, ProfileWebhook) error
-	QuestionMap func(context.Context) error
-	BindRole    func(context.Context, string, string) error
-	// Message executes one stored message with all its resolved recipients.
-	// It is required for service-durable and other non-session recipients.
-	Message func(context.Context, ProfileMessage) error
-	// StartConcurrency bounds parallel initial session starts and role binds
-	// when greater than 1. Zero or 1 runs them sequentially.
+	Events           *EventContext
+	Webhook          func(context.Context, ProfileWebhook) error
+	QuestionMap      func(context.Context) error
+	BindRole         func(context.Context, string, string) error
+	Message          func(context.Context, ProfileMessage) error
 	StartConcurrency int
-	// ScheduleStarted, where set, is called with the time the schedule's clock starts: once every
-	// initial session has started and every role is bound. Each operation runs at that time plus
-	// its offset, so a phase's steady window is measured from it.
-	ScheduleStarted func(time.Time)
-	// BeforeClock, where set, is called once every initial session has started and every role is
-	// bound, before the schedule's clock starts: a planted fault is armed there, before the first
-	// operation. Its error ends the schedule before any operation runs.
-	BeforeClock func(context.Context) error
-	// Acts are more operations of the schedule, each run at its offset in stable order with the
-	// others. An act outside [0, Duration) is refused as any operation is.
-	Acts []ScheduleAct
+	ScheduleStarted  func(time.Time)
+	BeforeClock      func(context.Context) error
+	Acts             []ScheduleAct
 }
 
 // ScheduleAct is one operation a caller adds to a schedule: Run runs at the offset At.
@@ -1423,20 +1360,16 @@ func scheduleTopics(count int) []string {
 	return topics
 }
 
-// scheduleTopic is the subject of the schedule's topic n.
 func scheduleTopic(n int) string {
 	return fmt.Sprintf("notifications.load.topic.%d", n)
 }
 
-// scheduleSessionPrefix begins the id of each session a schedule names (scheduleSessionID).
 const scheduleSessionPrefix = "load-session-"
 
-// scheduleSessionID is the id of the schedule's session n.
 func scheduleSessionID(n int) string {
 	return fmt.Sprintf(scheduleSessionPrefix+"%08d", n)
 }
 
-// scheduleRoleID is the name of the schedule's role n.
 func scheduleRoleID(n int) string {
 	return fmt.Sprintf("load-role-%d", n)
 }

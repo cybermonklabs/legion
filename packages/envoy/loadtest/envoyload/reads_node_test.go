@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// writeTestFiles writes each name's content under dir, making its directories.
 func writeTestFiles(t *testing.T, dir string, files map[string][]byte) {
 	t.Helper()
 	for name, data := range files {
@@ -64,7 +63,6 @@ func TestTheNodeReadsParseTheCapturedCgroupFiles(t *testing.T) {
 		t.Errorf("io.stat: got %+v, %v, want %+v", entries, err, wantIO)
 	}
 
-	// The name ReadCgroupDir gives the cgroup v2 filesystem is the one `stat -fc %T` printed.
 	if got, want := fsTypeNames[0x63677270], strings.TrimSpace(string(capturedBytes(t, "node/cgroup-fs-type.txt"))); got != want || want != "cgroup2fs" {
 		t.Errorf("the cgroup v2 filesystem is named %q, the capture %q", got, want)
 	}
@@ -212,7 +210,6 @@ func TestTheProcessReadsParseTheCapturedProcFiles(t *testing.T) {
 	if got, err := ParseProcStat(procStat); err != nil || got != wantStat {
 		t.Errorf("proc stat: got %+v, %v, want %+v", got, err, wantStat)
 	}
-	// A comm with spaces and parentheses ends at the line's last ')'.
 	oddName := strings.Replace(string(procStat), "(nats-server)", "(a) b (c))", 1)
 	wantOdd := wantStat
 	wantOdd.Comm = "a) b (c)"

@@ -26,7 +26,6 @@ const (
 	DefaultStorageUploadBaseURL = "https://storage.googleapis.com/upload/storage/v1"
 )
 
-// maxErrorMessage caps the bytes of an answer that is not a storage error body kept in an error.
 const maxErrorMessage = 512
 
 // ErrPreconditionFailed is the 412 answer: an insert found the object already written.
@@ -321,8 +320,6 @@ func (c *StorageClient) objectURL(bucket, object string, q url.Values) string {
 	return orDefault(c.BaseURL, DefaultStorageBaseURL) + "/b/" + url.PathEscape(bucket) + "/o/" + url.PathEscape(object) + encodeQuery(q)
 }
 
-// do sends one request and returns the body of a 2xx answer, or the answer as a
-// *StorageAPIError.
 func (c *StorageClient) do(ctx context.Context, method, target, contentType string, body io.Reader) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
@@ -353,8 +350,6 @@ func (c *StorageClient) do(ctx context.Context, method, target, contentType stri
 	return data, nil
 }
 
-// checkStoredContent checks data against an object's size, and its MD5 where the object has one
-// (a composed object has none).
 func checkStoredContent(obj StorageObject, data []byte) error {
 	if obj.Size != uint64(len(data)) {
 		return fmt.Errorf("the object has %d bytes, not the %d sent or read", obj.Size, len(data))

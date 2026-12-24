@@ -17,53 +17,29 @@ import (
 	"github.com/nats-io/nats-server/v2/conf"
 )
 
-// natsConfTemplate is nats/nats.conf.tmpl: the nats.conf chart nats/nats 2.15.1 renders from
-// nats/values.yaml, which nats/render.sh writes. RenderServerConfig gives each server of the
-// harness's NATS cluster this render with that server's name, ports, routes and store directory.
-//
 //go:embed nats/nats.conf.tmpl
 var natsConfTemplate string
 
 const (
-	// advisorySubject is the subject of JetStream's API advisories. Every account but AUDIT
-	// exports it to AUDIT, and AUDIT imports each account's under that account's name as prefix,
-	// so one subscription in AUDIT sees every account's advisories and which account each came
-	// from.
-	advisorySubject = "$JS.EVENT.ADVISORY.API"
-	auditAccount    = "AUDIT"
-	// noJetStreamAccount is the control runs' account without JetStream, which RenderServerConfig
-	// adds on IncludeNOJS.
+	advisorySubject    = "$JS.EVENT.ADVISORY.API"
+	auditAccount       = "AUDIT"
 	noJetStreamAccount = "NOJS"
-	// loopbackHost is the address each server of the harness's cluster listens on: the three
-	// servers share one machine.
-	loopbackHost = "127.0.0.1"
-	// includeKey marks an include in the config RenderServerConfig encodes, as the chart's
-	// $include key does in its render: the key and its path become `include "PATH";`.
-	includeKey = "$include"
+	loopbackHost       = "127.0.0.1"
+	includeKey         = "$include"
 )
 
 var (
-	// bareVariable matches a `"key": $NAME` line of the chart's render, whose value the server
-	// reads from its environment, as the chart's `"server_name": $SERVER_NAME`.
 	bareVariable = regexp.MustCompile(`(?m)^([ \t]*"[^"\n]+"[ \t]*:[ \t]*)\$([A-Za-z_][A-Za-z0-9_]*)([ \t]*,?[ \t]*)$`)
-	// includeLine matches the line encoding gives an includeKey and its path.
-	includeLine = regexp.MustCompile(`(?m)"\$include": ("(?:[^"\\]|\\.)*"),?$`)
+	includeLine  = regexp.MustCompile(`(?m)"\$include": ("(?:[^"\\]|\\.)*"),?$`)
 )
 
 // AccountInventory is one account of a rendered nats.conf.
 type AccountInventory struct {
-	// Name is the account's name.
-	Name string
-	// JetStream is whether the account has JetStream.
-	JetStream bool
-	// SystemAccount is whether the account is the config's system_account.
-	SystemAccount bool
-	// ExportsAuditToAudit is whether the account exports the stream of JetStream's API
-	// advisories ($JS.EVENT.ADVISORY.API) to AUDIT, by name.
+	Name                string
+	JetStream           bool
+	SystemAccount       bool
 	ExportsAuditToAudit bool
-	// ImportsAuditFrom is each account whose advisory stream this account imports, each under
-	// that account's name as prefix, sorted.
-	ImportsAuditFrom []string
+	ImportsAuditFrom    []string
 }
 
 // ParseRenderedAccounts reads a rendered nats.conf, the chart's render or a server's config, with
@@ -111,40 +87,19 @@ func ParseRenderedAccounts(text string) ([]AccountInventory, string, error) {
 // ServerConfigOptions is what one server of the harness's NATS cluster changes in the chart's
 // render. Each server listens on loopback.
 type ServerConfigOptions struct {
-	// ServerName is the server's server_name, unique in the cluster.
-	ServerName string
-	// ClusterName is the cluster's name, the same on each server; empty keeps the render's.
-	ClusterName string
-	// ClientPort is the server's client port.
-	ClientPort int
-	// ClusterPort is the port of the server's cluster listener, which the other servers' routes
-	// dial.
-	ClusterPort int
-	// MonitorPort is the server's http_port.
-	MonitorPort int
-	// ProfPort is the server's prof_port.
-	ProfPort int
-	// StoreDir is the server's JetStream store_dir.
-	StoreDir string
-	// PIDFile is the server's pid_file; empty gives the server none, since the render's is the
-	// path in the chart's pod.
-	PIDFile string
-	// Routes are the cluster URLs the server dials, at least one: nats://127.0.0.1:PORT of the
-	// other servers' cluster ports.
-	Routes []string
-	// IncludeNOJS adds the control runs' account NOJS, without JetStream, which exports the
-	// advisory stream to AUDIT, and AUDIT's import of that stream under prefix NOJS.
-	IncludeNOJS bool
-	// MaxConsumers, when above 0, replaces max_consumers in each account whose jetstream block
-	// sets limits.
-	MaxConsumers int
-	// AuthIncludePath, when set, is a directory relative to the directory of the server's config
-	// (nats-server reads an include relative to the file that holds it): each account's block
-	// includes AuthIncludePath/ACCOUNT.conf, which must exist and holds that account's users.
+	ServerName      string
+	ClusterName     string
+	ClientPort      int
+	ClusterPort     int
+	MonitorPort     int
+	ProfPort        int
+	StoreDir        string
+	PIDFile         string
+	Routes          []string
+	IncludeNOJS     bool
+	MaxConsumers    int
 	AuthIncludePath string
-	// AccountUsers, when set, gives each named account its users, each a user entry with that
-	// name alone. It and AuthIncludePath exclude each other.
-	AccountUsers map[string][]string
+	AccountUsers    map[string][]string
 }
 
 // RenderServerConfig is baseTemplate, the chart's render (natsConfTemplate), with one server's
@@ -256,7 +211,6 @@ func RenderServerConfig(baseTemplate string, opts ServerConfigOptions) (string, 
 	return includeLine.ReplaceAllString(out.String(), "include ${1};"), nil
 }
 
-// validate refuses options a server of the cluster cannot start with.
 func (o ServerConfigOptions) validate() error {
 	if o.ServerName == "" || strings.ContainsFunc(o.ServerName, unicode.IsSpace) {
 		return fmt.Errorf("ServerName %q is empty or holds a space", o.ServerName)
@@ -317,7 +271,6 @@ func (o ServerConfigOptions) validate() error {
 	return nil
 }
 
-// parseNATSConf reads text with nats-server's config parser, each bare variable read as its text.
 func parseNATSConf(text string) (map[string]any, error) {
 	cfg, err := conf.Parse(bareVariable.ReplaceAllString(text, `${1}"$$${2}"${3}`))
 	if err != nil {
@@ -326,7 +279,6 @@ func parseNATSConf(text string) (map[string]any, error) {
 	return cfg, nil
 }
 
-// renderBlock is the block the render holds under key.
 func renderBlock(cfg map[string]any, key string) (map[string]any, error) {
 	block, ok := cfg[key].(map[string]any)
 	if !ok {
@@ -335,7 +287,6 @@ func renderBlock(cfg map[string]any, key string) (map[string]any, error) {
 	return block, nil
 }
 
-// accountBlocks is each account block of the config's accounts, by name.
 func accountBlocks(cfg map[string]any) (map[string]map[string]any, error) {
 	accounts, ok := cfg["accounts"].(map[string]any)
 	if !ok {
@@ -352,8 +303,6 @@ func accountBlocks(cfg map[string]any) (map[string]map[string]any, error) {
 	return blocks, nil
 }
 
-// accountJetStream is whether an account's jetstream value gives it JetStream, read as
-// nats-server reads it: a block of limits, a bool, or enabled or disabled.
 func accountJetStream(v any) (bool, error) {
 	switch v := v.(type) {
 	case nil:
@@ -373,8 +322,6 @@ func accountJetStream(v any) (bool, error) {
 	return false, fmt.Errorf("jetstream is %v, not a block, a bool, enabled or disabled", v)
 }
 
-// exportsAdvisoriesToAudit is whether exports holds an export of the advisory stream that names
-// AUDIT among its accounts.
 func exportsAdvisoriesToAudit(v any) (bool, error) {
 	exports, err := blockList(v, "exports")
 	if err != nil {
@@ -395,8 +342,6 @@ func exportsAdvisoriesToAudit(v any) (bool, error) {
 	return false, nil
 }
 
-// advisoryImports is each account whose advisory stream imports imports, sorted; each import's
-// prefix must be that account's name.
 func advisoryImports(v any) ([]string, error) {
 	imports, err := blockList(v, "imports")
 	if err != nil {
@@ -428,7 +373,6 @@ func advisoryImports(v any) ([]string, error) {
 	return from, nil
 }
 
-// blockList is v, a list of blocks, or nothing where v is unset.
 func blockList(v any, what string) ([]map[string]any, error) {
 	if v == nil {
 		return nil, nil

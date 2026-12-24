@@ -16,15 +16,9 @@ import (
 	"testing"
 )
 
-// checkScript is spike/check.py, the presence check that spike.sh's scan runs on each raw capture.
-// The test runs these bytes, the script as committed, and the test's build embeds them (go test,
-// and Bazel's embedsrcs), so the run reads no file of the checkout's spike/.
-//
 //go:embed spike/check.py
 var checkScript string
 
-// checkScan is the part of check.py's JSON line that spike.sh's expect_frames and expect_refusals
-// read.
 type checkScan struct {
 	Frames    int  `json:"frames"`
 	Matching  int  `json:"matching"`
@@ -32,8 +26,6 @@ type checkScan struct {
 	Truncated bool `json:"truncated"`
 }
 
-// scanCapture runs check.py on a file holding capture with tests, as spike.sh's scan runs it on a
-// file of the capture, and returns its JSON line.
 func scanCapture(t *testing.T, capture []byte, tests ...string) checkScan {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "capture.wire")
@@ -84,8 +76,6 @@ func TestTheSpikeCheckFramesACaptureAsTheAuditReaderDoes(t *testing.T) {
 		t.Fatalf("check.py reads the genuine capture as %+v; want its %d frames, as readAuditWire reads them, ENVOY advisories among them, and no truncation", got, frames)
 	}
 
-	// The capture's first frame: its line, the line without its size, its payload, and the
-	// protocol lines before it.
 	first := bytes.Index(wire, []byte("\r\nMSG "))
 	if first < 0 {
 		t.Fatal("the genuine capture holds no MSG line")
@@ -106,7 +96,6 @@ func TestTheSpikeCheckFramesACaptureAsTheAuditReaderDoes(t *testing.T) {
 		t.Fatalf("the genuine capture's first frame %q does not end in CRLF", line)
 	}
 	prelude := string(wire[:at])
-	// A refusal as nats-server writes it, after every frame of each capture below.
 	const refusal = "-ERR 'Permissions Violation for Publish to \"capture.stream\"'\r\n"
 	tests := []string{"--subject", regexp.QuoteMeta(strings.Fields(head)[1]), "--err", "Permissions Violation for Publish"}
 
@@ -141,7 +130,6 @@ func TestTheSpikeCheckFramesACaptureAsTheAuditReaderDoes(t *testing.T) {
 			if _, err := readAudit(capture); err == nil {
 				t.Fatal("readAuditWire reads the capture, so its framing does not refuse this frame")
 			}
-			// The genuine frame before the malformed one counts, and nothing after it does.
 			want := checkScan{Frames: 1, Matching: 1, Truncated: true}
 			if got := scanCapture(t, []byte(capture+refusal), tests...); got != want {
 				t.Errorf("check.py reads %+v, want %+v", got, want)

@@ -29,21 +29,13 @@ const (
 	VariantGaugeBindingExpiry = "gauge_binding_expiry"
 )
 
-// variantKind is how a variant that a clause names in Only chooses the clauses its run requires.
 type variantKind int
 
 const (
-	// caseVariant requires only the clauses that name it, as invalid_build does: its run is a case
-	// whose record alone can pass them, and the check's other clauses are its other runs'.
 	caseVariant variantKind = iota + 1
-	// additionVariant requires the normal clauses and those that name it, as unrelayed_plant does.
 	additionVariant
 )
 
-// variantKinds is the kind of every variant a clause names in Only (README "Top-level fields",
-// variant). normal and pre_counter_baseline are none of them: every check has both, and each
-// requires the clauses with no Only. The package refuses to load where a clause names a variant
-// this table lacks, or where it holds one that no clause names (checkVariantKinds).
 var variantKinds = map[string]variantKind{
 	VariantInvalidBuild:       caseVariant,
 	VariantUnrelayedPlant:     additionVariant,
@@ -58,9 +50,6 @@ func init() {
 	}
 }
 
-// checkVariantKinds refuses a variant that a clause of manifests names in Only but kinds lacks,
-// one that kinds holds but no clause names, one of no kind, and normal or pre_counter_baseline in
-// kinds, which every check has with their own rule.
 func checkVariantKinds(manifests []CheckManifest, kinds map[string]variantKind) error {
 	var errs []error
 	named := map[string]bool{}
@@ -89,29 +78,18 @@ func checkVariantKinds(manifests []CheckManifest, kinds map[string]variantKind) 
 
 // ManifestClause is one clause of a check.
 type ManifestClause struct {
-	// ID is the clause id that expect_fail and the judge's verdicts name.
-	ID string
-	// Side is the side whose judge gives the clause's verdict, SideA or SideB.
-	Side string
-	// Only names the variants of variantKinds that require the clause; normal and
-	// pre_counter_baseline runs do not. A clause with none is required by normal,
-	// pre_counter_baseline and each addition variant, and by no case variant.
-	Only []string
-	// BaselineNotAvailable marks a comparison of the receipts, hand-overs and moves, which a build
-	// before the delivery change cannot make: a pre_counter_baseline run gives it an explicit
-	// not_available verdict, which is no pass.
+	ID                   string
+	Side                 string
+	Only                 []string
 	BaselineNotAvailable bool
 }
 
 // CheckManifest is one check of the Verification document: every clause of the complete check,
 // listed before any judge registers, and the aggregate clauses' dependencies.
 type CheckManifest struct {
-	Check string
-	// Side is SideA, SideB or SideAB, as the Required clause IDs table gives it.
-	Side    string
-	Clauses []ManifestClause
-	// AggregateDeps maps each aggregate or downstream clause to the clauses it is read from: a
-	// dependency that does not pass fails the aggregate, blocked by it.
+	Check         string
+	Side          string
+	Clauses       []ManifestClause
 	AggregateDeps map[string][]string
 }
 
@@ -124,8 +102,6 @@ func (m CheckManifest) Clause(id string) (ManifestClause, bool) {
 	return m.Clauses[i], true
 }
 
-// hasVariant is whether a run of the check may declare variant: normal and pre_counter_baseline
-// for every check, a variant of variantKinds only where a clause of the check names it.
 func (m CheckManifest) hasVariant(variant string) bool {
 	if variant == VariantNormal || variant == VariantPreCounterBaseline {
 		return true
@@ -199,7 +175,6 @@ func AllCheckManifests() []CheckManifest {
 	return slices.Clone(checkManifests)
 }
 
-// clauseIDs makes the clauses of side, one for each id written after its check's prefix.
 func clauseIDs(side, prefix string, names ...string) []ManifestClause {
 	out := make([]ManifestClause, 0, len(names))
 	for _, name := range names {
@@ -208,15 +183,11 @@ func clauseIDs(side, prefix string, names ...string) []ManifestClause {
 	return out
 }
 
-// sideAEventClauses are side A's event and fault clauses, the whole of h-v-event-faults and side
-// A's part of h-v-events.
 func sideAEventClauses() []ManifestClause {
 	return clauseIDs(SideA, "events", "counts", "timings", "consumer-reads", "stream-bytes", "kv-rate", "resources",
 		"no-loss", "drop", "count-at-send", "drive-faults")
 }
 
-// withBaselineNotAvailable marks each clause of ids as one a pre_counter_baseline run reports
-// not_available.
 func withBaselineNotAvailable(clauses []ManifestClause, ids ...string) []ManifestClause {
 	for i := range clauses {
 		if slices.Contains(ids, clauses[i].ID) {
@@ -226,7 +197,6 @@ func withBaselineNotAvailable(clauses []ManifestClause, ids ...string) []Manifes
 	return clauses
 }
 
-// prefixed is each name written after prefix.
 func prefixed(prefix string, names ...string) []string {
 	out := make([]string, 0, len(names))
 	for _, name := range names {
@@ -235,8 +205,6 @@ func prefixed(prefix string, names ...string) []string {
 	return out
 }
 
-// checkManifests is the Required clause IDs table of README "The checks of side A":
-// every clause of every check of the Verification document, side B's among them.
 var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-job",
@@ -253,15 +221,11 @@ var checkManifests = []CheckManifest{
 			"recipient-distribution", "topic-distribution", "stress-fanout", "stress-topics", "independent-offer"),
 	},
 	{
-		// h-v-event-faults is side A's events check: the event and fault
-		// clauses of h-v-events, judged with no receipt, move, bind, counter or excess comparator.
 		Check:   "h-v-event-faults",
 		Side:    SideA,
 		Clauses: sideAEventClauses(),
 	},
 	{
-		// h-v-events is the sibling issue's complete events check: side A's event and fault
-		// clauses, given by side A's judge, and side B's comparisons, given by side B's.
 		Check: "h-v-events",
 		Side:  SideAB,
 		Clauses: slices.Concat(
@@ -298,7 +262,6 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-counters",
 		Side:  SideB,
-		// counters.repair-window is the repair case's alone (repair_window).
 		Clauses: withBaselineNotAvailable(
 			slices.Concat(
 				clauseIDs(SideB, "counters", "no-move", "sent", "delivered", "handover", "completed", "nak", "refused", "expired",
@@ -330,7 +293,6 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-traffic",
 		Side:  SideB,
-		// The gauge cases' clauses: each is required only by its case run.
 		Clauses: slices.Concat(
 			clauseIDs(SideB, "traffic", "served", "logical", "records", "retries", "role-caller-log", "versions", "hooks",
 				"actions", "sizes", "cardinality", "registrations", "resume", "role-sends", "live-sessions", "session-starts",
@@ -342,9 +304,6 @@ var checkManifests = []CheckManifest{
 			},
 			clauseIDs(SideB, "traffic", "series"),
 		),
-		// The API clause dependency graph: an interval needs a coherent cut; a cumulative count
-		// needs a coherent cut and its attribution; the series aggregate needs every API leaf and
-		// the native operation and source-proof leaves.
 		AggregateDeps: map[string][]string{
 			"traffic.api-interval":   {"traffic.api-coherent"},
 			"traffic.api-cumulative": {"traffic.api-coherent", "traffic.api-attribution"},

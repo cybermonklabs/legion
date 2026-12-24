@@ -55,18 +55,12 @@ type ListenerMetricsRead struct {
 // FaultContext supplies the fault injection points of the real transport. An
 // absent injector is an error, never evidence that a fault was planted.
 type FaultContext struct {
-	// ReadListenerMetrics reads each live listener replica's raw /metrics answer when ("before" or
-	// "after") count_at_send's window, and keeps each complete body as an object. A refusal, empty
-	// body or body-read error is an error, never an empty read or partial snapshot.
 	ReadListenerMetrics func(ctx context.Context, when string) ([]ListenerMetricsRead, error)
-	// CountAtSendBuild refuses unless every live listener runs a build with the tag
-	// envoyharnessfault (faultBuildTag), and answers that build's identity as evidence.
-	CountAtSendBuild func() (evidence any, err error)
-	// The store faults' injection points, one for each (README.md, "The event catalogue").
-	LosePublishAnswer  StoreFaultInjector
-	PauseFormerHolder  StoreFaultInjector
-	TransferUnreadMail StoreFaultInjector
-	ExpireStream       StoreFaultInjector
+	CountAtSendBuild    func() (evidence any, err error)
+	LosePublishAnswer   StoreFaultInjector
+	PauseFormerHolder   StoreFaultInjector
+	TransferUnreadMail  StoreFaultInjector
+	ExpireStream        StoreFaultInjector
 }
 
 // StoreFaultInjector is one store fault on the real transport. Its steps plant the fault and read
@@ -188,8 +182,6 @@ type StreamExpiryRead struct {
 	ReadAt           time.Time     `json:"read_at"`
 }
 
-// removalObserved is whether the read after the change shows the removal: each of the fault's
-// messages gone and the stream's first sequence moved.
 func (r *StreamExpiryRead) removalObserved() bool {
 	return r != nil && len(r.Gone) > 0 && len(r.Remaining) == 0 && r.FirstSeqAfter > r.FirstSeqBefore
 }
@@ -223,8 +215,6 @@ type MaxAgeRestoreRead struct {
 	At       time.Time `json:"at"`
 }
 
-// effects is the committed effects the read found: the event id of each stored message found and
-// of each kept-lane copy, a duplicate kept.
 func (c StoreFaultCommitted) effects() []string {
 	effects := []string{}
 	for _, m := range c.Messages {
@@ -238,9 +228,6 @@ func (c StoreFaultCommitted) effects() []string {
 	return effects
 }
 
-// sendOutcome is how a sender reads its call that ended with err: accepted for a 2xx answer,
-// refused with its status for an answer outside 2xx (listenerclient.Refusal), and unknown for a
-// call that got no HTTP answer.
 func sendOutcome(err error) (outcome string, status int) {
 	var refusal *listenerclient.Refusal
 	switch {
@@ -252,7 +239,6 @@ func sendOutcome(err error) (outcome string, status int) {
 	return "unknown", 0
 }
 
-// faultSend is the record of a send from session to to that returned err at at.
 func faultSend(session, to string, err error, at time.Time) FaultSend {
 	s := FaultSend{Session: session, To: to, At: at}
 	s.Outcome, s.Status = sendOutcome(err)
@@ -262,7 +248,6 @@ func faultSend(session, to string, err error, at time.Time) FaultSend {
 	return s
 }
 
-// senderStatus is the outcome sends share, mixed where they differ, and when the last returned.
 func senderStatus(sends []FaultSend) (string, time.Time) {
 	status, at := "", time.Time{}
 	for i, s := range sends {
@@ -278,10 +263,8 @@ func senderStatus(sends []FaultSend) (string, time.Time) {
 	return status, at
 }
 
-// plantedFaultNames are the planted faults of the catalogue (README.md, "The event catalogue").
 var plantedFaultNames = []string{"drop_after_storage", "count_at_send", "lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"}
 
-// storeFaultNames is the read-only store-fault suffix of the catalogue.
 var storeFaultNames = plantedFaultNames[2:]
 
 func init() {
@@ -290,21 +273,12 @@ func init() {
 	}
 }
 
-// refusePlantedFaultAsEvent is each planted fault's registered maker, which keeps the catalogue's
-// names and kinds. A planted fault runs over its phase's first step (startPlantedFault), never as
-// one event at an offset, so the maker refuses rather than plant it on another path.
 func refusePlantedFaultAsEvent(_ context.Context, e *EventContext, event ScheduledEvent) (EventRecord, error) {
 	record := beginEvent(e, event)
 	record.Outcome = "refused"
 	return finishEvent(e, record, fmt.Errorf("%s is a planted fault: it runs over its phase's first step, armed before the schedule's clock and removed after the comparison cut, never as an event at an offset", event.Name))
 }
 
-// plantedFault is one planted fault over its phase's first step. arm runs before the schedule's
-// clock starts; acts are the schedule operations that plant a store fault from the measured
-// window's start on (start), none for another fault; finalize runs at the step's comparison cut
-// while the fault is still in effect, and fills the record; disarm runs last on every path, removes
-// what arm installed, and runs once however often it is called. The record keeps the event
-// envelope: a stage's failure leaves it failed with its error and every evidence gathered so far.
 type plantedFault interface {
 	arm(ctx context.Context) error
 	acts(start time.Duration) []ScheduleAct
@@ -313,11 +287,6 @@ type plantedFault interface {
 	record() EventRecord
 }
 
-// faultCut is what the step's accounting computed at its comparison cut: the transcripts at the
-// cut (frames and registration answers), the storage-to-receipt counts of the stored messages of
-// the measured window, each delivery the same count found lost (DeliveryAccounting.OnLost), the
-// sessions intentionally absent, the step's boundaries, and count_at_send's /metrics reads after
-// its window, taken before the transcripts were cut.
 type faultCut struct {
 	Frames            []FrameTranscript
 	Registrations     []RegistrationTranscript
@@ -332,10 +301,6 @@ type faultCut struct {
 	AfterMetricsErr   error
 }
 
-// faultBoundaries are a planted fault's times (results-v1.schema.json, fault_boundaries): when it
-// was armed, the measured window's start and the schedule's end, when the deliveries settled,
-// when the transcripts were cut for the comparison, and when the fault was removed. A time the
-// step did not reach is null.
 type faultBoundaries struct {
 	ArmedAt           *time.Time `json:"armed_at"`
 	MeasuredFrom      *time.Time `json:"measured_from"`
@@ -345,12 +310,10 @@ type faultBoundaries struct {
 	RemovedAt         *time.Time `json:"removed_at"`
 }
 
-// isStoreFault is whether name is a store fault, planted by its act at the measured window's start.
 func isStoreFault(name string) bool {
 	return slices.Contains(storeFaultNames, name)
 }
 
-// startPlantedFault begins event's planted fault over e, its record begun and nothing armed yet.
 func startPlantedFault(e *EventContext, event ScheduledEvent) (plantedFault, error) {
 	if e == nil {
 		return nil, errors.New("planted fault: no event context")
@@ -367,20 +330,15 @@ func startPlantedFault(e *EventContext, event ScheduledEvent) (plantedFault, err
 	return nil, fmt.Errorf("unknown planted fault %q", event.Name)
 }
 
-// faultBase is the record, the boundaries and the stage state each planted fault shares. All its
-// stages run on the step's goroutine.
 type faultBase struct {
-	e      *EventContext
-	rec    EventRecord
-	bounds faultBoundaries
-	// err is every stage's error so far, the record's error.
-	err error
-	// armed is whether the fault is in effect, so disarm has something to remove.
+	e        *EventContext
+	rec      EventRecord
+	bounds   faultBoundaries
+	err      error
 	armed    bool
 	disarmed bool
 }
 
-// fail keeps err among the record's errors and returns it.
 func (b *faultBase) fail(err error) error {
 	if err != nil {
 		b.err = errors.Join(b.err, err)
@@ -388,8 +346,6 @@ func (b *faultBase) fail(err error) error {
 	return err
 }
 
-// incomplete is finalize's answer for a fault with nothing to compare: nil where an earlier stage
-// already failed the record, else err.
 func (b *faultBase) incomplete(err error) error {
 	if b.err != nil {
 		return nil
@@ -397,10 +353,8 @@ func (b *faultBase) incomplete(err error) error {
 	return b.fail(err)
 }
 
-// acts plants nothing: only a store fault acts from the measured window's start.
 func (b *faultBase) acts(time.Duration) []ScheduleAct { return nil }
 
-// cutBoundaries records the step's boundaries the cut carries.
 func (b *faultBase) cutBoundaries(cut faultCut) {
 	b.bounds.MeasuredFrom = faultTime(cut.MeasuredFrom)
 	b.bounds.WorkloadStoppedAt = faultTime(cut.WorkloadStoppedAt)
@@ -408,7 +362,6 @@ func (b *faultBase) cutBoundaries(cut faultCut) {
 	b.bounds.ComparisonCutAt = faultTime(cut.ComparisonCutAt)
 }
 
-// disarmWith runs remove once, and only while the fault is in effect, and records removed_at.
 func (b *faultBase) disarmWith(remove func() error) error {
 	if !b.armed || b.disarmed {
 		return nil
@@ -422,8 +375,6 @@ func (b *faultBase) disarmWith(remove func() error) error {
 	return b.fail(err)
 }
 
-// record is the fault's record so far: failed with every stage's error where one failed, its
-// boundaries, and ended at its removal once it was removed.
 func (b *faultBase) record() EventRecord {
 	r := b.rec
 	r.Fields = maps.Clone(b.rec.Fields)
@@ -436,7 +387,6 @@ func (b *faultBase) record() EventRecord {
 	return r
 }
 
-// faultTime is t, nil where it is zero.
 func faultTime(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
@@ -444,30 +394,22 @@ func faultTime(t time.Time) *time.Time {
 	return &t
 }
 
-// frameAdmitter is a sessions driver whose relay frames pass an admission filter before a session
-// records or answers them (ListenerSessions.SetFrameAdmission).
 type frameAdmitter interface {
 	SetFrameAdmission(func(FrameIdentity) bool)
 	RejectedFrames() []RejectedFrame
 }
 
-// framePair is one stored message and recipient pair: the session and the message's stream and
-// stream sequence.
 type framePair struct {
 	session, stream string
 	seq             uint64
 }
 
-// dropFault is drop_after_storage: from its arm to its removal, the driver rejects each every-th
-// distinct stored message and recipient pair before the recipient records or answers its frame,
-// on every retry, and the step's accounting finds those deliveries lost.
 type dropFault struct {
 	faultBase
 	admitter frameAdmitter
 	mu       sync.Mutex
 	every    int
-	// pairs is each pair the filter has seen, and whether it is dropped.
-	pairs map[framePair]bool
+	pairs    map[framePair]bool
 }
 
 func (f *dropFault) arm(context.Context) error {
@@ -489,8 +431,6 @@ func (f *dropFault) arm(context.Context) error {
 	return nil
 }
 
-// admit is the drop's selection: each every-th distinct pair it sees is dropped, and a pair seen
-// again keeps its first decision, so each retry of a dropped delivery is dropped too.
 func (f *dropFault) admit(frame FrameIdentity) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -503,11 +443,6 @@ func (f *dropFault) admit(frame FrameIdentity) bool {
 	return !drop
 }
 
-// finalize takes lost and lost_share from the accounting of the measured window and dropped from
-// the driver's rejected frames up to the comparison cut. Its evidence keeps both sets apart: the
-// rejected frames as the driver logged them, and the lost deliveries as the window's own count
-// found them, never read from the rejected frames. A window with no loss did not show the fault,
-// which is an error.
 func (f *dropFault) finalize(_ context.Context, cut faultCut) error {
 	f.cutBoundaries(cut)
 	if !f.armed {
@@ -547,10 +482,6 @@ func (f *dropFault) disarm() error {
 	})
 }
 
-// countAtSendFault is count_at_send: the listeners run the build with the tag envoyharnessfault,
-// which counts a frame received where the relay sends it, and absent_share of the sessions stop
-// answering, so the listeners' delivered count rises above the distinct receipts the sessions sent
-// between a raw /metrics read before the window and one after it.
 type countAtSendFault struct {
 	faultBase
 	before []ListenerMetricsRead
@@ -576,8 +507,6 @@ func (f *countAtSendFault) arm(ctx context.Context) error {
 	if err != nil {
 		return f.fail(err)
 	}
-	// absent_recipients is part of the fault's arming, no event of the step, so it runs its maker
-	// inside no bracket hook (runMaker), whose readings the fault would drop.
 	absent, err := runMaker(ctx, f.e, ScheduledEvent{Name: "absent_recipients", Params: map[string]any{"share": share}})
 	f.e.evidence(&f.rec, "absent_recipients", absent.Fields)
 	if err != nil {
@@ -596,8 +525,6 @@ func (f *countAtSendFault) arm(ctx context.Context) error {
 	return nil
 }
 
-// keepReads adds each read's stored object to the record's snapshots, and the reads to its
-// evidence as kind.
 func (f *countAtSendFault) keepReads(kind string, reads []ListenerMetricsRead) {
 	snapshots, _ := f.rec.Fields["snapshots"].([]ObjectRef)
 	for _, read := range reads {
@@ -607,7 +534,6 @@ func (f *countAtSendFault) keepReads(kind string, reads []ListenerMetricsRead) {
 	f.e.evidence(&f.rec, kind, nonNilSlice(reads))
 }
 
-// countAtSendListener is one listener's count_at_send observation, between its two reads.
 type countAtSendListener struct {
 	InstanceID  string                 `json:"instance_id"`
 	BeforeAt    time.Time              `json:"before_at"`
@@ -615,11 +541,6 @@ type countAtSendListener struct {
 	Observation CountAtSendObservation `json:"observation"`
 }
 
-// finalize compares each listener's delivered count in its before and after /metrics bodies with
-// the distinct receipts of the frames that listener sent whose answers lie between its two reads,
-// and sums them over the listeners. A listener with either read missing, or whose observation
-// ObserveCountAtSend refuses, is missing evidence; no excess did not show the fault. Each is an
-// error.
 func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
 	f.cutBoundaries(cut)
 	if !f.armed {
@@ -681,8 +602,6 @@ func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
 	return nil
 }
 
-// disarm removes nothing at runtime: the tag is compiled into the listener, which counts at send
-// for its whole process. It records the removal time and says so.
 func (f *countAtSendFault) disarm() error {
 	return f.disarmWith(func() error {
 		f.e.evidence(&f.rec, "fault_removal", "the listener build with tags ["+faultBuildTag+"] counts at send for its whole process; nothing is removed at runtime")
@@ -690,19 +609,14 @@ func (f *countAtSendFault) disarm() error {
 	})
 }
 
-// storeFault is one of the four store faults: its injector's steps plant it from the measured
-// window's start, and its record compares three observations of it, each from its own source.
 type storeFault struct {
 	faultBase
 	injector StoreFaultInjector
 	act      StoreFaultAct
-	// acted is whether the first step began, and ran how many steps ended without an error, in
-	// order.
-	acted bool
-	ran   int
+	acted    bool
+	ran      int
 }
 
-// storeInjector is the injector of the store fault name, the zero injector where faults holds none.
 func storeInjector(faults *FaultContext, name string) StoreFaultInjector {
 	if faults == nil {
 		return StoreFaultInjector{}
@@ -720,7 +634,6 @@ func storeInjector(faults *FaultContext, name string) StoreFaultInjector {
 	return StoreFaultInjector{}
 }
 
-// arm plants nothing; it refuses a fault with no injector before the schedule's clock starts.
 func (f *storeFault) arm(context.Context) error {
 	if len(f.injector.Steps) == 0 || f.injector.Committed == nil || slices.ContainsFunc(f.injector.Steps, func(s StoreFaultStep) bool { return s.Run == nil }) {
 		return f.fail(fmt.Errorf("%s has no injector: it needs its steps and its committed read", f.rec.Name))
@@ -729,7 +642,6 @@ func (f *storeFault) arm(context.Context) error {
 	return nil
 }
 
-// acts are the injector's steps as schedule operations, each at start plus its offset.
 func (f *storeFault) acts(start time.Duration) []ScheduleAct {
 	acts := make([]ScheduleAct, 0, len(f.injector.Steps))
 	for i, step := range f.injector.Steps {
@@ -738,8 +650,6 @@ func (f *storeFault) acts(start time.Duration) []ScheduleAct {
 	return acts
 }
 
-// step runs the injector's step i into the fault's act. A step whose earlier step failed or did
-// not run plants nothing more; a step's error fails the record, with the act read so far.
 func (f *storeFault) step(ctx context.Context, i int, step StoreFaultStep) error {
 	if i == 0 {
 		f.acted, f.act.ActedAt = true, f.e.now()
@@ -754,14 +664,6 @@ func (f *storeFault) step(ctx context.Context, i int, step StoreFaultStep) error
 	return nil
 }
 
-// finalize records the three observations, each with its own source and read time, the fault's
-// own reads, and whether the observations agree and show the fault. The sender's status is its
-// calls' outcomes as it read them; the recipients' effects are the receipts in the transcripts at
-// the cut of the fault's messages (each one the act stored and each kept-lane copy the committed
-// read found), one for each distinct session and stream sequence; the committed effects are
-// Committed's read after the settle. Agreement is an observation, false or duplicate effects
-// included. A fault not planted in full, an observation that is absent, failed or carries no read
-// time, and a fault the observations do not show are errors, the record keeping what it read.
 func (f *storeFault) finalize(ctx context.Context, cut faultCut) error {
 	f.cutBoundaries(cut)
 	name := f.rec.Name
@@ -773,7 +675,6 @@ func (f *storeFault) finalize(ctx context.Context, cut faultCut) error {
 		return f.incomplete(fmt.Errorf("%s ran %d of its %d steps", name, f.ran, len(f.injector.Steps)))
 	}
 	var o StoreFaultObservations
-	// The observations so far are the record's evidence on every path from here, a failed one too.
 	defer func() { f.e.evidence(&f.rec, "fault_observations", o) }()
 	if len(f.act.Sends) == 0 {
 		return f.fail(fmt.Errorf("%s has no sender status: the act made no send", name))
@@ -817,10 +718,6 @@ func (f *storeFault) finalize(ctx context.Context, cut faultCut) error {
 	return nil
 }
 
-// recordOwnReads takes the fault's own reads from its act into o and the record: the listener's
-// answer the sender lost, the role's holders read from the claim store before and after the act
-// and the recorded claim, the pause of the former holder, its unread messages, and the stream's
-// removal of the fault's messages.
 func (f *storeFault) recordOwnReads(o *StoreFaultObservations) {
 	act := f.act
 	switch f.rec.Name {
@@ -850,8 +747,6 @@ func (f *storeFault) recordOwnReads(o *StoreFaultObservations) {
 	}
 }
 
-// disarm runs the injector's Restore, where it has one and the fault acted, so a step that did not
-// run leaves no session disconnected and no answer policy changed.
 func (f *storeFault) disarm() error {
 	return f.disarmWith(func() error {
 		if !f.acted || f.injector.Restore == nil {
@@ -873,8 +768,6 @@ type FaultReceipt struct {
 	FirstAt   time.Time `json:"first_at"`
 }
 
-// faultReceipts are the receipts in frames of messages, joined by stream sequence: one for each
-// distinct session and stream sequence, in the order the first frame of each came.
 func faultReceipts(frames []FrameTranscript, messages []FaultMessage) []FaultReceipt {
 	bySeq := make(map[uint64]FaultMessage, len(messages))
 	for _, m := range messages {
@@ -898,8 +791,6 @@ func faultReceipts(frames []FrameTranscript, messages []FaultMessage) []FaultRec
 	return receipts
 }
 
-// receiptEffects is the effect of each receipt, its message's event id: a second session's
-// receipt of a message is a second effect.
 func receiptEffects(receipts []FaultReceipt) []string {
 	effects := make([]string, 0, len(receipts))
 	for _, r := range receipts {
@@ -908,8 +799,6 @@ func receiptEffects(receipts []FaultReceipt) []string {
 	return effects
 }
 
-// gapNoticesSince is the gap notices session read from since on, as its client counts them
-// (countGapNotices): its registration answers and frames at the cut from that time.
 func gapNoticesSince(cut faultCut, session string, since time.Time) int {
 	var registrations []RegistrationTranscript
 	for _, r := range cut.Registrations {
@@ -930,7 +819,6 @@ func compareStoreFault(name string, o StoreFaultObservations) (agree, seen bool)
 	received, committed := slices.Clone(o.RecipientEffects), slices.Clone(o.CommittedEffects)
 	slices.Sort(received)
 	slices.Sort(committed)
-	// Duplicate effects are disagreement, not made invisible by deduplication.
 	agree = slices.Equal(received, committed) && len(slices.Compact(slices.Clone(received))) == len(received) && len(slices.Compact(slices.Clone(committed))) == len(committed)
 	switch o.SenderStatus {
 	case "accepted":
@@ -954,7 +842,6 @@ func compareStoreFault(name string, o StoreFaultObservations) (agree, seen bool)
 	return agree, seen
 }
 
-// faultDeliveryKey is one delivery: a session and a stored message's stream sequence.
 type faultDeliveryKey struct {
 	session  string
 	sequence uint64

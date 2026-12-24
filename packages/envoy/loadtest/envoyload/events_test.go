@@ -382,8 +382,6 @@ func TestTheWorkloadAndTheEventsRunOnAFakeSessionsDriver(t *testing.T) {
 	}
 }
 
-// failingRestartNATS is a NATS cluster controller that refuses to start a server again, so
-// kill_nats_server fails after its kill, with that kill's evidence.
 type failingRestartNATS struct{ eventTestNATS }
 
 func (n failingRestartNATS) RestartServer(_ context.Context, name string) error {
@@ -391,10 +389,6 @@ func (n failingRestartNATS) RestartServer(_ context.Context, name string) error 
 	return errors.New("restart refused")
 }
 
-// bracketTestReadings is a bracket hook named name. It notes in calls each time it starts and
-// ends, and reads how many servers the controller has killed: once before run, a reading it keeps
-// with its own time in a record of its own, and once after. A millisecond passes on the context's
-// clock on each side of run, so each reading's time tells which side of the maker it was taken.
 func bracketTestReadings(name string, calls *[]string) EventBracketHook {
 	kills := func() int {
 		n := 0
@@ -423,7 +417,6 @@ func bracketTestReadings(name string, calls *[]string) EventBracketHook {
 	}
 }
 
-// evidenceKinds is the kind of each entry of record's evidence, in order.
 func evidenceKinds(record EventRecord) []string {
 	kinds := make([]string, 0, len(record.Evidence))
 	for _, evidence := range record.Evidence {
@@ -497,7 +490,6 @@ func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
 	t.Run("a hook cannot drop the maker's error, and its own fails the event", func(t *testing.T) {
 		t.Parallel()
 		refused := errors.New("reading refused")
-		// dropping returns its own error, or none, in place of the error run answered.
 		dropping := func(own error) EventBracketHook {
 			return func(ctx context.Context, _ *EventContext, _ ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
 				record, _ := run(ctx)
@@ -593,8 +585,6 @@ func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
 				return []ListenerMetricsRead{{InstanceID: "r1", At: e.now(), Body: body, Object: faultTestRef("r1-before", body)}}, nil
 			},
 		}
-		// The hook notes each event it runs around and fails it, so a hook around the fault's
-		// absent_recipients would also fail the arming.
 		var hooked []string
 		e.BracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
 			hooked = append(hooked, event.Name)
@@ -800,8 +790,6 @@ func TestAnEventRecordsTheTranscriptsOfItsOwnSessionsFromTheStepsStart(t *testin
 	}
 }
 
-// timingTestRecoveries uses the same fake session protocol and RunEvent path as the move tests;
-// its written parts are usable by the timing reader, rather than summaries invented by a fixture.
 func timingTestRecoveries(t *testing.T, w *loadWorkload, phase map[string]any) {
 	t.Helper()
 	e, s, _ := newEventTestContext(t, 6)
@@ -912,8 +900,6 @@ func TestRecoveryTimesRetainEachSessionAndUseTheKillTime(t *testing.T) {
 				return nil, err
 			}
 			stored := StoredMessage{StreamSeq: 11, StoredAt: e.now()}
-			// Later frames are deliberately appended first. s3 is not in the post-move
-			// stored subset; s6 has no frame until after the step's boundary.
 			for _, frame := range []struct {
 				id         string
 				seq        uint64

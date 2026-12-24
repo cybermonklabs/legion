@@ -1,22 +1,5 @@
 package envoyload
 
-// api_audit.go is the JetStream API audit tally of R10.
-//
-// One connection to each server, as harness-audit, pinned to that server's own URL (no random
-// order, no discovered servers, no reconnect), records the server's id at connect and makes one
-// subscription, `>` in AUDIT. That one subscription takes the imported advisories of every other
-// account, each under its account's name as subject prefix, and the run's own marker on
-// $JS.EVENT.ADVISORY.API, in the order its server sent them. A server sends its advisories to the
-// subscribers on every server, so the tally takes from each connection only the advisories that
-// name that connection's server.
-//
-// The run checks readiness, then the quiet point, then each step between two /varz reads of
-// each server. Drops and disconnects fail the steps they touch. Common finalization stops the
-// producers and listeners, collects each listener's Wait, EOFs and flush, and stops the other
-// observers that send JetStream API requests. Only then does the run drain, read the system
-// account's VARZ answer and send the marker, whose arrival alone closes each server's tally.
-// The whole run's advisories must equal the change of api.total within 1%.
-
 import (
 	"bufio"
 	"bytes"
@@ -43,29 +26,17 @@ import (
 )
 
 const (
-	// auditAdvisoryType is the type of a JetStream API audit advisory (JSAPIAuditType).
-	auditAdvisoryType = "io.nats.jetstream.advisory.v1.api_audit"
-	// auditRestoreResponseType is the type of a stream restore's answer (JSApiStreamRestoreResponseType).
+	auditAdvisoryType        = "io.nats.jetstream.advisory.v1.api_audit"
 	auditRestoreResponseType = "io.nats.jetstream.api.v1.stream_restore_response"
-	// auditNoClient is the client bucket of an advisory with no client: one with no client
-	// object, and one whose client is the server's own JetStream (kind JetStream, no name and
-	// no user), which is what nats-server v2.15.4 sends for a request it makes itself.
-	auditNoClient = "no-client"
-	// auditJetStreamKind is the client kind of a request the server makes itself.
-	auditJetStreamKind = "JetStream"
-	// auditMinimumAdvisories is the fewest advisories a step holds.
-	auditMinimumAdvisories = 2000
-	// auditStepTolerance and auditWholeRunTolerance bound the difference between the advisories
-	// and the change of api.total, of a step and of the whole run.
-	auditStepTolerance     = 0.05
-	auditWholeRunTolerance = 0.01
-	// auditDrainGap is how far apart the drain's two equal reads of api.total lie.
-	auditDrainGap = 10 * time.Second
-	// auditSubjectsObject is the object of the tally by whole subject, beside results.json.
-	auditSubjectsObject = "audit-subjects.json"
+	auditNoClient            = "no-client"
+	auditJetStreamKind       = "JetStream"
+	auditMinimumAdvisories   = 2000
+	auditStepTolerance       = 0.05
+	auditWholeRunTolerance   = 0.01
+	auditDrainGap            = 10 * time.Second
+	auditSubjectsObject      = "audit-subjects.json"
 )
 
-// The kinds of the tally's failures.
 const (
 	auditFailReadiness      = "audit-readiness"
 	auditFailQuiet          = "audit-quiet"
@@ -87,30 +58,14 @@ const (
 	auditFailWholeRun       = "audit-whole-run"
 )
 
-// The seams of the harness patches of h-v-api-audit's controls (controls/h-v-api-audit-*.patch).
-// Each is the production behaviour; a control's patch changes one line of one of them.
-
-// auditIncludeAdvisory is whether the tally takes a server's seq-th advisory (1-based, in the
-// order its connection received them). h-v-api-audit-tenth-left-out.patch leaves every tenth out.
 func auditIncludeAdvisory(seq uint64, adv AuditAdvisory) bool { return true }
 
-// auditServerStepMultiplier multiplies a server's change of api.total in a step. isBusiest is
-// whether the server answered the most calls of the step and at least a third of them.
-// h-v-api-audit-busiest-twice.patch adds twice the busiest server's change.
 func auditServerStepMultiplier(server string, isBusiest bool, stepIndex int) uint64 { return 1 }
 
-// auditCountNoJSInTotal is whether the advisories of accounts without JetStream count in the
-// comparison with api.total. h-v-api-audit-nojs-counted.patch counts them.
 func auditCountNoJSInTotal() bool { return false }
 
-// auditHoldDelay is how long the harness's own receive path holds a server's seq-th advisory
-// before the tally takes it; later messages of that connection, its marker among them, wait
-// behind it. h-v-api-audit-hold-30s.patch and h-v-api-audit-hold-3s.patch hold some.
 func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return 0 }
 
-// auditCloseOnSilenceTimeout, above 0, closes a server's tally after that long with no advisory
-// instead of at its marker. 0 waits for the marker alone. h-v-api-audit-close-after-10s.patch
-// sets 10 seconds.
 func auditCloseOnSilenceTimeout() time.Duration { return 0 }
 
 // AuditAdvisory is one message of an audit connection: an API audit advisory, or a marker.
@@ -202,8 +157,6 @@ func ParseAuditAdvisory(wireSubject string, payload []byte, markerToken string, 
 	default:
 		adv.UnnamedOtherKind = true
 	}
-	// The response is a JSON document in a string: its error object is read by parsing it, never
-	// by matching the advisory's escaped bytes.
 	if strings.Contains(raw.Response, `"error"`) {
 		var response struct {
 			Error *struct {
@@ -228,10 +181,6 @@ func ParseAuditAdvisory(wireSubject string, payload []byte, markerToken string, 
 	return adv, err
 }
 
-// auditRestoreAnswerOperation is the operation of an advisory with no subject. In a cluster,
-// nats-server v2.15.4's stream leader answers a stream restore through processStreamRestore with
-// an empty subject (server/jetstream_cluster.go), and that answer counts in api.total like any
-// other: the tally files it under STREAM.RESTORE. Any other advisory with no subject is unknown.
 func auditRestoreAnswerOperation(id, response string) (string, error) {
 	var answer struct {
 		Type string `json:"type"`
@@ -267,9 +216,6 @@ func ReadAuditWireGzip(path, markerToken string, noJSAccounts map[string]bool) (
 	return advs, nil
 }
 
-// readAuditWire reads the advisories of a NATS protocol capture. An error names the line of the
-// capture it is on: a MSG or HMSG payload spans lines of its own, so each of its line breaks
-// counts.
 func readAuditWire(r io.Reader, markerToken string, noJSAccounts map[string]bool) ([]AuditAdvisory, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var advs []AuditAdvisory
@@ -330,7 +276,6 @@ func readAuditWire(r io.Reader, markerToken string, noJSAccounts map[string]bool
 			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
 		advs = append(advs, adv)
-		// The next protocol line follows the payload's last line break.
 		lineNo += bytes.Count(body, []byte("\n"))
 	}
 }
@@ -430,7 +375,6 @@ type AuditConnState struct {
 // AuditConn is one audit connection as the engine uses it: PinnedAuditConn, or a test's fake.
 type AuditConn interface {
 	State() AuditConnState
-	// PublishMarker publishes payload on $JS.EVENT.ADVISORY.API through the connection.
 	PublishMarker(payload []byte) error
 	Close() error
 }
@@ -576,7 +520,6 @@ func (p *PinnedAuditConn) disconnected(_ *nats.Conn, err error) {
 	p.sink.Disconnected(p.cfg.Server, err)
 }
 
-// readDroppedLocked is the subscription's dropped count, kept past its close.
 func (p *PinnedAuditConn) readDroppedLocked() int64 {
 	if p.sub != nil {
 		if n, err := p.sub.Dropped(); err == nil && int64(n) > p.dropped {
@@ -760,8 +703,6 @@ type auditQueued struct {
 	held      bool
 }
 
-// auditServerState is one server's part of the tally. qmu guards the receive pipeline and foreign
-// is atomic; the engine's mu guards the rest.
 type auditServerState struct {
 	name string
 
@@ -770,32 +711,29 @@ type auditServerState struct {
 	queue       []auditQueued
 	dispatching bool
 
-	// foreign counts the advisories that name another server; Receive adds to it without a lock.
 	foreign atomic.Int64
 
 	conn                                         AuditConn
 	taken, late, leftOut, unparsed, otherMarkers int64
 	unparsedDetail                               string
-	// bounds are the server's reads by now: the quiet point, each step's read, the system
-	// answer; tallies[k-1] holds the advisories with a timestamp in (bounds[k-1], bounds[k]].
-	bounds         []time.Time
-	points         []AuditVarzPoint
-	tallies        []*auditCounts
-	windowOf       []int
-	finalSet       bool
-	pending        []auditEntry
-	before, after  int64
-	quiet          *AuditVarzPoint
-	drain          AuditDrainRecord
-	markerToken    string
-	markerAt       *time.Time
-	closed         bool
-	activity       chan struct{}
-	markerCh       chan struct{}
-	lastDropAt     time.Time
-	lastDropped    int64
-	drops          []auditDropWindow
-	disconnectedAt *time.Time
+	bounds                                       []time.Time
+	points                                       []AuditVarzPoint
+	tallies                                      []*auditCounts
+	windowOf                                     []int
+	finalSet                                     bool
+	pending                                      []auditEntry
+	before, after                                int64
+	quiet                                        *AuditVarzPoint
+	drain                                        AuditDrainRecord
+	markerToken                                  string
+	markerAt                                     *time.Time
+	closed                                       bool
+	activity                                     chan struct{}
+	markerCh                                     chan struct{}
+	lastDropAt                                   time.Time
+	lastDropped                                  int64
+	drops                                        []auditDropWindow
+	disconnectedAt                               *time.Time
 }
 
 // NewAuditEngine is the tally of cfg's run.
@@ -918,8 +856,6 @@ func (e *AuditEngine) Receive(server, subject string, data []byte) {
 	e.enqueue(s, auditQueued{adv: adv, seq: seq, releaseAt: receivedAt.Add(hold), held: hold > 0})
 }
 
-// enqueue hands item to the tally in its connection's order: at once when nothing is held, else
-// behind every held message, each taken at its release.
 func (e *AuditEngine) enqueue(s *auditServerState, item auditQueued) {
 	s.qmu.Lock()
 	if !s.dispatching && !item.held {
@@ -983,7 +919,6 @@ func (e *AuditEngine) take(s *auditServerState, item auditQueued) {
 	s.place(auditEntryOf(item.adv))
 }
 
-// auditEntryOf is adv as the tally counts it.
 func auditEntryOf(adv AuditAdvisory) auditEntry {
 	return auditEntry{
 		at: adv.Timestamp, subject: adv.Subject, op: adv.Operation, client: adv.ClientBucket, kind: adv.ClientKind,
@@ -1033,7 +968,6 @@ func (e *AuditEngine) Disconnected(server string, err error) {
 	e.failLocked(auditFailDisconnected, detail)
 }
 
-// timedRead is one read of server's, stored under audit/<server>/<name> before parse reads it.
 func (e *AuditEngine) timedRead(ctx context.Context, server, name string, fetch func(context.Context) ([]byte, error), parse func([]byte) error) TimedRead {
 	r := TimedRead{StartedAt: e.clock.Now(), Path: name}
 	raw, err := fetch(ctx)
@@ -1053,7 +987,6 @@ func (e *AuditEngine) timedRead(ctx context.Context, server, name string, fetch 
 	return r
 }
 
-// readVarz reads server's /varz as a point of the tally.
 func (e *AuditEngine) readVarz(ctx context.Context, server, name string) (AuditVarzPoint, error) {
 	var snap VarzSnapshot
 	read := e.timedRead(ctx, server, name, func(ctx context.Context) ([]byte, error) { return e.cfg.Reads.Varz(ctx, server) }, func(raw []byte) error {
@@ -1359,7 +1292,6 @@ func (e *AuditEngine) drain(ctx context.Context) {
 	}
 }
 
-// systemRead asks the system account for server's VARZ: its answer is the server's last read.
 func (e *AuditEngine) systemRead(ctx context.Context, name string) error {
 	conn := e.connOf(name)
 	if conn == nil {
@@ -1406,7 +1338,6 @@ func (e *AuditEngine) systemRead(ctx context.Context, name string) error {
 	return nil
 }
 
-// publishMarker publishes server's marker through its audit connection.
 func (e *AuditEngine) publishMarker(name string) error {
 	conn := e.connOf(name)
 	if conn == nil {
@@ -1433,8 +1364,6 @@ func (e *AuditEngine) publishMarker(name string) error {
 	return nil
 }
 
-// awaitMarker waits for server's marker alone: silence does not close the tally, unless
-// auditCloseOnSilenceTimeout says so, and then the marker's arrival is still recorded.
 func (e *AuditEngine) awaitMarker(ctx context.Context, name string) error {
 	e.mu.Lock()
 	s := e.servers[name]
@@ -1493,7 +1422,6 @@ type AuditVarzPoint struct {
 	Read        *TimedRead `json:"read,omitempty"`
 }
 
-// startedAt is when the point's read began, or the server's now where it keeps no read.
 func (p AuditVarzPoint) startedAt() time.Time {
 	if p.Read != nil {
 		return p.Read.StartedAt
@@ -1501,7 +1429,6 @@ func (p AuditVarzPoint) startedAt() time.Time {
 	return p.Now
 }
 
-// readAt is when the point's read completed, or the server's now where it keeps no read.
 func (p AuditVarzPoint) readAt() time.Time {
 	if p.Read != nil && p.Read.CompletedAt != nil {
 		return *p.Read.CompletedAt
@@ -1746,9 +1673,6 @@ func (e *AuditEngine) stepRecordLocked(i int) AuditStepRecord {
 	return rec
 }
 
-// checkTotals sets the step's difference ratio, whether it holds the minimum of advisories and
-// whether its advisories equal its change of api.total within the step's tolerance, and records
-// a failure for the minimum and for the tolerance where the step misses either.
 func (r *AuditStepRecord) checkTotals() {
 	r.DifferenceRatio = auditRatio(r.Advisories, r.APITotalDelta)
 	r.MinimumMet = r.Advisories >= auditMinimumAdvisories
@@ -1761,9 +1685,6 @@ func (r *AuditStepRecord) checkTotals() {
 	}
 }
 
-// wholeLocked is the whole run's tally, from each server's quiet point to its system-account
-// answer: its counts, its advisories by server, the change of api.total, and what keeps it from
-// holding.
 func (e *AuditEngine) wholeLocked() (*auditCounts, map[string]int64, int64, []string) {
 	counts, byServer := newAuditCounts(), map[string]int64{}
 	var delta int64
@@ -1848,7 +1769,6 @@ func (e *AuditEngine) Failures() []FailureRecord {
 	return out
 }
 
-// auditConnCounts are what one connection's receive path did with its messages.
 type auditConnCounts struct {
 	Taken, Foreign, Late, LeftOut, Unparsed, OtherMarkers, Before, After int64
 }
@@ -1860,16 +1780,12 @@ func (e *AuditEngine) connectionCounts(server string) auditConnCounts {
 	return auditConnCounts{Taken: s.taken, Foreign: s.foreign.Load(), Late: s.late, LeftOut: s.leftOut, Unparsed: s.unparsed, OtherMarkers: s.otherMarkers, Before: s.before, After: s.after}
 }
 
-// auditEntry is one advisory the tally took, as it counts it.
 type auditEntry struct {
 	at                                 time.Time
 	subject, op, client, kind, account string
 	noJS, next, unnamed                bool
 }
 
-// addBound adds a read of the server by now: the windows end at it, and the advisories waiting
-// for it are placed. It returns the window it ends, or -1 for the first read. final is the system
-// answer, past which nothing is placed.
 func (s *auditServerState) addBound(p AuditVarzPoint, final bool) (int, error) {
 	if n := len(s.bounds); n > 0 && !p.Now.After(s.bounds[n-1]) {
 		return -1, fmt.Errorf("server %s's read at %s does not follow its read at %s", s.name, p.Now.Format(time.RFC3339Nano), s.bounds[n-1].Format(time.RFC3339Nano))
@@ -1891,7 +1807,6 @@ func (s *auditServerState) addBound(p AuditVarzPoint, final bool) (int, error) {
 	return k, nil
 }
 
-// place files an advisory under the window its timestamp lies in.
 func (s *auditServerState) place(entry auditEntry) {
 	if len(s.bounds) == 0 {
 		s.pending = append(s.pending, entry)
@@ -1912,7 +1827,6 @@ func (s *auditServerState) place(entry auditEntry) {
 	s.pending = append(s.pending, entry)
 }
 
-// auditCounts are the counts of a window, a step or the whole run.
 type auditCounts struct {
 	advisories, noClient, nextPulls                                  int64
 	byOperation, byClient, byAccount, noJS, unnamed, unknownSubjects map[string]int64
@@ -1967,7 +1881,6 @@ func (c *auditCounts) merge(o *auditCounts) {
 	}
 }
 
-// auditUnnamedClient is how UnknownClients names an unnamed client of a kind other than JetStream.
 func auditUnnamedClient(kind string) string {
 	if kind == "" {
 		return "(unnamed, no kind)"
@@ -1997,13 +1910,10 @@ func (c *auditCounts) tally(byServer map[string]int64, known map[string]string) 
 	return t
 }
 
-// auditOverlaps is whether (from, to] meets (start, end]; a zero end is a step still running.
 func auditOverlaps(from, to, start, end time.Time) bool {
 	return to.After(start) && (end.IsZero() || from.Before(end))
 }
 
-// auditRatio is |advisories - delta| relative to delta; nil where delta is 0 and advisories are
-// not, which no tolerance holds.
 func auditRatio(advisories, delta int64) *float64 {
 	if delta == 0 {
 		if advisories == 0 {

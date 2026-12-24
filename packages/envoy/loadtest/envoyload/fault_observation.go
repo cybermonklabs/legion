@@ -12,20 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The count_at_send fault's own evidence (README.md, the count_at_send row): the listener's
-// delivered count, read straight from two raw /metrics answers of the listener, against the
-// distinct receipts the sessions sent, read from their transcripts. A listener built with the
-// fault counts a frame received where its relay sends it, so a frame no session answered (an
-// absent recipient's) still counts as delivered and the count rises above the receipts; a listener
-// built without it counts each message's first receipt once. Nothing here asks Prometheus: the
-// evidence is the bytes the listener answered, with their SHA-256, so a reader can check each
-// number against the body it came from. This file holds only that comparison, not side B's
-// comparison of each series.
-
-// deliveredMetric and deliveredOutcome name the listener's delivered count,
-// envoy_session_delivery_outcomes_total{outcome="received"} (cmd/listener/delivery_outcomes.go;
-// docs/architecture.md, "Delivery and traffic series"). A listener built before that counter, as
-// at 9c715778, answers no such series.
 const (
 	deliveredMetric  = "envoy_session_delivery_outcomes_total"
 	deliveredOutcome = "received"
@@ -42,18 +28,12 @@ type CountAtSendObservation struct {
 	AfterMetricsSHA256  string `json:"after_metrics_sha256"`
 	BeforeDelivered     int64  `json:"before_delivered"`
 	AfterDelivered      int64  `json:"after_delivered"`
-	// DeliveredDelta is AfterDelivered less BeforeDelivered.
-	DeliveredDelta int64 `json:"delivered_delta"`
-	// DistinctReceipts is CountDistinctReceipts of the transcripts.
-	DistinctReceipts int64 `json:"distinct_receipts"`
-	// Excess is DeliveredDelta less DistinctReceipts. PositiveExcess is Excess > 0: the listener
-	// counted a delivery no session received, the sign of the fault.
-	Excess         int64 `json:"excess"`
-	PositiveExcess bool  `json:"positive_excess"`
-	// BeforeMetrics and AfterMetrics are the raw /metrics bodies, kept for the caller to store as
-	// objects; the JSON leaves them out.
-	BeforeMetrics []byte `json:"-"`
-	AfterMetrics  []byte `json:"-"`
+	DeliveredDelta      int64  `json:"delivered_delta"`
+	DistinctReceipts    int64  `json:"distinct_receipts"`
+	Excess              int64  `json:"excess"`
+	PositiveExcess      bool   `json:"positive_excess"`
+	BeforeMetrics       []byte `json:"-"`
+	AfterMetrics        []byte `json:"-"`
 }
 
 // ObserveCountAtSend compares the listener's delivered count in two raw /metrics answers, one
@@ -98,8 +78,6 @@ func ObserveCountAtSend(beforeMetrics, afterMetrics []byte, transcripts []FrameT
 	return o, nil
 }
 
-// deliveredIn is the delivered count in the /metrics answer taken when ("before" or "after") the
-// deliveries. It refuses an answer that holds no delivered series.
 func deliveredIn(body []byte, when string) (int64, error) {
 	n, found, err := ParseDeliveredCounter(body)
 	if err != nil {
@@ -134,34 +112,21 @@ func CountDistinctReceipts(transcripts []FrameTranscript) int64 {
 	return int64(len(seen))
 }
 
-// successfulReceipt is whether frame is a receipt the listener counts: an answer of
-// bus.RelayReplyReceived or bus.RelayReplyDone that went out (AnswerErr ""), since the listener
-// counts a message's receipt at its first received or done (cmd/listener/delivery_identity.go,
-// replyCountedLocked). A progress, a nak, a silent session's frame (no answer) and an answer that
-// did not go out are none.
 func successfulReceipt(frame FrameTranscript) bool {
 	return (frame.AnswerWord == bus.RelayReplyReceived || frame.AnswerWord == bus.RelayReplyDone) && frame.AnswerErr == ""
 }
 
-// exposition is what parseExposition read from a raw Prometheus text exposition: each metric's
-// type, as its # TYPE line declares it, and each sample line.
 type exposition struct {
 	types   map[string]string
 	samples []expositionSample
 }
 
-// expositionSample is one sample line: its metric name, its labels (nil for none), and its value.
 type expositionSample struct {
 	name   string
 	labels map[string]string
 	value  float64
 }
 
-// expositionCounter is the value of the one series of the counter metric whose labels are exactly
-// labels, in whatever order the body writes them. found is false, with no error, when the body
-// holds no such series. It refuses a body parseExposition refuses, a body that writes the series
-// twice, a metric that no # TYPE line declares a counter, and a value that is not a whole number
-// from 0 to 2^53, past which a float64 does not hold every whole number.
 func expositionCounter(body []byte, metric string, labels map[string]string) (int64, bool, error) {
 	exp, err := parseExposition(body)
 	if err != nil {
@@ -194,7 +159,6 @@ func expositionCounter(body []byte, metric string, labels map[string]string) (in
 	return int64(v), true, nil
 }
 
-// seriesName writes metric and labels as the text format does, the labels in name order.
 func seriesName(metric string, labels map[string]string) string {
 	if len(labels) == 0 {
 		return metric
@@ -212,13 +176,6 @@ func seriesName(metric string, labels map[string]string) string {
 	return b.String()
 }
 
-// parseExposition reads a raw Prometheus text exposition (format 0.0.4), the body a /metrics
-// endpoint answers: one sample on each line, `name{label="value",...} value [timestamp]`, the
-// labels optional and in any order, among blank lines and # comments. A # TYPE line declares its
-// metric's type; any other comment, # HELP among them, is skipped. It refuses a line it cannot
-// read rather than skip it: a bad metric or label name, a label written twice, a label value that
-// is not quoted, not closed, or holds an escape other than \\, \" and \n, a value that is not a
-// number, a timestamp that is not an integer, an unknown type, or a second # TYPE for one metric.
 func parseExposition(body []byte) (exposition, error) {
 	exp := exposition{types: map[string]string{}}
 	n := 0
@@ -243,8 +200,6 @@ func parseExposition(body []byte) (exposition, error) {
 	return exp, nil
 }
 
-// readTypeLine records in types the type a # TYPE comment line declares; any other comment line
-// declares nothing.
 func readTypeLine(types map[string]string, line string) error {
 	fields := strings.Fields(line[1:])
 	if len(fields) == 0 || fields[0] != "TYPE" {
@@ -265,7 +220,6 @@ func readTypeLine(types map[string]string, line string) error {
 	return nil
 }
 
-// parseExpositionSample reads one sample line of the text format.
 func parseExpositionSample(line string) (expositionSample, error) {
 	end := 0
 	for end < len(line) && metricNameByte(line[end], end == 0) {
@@ -300,8 +254,6 @@ func parseExpositionSample(line string) (expositionSample, error) {
 	return s, nil
 }
 
-// parseExpositionLabels reads the labels after a sample's "{" up to its "}", and returns them and
-// the rest of the line after the "}". A comma may follow the last label.
 func parseExpositionLabels(s string) (map[string]string, string, error) {
 	labels := map[string]string{}
 	for {
@@ -340,14 +292,10 @@ func parseExpositionLabels(s string) (map[string]string, string, error) {
 	}
 }
 
-// parseLabelValue reads the quoted label value at the start of s, with the text format's escapes
-// \\, \" and \n, and returns it and the rest of s after its closing quote.
 func parseLabelValue(s string) (value, rest string, err error) {
 	if !strings.HasPrefix(s, `"`) {
 		return "", "", errors.New("the value is not quoted")
 	}
-	// A value with no escape is a substring of the line; one with an escape is copied into b,
-	// unescaped, from its first escape on.
 	var b strings.Builder
 	copying := false
 	for i := 1; i < len(s); i++ {
@@ -381,19 +329,14 @@ func parseLabelValue(s string) (value, rest string, err error) {
 	return "", "", errors.New("the value is not closed")
 }
 
-// metricNameByte is whether c may stand in a metric name, [a-zA-Z_:][a-zA-Z0-9_:]*, at the
-// name's start when first.
 func metricNameByte(c byte, first bool) bool {
 	return c == ':' || labelNameByte(c, first)
 }
 
-// labelNameByte is whether c may stand in a label name, [a-zA-Z_][a-zA-Z0-9_]*, at the name's
-// start when first.
 func labelNameByte(c byte, first bool) bool {
 	return c == '_' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || !first && '0' <= c && c <= '9'
 }
 
-// validMetricName is whether name is a metric name.
 func validMetricName(name string) bool {
 	for i := range len(name) {
 		if !metricNameByte(name[i], i == 0) {

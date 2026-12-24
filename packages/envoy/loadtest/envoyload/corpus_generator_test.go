@@ -27,12 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// generatorTestCorpus is the committed reduction of the generator's corpus
-// (testdata/generator-corpus/README.md).
 var generatorTestCorpus = filepath.Join("testdata", "generator-corpus")
 
-// generatorTestLine is one line of deliveries.jsonl, as the test reads and writes it apart from the
-// reader under test, in the generator's field order and tags.
 type generatorTestLine struct {
 	Delivery int               `json:"delivery"`
 	Route    string            `json:"route"`
@@ -69,9 +65,6 @@ func readGeneratorTestLines(t *testing.T, dir string) []generatorTestLine {
 	return lines
 }
 
-// copyGeneratorTestCorpus copies the committed corpus into a directory of the test's own. A test
-// that replays the corpus reads a copy: Bazel's runfiles hold each committed file as a symlink out
-// of the directory, which the replay's os.Root refuses.
 func copyGeneratorTestCorpus(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -99,8 +92,6 @@ func copyGeneratorTestCorpus(t *testing.T) string {
 	return dir
 }
 
-// rewriteGeneratorTestManifest applies change to the manifest.json of the copy in dir and writes it
-// again in the generator's form, as reduce writes one.
 func rewriteGeneratorTestManifest(t *testing.T, dir string, change func(*generatorManifest)) {
 	t.Helper()
 	path := filepath.Join(dir, "manifest.json")
@@ -122,8 +113,6 @@ func rewriteGeneratorTestManifest(t *testing.T, dir string, change func(*generat
 	}
 }
 
-// setGeneratorTestFile writes data as the file path of the copy in dir, and gives m's files entry
-// of path its size and SHA-256, adding the entry in path order where m has none.
 func setGeneratorTestFile(t *testing.T, dir string, m *generatorManifest, path string, data []byte) {
 	t.Helper()
 	target := filepath.Join(dir, filepath.FromSlash(path))
@@ -144,8 +133,6 @@ func setGeneratorTestFile(t *testing.T, dir string, m *generatorManifest, path s
 	slices.SortFunc(m.Files, func(a, b generatorFile) int { return strings.Compare(a.Path, b.Path) })
 }
 
-// appendGeneratorTestLine writes body as line's body file in the copy in dir, appends line, with
-// the body's size, to the copy's deliveries.jsonl, and gives m both files entries.
 func appendGeneratorTestLine(t *testing.T, dir string, m *generatorManifest, line generatorTestLine, body []byte) {
 	t.Helper()
 	index, err := os.ReadFile(filepath.Join(dir, "deliveries.jsonl"))
@@ -161,8 +148,6 @@ func appendGeneratorTestLine(t *testing.T, dir string, m *generatorManifest, lin
 	setGeneratorTestFile(t, dir, m, "deliveries.jsonl", append(append(index, encoded...), '\n'))
 }
 
-// pointGeneratorTestLine makes the line of the copy in dir that names body name absent instead, and
-// gives manifest.json's deliveries.jsonl entry the changed file, so that only the line is wrong.
 func pointGeneratorTestLine(t *testing.T, dir, body, absent string) {
 	t.Helper()
 	index, err := os.ReadFile(filepath.Join(dir, "deliveries.jsonl"))
@@ -178,20 +163,12 @@ func pointGeneratorTestLine(t *testing.T, dir, body, absent string) {
 	})
 }
 
-// generatorTestRow is a line a test adds to a copy of the committed corpus: large, of a phase, a
-// minute template. Every row the generator writes so is supplemental, and a row with neither large
-// nor a phase is a delivery at the mix, template or not.
 type generatorTestRow struct {
 	large    bool
 	phase    string
 	template bool
 }
 
-// supplementGeneratorTestCorpus adds rows to the copy in dir as the generator adds its supplemental
-// bodies, each with its entry of large_bodies: row i is delivery 10001+i, a GitHub check_run
-// completed line at the end of deliveries.jsonl whose body, bodies/<n>.json, is a JSON document of
-// under 100 bytes, far below the generator's check_run payload. It returns each row's body by its
-// path.
 func supplementGeneratorTestCorpus(t *testing.T, dir string, rows ...generatorTestRow) map[string][]byte {
 	t.Helper()
 	bodies := make(map[string][]byte, len(rows))
@@ -272,7 +249,6 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// One delivery a second for as many seconds as there are lines sends each line once.
 	clock := &replayTestClock{now: time.Now().UTC()}
 	result, err := ReplayCorpus(context.Background(), copyGeneratorTestCorpus(t), ReplayConfig{
 		BaseURL: server.URL, GitHubSecret: githubSecret, SlackSecret: slackSecret,
@@ -362,10 +338,6 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 		}
 	}
 
-	// The envoy.webhook line of each delivery, as the handlers write it: the labels they read and
-	// the result they came to. A GitHub delivery's hook is its X-GitHub-Hook-ID, which the replay
-	// sends as its line gives it; a Slack delivery's line names no hook, and a delivery whose payload
-	// carries no action, which the corpus writes as none, names no action.
 	type handled struct{ route, event, action, hook, result string }
 	counts := map[handled]int{}
 	observed := 0
@@ -402,16 +374,11 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 	if !maps.Equal(labelled, want) {
 		t.Errorf("the handlers wrote deliveries by route, event, action and hook as %v, and the lines give %v", labelled, want)
 	}
-	// A line's stored result is either a publish the stream stored or an observation the CI
-	// record took, so the two together bound it; a check run's line names what the record made of
-	// its observation.
 	stored := byResult[string(eventline.WebhookStored)]
 	if published, checks := sink.published.Load(), sink.checks.Load(); published+checks < int64(stored) || checks < int64(observed) {
 		t.Errorf("the handlers wrote %d deliveries stored and %d check runs observed, and the publisher took %d envelopes and the CI record %d observations",
 			stored, observed, published, checks)
 	}
-	// The captured mix brings a push, which carries no action, a Slack message and a Slack
-	// mention: the reduction keeps a line of each, and the real handlers publish each one.
 	for _, pair := range []handled{
 		{route: "github", event: "push"},
 		{route: "slack", event: "message"},
@@ -444,7 +411,7 @@ func TestAGeneratorCorpusFileThatDiffersFromItsManifestIsRefused(t *testing.T) {
 		t.Fatalf("the unchanged copy is refused: %v", err)
 	}
 	body := readGeneratorTestLines(t, generatorTestCorpus)[0].Body
-	const supplementalBody = "bodies/10001.json" // the body of supplementGeneratorTestCorpus's first row
+	const supplementalBody = "bodies/10001.json"
 	supplement := func(t *testing.T, dir string) {
 		t.Helper()
 		supplementGeneratorTestCorpus(t, dir, generatorTestRow{large: true, phase: "ci-lane"})
@@ -458,14 +425,14 @@ func TestAGeneratorCorpusFileThatDiffersFromItsManifestIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data[len(data)/2] ^= 1 // Same length: only the hash can catch this change.
+		data[len(data)/2] ^= 1
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, tc := range []struct {
 		name   string
-		file   string // the file the refusal names
+		file   string
 		change func(t *testing.T, dir string)
 	}{
 		{"a changed body", body, func(t *testing.T, dir string) { flip(t, filepath.Join(dir, filepath.FromSlash(body))) }},
@@ -493,7 +460,7 @@ func TestAGeneratorCorpusFileThatDiffersFromItsManifestIsRefused(t *testing.T) {
 			if at < 0 {
 				t.Fatal("deliveries.jsonl holds no supplemental line")
 			}
-			data[at+len(`"phase":"`)] ^= 1 // Same length: only the hash can catch this change.
+			data[at+len(`"phase":"`)] ^= 1
 			if err := os.WriteFile(index, data, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -595,8 +562,6 @@ func TestTheReplayAndReduceTakeOnlyTheGeneratorsDeliveriesAtTheMix(t *testing.T)
 		}
 	}
 
-	// As many sends as the supplemented copy has lines would reach each of its lines, were the
-	// replay to take them all.
 	sends := len(committed) + len(supplemental)
 	replay := func(corpus string) (ReplayResult, [][]byte) {
 		t.Helper()
@@ -662,7 +627,6 @@ func TestTheReplayAndReduceTakeOnlyTheGeneratorsDeliveriesAtTheMix(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The committed corpus is a reduction at that bound, so its lines are what reduce keeps again.
 	if kept != len(committed) || !bytes.Equal(index, committedIndex) {
 		t.Errorf("reduce kept %d deliveries in a deliveries.jsonl of %d bytes, want the committed %d lines of %d bytes byte for byte", kept, len(index), len(committed), len(committedIndex))
 	}
@@ -747,7 +711,6 @@ func TestAGeneratorCorpusWithNoDeliveryAtTheMixIsRefused(t *testing.T) {
 // to the lines but split them otherwise is refused before any send, stage or reduction.
 func TestTheGeneratorCorpusCountsItsMixAndSupplementApart(t *testing.T) {
 	t.Parallel()
-	// toMix moves n of the large bodies supplementGeneratorTestCorpus listed into deliveries.
 	toMix := func(n int) func(*generatorManifest) {
 		return func(m *generatorManifest) {
 			m.Deliveries += n
@@ -817,8 +780,6 @@ func TestTheGeneratorCorpusKeepsPhaseAndTemplate(t *testing.T) {
 	}
 	dir := copyGeneratorTestCorpus(t)
 	supplementGeneratorTestCorpus(t, dir, rows...)
-	// The phase as the generator describes it: the minutes, chunk and text field of its constants,
-	// the bytes of the rows that are no template, and as its source the payload of the rows' pair.
 	var phase generatorPhase
 	rewriteGeneratorTestManifest(t, dir, func(m *generatorManifest) {
 		phase = generatorPhase{Minutes: 61, ChunkBytes: 128 << 10, PaddingField: "check_run.output.text"}
@@ -915,9 +876,6 @@ func TestTheGeneratorCorpusKeepsPhaseAndTemplate(t *testing.T) {
 // written, and their bytes unchanged.
 func TestTheGeneratorCorpusChecksDerivedPayloadsByRoute(t *testing.T) {
 	t.Parallel()
-	// derived returns the indices in m of the committed corpus's derived GitHub payload and of its
-	// derived Slack payload, which is the mention with the empty schema whose source is the
-	// corpus's recorded Slack payload.
 	derived := func(t *testing.T, m *generatorManifest) (github, slack int) {
 		t.Helper()
 		github = slices.IndexFunc(m.Payloads, func(p generatorPayload) bool { return p.Route == "github" && p.Derived != nil })
@@ -932,8 +890,6 @@ func TestTheGeneratorCorpusChecksDerivedPayloadsByRoute(t *testing.T) {
 		}
 		return github, slack
 	}
-	// sourceSchema is the octokit schema of the recorded pair a GitHub derivation was made from,
-	// <event>-<action>.json, which is not the derivation's own.
 	sourceSchema := func(p *generatorPayload) string {
 		event, action, _ := strings.Cut(strings.TrimSuffix(p.Derived.From, ".json"), "-")
 		return event + "/" + action + ".schema.json"
@@ -941,7 +897,7 @@ func TestTheGeneratorCorpusChecksDerivedPayloadsByRoute(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		change  func(github, slack *generatorPayload)
-		refused string // the route whose payload the refusal names; empty where the reader accepts
+		refused string
 	}{
 		{"the committed GitHub and Slack derived metadata", func(_, _ *generatorPayload) {}, ""},
 		{"a Slack derivation that names an octokit schema", func(_, s *generatorPayload) { s.Derived.Schema = "app_mention/event.schema.json" }, "slack"},

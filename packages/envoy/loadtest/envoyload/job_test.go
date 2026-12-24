@@ -85,7 +85,6 @@ func jobTestOptions(run string) JobRenderOptions {
 	}
 }
 
-// yamlAt is the node at path (map keys and list indexes) of a decoded YAML document.
 func yamlAt(t *testing.T, node any, path ...any) any {
 	t.Helper()
 	for _, p := range path {
@@ -125,7 +124,6 @@ func renderJobForTest(t *testing.T, opts JobRenderOptions) map[string]any {
 	return job
 }
 
-// driverEnv is the driver container's env by name.
 func driverEnv(t *testing.T, job map[string]any) map[string]any {
 	t.Helper()
 	env := map[string]any{}
@@ -144,8 +142,6 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		return yamlAt(t, job, path...)
 	}
 
-	// The load run's deadline: the build allowance, each phase's ramp and duration, the settle
-	// bound, and the 300-second reserve that holds the 120-second finalization.
 	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2)*time.Minute + DeadlineReserve).Seconds())
 	if at("apiVersion") != "batch/v1" || at("kind") != "Job" {
 		t.Errorf("apiVersion %v kind %v", at("apiVersion"), at("kind"))
@@ -254,7 +250,6 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		})
 	}
 
-	// An external test's deadline is its max_duration and the reserve.
 	external := jobTestOptions(jobTestExternalRun)
 	external.Observers = []string{"core"}
 	ext := renderJobForTest(t, external)
@@ -342,7 +337,6 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	}
 }
 
-// natsSizedRun sets the NATS containers' memory above production's, sized from a named run's peak.
 const natsSizedRun = "nats:\n  memory: 16Gi\n  sized_from:\n    run: h-v-traffic-261214-070539-3732\n    cgroup_peak_bytes: 10737418240\n"
 
 // Each NATS container runs at the run file's nats.memory, production's 10Gi by default, its request

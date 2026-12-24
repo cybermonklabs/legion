@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
 --- a/packages/envoy/loadtest/envoyload/api_audit.go
 +++ b/packages/envoy/loadtest/envoyload/api_audit.go
-@@ -110,7 +110,7 @@
- // auditCloseOnSilenceTimeout, above 0, closes a server's tally after that long with no advisory
- // instead of at its marker. 0 waits for the marker alone. h-v-api-audit-close-after-10s.patch
- // sets 10 seconds.
+@@ -66,7 +66,7 @@
+ 
+ func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return 0 }
+ 
 -func auditCloseOnSilenceTimeout() time.Duration { return 0 }
 +func auditCloseOnSilenceTimeout() time.Duration { return 10 * time.Second }
  

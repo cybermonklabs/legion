@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// handbackServer is the far end of the hand-back drive's proxy in a test: a TCP listener that
-// records every byte it reads of each connection the proxy makes, as the NATS server it stands in
-// for would take them.
 type handbackServer struct {
 	addr string
 	mu   sync.Mutex
@@ -71,19 +68,14 @@ func (s *handbackServer) readAll(conn net.Conn) {
 	}
 }
 
-// taken is what the server has read so far.
 func (s *handbackServer) taken() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return bytes.Clone(s.read)
 }
 
-// handbackFirst is the hold's client's first whole operations, which the server reads before the
-// proxy stalls.
 const handbackFirst = "CONNECT {}\r\nPING\r\n"
 
-// handbackClient is the hold's client of a test: it connects through the drive's proxy, sends its
-// first operations, which the server reads before the stall, and writes its hand-back after it.
 type handbackClient struct {
 	t        *testing.T
 	server   *handbackServer
@@ -114,14 +106,12 @@ func (c *handbackClient) hold(_ context.Context, proxy HandbackProxy) error {
 	return nil
 }
 
-// handBackWrite writes the hand-back from a goroutine: behind a stalled proxy the write waits.
 func (c *handbackClient) handBackWrite(context.Context) error {
 	conn, handBack := c.conn, c.handBack
 	go func() { _, _ = conn.Write(handBack) }()
 	return nil
 }
 
-// socketLine is /proc/net/tcp holding the client's socket alone, with queued as its tx_queue.
 func (c *handbackClient) socketLine(queued uint64) ([]byte, error) {
 	local, err := netip.ParseAddrPort(c.conn.LocalAddr().String())
 	if err != nil {
@@ -134,14 +124,12 @@ func (c *handbackClient) socketLine(queued uint64) ([]byte, error) {
 	return procNetTCPText(ProcNetTCPEntry{Local: local, Remote: remote, State: TCPEstablished, TxQueue: queued, Inode: 1}), nil
 }
 
-// handbackPUB is a hand-back as the client writes it: one PUB of size bytes.
 func handbackPUB(size int) []byte {
 	payload := bytes.Repeat([]byte("0123456789abcdef"), size/16)
 	pub := append(fmt.Appendf(nil, "PUB handback.ack %d\r\n", len(payload)), payload...)
 	return append(pub, "\r\n"...)
 }
 
-// procNetTCPText writes entries as the kernel writes /proc/net/tcp.
 func procNetTCPText(entries ...ProcNetTCPEntry) []byte {
 	var b strings.Builder
 	b.WriteString("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n")
@@ -152,17 +140,11 @@ func procNetTCPText(entries ...ProcNetTCPEntry) []byte {
 	return []byte(b.String())
 }
 
-// procNetTCPAddr writes an IPv4 address and port as /proc/net/tcp does: the address in host
-// (little-endian) byte order, both in hex.
 func procNetTCPAddr(a netip.AddrPort) string {
 	ip := a.Addr().Unmap().As4()
 	return fmt.Sprintf("%02X%02X%02X%02X:%04X", ip[3], ip[2], ip[1], ip[0], a.Port())
 }
 
-// kernelReportsSendQueues reports whether this kernel's /proc/net/tcp gives a socket's send queue:
-// Linux does, and gVisor's netstack writes 0 for every socket's queues. It fills the send queue of
-// one loopback socket whose peer never reads, behind a receive buffer the kernel's smallest, and
-// reads that socket's tx_queue.
 func kernelReportsSendQueues(t *testing.T) bool {
 	t.Helper()
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
@@ -423,22 +405,18 @@ func TestTheReadingProxyStallsNoConnectionThatEndedBeforeTheStall(t *testing.T) 
 	}
 }
 
-// listenerLines writes lines as the listener's logger does: log/slog's JSON handler, with the
-// machine id (internal/logging).
 func listenerLines(write func(*slog.Logger)) []byte {
 	var b bytes.Buffer
 	write(slog.New(slog.NewJSONHandler(&b, nil)).With(slog.String("machine_id", "m0")))
 	return b.Bytes()
 }
 
-// dispatchLines writes lines as Dispatch's default logger does: log/slog's text handler.
 func dispatchLines(write func(*slog.Logger)) []byte {
 	var b bytes.Buffer
 	write(slog.New(slog.NewTextHandler(&b, nil)))
 	return b.Bytes()
 }
 
-// webhookLines writes lines as the webhook routes do: the standard log package's default flags.
 func webhookLines(lines ...string) []byte {
 	var b bytes.Buffer
 	logger := log.New(&b, "", log.LstdFlags)
@@ -632,8 +610,6 @@ func TestADriveReadsItsGrowingLogAsAWholeParseReadsIt(t *testing.T) {
 	}
 }
 
-// driveCatalogueReads is each drive row of the README's catalogue with the reads its evidence
-// names: the names in backquotes after `reads`, up to the first colon or parenthesis.
 func driveCatalogueReads(t *testing.T) map[string][]string {
 	t.Helper()
 	data, err := os.ReadFile("README.md")
@@ -671,15 +647,12 @@ func driveCatalogueReads(t *testing.T) map[string][]string {
 	return reads
 }
 
-// The role and subjects of the role-frame drives in a test.
 const (
 	driveTestBuild        = "0123456789abcdef0123456789abcdef01234567"
 	driveTestRole         = "acme.reviewer"
 	driveTestOtherSubject = "notifications.agent.acme.ses-other"
 )
 
-// driveTestPrograms are the programs of one drive in a test: the logs they write, in their own
-// formats, while the hooks act, and what the hooks were asked.
 type driveTestPrograms struct {
 	logs      map[string]*bytes.Buffer
 	listener  *slog.Logger
@@ -690,9 +663,6 @@ type driveTestPrograms struct {
 	calls     []string
 }
 
-// newDriveTestHooks are hooks for every drive over programs that log what each act causes. Each
-// program has already logged a line of each drive's pass read before the drive, which the drive
-// must not read.
 func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 	t.Helper()
 	p := &driveTestPrograms{logs: map[string]*bytes.Buffer{"listener": {}, "dispatch": {}}, published: map[string][]byte{}}
@@ -896,7 +866,6 @@ func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 	})
 }
 
-// checkDriveRecord checks what each drive read of the test's programs.
 func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record EventRecord) {
 	t.Helper()
 	logged := func(read string) []DriveLogLine {

@@ -26,8 +26,6 @@ import (
 
 const runTestDigest = "registry.example/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// runTestLoadRun is a whole load run: two listener replicas, the second generation of one that a
-// rolling restart starts, Dispatch for the profile's question-map rate, and two events of R3.
 const runTestLoadRun = `checks: [h-v-job]
 driver: listener
 executor: load
@@ -90,8 +88,6 @@ settle:
   bound: 2m
 `
 
-// The observers and the run rule tests register, as side B registers its own: side A's code
-// names none of them.
 const (
 	runTestObserver    = "test_counters"
 	runTestPreparation = "test_preparation"
@@ -100,7 +96,6 @@ const (
 	runTestRuleKnob    = "test_run_rule_marker"
 )
 
-// runTestRuleJudged is the checks of each run file the test rule judged.
 var runTestRuleJudged struct {
 	sync.Mutex
 	checks [][]string
@@ -122,8 +117,6 @@ func init() {
 	})
 }
 
-// testCountersObserver is an observer of another side: its finalizer judges each listener's
-// shutdown relay end, which the listener writes on its stdout at its SIGTERM.
 type testCountersObserver struct{}
 
 func (testCountersObserver) Name() string { return runTestObserver }
@@ -139,11 +132,8 @@ func (testCountersObserver) Finalizers() []Finalizer {
 	return []Finalizer{{Name: "test_counters.shutdown_relay_end", Run: judgeShutdownRelayEnd}}
 }
 
-// preparationStages holds, by attempt recorder, the stage testPreparationObserver prepares.
 var preparationStages sync.Map
 
-// testPreparationObserver is an observer whose Prepare is a stage its test controls: the function
-// preparationStages holds for the attempt's recorder.
 type testPreparationObserver struct{}
 
 func (testPreparationObserver) Name() string { return runTestPreparation }
@@ -158,8 +148,6 @@ func (testPreparationObserver) Prepare(ctx context.Context, oc *ObserverContext)
 
 func (testPreparationObserver) Finalizers() []Finalizer { return nil }
 
-// judgeShutdownRelayEnd reads each listener's stdout from the store and fails a relay end whose
-// open receipts lie above its bound. It fails as well where an end record already exists.
 func judgeShutdownRelayEnd(ctx context.Context, in *FinalizationInput) (FinalizerResult, error) {
 	store, ok := in.Store.(ObjectReader)
 	if !ok {
@@ -197,8 +185,6 @@ func judgeShutdownRelayEnd(ctx context.Context, in *FinalizationInput) (Finalize
 	return FinalizerResult{Verdict: VerdictPass, Record: map[string]any{"listeners": judged}}, nil
 }
 
-// shutdownWorkload starts one listener stand-in that writes its relay end, with open open
-// receipts, at its SIGTERM.
 type shutdownWorkload struct{ open int }
 
 func (w shutdownWorkload) Run(ctx context.Context, rec *AttemptRecorder) (LoadOutcome, error) {
@@ -209,7 +195,6 @@ while :; do sleep 0.05; done`, w.open)
 	if err != nil {
 		return LoadOutcome{}, err
 	}
-	// The stand-in writes ready once its trap is set.
 	deadline := time.Now().Add(30 * time.Second)
 	for spool.Output().Streams[0].Bytes == 0 {
 		if time.Now().After(deadline) {
@@ -699,8 +684,6 @@ func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T
 // check whose manifest names no clause of it stands beside that check or in its place.
 func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
 	t.Parallel()
-	// A case run's window moves no session and changes no listener, server, consumer or bucket
-	// (side B's run rules), so it keeps none of the fixture's events.
 	caseRun := func(checks, variant string) string {
 		head, rest, _ := strings.Cut(runTestLoadRun, "    events:\n")
 		_, tail, _ := strings.Cut(rest, "settle:\n")
@@ -733,14 +716,11 @@ func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
 			}
 		}
 	}
-	// h-v-job's committed invalid_build control is still accepted.
 	if eff, err := ValidateRunFile(readCommittedRun(t, filepath.Join("runs", "controls", "h-v-job-no-such-digest.yaml")), nil); err != nil || eff.Run.Variant != VariantInvalidBuild {
 		t.Errorf("h-v-job's invalid_build control: %v, want it accepted", err)
 	}
 }
 
-// runTestProbeRun is a run whose probe, the observation build, sends through its one listener: two
-// probe generations, the second for the probe's control to start (ProbeControl.StartNext).
 const runTestProbeRun = `checks: [h-v-job]
 driver: listener
 executor: load
@@ -815,7 +795,6 @@ func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
 
 	probeAt := func(rf *RunFile) *RunProgram { return &rf.Programs[1] }
 	probeBuild := func(rf *RunFile) *RunBuild { return &rf.Builds[1] }
-	// refusal is a change to the probe's run file and what the refusal of the changed file names.
 	type refusal struct {
 		name, want string
 		mutate     func(*RunFile)
@@ -854,7 +833,6 @@ func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
 			probeAt(rf).Program = "relay"
 		}},
 	}
-	// Each setting of the probe that names a resource of the run, which the driver sets.
 	for _, setting := range []string{
 		probe.ListenerURLSetting, probe.NATSURLsSetting, probe.MetricsAddrSetting, probe.ControlAddrSetting,
 		probe.TokenFileSetting, probe.SessionSetting, probe.SenderSetting, probe.RoleSetting,
@@ -921,7 +899,6 @@ func loadResultsSchema(t *testing.T) map[string]any {
 	return schema
 }
 
-// schemaAt is the schema node at path from the root.
 func schemaAt(t *testing.T, schema map[string]any, path ...string) map[string]any {
 	t.Helper()
 	node := schema
@@ -935,8 +912,6 @@ func schemaAt(t *testing.T, schema map[string]any, path ...string) map[string]an
 	return node
 }
 
-// schemaFields is a node's properties, with those of each allOf it refers to, and its own
-// required names.
 func schemaFields(t *testing.T, schema, node map[string]any) (props map[string]bool, required []string) {
 	t.Helper()
 	props = map[string]bool{}
@@ -957,8 +932,6 @@ func schemaFields(t *testing.T, schema, node map[string]any) (props map[string]b
 	return props, required
 }
 
-// jsonFieldNames is the JSON names of a struct's fields, those of an embedded struct among them, as
-// encoding/json names them: a field with no json name keeps its Go name, and "-" is left out.
 func jsonFieldNames(typ reflect.Type) []string {
 	var names []string
 	for i := range typ.NumField() {
@@ -1030,15 +1003,11 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 			ProcessResourceSummary: ProcessResourceSummary{PeakMemoryBytes: &memory, EndMemoryBytes: &endMemory, PeakCPUCores: num(1.2), EndCPUCores: num(0.3), CPUSeconds: num(640)},
 		}},
 	}
-	// This fixture exercises the summary reader's missing/null validation and schema names.
-	// Actual production of request and session observations is exercised by the collector and
-	// RunEvent regression tests, not by copying a summary through a record.
 	encoded := runTestJSON(t, want)
 	if missing := want.Missing(); len(missing) > 0 {
 		t.Errorf("the validation fixture lacks %v", missing)
 	}
 
-	// Each R3 name is the schema's, and each type holds every value its schema requires.
 	schema := loadResultsSchema(t)
 	for _, row := range []struct {
 		value any
@@ -1097,7 +1066,6 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		}
 	}
 
-	// A value left out is named, never read as present.
 	fresh := func() R3Summary {
 		var s R3Summary
 		if err := json.Unmarshal(encoded, &s); err != nil {
@@ -1135,10 +1103,8 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 	}
 }
 
-// catalogueRow is one row of an event catalogue: its name, kind and record field.
 type catalogueRow struct{ file, name, kind, record string }
 
-// readCatalogue is each row of the table between file's catalogue markers.
 func readCatalogue(t *testing.T, file string) []catalogueRow {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -1215,7 +1181,6 @@ func TestEveryEventOfTheCatalogueHasAMakerAndARecord(t *testing.T) {
 	}
 }
 
-// patchSources is each file a patch changes that exists before it applies.
 func patchSources(patch []byte) []string {
 	var files []string
 	for line := range strings.Lines(string(patch)) {
@@ -1257,10 +1222,6 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A repository of its own, which holds each file the patch changes as this module holds
-			// it now, so the check needs no checkout and runs in a sandbox too. A harness control
-			// changes the harness's files and a build control a program's, each a file of the envoy
-			// module, read from this package's directory two levels below the module's.
 			dir := t.TempDir()
 			sources := patchSources(data)
 			if len(sources) == 0 {
@@ -1294,9 +1255,6 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 	}
 }
 
-// gitFixtureEnv is the process's environment without the variables that point git at another
-// repository, so a test's git acts on its own repository alone
-// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 func gitFixtureEnv() []string {
 	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
@@ -1358,9 +1316,6 @@ func TestEarlyExternalFailuresKeepTheDescriptorAndStopOwnedChildren(t *testing.T
 	}
 }
 
-// preparationRun is an external-test attempt whose observer, builds and setup are steps its test
-// controls. Each step notes its start in started. The step named hold keeps the context it was
-// given in held, calls during, and once that context has ended, at heldUntil, returns its error.
 type preparationRun struct {
 	spec      ExternalTestSpec
 	store     memoryStore
@@ -1420,8 +1375,6 @@ func newPreparationRun(t *testing.T, run string, deadline time.Time, hold string
 	return r
 }
 
-// requireEnd checks the one end of a run that stopped before its executor: its status, failure
-// kinds and recorded builds, the descriptor as written, and no command, output or load.
 func (r *preparationRun) requireEnd(t *testing.T, end EndRecord, status string, kinds []string, builds int) {
 	t.Helper()
 	object, other := resultsObject, failedObject
@@ -1522,9 +1475,6 @@ func TestALoadAttemptPastItsWorkDeadlineStartsNoWork(t *testing.T) {
 	requireStoredRecordSchema(t, store, resultsObject)
 }
 
-// requireLoadSectionsBeforeWork checks the stored results.json of a load attempt whose workload
-// did no work: each load key is there, cluster is null, each collection is empty and no consumer
-// read was made.
 func requireLoadSectionsBeforeWork(t *testing.T, store ObjectReader) {
 	t.Helper()
 	data, err := store.ReadObject(context.Background(), resultsObject, "")

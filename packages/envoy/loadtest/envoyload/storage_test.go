@@ -18,8 +18,6 @@ import (
 	"time"
 )
 
-// The object the spike wrote, read and listed for testdata/captured/storage, and the body it
-// wrote.
 const (
 	capturedBucket     = "bucket-1"
 	capturedPrefix     = "results/identity-7/envoy-harness/spike-20261209-234456/3995220c-32c4-486a-8606-ecc900e95ee1/storage-test/"
@@ -29,7 +27,6 @@ const (
 	testToken          = "test-token"
 )
 
-// capturedBytes reads one committed file under testdata/captured.
 func capturedBytes(t *testing.T, rel string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "captured", filepath.FromSlash(rel)))
@@ -39,7 +36,6 @@ func capturedBytes(t *testing.T, rel string) []byte {
 	return data
 }
 
-// capturedStorageAnswer reads a captured storage answer and its HTTP status.
 func capturedStorageAnswer(t *testing.T, name string) ([]byte, int) {
 	t.Helper()
 	status, err := strconv.Atoi(strings.TrimSpace(string(capturedBytes(t, "storage/"+name+".status"))))

@@ -25,7 +25,6 @@ import (
 // delivered series, is refused rather than read as no excess.
 func TestTheCountAtSendFaultHasIndependentEvidence(t *testing.T) {
 	t.Parallel()
-	// The files of each capture, which the last subtest checks the manifest names.
 	type captureFiles struct{ before, after, transcript string }
 	normal := captureFiles{"evaluator-head-normal-before.metrics", "evaluator-head.metrics", "evaluator-head-normal-transcript.json"}
 	countAtSend := captureFiles{"evaluator-head-count-at-send-before.metrics", "evaluator-head-count-at-send.metrics", "evaluator-head-count-at-send-transcript.json"}
@@ -47,7 +46,6 @@ func TestTheCountAtSendFaultHasIndependentEvidence(t *testing.T) {
 		}
 		requireRawMetricsKept(t, o, before, after)
 
-		// The record's JSON holds the numbers and the digests, never the raw bodies.
 		var decoded map[string]any
 		if err := json.Unmarshal([]byte(countAtSendJSON(t, o)), &decoded); err != nil {
 			t.Fatal(err)
@@ -78,17 +76,10 @@ func TestTheCountAtSendFaultHasIndependentEvidence(t *testing.T) {
 		requireRawMetricsKept(t, o, before, after)
 	})
 
-	// The listener counts a message's receipt at its first received or done that went out
-	// (cmd/listener/delivery_identity.go, replyCountedLocked), so the normal build's 27 receipts
-	// read as no excess whether its sessions answered received or done, and however many answers
-	// each message got. A progress, a nak, a silent frame and an answer that did not go out are no
-	// receipt, so messages answered only so add none.
 	t.Run("normal build has zero excess whichever receipt its sessions answer", func(t *testing.T) {
 		t.Parallel()
 		before, after := capturedBytes(t, normal.before), capturedBytes(t, normal.after)
 		captured, _ := capturedFrameTranscripts(t, normal.transcript)
-		// answered is the captured frames, each answered word with answerErr, their stream
-		// sequences moved up by shift.
 		answered := func(word, answerErr string, shift uint64) []FrameTranscript {
 			frames := slices.Clone(captured)
 			for i := range frames {
@@ -119,7 +110,6 @@ func TestTheCountAtSendFaultHasIndependentEvidence(t *testing.T) {
 		before, after := capturedBytes(t, countAtSend.before), capturedBytes(t, countAtSend.after)
 		transcripts, _ := capturedFrameTranscripts(t, countAtSend.transcript)
 		base := capturedBytes(t, baseline)
-		// The 9c715778 answer is a readable exposition without the series, not a malformed one.
 		if n, found, err := ParseDeliveredCounter(base); err != nil || found {
 			t.Fatalf("the 9c715778 answer reads %d, found=%t, err=%v; want no delivered series and no error", n, found, err)
 		}
@@ -248,7 +238,6 @@ func TestTheDeliveredCounterReadsAWholeCountFromARawExposition(t *testing.T) {
 		}
 	}
 
-	// The labels match as a set, in any order, and only when they are exactly the labels asked.
 	body := []byte("# TYPE m counter\n" + `m{b="2",a="1"} 3` + "\n" + `m{a="1"} 4` + "\n")
 	if got, found, err := expositionCounter(body, "m", map[string]string{"a": "1", "b": "2"}); err != nil || !found || got != 3 {
 		t.Errorf(`m{a="1",b="2"} reads %d, found=%t, err %v; want 3`, got, found, err)
@@ -258,8 +247,6 @@ func TestTheDeliveredCounterReadsAWholeCountFromARawExposition(t *testing.T) {
 	}
 }
 
-// capturedFrameTranscripts reads the sessions' frame transcripts of one evaluator capture, and the
-// distinct receipts the capture recorded of them.
 func capturedFrameTranscripts(t *testing.T, name string) ([]FrameTranscript, int64) {
 	t.Helper()
 	var capture struct {
@@ -275,7 +262,6 @@ func capturedFrameTranscripts(t *testing.T, name string) ([]FrameTranscript, int
 	return capture.Transcripts, capture.DistinctReceipts
 }
 
-// countAtSendJSON is o as a run's record holds it, without the raw bodies.
 func countAtSendJSON(t *testing.T, o CountAtSendObservation) string {
 	t.Helper()
 	raw, err := json.Marshal(o)
@@ -285,7 +271,6 @@ func countAtSendJSON(t *testing.T, o CountAtSendObservation) string {
 	return string(raw)
 }
 
-// requireRawMetricsKept checks o keeps both raw /metrics bodies and holds the SHA-256 of each.
 func requireRawMetricsKept(t *testing.T, o CountAtSendObservation, before, after []byte) {
 	t.Helper()
 	for _, d := range []struct {

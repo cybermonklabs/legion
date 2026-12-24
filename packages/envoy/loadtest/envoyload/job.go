@@ -25,8 +25,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// jobTemplate is the production Job of a harness run.
-//
 //go:embed job.yaml.tmpl
 var jobTemplate string
 
@@ -34,29 +32,20 @@ var jobTemplate string
 // builds, its cluster and its programs' start.
 const DefaultLoadBuildAllowance = 30 * time.Minute
 
-// The commits a build may name that the render resolves before submission (README "Builds"):
-// `head` is the render's -harness-commit, and `baseline` is ResolveBaselineCommit's commit.
 const (
-	headCommit = "head"
-	// servedSeriesPath is the file the delivery change adds: a commit that holds it holds that
-	// change.
+	headCommit       = "head"
 	servedSeriesPath = "packages/envoy/cmd/listener/testdata/served-series.txt"
-	// baselineMainRef is the branch whose first-parent history takes the delivery change's merge.
-	baselineMainRef = "origin/main"
+	baselineMainRef  = "origin/main"
 )
 
-// jobServers are the NATS containers of the pod, one server each.
 var jobServers = []string{"nats-0", "nats-1", "nats-2"}
 
 // DefaultNATSMemory is each NATS container's memory request and limit where the run file sets
 // none: production's, whose clustered hub runs each server at a 10 GiB limit.
 const DefaultNATSMemory = "10Gi"
 
-// natsMemoryPattern is a NATS container's memory as a run file writes it: a whole number of Mi or
-// Gi.
 var natsMemoryPattern = regexp.MustCompile(`^([1-9][0-9]{0,6})(Mi|Gi)$`)
 
-// natsMemoryBytes is memory, as natsMemoryPattern writes it, in bytes.
 func natsMemoryBytes(memory string) (int64, error) {
 	m := natsMemoryPattern.FindStringSubmatch(memory)
 	if m == nil {
@@ -69,11 +58,6 @@ func natsMemoryBytes(memory string) (int64, error) {
 	return n << 20, err
 }
 
-// natsGoMemLimit is a NATS server's GOMEMLIMIT in a container of memory bytes, by the clustered
-// hub's rule: ⌊80% of memory⌋ in whole MiB (clusteredHubGoMemLimit and
-// clusteredHubGoMemLimitFraction in infra/gcp/clusteredhub.go; infra/README.md, "Sizing"). infra
-// is a Go module of its own that this one does not require, so the rule is stated here, and
-// TestTheNATSGoMemLimitIsTheClusteredHubsRule holds it to the values the hub's tests pin.
 func natsGoMemLimit(memory int64) string {
 	return strconv.FormatInt(memory*4/5>>20, 10) + "MiB"
 }
@@ -85,17 +69,14 @@ const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folde
   [-observers <a,b>] [-run-id <id>] -out <file>`
 
 var (
-	runIDPattern       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
-	labelValuePattern  = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
-	bucketPattern      = regexp.MustCompile(`^[a-z0-9][-a-z0-9_.]{1,61}[a-z0-9]$`)
-	labelDomainPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$`)
-	folderPattern      = regexp.MustCompile(`^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$`)
-	generationPattern  = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	runIDCutPattern    = regexp.MustCompile(`[^a-z0-9]+`)
-	// templateHostPattern finds a host name written in the committed template.
+	runIDPattern        = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
+	labelValuePattern   = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
+	bucketPattern       = regexp.MustCompile(`^[a-z0-9][-a-z0-9_.]{1,61}[a-z0-9]$`)
+	labelDomainPattern  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$`)
+	folderPattern       = regexp.MustCompile(`^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$`)
+	generationPattern   = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	runIDCutPattern     = regexp.MustCompile(`[^a-z0-9]+`)
 	templateHostPattern = regexp.MustCompile(`\b[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|io|dev|app|cloud|internal|goog)\b`)
-	// publicTemplateHosts are the hosts and key domains of Google Cloud and Kubernetes that the
-	// template may name.
 	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io", "kubernetes.io"}
 )
 
@@ -126,9 +107,6 @@ type JobRenderOptions struct {
 	BaselineResolver func(program string) (string, error)
 }
 
-// planJob reads and checks the run file as the driver will apply it, with the render's
-// -harness-commit and -observers: every rule of README "The run file", and the executor, the
-// observers and the duration the Job's deadlines hold.
 func planJob(data []byte, harnessCommit string, override []string) (*EffectiveRun, error) {
 	rf, err := ParseRunFile(data)
 	if err != nil {
@@ -138,10 +116,6 @@ func planJob(data []byte, harnessCommit string, override []string) (*EffectiveRu
 	return ValidateRunFile(rf, override)
 }
 
-// resolveBuildCommits is the run file as the render stages it: each build's `commit: head` made
-// the harness commit, and each `commit: baseline` made the commit baseline resolves for its
-// program, marked `baseline: true`, so the worker builds no commit it would have to resolve. A
-// file that names neither, or that does not parse (planJob names why), is staged as it is.
 func resolveBuildCommits(data []byte, harnessCommit string, baseline func(program string) (string, error)) ([]byte, error) {
 	rf, err := ParseRunFile(data)
 	if err != nil || !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Commit == headCommit || b.Commit == BaselineCommit }) {
@@ -196,7 +170,6 @@ func resolveBuildCommits(data []byte, harnessCommit string, baseline func(progra
 	return out.Bytes(), nil
 }
 
-// mappingValue is the value of key in the mapping m, nil where m is no mapping or lacks key.
 func mappingValue(m *yaml.Node, key string) *yaml.Node {
 	if m == nil || m.Kind != yaml.MappingNode {
 		return nil
@@ -250,13 +223,11 @@ func ResolveBaselineCommit(ctx context.Context, repoDir, mainRef, headRef, progr
 	return base, nil
 }
 
-// treeHolds is whether commit's tree holds path, a path from the repository's root.
 func treeHolds(ctx context.Context, repoDir, commit, path string) (bool, error) {
 	out, err := gitOutput(ctx, repoDir, "ls-tree", "--full-tree", "--name-only", commit, path)
 	return out != "", err
 }
 
-// gitOutput is git's standard output for args in dir, trimmed; a failure names git's own error.
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
@@ -269,8 +240,6 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	return strings.TrimSpace(string(out)), nil
 }
 
-// jobDeadlines are the pod's and the Job's activeDeadlineSeconds of a run of duration d: the pod's
-// holds the run and DeadlineReserve, the Job's two attempts.
 func jobDeadlines(d time.Duration) (pod, job int64) {
 	pod = int64(math.Ceil((d + DeadlineReserve).Seconds()))
 	return pod, 2 * pod
@@ -324,10 +293,8 @@ func (o JobRenderOptions) validate() error {
 	return nil
 }
 
-// objectNamePattern is a plain object name.
 var objectNamePattern = regexp.MustCompile(`^[-A-Za-z0-9_./]+$`)
 
-// jobTemplateData fills job.yaml.tmpl.
 type jobTemplateData struct {
 	RunID               string
 	LabelDomain         string
@@ -430,14 +397,11 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	return out.String(), nil
 }
 
-// yamlQuote is s as a YAML double-quoted scalar.
 func yamlQuote(s string) (string, error) {
 	b, err := json.Marshal(s)
 	return string(b), err
 }
 
-// checkTemplateLiterals refuses a template that writes a host or a gs:// path: every bucket,
-// domain and registry must come from a render input.
 func checkTemplateLiterals(text string) error {
 	var found []string
 	for _, host := range templateHostPattern.FindAllString(text, -1) {
@@ -454,8 +418,6 @@ func checkTemplateLiterals(text string) error {
 	return nil
 }
 
-// checkRenderedKeys checks that every label and annotation key with a domain uses the render's
-// label domain, so no key of the template carries another.
 func checkRenderedKeys(manifest []byte, domain string) error {
 	var doc struct {
 		Metadata jobMeta `yaml:"metadata"`
@@ -486,7 +448,6 @@ type jobMeta struct {
 	Annotations map[string]string `yaml:"annotations"`
 }
 
-// newRunID is a run id from the run file's name, the time and 4 random hex digits.
 func newRunID(runFile string, now time.Time) (string, error) {
 	base := strings.Trim(runIDCutPattern.ReplaceAllString(strings.ToLower(strings.TrimSuffix(filepath.Base(runFile), filepath.Ext(runFile))), "-"), "-")
 	if len(base) > 16 {

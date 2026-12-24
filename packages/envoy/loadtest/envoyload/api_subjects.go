@@ -1,21 +1,13 @@
 package envoyload
 
-// api_subjects.go is the committed table of the `$JS.API.` subject forms of nats-server v2.15.4:
-// the subject constants of `server/jetstream_api.go`, each with the API operation the audit
-// tally files its advisories under. A whole subject holds a stream's, a consumer's or a filter's
-// name, so it has one key for each session at ten times; the operation cuts each name to `*`.
-
 import (
 	"errors"
 	"fmt"
 	"strings"
 )
 
-// apiSubjectPrefix opens every JetStream API subject (JSApiPrefix with its dot).
 const apiSubjectPrefix = "$JS.API."
 
-// consumerMsgNextPrefix opens a pull's subject (jsRequestNextPre). A pull makes no advisory
-// (processNextMsgReq), so one in the tally fails it.
 const consumerMsgNextPrefix = apiSubjectPrefix + "CONSUMER.MSG.NEXT."
 
 // ErrUnknownAPISubject is the error of a subject that no committed form matches.
@@ -80,7 +72,6 @@ var CommittedAPISubjectForms = []APISubjectForm{
 	{Pattern: "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.*.*", Operation: "ACCOUNT.STREAM.CANCEL_MOVE"},
 }
 
-// committedAPIFormTokens is each committed form's pattern, split on its dots.
 var committedAPIFormTokens = func() [][]string {
 	out := make([][]string, len(CommittedAPISubjectForms))
 	for i, form := range CommittedAPISubjectForms {
@@ -111,8 +102,6 @@ func IsConsumerMsgNext(subject string) bool {
 	return strings.HasPrefix(subject, consumerMsgNextPrefix)
 }
 
-// matchAPISubjectTokens is whether a subject's tokens match a form's: a literal token equal, a
-// `*` one non-empty token, a `>` one or more non-empty tokens to the end.
 func matchAPISubjectTokens(form, tokens []string) bool {
 	for i, want := range form {
 		if want == ">" {

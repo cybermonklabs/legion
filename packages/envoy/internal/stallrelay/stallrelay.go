@@ -50,26 +50,16 @@ type Relay struct {
 	accepted int
 }
 
-// conn is one connection the relay relays, with the state of its stall.
 type conn struct {
 	client, server net.Conn
-	// gate is nil while the relay reads the client, and open from Stall or Freeze until Move.
-	gate chan struct{}
-	// stalled is set by Stall and Freeze and never cleared; dropServer is set by Stall alone: the
-	// server's bytes are dropped from then on, where a frozen connection holds them until Move.
-	stalled    bool
-	dropServer bool
-	// parked is closed once the reader has stopped at the gate Stall set, or has ended, so it reads
-	// nothing more.
-	parked    chan struct{}
-	parkOnce  *sync.Once
-	readSince bytes.Buffer
-	// readerEnded is set once the reader (toServer) has returned: no reader is left to stop at a
-	// gate, and the relay reads the client's socket no more.
-	readerEnded bool
-	// ended is closed once the client's side has ended and the server has closed its side after it,
-	// so the server has read and handled every byte the relay forwarded.
-	ended chan struct{}
+	gate           chan struct{}
+	stalled        bool
+	dropServer     bool
+	parked         chan struct{}
+	parkOnce       *sync.Once
+	readSince      bytes.Buffer
+	readerEnded    bool
+	ended          chan struct{}
 }
 
 // Start relays to the NATS server at target, a client URL such as nats://user:pass@host:port, on a
@@ -85,7 +75,6 @@ func Start(target string) (*Relay, error) {
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var set error
 		if err := raw.Control(func(fd uintptr) {
-			// The kernel raises 1 to its minimum, and the sockets the listener accepts take it.
 			set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
 		}); err != nil {
 			return err
@@ -139,13 +128,9 @@ func (r *Relay) stall(dropServer bool) {
 
 // Stalled is one connection a stall stopped (Stall or Freeze), as a wait on it reads it.
 type Stalled struct {
-	// Client is the address of the connection's client.
 	Client net.Addr
-	// Parked is closed once the relay's reader of the connection has stopped at its stall, or has
-	// ended (AwaitParked).
 	Parked <-chan struct{}
-	// Ended is closed once the connection has ended at both ends (AwaitEnded).
-	Ended <-chan struct{}
+	Ended  <-chan struct{}
 }
 
 // Stalled lists every connection a stall stopped, in the order the relay accepted them, for a
@@ -193,8 +178,6 @@ func (r *Relay) ReadByRelay() ([]byte, error) {
 		ended := c.readerEnded
 		r.mu.Unlock()
 		if ended {
-			// Its reader read the socket to its end, or gave it up: the relay reads it no more, and
-			// toClient closes it once the server closes its side, so a peek would fail on it.
 			continue
 		}
 		raw, err := c.client.(*net.TCPConn).SyscallConn()
@@ -211,7 +194,6 @@ func (r *Relay) ReadByRelay() ([]byte, error) {
 		}); err != nil {
 			return nil, fmt.Errorf("peek a stalled connection's socket: %w", err)
 		}
-		// A socket its client reset answers ECONNRESET once its queue is empty.
 		if peekErr != nil && !errors.Is(peekErr, syscall.EAGAIN) && !errors.Is(peekErr, syscall.ECONNRESET) {
 			return nil, fmt.Errorf("peek a stalled connection's socket: %w", peekErr)
 		}
@@ -254,8 +236,6 @@ func (r *Relay) AwaitEnded(ctx context.Context) error {
 	return nil
 }
 
-// await waits until ch closes, and reports whether it did before ctx ended; a close that came
-// beside ctx's end is taken.
 func await(ctx context.Context, ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -302,10 +282,6 @@ func (r *Relay) serve() {
 		if err != nil {
 			return
 		}
-		// gVisor's netstack gives an accepted socket the listener's receive buffer size but not
-		// the lock a set size puts on it, so it grows that buffer with what the client sends
-		// before a stall. A size set on the accepted socket itself holds, as Linux holds the
-		// listener's.
 		if err := client.(*net.TCPConn).SetReadBuffer(1); err != nil {
 			_ = client.Close()
 			continue
@@ -325,21 +301,9 @@ func (r *Relay) serve() {
 	}
 }
 
-// stallReadBuffer is the most one read of a client takes, so a reader waiting inside a read as a
-// stall begins takes little of what the client sends after it.
 const stallReadBuffer = 512
 
-// toServer forwards what the client sends, stopping at the gate before each read while stalled, until
-// the client's side ends; then it ends the relay's writes to the server, which closes its side once
-// it has handled them. It forwards whole operations only (wholeOperations), and keeps what it read
-// of an operation whose end has not come until a later read brings that end. A stall can come after
-// any read, and had the relay forwarded the start of an operation, a server that holds a Reload
-// until each of its clients is at the end of an operation (internal/testnats's relay.hold) would
-// wait part-way through it, holding the Reload and every client the Reload holds, until Move or
-// until the server closed the stalled connection as stale.
 func (r *Relay) toServer(c *conn) {
-	// read is the client's stream as far as the relay has read it, and kept what the relay read of
-	// it and has not forwarded: the part of an operation whose end has not come.
 	var read clientStream
 	var kept []byte
 	for {
@@ -371,8 +335,6 @@ func (r *Relay) toServer(c *conn) {
 			break
 		}
 	}
-	// No reader is left to stop at a gate: a stall's parked closes now if a gate is up, and at the
-	// stall's start for a later one (stall).
 	r.mu.Lock()
 	c.readerEnded = true
 	gate, parkOnce, parked := c.gate, c.parkOnce, c.parked
@@ -380,22 +342,9 @@ func (r *Relay) toServer(c *conn) {
 	if gate != nil {
 		parkOnce.Do(func() { close(parked) })
 	}
-	// What kept holds now is dropped: part of an operation the client's side ended inside, since
-	// each operation is forwarded once it is whole, or, when a write to the server failed, what that
-	// write carried, which the server never reads. nats-server acts on an operation only once it has
-	// read it to its end, and drops the part of one a stream ends inside, so the server handles the
-	// same operations either way, and a relay in front of it reads the stream's end between two
-	// operations.
 	_ = c.server.(*net.TCPConn).CloseWrite()
 }
 
-// wholeOperations reads kept[from:], the bytes the relay has just read of a client, into stream,
-// the client's stream as far as the relay had read it, and returns how many bytes of kept run to
-// the end of the last operation that ends in them: those the relay forwards. The rest is the part of
-// an operation whose end has not come, as kept[:from] is, when it is not empty. A stream the relay
-// cannot read as NATS protocol (broken) is forwarded as it comes, all of kept at each read: no end
-// of an operation can be found in it, so kept bytes would never go out, and a server's parser
-// refuses such a stream rather than wait on it.
 func wholeOperations(stream *clientStream, kept []byte, from int) int {
 	whole := 0
 	for at := from; at < len(kept) && stream.broken == nil; {
@@ -417,9 +366,6 @@ func wholeOperations(stream *clientStream, kept []byte, from int) int {
 	return whole
 }
 
-// toClient forwards what the server sends until the server closes its side. After Stall it reads and
-// drops it; while frozen (Freeze) it reads nothing until Move, so the server's bytes wait in its
-// socket and reach the client once the link moves.
 func (r *Relay) toClient(c *conn) {
 	defer close(c.ended)
 	defer c.client.Close()
@@ -448,30 +394,18 @@ func (r *Relay) toClient(c *conn) {
 	}
 }
 
-// maxControlLine bounds the control line a clientStream keeps while it waits for the line's end.
-// A message line past nats-server's max_control_line (4,096 bytes unless a configuration raises
-// it) closes the client, so a line past a mebibyte is a stream that is not NATS protocol.
 const maxControlLine = 1 << 20
 
-// clientStream reads a client's stream to a NATS server as the server's parser does: a control
-// line ends at its LF, and a PUB or HPUB line is followed by as many bytes as its last field says
-// and a CRLF (payloadAfter). It is shown the stream in order, in pieces split anywhere. It reads the
-// stream as internal/testnats's protocolStream reads a client's, which this package cannot import.
 type clientStream struct {
-	// line is the control line read so far, and payload how many bytes of the current message,
-	// its CRLF among them, are still to come: 0 while a control line is being read.
 	line    []byte
 	payload int
-	// broken is why the stream stopped reading as NATS protocol.
-	broken error
+	broken  error
 }
 
-// atBoundary reports whether the stream so far ends between two operations.
 func (s *clientStream) atBoundary() bool {
 	return s.broken == nil && len(s.line) == 0 && s.payload == 0
 }
 
-// wrote records the next piece of the client's stream.
 func (s *clientStream) wrote(piece []byte) {
 	for len(piece) > 0 && s.broken == nil {
 		if s.payload > 0 {
@@ -495,11 +429,7 @@ func (s *clientStream) wrote(piece []byte) {
 	}
 }
 
-// payloadAfter is how many bytes follow line, a client's whole control line, before the next one:
-// a PUB's or an HPUB's message and its CRLF, whose size messageSize reads, and none after any
-// other operation. A message line of a form the server refuses is an error, which says why.
 func payloadAfter(line []byte) (int, error) {
-	// The operation is the line's first field, split on any white space.
 	operation := bytes.TrimLeftFunc(line, unicode.IsSpace)
 	if end := bytes.IndexFunc(operation, unicode.IsSpace); end >= 0 {
 		operation = operation[:end]
@@ -514,22 +444,11 @@ func payloadAfter(line []byte) (int, error) {
 	return size + len("\r\n"), nil
 }
 
-// messageSize reads line, a whole PUB or HPUB line, LF included, as nats-server v2.15.1 does, and
-// returns how many bytes its message holds before the message's CRLF, an HPUB's headers and
-// payload together. The server's parser (PUB_ARG and HPUB_ARG, server/parser.go) takes the LF off
-// the line and, once a CR has come among the arguments after their first byte, the byte before the
-// LF too, the CR of a line that ends in a CRLF; processPub and processHeaderPub
-// (server/client.go) split the rest on spaces and tabs alone, so a CR left in it is a byte of its
-// field. The error, which quotes line, says why the line is not of a form the server accepts:
-// PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header bytes> <#total bytes>,
-// each size a sizeField and an HPUB's header bytes no more than its total.
 func messageSize(line []byte) (int, error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
 	}
-	// fields holds where each of the line's first fields lies, as many as a message line has at
-	// most, and count is how many fields the line has, for the error that names a line with more.
 	var fields [5][2]int
 	count := 0
 	for i := 0; i < end; {
@@ -537,8 +456,6 @@ func messageSize(line []byte) (int, error) {
 			i++
 			continue
 		}
-		// The arguments start at the second field: a CR anywhere after its first byte takes the
-		// byte before the LF off too.
 		if count == 1 && bytes.LastIndexByte(line[i+1:end], '\r') >= 0 {
 			end--
 		}
@@ -583,15 +500,10 @@ func messageSize(line []byte) (int, error) {
 	return size, nil
 }
 
-// isOperation reports whether field, a control line's first field, is the operation name in any
-// case, as the server reads it.
 func isOperation(field []byte, name string) bool {
 	return bytes.EqualFold(field, []byte(name))
 }
 
-// sizeField reads field, a size of a message line, as nats-server reads a client's (parseSize,
-// server/util.go in v2.15.1): at most 9 digits and nothing else, or false, so no size it returns
-// overflows an int when the message's CRLF is added to it.
 func sizeField(field []byte) (int, bool) {
 	if len(field) > 9 {
 		return 0, false
@@ -606,5 +518,4 @@ func sizeField(field []byte) (int, bool) {
 	return size, true
 }
 
-// blank reports whether b separates two fields of a message line: a space or a tab.
 func blank(b byte) bool { return b == ' ' || b == '\t' }

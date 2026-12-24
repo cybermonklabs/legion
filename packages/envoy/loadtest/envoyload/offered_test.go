@@ -24,13 +24,11 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 	at := func(offset time.Duration) time.Time { return start.Add(offset) }
 	tracker := NewOfferedTracker()
 
-	// The stream as the ordered ledger read it, in stream order.
 	stored := []StoredMessage{
 		{StreamSeq: 1, Subject: "notifications.github.acme.widgets.push", StoredAt: at(-5 * time.Second)},
 		{StreamSeq: 2, Subject: contracts.LegacyAgentSubject("ses_a"), StoredAt: at(5 * time.Second)},
 		{StreamSeq: 3, Subject: "notifications.github.acme.widgets.pull_request", StoredAt: at(10 * time.Second)},
 		{StreamSeq: 4, Subject: bus.DispatchTopicPrefix + "issue.demo.comment.created", StoredAt: at(20 * time.Second)},
-		// Stored, followed by no session, received by none.
 		{StreamSeq: 5, Subject: "notifications.team.nobody-follows", StoredAt: at(30 * time.Second)},
 		{StreamSeq: 6, Subject: "notifications.github.acme.widgets.push", StoredAt: at(70 * time.Second)},
 		{StreamSeq: 7, Subject: bus.KeptRoleSubject("reviewer"), StoredAt: at(80 * time.Second), RecipientKind: RecipientRole},
@@ -54,7 +52,6 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		t.Fatalf("the stored families are %v, want %v (eventline.SubjectFamily of each subject)", families, wantFamilies)
 	}
 
-	// Subject selection excludes the boundary sequence and returns an independent snapshot.
 	github := func(subject string) bool { return strings.HasPrefix(subject, "notifications.github.") }
 	for _, row := range []struct {
 		seq  uint64
@@ -90,7 +87,6 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		5: {RecipientSession: 0, RecipientRole: 0, RecipientServiceDurable: 0},
 		6: {RecipientSession: 2, RecipientRole: 0, RecipientServiceDurable: 4},
 		7: {RecipientSession: 0, RecipientRole: 1, RecipientServiceDurable: 0},
-		// 8 has no record: its recipients count 0 of each kind.
 		9: {RecipientSession: 100, RecipientRole: 100, RecipientServiceDurable: 100},
 	} {
 		tracker.RecordEligibleRecipients(seq, byKind)
@@ -189,8 +185,6 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		}
 	}
 
-	// The fence: the ledger holds the stream through 9, so a drain to 9 ends at once, and a drain
-	// to 10, which nothing stores, ends at its bound naming how far the ledger got.
 	if last := tracker.LastObservedSeq(); last != 9 {
 		t.Fatalf("LastObservedSeq() = %d, want 9", last)
 	}
@@ -210,8 +204,6 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 	}
 }
 
-// flattenOffered is m as one value per axis and key: the axis alone for a scalar, axis/key for a
-// map, and axis/route/event for the webhook deliveries.
 func flattenOffered(m OfferedMeasures) map[string]float64 {
 	flat := make(map[string]float64)
 	flat["live_sessions"] = m.LiveSessions

@@ -20,8 +20,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// harnessCheckout is the checkout this package is in, which the evaluator reads as the harness's
-// own: its alert rules and its .github/ci-tools.yaml.
 func harnessCheckout(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
@@ -31,7 +29,6 @@ func harnessCheckout(t *testing.T) string {
 	return dir
 }
 
-// noProcessStart is the process starter of an evaluator a test does not start.
 func noProcessStart(t *testing.T) ProcessStarter {
 	return func(context.Context, string, string, *exec.Cmd) (*ProcessSpool, error) {
 		t.Error("the evaluator started a process")
@@ -39,8 +36,6 @@ func noProcessStart(t *testing.T) ProcessStarter {
 	}
 }
 
-// testEvaluator is an evaluator of this checkout's rules over targets, writing under a directory
-// of the test's own.
 func testEvaluator(t *testing.T, cfg EvaluatorConfig) *Evaluator {
 	t.Helper()
 	cfg.Checkout, cfg.WorkDir, cfg.Start = harnessCheckout(t), t.TempDir(), noProcessStart(t)
@@ -209,7 +204,6 @@ func TestTheEvaluatorRendersTheRulesAtTheHarnessCommit(t *testing.T) {
 	t.Run("an override changes its rule alone and is listed", func(t *testing.T) {
 		t.Parallel()
 		production := testEvaluator(t, EvaluatorConfig{Targets: targets}).Record().Rules[0]
-		// An expression that always holds, as a control that makes the alert fire would write.
 		override := RuleOverride{Alert: production.Alert, Expr: "vector(1)"}
 		e := testEvaluator(t, EvaluatorConfig{Targets: targets, Overrides: []RuleOverride{override}})
 		rendered, err := os.ReadFile(e.rulesPath)
@@ -265,9 +259,7 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 	t.Parallel()
 	var mu sync.Mutex
 	capturedAlerts, capturedRules := capturedBytes(t, "prometheus/alerts.json"), capturedBytes(t, "prometheus/rules.json")
-	// notEvaluated is Prometheus's lastEvaluation of a rule it has not evaluated: time.Time{} as JSON.
 	const notEvaluated = "0001-01-01T00:00:00Z"
-	// eachRule is a rules answer in which edit changed each rule.
 	eachRule := func(answer []byte, edit func(rule map[string]any)) []byte {
 		t.Helper()
 		return editedAnswer(t, answer, func(data map[string]any) {
@@ -335,7 +327,6 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		state string
 		at    time.Time
 	}
-	// statesOf is each transition's state and evaluation, the zero time for none.
 	statesOf := func(trs []RuleTransition) []stateAt {
 		var out []stateAt
 		for _, tr := range trs {
@@ -382,8 +373,6 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		return rec
 	}
 
-	// Before Prometheus's first evaluation: each rule unknown, with its read time and no evaluation,
-	// and no alert; no read fails.
 	if err := e.readOnce(t.Context()); err != nil {
 		t.Fatalf("a read of rules Prometheus has not evaluated yet failed: %v", err)
 	}
@@ -412,7 +401,6 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		}
 	}
 
-	// Prometheus's first evaluation: the captured answers as they are.
 	mu.Lock()
 	answers[evaluatorAlertsPath], answers[evaluatorRulesPath] = capturedAlerts, capturedRules
 	mu.Unlock()
@@ -420,13 +408,11 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		t.Fatal(err)
 	}
 	check(t, 2)
-	// The same answers again: no state of a rule or an alert changed, and no scrape is new.
 	if err := e.readOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	check(t, 3)
 
-	// The next evaluation: the pending rule fires, and the target is scraped again.
 	fired, scraped := at("2026-12-09T23:59:34.172745616Z"), at("2026-12-09T23:59:33.346791325Z")
 	mu.Lock()
 	answers[evaluatorRulesPath] = editedAnswer(t, answers[evaluatorRulesPath], func(data map[string]any) {
@@ -451,7 +437,6 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		t.Errorf("the target's scrapes are %+v; want %s then %s", scrapes, lastScrape, scraped)
 	}
 
-	// A read Prometheus does not answer is counted and kept by its error.
 	mu.Lock()
 	answers[evaluatorAlertsPath] = nil
 	mu.Unlock()
@@ -462,8 +447,6 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		t.Errorf("the record counts %d reads, %d failed (%+v); want 5 and the one", rec.Reads, rec.ReadFailures, rec.ReadErrors)
 	}
 
-	// A rule state none of Prometheus's four, and an inactive rule with no lastEvaluation, each fail
-	// the read, which records nothing of the rules.
 	for i, edit := range []func(rule map[string]any){
 		func(rule map[string]any) { rule["state"] = "evaluating" },
 		func(rule map[string]any) { rule["lastEvaluation"] = notEvaluated },
@@ -488,7 +471,6 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 	}
 }
 
-// editedAnswer is a Prometheus answer whose data edit changed.
 func editedAnswer(t *testing.T, answer []byte, edit func(data map[string]any)) []byte {
 	t.Helper()
 	var decoded map[string]any
@@ -525,9 +507,6 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 		"envoy_probe_stopped":          {"envoy_probe_last_send_timestamp_seconds"},
 	}
 	allRules := []string{"envoy_registration_refused", "envoy_session_without_consumer", "envoy_session_consumer_restart", "envoy_probe_delivery_overdue", "envoy_probe_stopped"}
-	// started reads the /metrics of a listener (one that answers 404 where listener is nil),
-	// Dispatch and, where probe is not nil, the probe, each answered by a server of its own, as
-	// Start reads them.
 	started := func(t *testing.T, listener, probe []byte) *Evaluator {
 		t.Helper()
 		listenerAddress := notFoundServer(t)
@@ -536,7 +515,6 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 		}
 		targets := []ScrapeTarget{
 			{Program: programListener, InstanceID: "machine-0-a", Address: listenerAddress, Started: true},
-			// A later generation: scraped once it runs, and never read at the start.
 			{Program: programListener, InstanceID: "machine-0-b", Address: "127.0.0.1:18082"},
 			{Program: programDispatch, InstanceID: "dispatch-a", Address: metricsServer(t, dispatch), Started: true},
 		}
@@ -552,8 +530,6 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 		}
 		return e
 	}
-	// requireStatuses holds each rule to not_served with the series notServed names for it, to
-	// not_run for the program notRun names for it, and to served otherwise.
 	requireStatuses := func(t *testing.T, rec EvaluatorRecord, notServed map[string][]string, notRun map[string]string) {
 		t.Helper()
 		if len(rec.Rules) != len(listenerRules)+len(probeRules) {
@@ -607,7 +583,6 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 	t.Run("a run with no probe runs none of the probe's rules", func(t *testing.T) {
 		t.Parallel()
 		notRun := map[string]string{"envoy_probe_delivery_overdue": programProbe, "envoy_probe_stopped": programProbe}
-		// The run's programs decide it before any /metrics is read.
 		unread := testEvaluator(t, EvaluatorConfig{Targets: []ScrapeTarget{{Program: programListener, InstanceID: "machine-0-a", Address: "127.0.0.1:18080", Started: true}}})
 		for _, r := range unread.Record().Rules {
 			if want := notRun[r.Alert]; r.Program != want || (want != "") != (r.Status == ruleNotRun) {
@@ -646,7 +621,6 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 			t.Errorf("the record keeps the listener's 404 as %+v; want status 404 and no body", m)
 		}
 		requireEvaluatorSchema(t, rec)
-		// Any other answer but 200 fails the start.
 		failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		}))
@@ -689,7 +663,6 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 	})
 }
 
-// metricsServer answers body at /metrics and is the address of its listener.
 func metricsServer(t *testing.T, body []byte) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -705,8 +678,6 @@ func metricsServer(t *testing.T, body []byte) string {
 	return strings.TrimPrefix(server.URL, "http://")
 }
 
-// notFoundServer answers every request 404, as a build that serves no /metrics does, and is the
-// address of its listener.
 func notFoundServer(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(http.NotFoundHandler())
@@ -714,7 +685,6 @@ func notFoundServer(t *testing.T) string {
 	return strings.TrimPrefix(server.URL, "http://")
 }
 
-// loadedAlerts is each alert of the rules file at path, in order, and the file's bytes.
 func loadedAlerts(t *testing.T, path string) ([]string, []byte) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -740,8 +710,6 @@ func loadedAlerts(t *testing.T, path string) ([]string, []byte) {
 	return alerts, data
 }
 
-// requireRendered holds the rules file Prometheus loads, the one file its configuration names,
-// to the alerts want, in order, and the harness's identity to that file's digest.
 func requireRendered(t *testing.T, e *Evaluator, want ...string) {
 	t.Helper()
 	alerts, data := loadedAlerts(t, e.rulesPath)
@@ -766,14 +734,8 @@ func requireRendered(t *testing.T, e *Evaluator, want ...string) {
 	}
 }
 
-// fakePrometheusVersion is the release of the fake Prometheus an in-process run fetches.
 const fakePrometheusVersion = "3.16.0"
 
-// fakeEvaluatorRuntime sets in options the rule evaluator's boundaries for an in-process run,
-// which reaches no network: a checkout holding this checkout's alert rules beside a promtool row
-// whose digest is a fake release's; the fetch of that release, whose prometheus is a /bin/sh
-// loop that exits 0 at SIGTERM; and the address of a Prometheus API that is ready at once and
-// answers no alert, rule or target.
 func fakeEvaluatorRuntime(t *testing.T, options *WorkloadRuntimeOptions) {
 	t.Helper()
 	script := []byte("#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n")
@@ -890,8 +852,6 @@ func TestTheEvaluatorOfALoadRunLandsInItsRecord(t *testing.T) {
 	}
 }
 
-// requireEvaluatorSchema holds rec's JSON to the required fields and the status enum of
-// results-v1.schema.json's $defs.evaluator.
 func requireEvaluatorSchema(t *testing.T, rec EvaluatorRecord) {
 	t.Helper()
 	schema := loadResultsSchema(t)

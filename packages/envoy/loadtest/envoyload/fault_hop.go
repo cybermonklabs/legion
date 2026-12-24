@@ -15,12 +15,6 @@ import (
 	"time"
 )
 
-// answerHop is lost_publish_answer's cut on a sender's real path to its listener: an HTTP hop on
-// 127.0.0.1 that forwards each request whole to the listener and waits for the listener's whole
-// answer, then discards that answer and closes the sender's connection without writing a byte. The
-// listener has answered, and the sender gets no answer: a transport error, never a status. The
-// forwarded request runs on a context detached from the sender's, bounded by bound alone, so a
-// sender that gives up never cancels a request the listener is still answering.
 type answerHop struct {
 	target   *url.URL
 	bound    time.Duration
@@ -47,12 +41,8 @@ type HopAnswer struct {
 	CutAt       time.Time  `json:"cut_at"`
 }
 
-// hopByHopHeaders are the headers that name one connection, which the hop does not copy onto the
-// forwarded request (RFC 9110, section 7.6.1).
 var hopByHopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
-// newAnswerHop serves the hop to target on 127.0.0.1:0 until Close. Each forwarded request waits
-// at most bound for the listener's answer.
 func newAnswerHop(target *url.URL, bound time.Duration) (*answerHop, error) {
 	if target == nil || target.Scheme == "" || target.Host == "" {
 		return nil, fmt.Errorf("answer hop: no target listener URL: %v", target)
@@ -66,8 +56,6 @@ func newAnswerHop(target *url.URL, bound time.Duration) (*answerHop, error) {
 	}
 	h := &answerHop{
 		target: target, bound: bound, listener: listener, served: make(chan struct{}),
-		// The hop's own transport: no other server's Close reaches its connections, and a
-		// redirect is the listener's answer, never followed.
 		client: &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	h.server = &http.Server{Handler: h, ReadHeaderTimeout: bound}
@@ -151,7 +139,6 @@ func (h *answerHop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cutSender(w)
 }
 
-// keep records answer, stamped with the time of the cut that follows it.
 func (h *answerHop) keep(answer HopAnswer) {
 	answer.CutAt = time.Now().UTC()
 	h.mu.Lock()
@@ -159,9 +146,6 @@ func (h *answerHop) keep(answer HopAnswer) {
 	h.mu.Unlock()
 }
 
-// cutSender closes the sender's connection without writing a byte of an answer: it takes the
-// connection from the server and closes it, or, where the server cannot hand it over, aborts the
-// handler, which closes the connection as well.
 func cutSender(w http.ResponseWriter) {
 	if hijacker, ok := w.(http.Hijacker); ok {
 		if conn, _, err := hijacker.Hijack(); err == nil {

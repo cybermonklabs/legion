@@ -46,12 +46,9 @@ const (
 const (
 	DefaultFinalizationBound = 120 * time.Second
 	DeadlineReserve          = 300 * time.Second
-	// killGrace is how long the finalization waits for a child it killed after the bound, and
-	// again after it closed the pipes another process held open.
-	killGrace = 5 * time.Second
+	killGrace                = 5 * time.Second
 )
 
-// The objects of an attempt's folder that ReadAttemptState classifies.
 const (
 	startedObject = "started.json"
 	resultsObject = "results.json"
@@ -590,7 +587,6 @@ func (r *AttemptRecorder) harness() HarnessMeta {
 	return h
 }
 
-// open checks that started.json is written and the end has not begun; the caller holds mu.
 func (r *AttemptRecorder) open(what string) error {
 	switch {
 	case !r.started:
@@ -662,7 +658,6 @@ func (r *AttemptRecorder) StartChild(ctx context.Context, program, instanceID st
 	return s, nil
 }
 
-// claimEnd makes this call the attempt's one end.
 func (r *AttemptRecorder) claimEnd() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -829,8 +824,6 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	}
 	publishCtx := finCtx
 	if timedOut {
-		// A timed-out finalization can report its failure, but never gets another successful
-		// finalization budget. Cleanup and this one write share the attempt's existing reserve.
 		failureDeadline := stopAt.Add(DeadlineReserve)
 		if r.DeadlineAt.Before(failureDeadline) {
 			failureDeadline = r.DeadlineAt
@@ -847,7 +840,6 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 				err = context.DeadlineExceeded
 			}
 		}
-		// The write may have reached the store: do not retry an ambiguous publication.
 		rec.Finalization.TimedOut = true
 		if rec.Status == StatusComplete {
 			rec.Status = StatusIncomplete
@@ -857,7 +849,6 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	return rec, ref, err
 }
 
-// running is each child whose output or Wait has not ended.
 func running(children []*ProcessSpool) []*ProcessSpool {
 	var left []*ProcessSpool
 	for _, c := range children {
@@ -870,8 +861,6 @@ func running(children []*ProcessSpool) []*ProcessSpool {
 	return left
 }
 
-// awaitChildren waits until every child has ended or deadline passes; it reports whether every
-// child ended.
 func awaitChildren(children []*ProcessSpool, deadline time.Time) bool {
 	left := running(children)
 	if len(left) == 0 {
@@ -889,9 +878,6 @@ func awaitChildren(children []*ProcessSpool, deadline time.Time) bool {
 	return true
 }
 
-// runFinalizers runs each finalizer in order where the evidence is complete; otherwise each reads
-// incomplete and none runs. A finalizer's error or unknown verdict reads incomplete. A finalizer
-// that ran and gave a verdict keeps the comparison it set.
 func runFinalizers(ctx context.Context, finalizers []Finalizer, admitted bool, in *FinalizationInput) []FinalizerResult {
 	results := make([]FinalizerResult, 0, len(finalizers))
 	for _, f := range finalizers {
@@ -917,10 +903,6 @@ func runFinalizers(ctx context.Context, finalizers []Finalizer, admitted bool, i
 	return results
 }
 
-// finalizersComparison is the record's comparison object: the one that a finalizer of verdicts set,
-// nil where none set one. At most one finalizer sets it: a second finalizer's is a failure that
-// names both, and the record keeps the first's. A comparison that is no JSON object whose schema is
-// a whole number of 1 or more is a failure naming its finalizer, and the record keeps none.
 func finalizersComparison(verdicts []FinalizerResult) (ExtensionObject, []FailureRecord) {
 	var comparison ExtensionObject
 	var setBy string
@@ -956,7 +938,6 @@ func finalizersComparison(verdicts []FinalizerResult) (ExtensionObject, []Failur
 	return comparison, failures
 }
 
-// clone is a copy of s whose sections share no bytes with s's, nil for nil.
 func (s *LoadSections) clone() *LoadSections {
 	if s == nil {
 		return nil
@@ -989,7 +970,6 @@ func (r *AttemptRecorder) endRecord(status string, failures []FailureRecord, exe
 	}
 }
 
-// publish writes the end record: failed.json for status failed, else results.json.
 func (r *AttemptRecorder) publish(ctx context.Context, rec EndRecord) (ObjectRef, error) {
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -1087,7 +1067,6 @@ func (r *AttemptRecorder) RunExternalTest(ctx context.Context, cfg ExternalTestC
 		return rec, perr
 	}
 
-	// The command's bound is its max_duration, cut at the attempt's deadline reserve.
 	childDeadline := spool.Output().StartedAt.Add(time.Duration(spec.MaxDurationS * float64(time.Second)))
 	reserveAt := r.DeadlineAt.Add(-DeadlineReserve)
 	atReserve := reserveAt.Before(childDeadline)
@@ -1140,8 +1119,6 @@ func (r *AttemptRecorder) RunExternalTest(ctx context.Context, cfg ExternalTestC
 	return rec, err
 }
 
-// storeArtifacts stores each expected artifact under artifacts/<path>. An artifact that is absent,
-// unreadable or not stored is missing; a read or store error is also a failure.
 func (r *AttemptRecorder) storeArtifacts(ctx context.Context, runDir string, paths []string) ([]ArtifactRef, []string, []FailureRecord) {
 	artifacts, missing := []ArtifactRef{}, []string{}
 	var failures []FailureRecord
@@ -1162,7 +1139,6 @@ func (r *AttemptRecorder) storeArtifacts(ctx context.Context, runDir string, pat
 	return artifacts, missing, failures
 }
 
-// binaryRefs cites each binary by its base name and SHA-256; one that cannot be read is a failure.
 func binaryRefs(paths []string) ([]BinaryRef, []FailureRecord) {
 	refs := make([]BinaryRef, 0, len(paths))
 	var failures []FailureRecord
@@ -1319,8 +1295,6 @@ func readJSON(ctx context.Context, store ObjectReader, object, generation string
 	return nil
 }
 
-// apiProofObject is an attempt's API proof, which an executor stores among the attempt's artifacts
-// (side B's api_accounting, COUNTERS.md).
 const apiProofObject = "artifacts/api-proof.tgz"
 
 // ResultsFolder reads one results folder of a bucket, results/<folder>/envoy-harness/, and nothing
@@ -1386,7 +1360,6 @@ type FolderResults struct {
 // answers is a read that failed or a name it refuses.
 var ErrNoResults = errors.New("results folder: the newest attempt holds no results.json")
 
-// errNoAttempt is ReadAttemptState's error for a run prefix that holds no attempt.
 var errNoAttempt = errors.New("no attempt")
 
 // NewestResults reads run's newest attempt, the one ReadAttemptState finds, and its results.json
@@ -1436,10 +1409,6 @@ func (f *ResultsFolder) NewestResults(ctx context.Context, run string) (FolderRe
 	return results, nil
 }
 
-// keptAttemptReader is the folder reader NewestResults hands ReadAttemptState: it keeps the one
-// listing ReadAttemptState takes and the bytes of each results.json it reads, so the newest
-// attempt's generations and results.json are those of the read that found it. Every list and read
-// passes the folder reader's refusals.
 type keptAttemptReader struct {
 	folderReader
 	listed  []ObjectInfo
@@ -1460,14 +1429,11 @@ func (r *keptAttemptReader) ReadObject(ctx context.Context, object, generation s
 	return data, err
 }
 
-// folderReader is the ObjectReader of root's objects under prefix alone: it refuses a read or a
-// list of any other name, and lists nothing outside prefix.
 type folderReader struct {
 	root   ObjectReader
 	prefix string
 }
 
-// inside refuses name unless it lies under r's prefix, with no "." or ".." segment.
 func (r folderReader) inside(name string) error {
 	rest, ok := strings.CutPrefix(name, r.prefix)
 	if ok {
@@ -1499,8 +1465,6 @@ func (r folderReader) ListObjects(ctx context.Context, prefix string) ([]ObjectI
 	return slices.DeleteFunc(infos, func(info ObjectInfo) bool { return r.inside(info.Object) != nil }), err
 }
 
-// bucketReader is an attempt's store that reads its whole bucket too: bucketRoot reads names
-// relative to the bucket's root (DriverView.ResultsFolder).
 type bucketReader interface {
 	bucketRoot() ObjectReader
 }

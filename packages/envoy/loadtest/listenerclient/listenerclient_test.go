@@ -117,12 +117,10 @@ func TestADeleteAnswersTheOutcomeTheListenerNames(t *testing.T) {
 	}
 }
 
-// equalOutcome is whether two delete outcomes are both unknown or both the same.
 func equalOutcome(a, b *bool) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
-// outcomeText is a delete outcome written out, nil as unknown.
 func outcomeText(deleted *bool) string {
 	if deleted == nil {
 		return "unknown"

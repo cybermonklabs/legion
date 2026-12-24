@@ -18,35 +18,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The offered load of a run, measured from the harness's own record and never from a metric of a
-// program under test (README.md, "The axes and their measures"): every message the stream stored,
-// read by the harness's own ordered consumer whether or not any session received it, each subject
-// given its family by eventline.SubjectFamily; the 10-second counts of the simulated sessions and
-// of the roles they hold; and each start, end, registration, keep-alive, role send, webhook
-// delivery and question-map request the harness made, with the eligible recipients it computed for
-// each stored message (recipients.go). MeasureSteadyWindow turns them into the eleven axes of
-// OfferedMeasures over a phase's steady window, and the sessions' own keep-alives apart from them.
-
 // StoredMessage is one message the stream stored, as the harness's ordered consumer read it.
 type StoredMessage struct {
-	// StreamSeq is the message's stream sequence.
-	StreamSeq uint64
-	// Subject is the subject the stream stored it on.
-	Subject string
-	// Family is Subject's family, eventline.SubjectFamily of the harness's build; the tracker sets it.
-	Family string
-	// StoredAt is when the stream stored it.
-	StoredAt time.Time
-	// Bytes is the size of its body.
-	Bytes int
-	// SenderSession is the session its envelope names as its sender, "" for none.
+	StreamSeq     uint64
+	Subject       string
+	Family        string
+	StoredAt      time.Time
+	Bytes         int
 	SenderSession string
-	// EventID is its envelope's event id, "" for a message that is no envelope (a kept lane's
-	// cursor, a resume or a takeover record).
-	EventID string
-	// RecipientKind is RecipientRole for a role message: a role-marked forward on its holder's
-	// agent subject, or a role copy kept on its role's kept lane. It is "" for every other message,
-	// whose recipients are the followers of its subject.
+	EventID       string
 	RecipientKind string
 }
 
@@ -54,15 +34,11 @@ type StoredMessage struct {
 // safe for concurrent use: the ordered consumer, the session driver and the samplers record into
 // one tracker at once.
 type OfferedTracker struct {
-	mu sync.Mutex
-	// stored is every message the stream stored, in stream order; lastSeq is the last one's
-	// sequence, and advanced is closed and replaced each time lastSeq moves (DrainTo).
-	stored   []StoredMessage
-	lastSeq  uint64
-	advanced chan struct{}
-	// unreadable counts messages of the ordered consumer that carried no JetStream metadata.
-	unreadable int
-	// eligible is the eligible recipients of each stored message by kind, by stream sequence.
+	mu            sync.Mutex
+	stored        []StoredMessage
+	lastSeq       uint64
+	advanced      chan struct{}
+	unreadable    int
 	eligible      map[uint64]map[string]int
 	gauges        []offeredGauge
 	starts, ends  []time.Time
@@ -71,24 +47,19 @@ type OfferedTracker struct {
 	roleSends     []time.Time
 	webhooks      []offeredWebhook
 	questionMaps  []time.Time
-	// onEnvelope, where set before ObserveStream, takes each message of the ordered consumer whose
-	// body decodes as an envelope: its subject, its body and the envelope.
-	onEnvelope func(subject string, data []byte, env listenerwire.Envelope)
+	onEnvelope    func(subject string, data []byte, env listenerwire.Envelope)
 }
 
-// offeredGauge is one 10-second sample: the simulated sessions registered and the roles they hold.
 type offeredGauge struct {
 	at                      time.Time
 	liveSessions, rolesHeld int
 }
 
-// offeredRegistration is one registration and the count of the topics it named.
 type offeredRegistration struct {
 	at     time.Time
 	topics int
 }
 
-// offeredWebhook is one webhook delivery the harness made, by route and event.
 type offeredWebhook struct {
 	at           time.Time
 	route, event string
@@ -118,8 +89,6 @@ func (t *OfferedTracker) ObserveStream(ctx context.Context, js jetstream.JetStre
 	return nil
 }
 
-// recordStreamMsg records m, a message of the ordered consumer, with what its envelope says of
-// its sender, its event and its role. A body that is no envelope leaves those fields empty.
 func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 	meta, err := m.Metadata()
 	if err != nil {
@@ -183,8 +152,6 @@ func (t *OfferedTracker) StoredAfter(seq uint64) []StoredMessage {
 	return slices.Clone(t.stored[i:])
 }
 
-// storedAfterMatching returns a snapshot of the messages after seq whose subjects match, in stream
-// order. matches runs under t.mu, so it must be a cheap, pure subject predicate.
 func (t *OfferedTracker) storedAfterMatching(seq uint64, matches func(string) bool) []StoredMessage {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -393,7 +360,6 @@ func (t *OfferedTracker) MeasureSteadyWindow(start, end time.Time) OfferedMeasur
 	return m
 }
 
-// countIn counts the times of at that in holds.
 func countIn(at []time.Time, in func(time.Time) bool) int {
 	n := 0
 	for _, a := range at {

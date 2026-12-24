@@ -111,14 +111,11 @@ func TestThePrometheusArchiveIsRefusedWhenItsDigestDiffers(t *testing.T) {
 	})
 }
 
-// archiveMember is one member of a fake release archive: a directory where data is nil and the
-// name ends in "/".
 type archiveMember struct {
 	name string
 	data []byte
 }
 
-// fakeReleaseArchive is a gzipped tarball of members, in their order.
 func fakeReleaseArchive(t *testing.T, members []archiveMember) []byte {
 	t.Helper()
 	var b bytes.Buffer
@@ -145,7 +142,6 @@ func fakeReleaseArchive(t *testing.T, members []archiveMember) []byte {
 	return b.Bytes()
 }
 
-// fakeArchiveFetch answers archive for any URL and appends each URL asked for to asked.
 func fakeArchiveFetch(asked *[]string, archive []byte) ArchiveFetch {
 	return func(_ context.Context, url string) (io.ReadCloser, error) {
 		*asked = append(*asked, url)
@@ -153,21 +149,17 @@ func fakeArchiveFetch(asked *[]string, archive []byte) ArchiveFetch {
 	}
 }
 
-// craneRowYAML is a row of another tool, which a read of the promtool row passes over.
 const craneRowYAML = `  - name: crane
     version: 0.22.1
     digest: 0000000000000000000000000000000000000000000000000000000000000000
     primary: https://releases.example/crane.tar.gz
 `
 
-// promtoolRowYAML is a promtool row of version and digest, with its primary on a host of its own.
 func promtoolRowYAML(version, digest string) string {
 	return "  - name: promtool\n    version: " + version + "\n    digest: " + digest +
 		"\n    digest_of: the release tarball, whole\n    primary: https://releases.example/v" + version + "/prometheus-" + version + ".linux-amd64.tar.gz\n"
 }
 
-// testCIToolsCheckout is a checkout whose .github/ci-tools.yaml has a promtool row of version
-// and digest beside another tool's row.
 func testCIToolsCheckout(t *testing.T, version, digest string) string {
 	t.Helper()
 	checkout := t.TempDir()
@@ -175,7 +167,6 @@ func testCIToolsCheckout(t *testing.T, version, digest string) string {
 	return checkout
 }
 
-// writeCITools writes manifest as checkout's .github/ci-tools.yaml.
 func writeCITools(t *testing.T, checkout, manifest string) {
 	t.Helper()
 	path := filepath.Join(checkout, filepath.FromSlash(ciToolsPath))
@@ -187,7 +178,6 @@ func writeCITools(t *testing.T, checkout, manifest string) {
 	}
 }
 
-// requireDirHolds fails unless dir holds exactly the files names.
 func requireDirHolds(t *testing.T, dir string, names ...string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

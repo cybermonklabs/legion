@@ -20,8 +20,6 @@ const stageUsage = `usage: loadgen envoy-stage <subcommand> [flags]
   corpus -dir <corpus-dir> -bucket <bucket> -results-folder <folder> -name <name>
          verify every corpus file, then stage it under in/<folder>/envoy-harness/corpus/<name>/`
 
-// stageCommands are the subcommands of `loadgen envoy-stage`, each staging one kind of input a run
-// reads.
 var stageCommands = map[string]func(args []string) error{
 	"bundle": runStageBundle,
 	"corpus": runStageCorpus,
@@ -164,8 +162,6 @@ func runStageCorpus(args []string) error {
 	return nil
 }
 
-// stageCorpus uploads only the byte snapshot LoadAndVerifyCorpus checked. It
-// writes the manifest last, after all of its files were accepted with InsertOnce.
 func stageCorpus(ctx context.Context, client *StorageClient, dir, bucket, folder, name string) ([]StagedObject, error) {
 	if !bucketPattern.MatchString(bucket) || !folderPattern.MatchString(folder) || !folderPattern.MatchString(name) {
 		return nil, errors.New("corpus staging requires a bucket, one plain results folder and one plain corpus name")

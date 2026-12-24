@@ -26,7 +26,6 @@ const (
 	defaultProcRoot  = "/proc"
 )
 
-// errNodeNotRunning is a signal asked of a server that is not running.
 var errNodeNotRunning = errors.New("the server is not running")
 
 // NodeSupervisor supervises one server process of the cluster: it starts, kills, stops,
@@ -47,7 +46,6 @@ type NodeSupervisor struct {
 	plannedDown bool
 }
 
-// nodeProcess is one start of the server. state is set before done closes.
 type nodeProcess struct {
 	cmd   *exec.Cmd
 	done  chan struct{}
@@ -129,7 +127,6 @@ func (s *NodeSupervisor) Shutdown(ctx context.Context) (*os.ProcessState, error)
 	if p == nil || p.exited() {
 		return p.endState(), nil
 	}
-	// A process that ended meanwhile answers os.ErrProcessDone, and p.done closes.
 	for _, sig := range []os.Signal{syscall.SIGTERM, syscall.SIGCONT} {
 		if err := p.cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return nil, fmt.Errorf("node: %v: %w", sig, err)
@@ -184,8 +181,6 @@ func (s *NodeSupervisor) ReadProc() (ProcSnapshot, error) {
 		return ProcSnapshot{}, errNodeNotRunning
 	}
 	snapshot, err := ReadProcPID(cmp.Or(s.ProcRoot, defaultProcRoot), p.cmd.Process.Pid)
-	// Wait may have reaped this generation during the reads. Never use a replacement PID's
-	// files, even if the kernel reused it before ReadProcPID finished.
 	if p.exited() {
 		return ProcSnapshot{}, errNodeNotRunning
 	}
@@ -225,7 +220,6 @@ func (p *nodeProcess) endState() *os.ProcessState {
 	return p.state
 }
 
-// nodeAnswer is the <tag>.done file of one control request.
 type nodeAnswer struct {
 	Command     string          `json:"command"`
 	At          time.Time       `json:"at"`
@@ -279,8 +273,6 @@ func RunNodeCommand(args []string) error {
 	return nil
 }
 
-// serveControl answers the requests of dir, in tag order, until stop-supervisor, the stop file,
-// or ctx ends.
 func (s *NodeSupervisor) serveControl(ctx context.Context, dir, stopFile string, poll time.Duration) error {
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
@@ -309,7 +301,6 @@ func (s *NodeSupervisor) serveControl(ctx context.Context, dir, stopFile string,
 	}
 }
 
-// answer takes the request base+".req", runs its command and writes base+".done".
 func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err error) {
 	if err := os.Rename(base+".req", base+".taken"); err != nil {
 		return false, err
@@ -366,7 +357,6 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 	if err != nil {
 		return false, err
 	}
-	// The driver sees <tag>.done only whole.
 	if err := os.WriteFile(base+".done.next", append(data, '\n'), 0o644); err != nil {
 		return false, err
 	}

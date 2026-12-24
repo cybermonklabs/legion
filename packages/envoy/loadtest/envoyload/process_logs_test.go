@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// memoryObjects is an in-memory bucket: write-once objects, each with a generation.
 type memoryObjects struct {
 	mu      sync.Mutex
 	objects map[string]memoryObject
@@ -32,7 +31,6 @@ type memoryObject struct {
 	created    time.Time
 }
 
-// memoryStore is the ObjectStore and ObjectReader of the objects under prefix of a memoryObjects.
 type memoryStore struct {
 	*memoryObjects
 	prefix string
@@ -42,12 +40,10 @@ func newMemoryStore() memoryStore {
 	return memoryStore{memoryObjects: &memoryObjects{objects: map[string]memoryObject{}, fail: map[string]error{}}}
 }
 
-// at is the store of the folder prefix under this one, over the same objects.
 func (s memoryStore) at(prefix string) memoryStore {
 	return memoryStore{memoryObjects: s.memoryObjects, prefix: s.prefix + prefix}
 }
 
-// failInsert makes each insert of object fail with err.
 func (s memoryStore) failInsert(object string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,7 +88,6 @@ func (s memoryStore) ListObjects(_ context.Context, prefix string) ([]ObjectInfo
 	return infos, nil
 }
 
-// names is every object name under the store, sorted.
 func (s memoryStore) names() []string {
 	infos, _ := s.ListObjects(context.Background(), "")
 	names := make([]string, len(infos))
@@ -102,7 +97,6 @@ func (s memoryStore) names() []string {
 	return names
 }
 
-// spoolScript writes 300 numbered lines to each stream, then a last line without its newline.
 const spoolScript = `i=0
 while [ "$i" -lt 300 ]; do
 	printf 'out %04d\n' "$i"
@@ -112,7 +106,6 @@ done
 printf 'tail\r'
 printf 'tail\t' >&2`
 
-// spoolPartSize makes spoolScript's output span 11 parts a stream, the last one short.
 const spoolPartSize = 256
 
 func spoolLines(word, tail string) string {
@@ -253,7 +246,6 @@ func TestProcessLogSpoolsCoverTheWholeChildOutput(t *testing.T) {
 	t.Run("a missing EOF", func(t *testing.T) {
 		t.Parallel()
 		store := newMemoryStore()
-		// The shell exits at once; its background sleep keeps both pipes open.
 		s := startSpool(t, store, "eof", `sleep 5 & printf partial`)
 		testwait.Eventually(t, "the child's bytes", func() bool { return s.Output().Streams[0].Bytes == int64(len("partial")) })
 		live := s.Output()

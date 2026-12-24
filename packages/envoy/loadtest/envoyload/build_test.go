@@ -15,7 +15,6 @@ import (
 	"testing"
 )
 
-// buildCall is one command a build ran: its directory and arguments.
 type buildCall struct {
 	Dir  string
 	Args []string
@@ -95,9 +94,6 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 		}
 	})
 
-	// Each program is built from its own main package (programPackages), with the spec's tags and
-	// linker flags, each flag's -X at its variable in that package or the packages it links: the
-	// probe from ./cmd/envoy-probe, never ./cmd/probe.
 	for _, row := range []struct {
 		name   string
 		spec   BuildSpec
@@ -145,7 +141,6 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 					writeBuildTestFile(t, filepath.Join(module, "go.mod"), []byte("module example.test/envoy\n\ngo 1.27\n"))
 					writeBuildTestFile(t, filepath.Join(module, "internal", "window", "window.go"), []byte("package window\n\nvar maxWindowBuild = \"30s\"\n"))
 					writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "main.go"), []byte("package main\n\nvar presenceIntervalBuild string\n\nfunc main() {}\n"))
-					// Another program's main package: not linked into listener, so not its flag.
 					writeBuildTestFile(t, filepath.Join(module, "cmd", "dispatch", "main.go"), []byte("package main\n\nvar presenceIntervalBuild string\n\nfunc main() {}\n"))
 					writeBuildTestFile(t, filepath.Join(module, "cmd", "envoy-probe", "main.go"), []byte("package main\n\nvar presenceIntervalBuild string\n\nfunc main() {}\n"))
 					writeBuildTestFile(t, filepath.Join(module, "cmd", "envoy-probe", "probe", "probe.go"), []byte("package probe\n\nvar heartbeatBuild = \"\"\n"))
@@ -226,8 +221,6 @@ func TestAListenerBuildFromACommitKeepsTheServedSeriesItsWorktreeHolds(t *testin
 	ctx := context.Background()
 	commit := strings.Repeat("c0", 20)
 	list := "# TYPE envoy_a counter\n# TYPE envoy_b gauge\n"
-	// build builds spec's program from commit with a runner whose worktree holds list where
-	// worktreeList, and whose worktree removal removes it; observed is GitBuild.ServedSeries.
 	build := func(t *testing.T, program string, worktreeList, observed bool) BuildResult {
 		t.Helper()
 		run := func(_ context.Context, _ string, args ...string) error {
@@ -248,7 +241,6 @@ func TestAListenerBuildFromACommitKeepsTheServedSeriesItsWorktreeHolds(t *testin
 		}
 		return r
 	}
-	// recorded reports whether r's build record, as results.json holds it, has served_series.
 	recorded := func(t *testing.T, r BuildResult) bool {
 		t.Helper()
 		var fields map[string]json.RawMessage

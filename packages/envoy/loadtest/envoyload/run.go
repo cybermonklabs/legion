@@ -45,21 +45,14 @@ const (
 	// it before submission, never the worker (README "Builds").
 	BaselineCommit = "baseline"
 
-	programListener       = "listener"
-	programDispatch       = "dispatch"
-	programProbe          = "probe"
-	dispatchModeServer    = "server"
-	defaultObserverServer = "nats-0"
-	questionMapAxis       = "question_map_per_s"
-	faultBuildTag         = "envoyharnessfault"
-	// observationBuildTag is the tag of a program's observation build, which only tests build: the
-	// probe's serves its control on ENVOY_PROBE_CONTROL_ADDR (cmd/envoy-probe/clock_observation.go),
-	// the listener's on listenerObservationAddrSetting (cmd/listener/observation_hooks_control.go).
-	observationBuildTag = "envoy_observation_test"
-	// listenerObservationAddrSetting is the address the listener's observation build serves its
-	// control on, which every other listener build refuses at its start (cmd/listener's
-	// observationAddrSetting). The driver sets it (loadWorkload.startProgram), so a listener build's
-	// settings never name it (runCheck.builds).
+	programListener                = "listener"
+	programDispatch                = "dispatch"
+	programProbe                   = "probe"
+	dispatchModeServer             = "server"
+	defaultObserverServer          = "nats-0"
+	questionMapAxis                = "question_map_per_s"
+	faultBuildTag                  = "envoyharnessfault"
+	observationBuildTag            = "envoy_observation_test"
 	listenerObservationAddrSetting = "ENVOY_OBSERVATION_ADDR"
 )
 
@@ -258,7 +251,6 @@ func (f PhaseFault) MarshalYAML() (any, error) {
 	return m, nil
 }
 
-// decodeNamedEntry decodes a mapping whose key names it into name, and returns its other keys.
 func decodeNamedEntry(node *yaml.Node, key string, name *string) (map[string]any, error) {
 	var m map[string]any
 	if err := node.Decode(&m); err != nil {
@@ -336,11 +328,8 @@ type EffectiveRun struct {
 	ExternalTest      *ExternalTestSpec
 	Phases            []EffectivePhase
 	Settle            time.Duration
-	// Duration is what the run's deadline holds before its reserve: for executor load the build
-	// allowance, each phase and the settle bound; for another executor its max_duration.
-	Duration time.Duration
-	// NATSMemory is each NATS container's memory request and limit in bytes (Run.NATS.Memory).
-	NATSMemory int64
+	Duration          time.Duration
+	NATSMemory        int64
 }
 
 // EffectivePhase is one phase as the driver runs it. Profiles holds the resolved profile of its
@@ -383,8 +372,6 @@ func (e *EffectiveRun) Meta(file string, data []byte) (RunMeta, error) {
 	}, nil
 }
 
-// watched is whether the run selects an observer other than core: only such a run makes the
-// observer user and keeps the records only its observers read.
 func (e *EffectiveRun) watched() bool {
 	return slices.ContainsFunc(e.Observers, func(name string) bool { return name != ObserverCore })
 }
@@ -439,11 +426,6 @@ func lookupObserver(name string) (Observer, bool) {
 	return o, ok
 }
 
-// attachObservers prepares each of the run's observers in order and appends its finalizers to the
-// recorder's, so FinalizeAndPublish runs them in the run's observer order. Each finalizer carries
-// its own observer's name. It prepares no observer once ctx has ended. While an observer prepares,
-// the run's driver, where it has one, takes that observer's hooks (LoadDriver.On); a hook it
-// refused fails that observer's preparation, naming why.
 func attachObservers(ctx context.Context, oc *ObserverContext) error {
 	for _, name := range oc.Run.Observers {
 		o, ok := lookupObserver(name)
@@ -470,8 +452,6 @@ func attachObservers(ctx context.Context, oc *ObserverContext) error {
 	return nil
 }
 
-// coreObserver is side A's observer. Its stream reader, taps and reads are the load workload's
-// own, so it prepares nothing; its finalizer judges the attempt's evidence.
 type coreObserver struct{}
 
 func (coreObserver) Name() string { return ObserverCore }
@@ -482,8 +462,6 @@ func (coreObserver) Finalizers() []Finalizer {
 	return []Finalizer{{Name: "core.evidence", Observer: ObserverCore, Run: coreEvidence}}
 }
 
-// coreEvidence passes when every child's output is complete evidence and every build has its
-// binary.
 func coreEvidence(_ context.Context, in *FinalizationInput) (FinalizerResult, error) {
 	var problems []string
 	for _, o := range in.Outputs {
@@ -538,10 +516,8 @@ func registeredRunRules() []runRule {
 	return slices.Clone(runRules.rules)
 }
 
-// committedProfiles is the embedded profiles file, read once.
 var committedProfiles = sync.OnceValues(CommittedProfiles)
 
-// runCheck gathers every refusal of a run file, so one render names them all.
 type runCheck struct{ errs []error }
 
 func (c *runCheck) add(format string, args ...any) {
@@ -554,7 +530,6 @@ func (c *runCheck) join(err error) {
 	}
 }
 
-// programIndex is what the checks of sessions and events read from programs.
 type programIndex struct {
 	listeners map[string]*RunProgram
 	programs  map[string]bool
@@ -594,8 +569,6 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 				run.Variant, strings.Join(slices.Sorted(maps.Keys(variantKinds)), ", "))
 			break
 		}
-		// The judge refuses a variant that a check's manifest names no clause of
-		// (RequiredClauses), so such a run could never be judged: it is refused before it runs.
 		for _, id := range run.Checks {
 			if m, ok := CheckClauseManifest(id); !ok || !m.hasVariant(run.Variant) {
 				c.add("variant %s is refused for check %q: the clause manifest gives it no clause of that variant", run.Variant, id)
@@ -649,7 +622,6 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 	return eff, nil
 }
 
-// withDefaults is the run file with each default of README "Top-level fields" applied.
 func (rf RunFile) withDefaults() RunFile {
 	rf.Variant = cmp.Or(rf.Variant, VariantNormal)
 	rf.Driver = cmp.Or(rf.Driver, DriverListener)
@@ -670,8 +642,6 @@ func (rf RunFile) withDefaults() RunFile {
 	return rf
 }
 
-// observers is the effective observer list: the override where given, else the file's, else
-// core. An unknown observer is refused, never left out.
 func (c *runCheck) observers(file, override []string) (effective, saved []string) {
 	list := file
 	if override != nil {
@@ -693,10 +663,6 @@ func (c *runCheck) observers(file, override []string) (effective, saved []string
 	return slices.Clone(list), saved
 }
 
-// builds checks each build as BuildProgram will take it. A baseline build keeps every rule of a
-// build from a commit; only its commit waits for the render. A probe build's settings are its
-// timing alone (probeBuildSettings), and a listener build's never name the observation build's
-// control address, which the driver sets (listenerObservationAddrSetting).
 func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 	specs := make([]BuildSpec, 0, len(builds))
 	for i, b := range builds {
@@ -732,10 +698,6 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 	return specs
 }
 
-// probeBuildSettings checks the settings of builds[i], the probe's: each is one of the probe's own
-// timing settings (probeTimingSettings), a positive duration. The driver sets every other setting
-// the probe reads, each of which names a resource of the run (probeEnv), so a build that sets one
-// is refused, naming it.
 func (c *runCheck) probeBuildSettings(i int, settings map[string]string) {
 	only := strings.Join(probeTimingSettings, " and ")
 	for _, name := range slices.Sorted(maps.Keys(settings)) {
@@ -752,7 +714,6 @@ func (c *runCheck) probeBuildSettings(i int, settings map[string]string) {
 	}
 }
 
-// expectations checks expect_fail, must_pass and rule_overrides.
 func (c *runCheck) expectations(rf *RunFile) {
 	for i, id := range rf.ExpectFail {
 		if id == "" || slices.Contains(rf.ExpectFail[:i], id) {
@@ -774,8 +735,6 @@ func (c *runCheck) expectations(rf *RunFile) {
 	}
 }
 
-// sideAKnobs are the knobs of README "Knobs", each with the check of its value. A knob of another
-// side is that side's run rule's to check.
 var sideAKnobs = map[string]func(any) error{
 	sessionPluginsKnob: func(v any) error {
 		_, err := sessionPlugins(v)
@@ -811,7 +770,6 @@ func durationKnob(v any) error {
 	return nil
 }
 
-// knobCount reads a knob's value as a count, as eventCount reads an event's parameter.
 func knobCount(v any) (int, error) { return eventCount(map[string]any{"value": v}, "value", 0) }
 
 func countKnob(v any) error {
@@ -821,7 +779,6 @@ func countKnob(v any) error {
 	return nil
 }
 
-// extras checks corpus, audit and knobs.
 func (c *runCheck) extras(rf *RunFile) {
 	if rf.Corpus != nil && (!folderPattern.MatchString(rf.Corpus.Name) || !sha256Pattern.MatchString(rf.Corpus.ManifestSHA256)) {
 		c.add("corpus needs a plain name and the manifest's SHA-256 (got %q, %q)", rf.Corpus.Name, rf.Corpus.ManifestSHA256)
@@ -841,8 +798,6 @@ func (c *runCheck) extras(rf *RunFile) {
 	}
 }
 
-// nats checks the NATS containers' memory and answers it in bytes: never below production's, and
-// above it only with the run whose cgroup peak sized it.
 func (c *runCheck) nats(n RunNATS) int64 {
 	memory, err := natsMemoryBytes(n.Memory)
 	if err != nil {
@@ -862,8 +817,6 @@ func (c *runCheck) nats(n RunNATS) int64 {
 	return memory
 }
 
-// externalRun checks a run of an executor other than load: its external_test descriptor, whose
-// source_commit head is the harness commit, and its max_duration.
 func (c *runCheck) externalRun(rf *RunFile, eff *EffectiveRun) {
 	if len(rf.Phases) > 0 {
 		c.add("phases need executor load; executor %s runs its external_test", rf.Executor)
@@ -893,8 +846,6 @@ func (c *runCheck) externalRun(rf *RunFile, eff *EffectiveRun) {
 	eff.ExternalTest, eff.Duration = &spec, d
 }
 
-// loadRun checks a run of executor load: its seed, builds, programs, sessions, phases, settle
-// bound and Dispatch, and the listener a probe sends through.
 func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	if rf.ExternalTest != nil {
 		c.add("external_test is refused beside executor load")
@@ -952,10 +903,6 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	}
 }
 
-// programs checks each program and each of its generations' own identities: a listener's
-// machine id, and each generation's instance id, loopback address, inbox prefix and NATS user. A
-// run starts one probe at most, and a probe generation's instance id names its sessions
-// (probeSessionID, probeSenderID).
 func (c *runCheck) programs(rf *RunFile) programIndex {
 	idx := programIndex{listeners: map[string]*RunProgram{}, programs: map[string]bool{}}
 	if len(rf.Programs) == 0 {
@@ -1036,7 +983,6 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 	return idx
 }
 
-// ownIdentity refuses an identity a generation lacks or shares with another generation.
 func (c *runCheck) ownIdentity(seen map[string]string, field, value, where string) {
 	switch {
 	case strings.TrimSpace(value) == "":
@@ -1064,8 +1010,6 @@ func controlPath(p string) bool {
 	return strings.HasPrefix(p, "controls/") && strings.HasSuffix(p, ".patch") && path.Clean(p) == p && filepath.IsLocal(p)
 }
 
-// sessions checks that every simulated session has a listener replica: the shares name listeners
-// that are not the edge's, once each, and add up to 1.
 func (c *runCheck) sessions(rf *RunFile, idx programIndex) {
 	if len(rf.Sessions) == 0 {
 		c.add("session_assignment is required for executor load: a session with no assigned listener replica is refused")
@@ -1094,8 +1038,6 @@ func (c *runCheck) sessions(rf *RunFile, idx programIndex) {
 	}
 }
 
-// phases checks each phase's profile, scale or steps, axis multipliers, durations, events and
-// fault, and resolves its profile.
 func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 	if len(rf.Phases) == 0 {
 		c.add("phases is required for executor load")
@@ -1147,8 +1089,6 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 			ep.Duration = d
 			ep.Length = ramp + d
 		}
-		// A question-map multiplier of 0 turns off the one axis that Dispatch serves, so that a run
-		// with dispatch: off offers no question-map load; every other multiplier is the profile's.
 		multipliers := maps.Clone(p.Axes)
 		zeroQuestionMap := false
 		if m, ok := multipliers[questionMapAxis]; ok && m == 0 {
@@ -1183,8 +1123,6 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 	return out
 }
 
-// event checks one event: a maker of the catalogues, a time inside its phase, and the parameters
-// the driver resolves against the run's programs and cluster.
 func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string, phase string, length time.Duration, where string, e PhaseEvent) ScheduledEvent {
 	switch kind := kinds[e.Event]; {
 	case e.Event == "run_end_stop":
@@ -1233,7 +1171,6 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 	return ScheduledEvent{Name: e.Event, Phase: phase, At: at, Params: maps.Clone(params)}
 }
 
-// fault checks a phase's planted fault: a maker of the catalogue and its parameters.
 func (c *runCheck) fault(rf *RunFile, kinds map[string]string, phase, where string, f *PhaseFault) *ScheduledEvent {
 	if kinds[f.Fault] != "fault" {
 		c.add("%s: fault %q has no maker", where, f.Fault)
@@ -1399,7 +1336,6 @@ type NATSContainer struct {
 	LostAt        *time.Time        `json:"lost_at"`
 }
 
-// state is the container's last read as a failure names it; ReadAt is set.
 func (c NATSContainer) state() string {
 	current, limit, events, goMemLimit := "not read", "not read", "not read", "not read"
 	if c.MemoryCurrent != nil {
@@ -1538,8 +1474,6 @@ func (s R3Summary) Missing() []string {
 	return missing
 }
 
-// runAttempt is one attempt of a validated run: its recorder, its working directory, its
-// finalization bound, and what fetches and builds its programs and makes its execution.
 type runAttempt struct {
 	eff         *EffectiveRun
 	rec         *AttemptRecorder
@@ -1552,15 +1486,6 @@ type runAttempt struct {
 	external    func(context.Context, []BuildResult) (ExternalTestConfig, error)
 }
 
-// run writes started.json, prepares each observer and registers its finalizers in the recorder,
-// fetches or builds each program, and hands the attempt to its executor. Observer preparation,
-// the builds and the setup run on one context, work, which ends DeadlineReserve before the
-// attempt's deadline, where the executors end their own work: no step starts once work has
-// ended, and a step still running sees it end. Every path after started.json ends in the
-// attempt's one end record. A step that work's deadline cut while ctx still lives writes
-// results.json cut_short with each of that step's failures; a build that fails writes failed.json
-// with its error; and any other step that fails before the executor writes its end, ctx's
-// cancellation among them, writes failed.json with that step's failure.
 func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	a.rec.Execution = ExecutionRecord{Executor: a.eff.Executor}
 	if a.eff.ExternalTest != nil {
@@ -1569,7 +1494,6 @@ func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	if _, err := a.rec.WriteStarted(ctx); err != nil {
 		return EndRecord{}, err
 	}
-	// RunExternalTest and loadWorkload.Run end the executor's work at this same moment.
 	work, cancel := context.WithDeadline(ctx, a.rec.DeadlineAt.Add(-DeadlineReserve))
 	defer cancel()
 	oc := &ObserverContext{Run: a.eff, Recorder: a.rec, WorkDir: a.workDir}
@@ -1627,9 +1551,6 @@ func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	return end, err
 }
 
-// buildAll fetches or builds each program to <work dir>/builds/<program>. A refused spec is an
-// error; a build that could not be fetched or built is a result with its error. Once ctx has
-// ended it starts no build, and answers the results it has with the build it did not start.
 func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	dir := filepath.Join(a.workDir, "builds")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1656,8 +1577,6 @@ func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	return results, nil
 }
 
-// buildFailures is a failure of kind build for each build that could not be fetched or built, as
-// WriteFailedBuild writes them.
 func buildFailures(builds []BuildResult) []FailureRecord {
 	var failures []FailureRecord
 	for _, b := range builds {
@@ -1668,7 +1587,6 @@ func buildFailures(builds []BuildResult) []FailureRecord {
 	return failures
 }
 
-// notStarted refuses step once ctx has ended, and is nil while ctx lives.
 func notStarted(ctx context.Context, step string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s not started: %w", step, err)
@@ -1676,17 +1594,10 @@ func notStarted(ctx context.Context, step string) error {
 	return nil
 }
 
-// reserveCut is whether work, the attempt's work, ended at its own deadline while ctx, the
-// caller's context, lives: the deadline reserve ended it, not the caller.
 func reserveCut(ctx, work context.Context) bool {
 	return errors.Is(work.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 }
 
-// fail writes the end of an attempt whose executor wrote none, with failures and cause, where not
-// nil, as one more failure of kind: results.json cut_short where cut, else failed.json. A cut load
-// attempt's record keeps every load section, as no workload work began (loadSectionsBeforeWork).
-// Its finalization runs on ctx without ctx's cancellation, inside the attempt's bound, and stops
-// each child the recorder owns.
 func (a *runAttempt) fail(ctx context.Context, cut bool, kind string, cause error, failures ...FailureRecord) (EndRecord, error) {
 	if cause != nil {
 		failures = append(failures, FailureRecord{Kind: kind, Detail: cause.Error(), At: new(time.Now().UTC())})
@@ -1710,7 +1621,6 @@ RESULTS_FOLDER, RUN_ID, POD_UID, POD_NAME, JOB_NAME, JOB_UID, HARNESS_COMMIT and
 The record names the run file $RUN_FILE, or -run where that is unset. The driver runs from the
 harness checkout's packages/envoy.`
 
-// runOptions are envoy-run's flags.
 type runOptions struct {
 	RunPath       string
 	Bucket        string
@@ -1817,8 +1727,6 @@ func RunCommand(args []string) error {
 	return nil
 }
 
-// newDriverAttempt is the attempt of the Job's pod: its store under the attempt's folder, its
-// deadline from the pod's deadline, the harness's identity and the builds' fetchers.
 func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta RunMeta) (*runAttempt, error) {
 	var errs []error
 	for _, r := range []struct{ flag, value string }{
@@ -1899,8 +1807,6 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 	return a, nil
 }
 
-// sourceDir is packages/envoy of the checkout at commit: the harness's own where commit is the
-// harness commit, else a detached worktree of it under the work directory.
 func sourceDir(ctx context.Context, harnessDir, harnessCommit, commit, workDir string) (string, error) {
 	if commit == harnessCommit {
 		return harnessDir, nil
@@ -1912,12 +1818,8 @@ func sourceDir(ctx context.Context, harnessDir, harnessCommit, commit, workDir s
 	return filepath.Join(dir, "packages", "envoy"), nil
 }
 
-// controlsRoot is the directory that holds the harness controls in the checkout of packages/envoy
-// at repo; a control's path is relative to it.
 func controlsRoot(repo string) string { return filepath.Join(repo, "loadtest", "envoyload") }
 
-// harnessMeta is the harness's identity: its commit, each of its controls with its SHA-256, the
-// driver's SHA-256 and Go version. A control that the checkout does not hold applied is refused.
 func harnessMeta(ctx context.Context, harnessDir, commit string, controls []string) (HarnessMeta, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -1948,9 +1850,6 @@ func harnessMeta(ctx context.Context, harnessDir, commit string, controls []stri
 	return HarnessMeta{Commit: commit, Controls: refs, LoadgenSHA256: sum, GoVersion: runtime.Version()}, nil
 }
 
-// containerStartedAt is when the container's first process started: /proc/1/stat's start time in
-// clock ticks after /proc/stat's btime. The pod's deadline counts from the pod's start, which
-// precedes this by the image's pull.
 func containerStartedAt() (time.Time, error) {
 	data, err := os.ReadFile("/proc/1/stat")
 	if err != nil {
@@ -1970,7 +1869,6 @@ func containerStartedAt() (time.Time, error) {
 			if err != nil {
 				return time.Time{}, fmt.Errorf("/proc/stat btime: %w", err)
 			}
-			// /proc counts in USER_HZ, 100 a second on Linux.
 			return time.Unix(boot, 0).Add(time.Duration(stat.StartTime) * time.Second / 100).UTC(), nil
 		}
 	}

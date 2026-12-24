@@ -314,7 +314,6 @@ func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
 		return out
 	}
 
-	// The filter drops each second distinct pair it sees, and keeps each pair's first decision.
 	type pair struct {
 		session, stream string
 		seq             uint64
@@ -340,8 +339,6 @@ func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
 		return consulted, len(decisions)
 	}
 
-	// The absent session's two stored frames take no decision. A subscription takes its messages
-	// in order, so once its connection probe is answered it has read both.
 	publish(absent, "stream-a", 7, 1, "inbox-a.relay.absent-7")
 	publish(absent, "stream-a", 8, 1, "inbox-a.relay.absent-8")
 	probe := func(session, reply string) {
@@ -361,7 +358,6 @@ func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
 		t.Fatalf("the absent session's frames took %d decisions about %d pairs and %d transcripts, want none", calls, pairs, len(sessionFrames(absent)))
 	}
 
-	// A probe is answered and a frame with no stream sequence passes, neither asking the filter.
 	probe(kept, "inbox-a.relay.probe")
 	publish(kept, "", 0, 1, "inbox-a.relay.unsequenced")
 	publish(kept, "stream-a", 1, 1, "inbox-a.relay.a1")
@@ -377,11 +373,8 @@ func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
 		t.Errorf("the filter was asked %d times about %d pairs, want 5 times about 4", calls, pairs)
 	}
 
-	// Cleared, the filter admits the next frame: the redelivery of a pair it dropped.
 	driver.SetFrameAdmission(nil)
 	publish(kept, "stream-a", 3, 2, "inbox-a.relay.a3-cleared")
-	// The session answers on one connection in order, so its reply to this last frame comes after
-	// any reply it sent before.
 	testwait.Until(t, "the frame after the clear answered", func() (string, bool) {
 		return answered("inbox-a.relay.a3-cleared")
 	})
@@ -515,8 +508,6 @@ func TestTheDriverKeepsEachRelayFrameOnArrival(t *testing.T) {
 				publish(answering, 2, 1, false),
 				publish(absent, 3, 2, false),
 			}
-			// A subscription takes its messages in order, so once a session's probe, sent last, is
-			// answered, it has taken each frame sent to it before.
 			for _, reply := range []string{probe(answering), probe(absent)} {
 				testwait.Until(t, "the probe "+reply+" answered", func() (string, bool) {
 					answersMu.Lock()
@@ -594,8 +585,6 @@ func TestTheDriverKeepsEachGapOfItsSessionsConnections(t *testing.T) {
 	ctx := testwait.Context(t)
 	const id = "ses_gaps"
 	subject := bus.DeliverSubject(id)
-	// The session answers its first frame and waits an hour before the next, so its subscription
-	// takes no frame after the second.
 	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "listener-a", Policy: AnswerPolicy{DoneShare: 1, SlowInterval: time.Hour}, RegistrationInterval: time.Hour}); err != nil {
 		t.Fatal(err)
 	}
@@ -667,9 +656,6 @@ func TestTheDriverKeepsEachGapOfItsSessionsConnections(t *testing.T) {
 	})
 }
 
-// stopTestCall is one call a stub listener took: its method and route, its session, what it
-// named (the topics a registration or an unsubscribe named, or the role a claim named), and the
-// client instance it named.
 type stopTestCall struct {
 	route, session, named, instance string
 }
@@ -901,7 +887,6 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	stored := []StoredMessage{
 		{StreamSeq: 1, Subject: squad, StoredAt: at(0)},
 		{StreamSeq: 2, Subject: squad, StoredAt: at(time.Second)},
-		// Stored, and in no transcript.
 		{StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
 		{StreamSeq: 4, Subject: contracts.LegacyAgentSubject("ses_holder"), StoredAt: at(3 * time.Second), RecipientKind: RecipientRole},
 		{StreamSeq: 5, Subject: bus.KeptRoleSubject("planner"), StoredAt: at(4 * time.Second), RecipientKind: RecipientRole},
@@ -911,14 +896,11 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 		{SessionID: "ses_a", StreamSeq: 1, ReceivedAt: at(10 * time.Millisecond), GapHeader: true},
 		{SessionID: "ses_b", StreamSeq: 1, ReceivedAt: at(20 * time.Millisecond), GapHeader: true},
 		{SessionID: "ses_absent", StreamSeq: 1, ReceivedAt: at(30 * time.Millisecond)},
-		// The same message to the same recipient again: delivered twice, no second delivery.
 		{SessionID: "ses_a", StreamSeq: 1, Delivered: 2, ReceivedAt: at(500 * time.Millisecond)},
 		{SessionID: "ses_a", StreamSeq: 2, ReceivedAt: at(time.Second + 40*time.Millisecond)},
 		{SessionID: "ses_b", StreamSeq: 2, ReceivedAt: at(time.Second + 50*time.Millisecond)},
 		{SessionID: "ses_holder", StreamSeq: 4, ReceivedAt: at(3*time.Second + 5*time.Millisecond)},
 	}
-	// ses_a's registration told the gap its first frame's Envoy-Gap repeats: one notice; ses_b's
-	// Envoy-Gap came with no answer before it: a notice of its own.
 	accounting := DeliveryAccounting{Registrations: []RegistrationTranscript{
 		{SessionID: "ses_a", At: at(-time.Second), GapAnswer: true, Status: http.StatusOK},
 		{SessionID: "ses_b", At: at(-time.Second), Status: http.StatusOK},
@@ -936,11 +918,9 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	if got.Delivered+got.Lost+got.Absent != got.Eligible {
 		t.Errorf("delivered %d + lost %d + absent %d is not the %d deliveries: a delivery was left out", got.Delivered, got.Lost, got.Absent, got.Eligible)
 	}
-	// The first receipts: 10 and 20 ms for 1, 40 and 50 ms for 2, 5 ms for 4.
 	if latency.Count != 5 || latency.P50MS == nil || *latency.P50MS != 20 || latency.P99MS == nil || *latency.P99MS != 50 || latency.MaxMS == nil || *latency.MaxMS != 50 {
 		t.Errorf("storage to receipt is %s, want 5 samples with p50 20, p99 50 and max 50", latencyText(latency))
 	}
-	// Message 3 reached neither ses_a nor ses_b; ses_absent's delivery of it is absent, not lost.
 	slices.SortFunc(lost, func(x, y LostDelivery) int { return strings.Compare(x.SessionID, y.SessionID) })
 	wantLost := []LostDelivery{
 		{SessionID: "ses_a", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
@@ -956,7 +936,6 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	}
 }
 
-// latencyText is s with its statistics written out, nil as none.
 func latencyText(s LatencySummary) string {
 	text := func(v *float64) string {
 		if v == nil {
@@ -967,8 +946,6 @@ func latencyText(s LatencySummary) string {
 	return "count " + strconv.Itoa(s.Count) + ", p50 " + text(s.P50MS) + ", p99 " + text(s.P99MS) + ", max " + text(s.MaxMS)
 }
 
-// sessionsTestServer is a NATS server in this process on a port it picks at a loopback address of
-// its own (testport.LoopbackIP), shut down when the test ends.
 func sessionsTestServer(t *testing.T) *natsserver.Server {
 	t.Helper()
 	srv, err := natsserver.NewServer(&natsserver.Options{Host: testport.LoopbackIP().String(), Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true})
@@ -1342,9 +1319,7 @@ func TestASessionsKeepAliveAndTopicChangeNeverOverlap(t *testing.T) {
 	t.Parallel()
 	followed := []string{"notifications.team.a", "notifications.team.b"}
 	for _, tc := range []struct {
-		name string
-		// keepAliveFirst holds the keep-alive while the topic change comes; else the topic change
-		// is held while the keep-alive comes due.
+		name           string
 		keepAliveFirst bool
 	}{
 		{"a topic change while a keep-alive is in flight", true},
@@ -1409,7 +1384,6 @@ func TestASessionsKeepAliveAndTopicChangeNeverOverlap(t *testing.T) {
 			if tc.keepAliveFirst {
 				interval(time.Nanosecond)
 				testwait.Receive(t, "the held keep-alive", arrived)
-				// The held keep-alive is the session's last until the topic change.
 				interval(time.Hour)
 				follow()
 			} else {

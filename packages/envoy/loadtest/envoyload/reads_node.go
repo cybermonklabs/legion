@@ -20,8 +20,6 @@ const (
 	TCPListen      uint8 = 0x0A
 )
 
-// fsTypeNames names the statfs magic numbers of a container's /sys/fs/cgroup as `stat -fc %T`
-// prints them.
 var fsTypeNames = map[int64]string{
 	0x63677270: "cgroup2fs",
 	0x0027e0eb: "cgroupfs",
@@ -149,7 +147,6 @@ func ParseMemoryMax(data []byte) (string, error) {
 	return text, nil
 }
 
-// parseCgroupCounts reads a cgroup file of one `<name> <value>` per line.
 func parseCgroupCounts(file string, data []byte) (map[string]uint64, error) {
 	counts := map[string]uint64{}
 	for line := range strings.Lines(string(data)) {
@@ -289,7 +286,7 @@ func ParseProcIO(data []byte) (ProcIO, error) {
 			return ProcIO{}, fmt.Errorf("proc io %s: %w", key, err)
 		}
 		*dst = n
-		fields[key] = nil // Keep the key to distinguish repeats from unknown fields.
+		fields[key] = nil
 		seen++
 	}
 	if seen != len(fields) {
@@ -356,7 +353,6 @@ func ParseProcStat(data []byte) (ProcStat, error) {
 	if err != nil {
 		return ProcStat{}, fmt.Errorf("proc stat pid: %w", err)
 	}
-	// rest[i] is field i+3 of proc(5): the state, then ppid, ... rss at field 24.
 	rest := strings.Fields(line[end+1:])
 	if len(rest) < 22 {
 		return ProcStat{}, fmt.Errorf("proc stat: %d fields after comm, want at least 22", len(rest))
@@ -434,8 +430,6 @@ func parseProcNetTCPLine(f []string) (ProcNetTCPEntry, error) {
 	return e, nil
 }
 
-// parseProcNetAddr reads `<address>:<port>` in hex, the IPv4 address in host (little-endian)
-// byte order.
 func parseProcNetAddr(s string) (netip.AddrPort, error) {
 	addr, port, ok := strings.Cut(s, ":")
 	if !ok || len(addr) != 8 {
@@ -490,8 +484,6 @@ func ReadProcPID(procRoot string, pid int) (ProcSnapshot, error) {
 	return s, nil
 }
 
-// environValue is name's value in /proc/<pid>/environ's NUL-separated entries, the first where the
-// environment names it twice, as Go's runtime reads it; "" where it names none.
 func environValue(environ []byte, name string) string {
 	for entry := range strings.SplitSeq(string(environ), "\x00") {
 		if value, ok := strings.CutPrefix(entry, name+"="); ok {

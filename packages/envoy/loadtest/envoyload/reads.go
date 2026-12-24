@@ -19,8 +19,6 @@ import (
 
 var SteppedSchedulePoints = []int{1, 2, 4, 6, 8, 10}
 
-// prepareDebugHeapBytes is the narrow harness-control seam. Production reads
-// preserve every byte; the two committed controls change only this helper.
 func prepareDebugHeapBytes(raw []byte) []byte {
 	return raw
 }
@@ -37,12 +35,10 @@ type TimedRead struct {
 	CompletedAt *time.Time `json:"completed_at"`
 	Object      *ObjectRef `json:"object"`
 	Error       *string    `json:"error"`
-	// FinishedAt also bounds failed reads, whose schema completed_at is null.
-	FinishedAt time.Time `json:"-"`
-	Path       string    `json:"-"`
+	FinishedAt  time.Time  `json:"-"`
+	Path        string     `json:"-"`
 }
 
-// finish ends the read at at: with err, its error and no object; without, its completion at at.
 func (r *TimedRead) finish(at time.Time, err error) {
 	r.FinishedAt = at
 	if err != nil {
@@ -105,15 +101,13 @@ type StepRecord struct {
 // exercise the same window calculation without sleeping in unit tests.
 // Read receives monitor routes or the relative cgroup file name.
 type StepCollector struct {
-	Servers                 []StepServer
-	Client                  *http.Client
-	Now                     func() time.Time
-	Read                    func(context.Context, StepServer, string) ([]byte, error)
-	BeforeRead              func(context.Context, StepServer, string) error
-	StoreRead               func(context.Context, string, string, []byte) (ObjectRef, error)
-	CheckNoAuditSubscribers bool
-	// CollectJszPages already requires the empty terminal account page. This
-	// optional extra terminal read also participates in the collection window.
+	Servers                  []StepServer
+	Client                   *http.Client
+	Now                      func() time.Time
+	Read                     func(context.Context, StepServer, string) ([]byte, error)
+	BeforeRead               func(context.Context, StepServer, string) error
+	StoreRead                func(context.Context, string, string, []byte) (ObjectRef, error)
+	CheckNoAuditSubscribers  bool
 	RequireEmptyTerminalPage bool
 	JSZPageLimit             int
 	PublishAckSamples        []time.Duration
@@ -140,8 +134,6 @@ func (c *StepCollector) fetch(ctx context.Context, server StepServer, path strin
 	return monitorGet(ctx, c.Client, server.URL, path)
 }
 
-// monitorGet reads path from the monitor at base with client, or with a client of a 5-second
-// timeout where client is nil. An answer other than 2xx is an error.
 func monitorGet(ctx context.Context, client *http.Client, base, path string) ([]byte, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
@@ -162,8 +154,6 @@ func monitorGet(ctx context.Context, client *http.Client, base, path string) ([]
 }
 
 func (c *StepCollector) read(ctx context.Context, server StepServer, path string, parse func([]byte) error) TimedRead {
-	// BeforeRead is outside the interval: delayed scheduling must move started_at,
-	// not merely lengthen the response interval.
 	var err error
 	if c.BeforeRead != nil {
 		err = c.BeforeRead(ctx, server, path)
@@ -299,12 +289,8 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 	return r
 }
 
-// jszPageLimit is the accounts of one /jsz page where the step collector names no limit, and of
-// each page the consumer sampler reads in a kill window.
 const jszPageLimit = 1024
 
-// jszPagePath is the step's /jsz read of the page at the account offset: accounts, streams,
-// consumers and their configurations, limit accounts to a page.
 func jszPagePath(limit, offset int) string {
 	return "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
 }

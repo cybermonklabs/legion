@@ -15,8 +15,6 @@ import (
 	"testing"
 )
 
-// dottedNumbers finds each run of digits joined by single dots, such as 192.0.2.19 or 2.15.3;
-// a run of four that netip reads is an IPv4 address.
 var dottedNumbers = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)*`)
 
 // TestNoCapturedFileNamesABucketOrAHost verifies every committed captured fixture under

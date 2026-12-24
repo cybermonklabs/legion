@@ -13,7 +13,6 @@ import (
 	"testing"
 )
 
-// writeCaptureTree writes files, by slash path, under a new directory and returns it.
 func writeCaptureTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -47,9 +46,6 @@ func readScrubbed(t *testing.T, dir, rel string) string {
 	return string(b)
 }
 
-// requireRefused runs a scrub that must refuse, and checks that its error prints none of absent
-// and that it left neither its output directory nor its temporary one behind. It returns the
-// refusal, for a caller that checks where a finding is (requireFindingAt).
 func requireRefused(t *testing.T, in string, declared []*privateValue, absent ...string) error {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "captured")
@@ -75,8 +71,6 @@ func requireRefused(t *testing.T, in string, declared []*privateValue, absent ..
 	return refused
 }
 
-// requireFindingAt checks that refusal names a finding at line of file, as file:line, the place a
-// finding names in place of its text.
 func requireFindingAt(t *testing.T, refusal error, file string, line int) {
 	t.Helper()
 	at := file + ":" + strconv.Itoa(line) + ":"
@@ -94,8 +88,6 @@ func requireFindingAt(t *testing.T, refusal error, file string, line int) {
 // every other byte, and copies a NATS wire capture byte for byte; a private value it cannot replace
 // in place (inside a wire frame, or inside a longer word) is refused, never left in or rewritten.
 func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
-	// The deliberately private names of this fixture: reserved example zones and an invented
-	// company name, declared as a run's rules file declares a deployment's names.
 	const (
 		bucket   = "acme-results-bucket"
 		domain   = "labels.acme.example"
@@ -118,7 +110,6 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		digest     = "sha256:5f2c9e0d4b7a61c8e3f9a2b4d6c8e0f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3"
 		node       = "gke-" + cluster + "-pool-1-5f3a"
 	)
-	// A wire capture of the cluster, whose frames name only public fixture names.
 	wire := "INFO {\"server_id\":\"NDXZ4\",\"server_name\":\"nats-0\",\"host\":\"127.0.0.1\"}\r\n" +
 		"MSG _INBOX.capture.capture_accepted 1 24\r\n{\"state\":{\"last_seq\":7}}\r\n"
 	raw := map[string]string{
@@ -200,7 +191,6 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		lines = append(lines, manifestLine{l.Path, l.Node, l.PodUID, l.StartedAt, l.EndedAt})
 	}
 
-	// The node joins the Job record, both manifest lines and the path of the file one names.
 	if len(job.Pods) != 1 || job.Pods[0].NodeName != scrubbedNode {
 		t.Errorf("the Job record's node is %+v, want %s", job.Pods, scrubbedNode)
 	}
@@ -214,18 +204,15 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 	} else if got := readScrubbed(t, out, want); got != "73728000\n" {
 		t.Errorf("the file the manifest names holds %q, want the raw reading", got)
 	}
-	// The bucket joins the object's id, its link and its bucket field.
 	if object.Bucket != "bucket-1" || !strings.HasPrefix(object.ID, "bucket-1/") || !strings.Contains(object.SelfLink, "/b/bucket-1/o/") {
 		t.Errorf("the storage answer names bucket %q, id %q and link %q; want bucket-1 in each", object.Bucket, object.ID, object.SelfLink)
 	}
-	// The label domain, the registry (in any case) and the project.
 	if job.Metadata.Labels["domain-1/omp-session"] != "session-1" || job.Metadata.Annotations["size.domain-1/source"] != "placeholder" {
 		t.Errorf("labels %v and annotations %v; want their keys under domain-1", job.Metadata.Labels, job.Metadata.Annotations)
 	}
 	if want := "host-1.example/identity-2/worker@" + digest; len(job.Spec.Template.Spec.Containers) != 1 || job.Spec.Template.Spec.Containers[0].Image != want {
 		t.Errorf("the image is %+v, want %s", job.Spec.Template.Spec.Containers, want)
 	}
-	// What nobody declared is as it was: the pod's uid, the generation, the owner and the times.
 	if job.Metadata.UID != podUID || job.Pods[0].UID != podUID || lines[0].PodUID != podUID || !strings.Contains(object.Name, podUID) {
 		t.Errorf("the pod uid did not survive in every record: %q %+v %+v %q", job.Metadata.UID, job.Pods, lines, object.Name)
 	}
@@ -243,7 +230,6 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		t.Errorf("the wire capture changed:\n%q\nwant\n%q", got, wire)
 	}
 
-	// No file and no path names a declared value, and the manifest names each file.
 	var manifest scrubManifest
 	if err := json.Unmarshal([]byte(readScrubbed(t, out, scrubManifestName)), &manifest); err != nil {
 		t.Fatal(err)
@@ -316,7 +302,6 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 // keeps the quote after it, and a bare `token` and a lower-case `*_key` field keep their values.
 func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 	t.Parallel()
-	// Fake credentials, each found in no output.
 	const bearer, cookie, jsonPass, access, urlPass, confPass, flagPass, queryPass = "bearer-fake-6d1e", "cookie-fake-2c7b", "json-pass-4b8c",
 		"access-fake-1e5d", "url-pass-9a3f", "conf-pass-7f2a", "flag-pass-3c9e", "query-fake-5a8b"
 	const envoyToken, agentToken, apiToken = "envoy-token-fake-4d2a", "agent-token-fake-8b1c", "api-token-fake-2e9f"
@@ -332,9 +317,7 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 		"nats/server-0/nats.conf": "accounts {\n  ENVOY: {\n    users: [\n" +
 			"      {user: capture-accepted, password: " + confPass + ", permissions: {publish: {allow: [\"$JS.API.>\"]}}}\n" +
 			"    ]\n  }\n}\n",
-		"audit/sys-varz.command": "nats --server nats://127.0.0.1:14220 --user capture-sys --password " + flagPass + " request '$SYS.REQ.SERVER.NDXZ4.VARZ' ''\n",
-		// An environment setting named as a credential, as a command trace, a manifest line and a
-		// process's record hold it.
+		"audit/sys-varz.command":       "nats --server nats://127.0.0.1:14220 --user capture-sys --password " + flagPass + " request '$SYS.REQ.SERVER.NDXZ4.VARZ' ''\n",
 		"taps/server-0/commands.trace": "+ 2026-12-12T07:06:10.782093123Z env ENVOY_TOKEN=" + envoyToken + " /work/bin/envoy listen\n",
 		"manifest.jsonl":               `{"path":"processes/listener-0/process.json","command":"env DISPATCH_AGENT_TOKEN=` + agentToken + ` /work/bin/dispatch serve","exit":0}` + "\n",
 		"processes/listener-0/process.json": `{"argv":["/work/bin/envoy","listen"],` +
@@ -430,9 +413,6 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 
 	t.Run("a setting named as a credential loses its value, and no other name does", func(t *testing.T) {
 		t.Parallel()
-		// NAME=value and NAME: value for each of the four endings, with each shape of value. A literal
-		// NAME_TOKEN=value is written in two parts, so the repository's leak check, which refuses that
-		// form at a push, does not take the fake value for a credential.
 		for _, row := range []struct{ in, want string }{
 			{"ENVOY_TOKEN=" + "token-fake-1a2b\n", "ENVOY_TOKEN=<removed>\n"},
 			{"ENVOY_API_TOKEN: token-fake-1a2b\n", "ENVOY_API_TOKEN: <removed>\n"},
@@ -442,12 +422,8 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 			{"DB_PASSWORD: value-fake-5e6f\n", "DB_PASSWORD: <removed>\n"},
 			{"+ 2026-12-12T07:06:10.782093123Z env SIGNING_KEY=key-fake-7a8b /work/bin/envoy listen\n", "+ 2026-12-12T07:06:10.782093123Z env SIGNING_KEY=<removed> /work/bin/envoy listen\n"},
 			{"SIGNING_KEY: key-fake-7a8b\n", "SIGNING_KEY: <removed>\n"},
-			// Inside a JSON string the value ends at the escape, which stays.
 			{`{"script":"ENVOY_TOKEN=` + `token-fake-1a2b\nexec envoy"}`, `{"script":"ENVOY_TOKEN=<removed>\nexec envoy"}`},
-			// An environment array's entry loses its value and keeps the entry after it.
 			{`["ENVOY_TOKEN=` + `token-fake-1a2b","NATS_URLS=nats://127.0.0.1:14220"]`, `["ENVOY_TOKEN=<removed>","NATS_URLS=nats://127.0.0.1:14220"]`},
-			// A value in escaped quotes inside a JSON string loses the quotes with it, after a space
-			// and at the string's start, for an upper-case and a lower-case name.
 			{`{"script":"export DB_PASSWORD=\"x y\" && run"}`, `{"script":"export DB_PASSWORD=<removed> && run"}`},
 			{`{"script":"ENVOY_TOKEN=\"token fake 1a2b\" exec envoy"}`, `{"script":"ENVOY_TOKEN=<removed> exec envoy"}`},
 			{`{"script":"export password=\"pass fake 9e0f\" && run"}`, `{"script":"export password=<removed> && run"}`},
@@ -459,14 +435,10 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 			if json.Valid([]byte(row.in)) && !json.Valid(got) {
 				t.Errorf("%q is JSON, and its scrub %q is not", row.in, got)
 			}
-			// A value already removed stays as it is.
 			if again, n := removeCredentials(got); string(again) != string(got) || n != 0 {
 				t.Errorf("%q scrubs again to %q with %d removed, want it unchanged", got, again, n)
 			}
 		}
-		// A relay's reply token, a lower-case field, a setting that names a file and an empty value
-		// inside a JSON string, an environment array's or a command's, whose closing quote and the
-		// next string's opening one are no value, keep their values.
 		for _, in := range []string{
 			"token=relay-reply-9c0d\n",
 			`{"token":"relay-reply-9c0d"}` + "\n",

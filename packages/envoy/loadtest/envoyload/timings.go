@@ -20,9 +20,6 @@ type ObservationParts struct {
 	Count int      `json:"count"`
 }
 
-// workloadAnswer is one answer of the HTTP transport, or one native publish's outcome, before any
-// lock or upload can extend its time. Only selected non-secret identifiers are retained, never
-// request bodies, payloads, endpoints or authorization.
 type workloadAnswer struct {
 	RequestID  uint64    `json:"request_id"`
 	StartedAt  time.Time `json:"started_at"`
@@ -37,37 +34,23 @@ type workloadAnswer struct {
 	Topic      *string   `json:"topic"`
 	Route      *string   `json:"route"`
 	DeliveryID *string   `json:"delivery_id"`
-	// Transport is answerHTTP, answerJetStream or answerCore. A captured row from before it was
-	// written names none and is an HTTP answer. Subject, and StreamSeq of a PubAck, belong to a
-	// native publish alone (answerOutcomeValid).
-	Transport string  `json:"transport,omitempty"`
-	Subject   *string `json:"subject,omitempty"`
-	StreamSeq *uint64 `json:"stream_seq,omitempty"`
+	Transport  string    `json:"transport,omitempty"`
+	Subject    *string   `json:"subject,omitempty"`
+	StreamSeq  *uint64   `json:"stream_seq,omitempty"`
 }
 
-// The transports of a workloadAnswer: the listener's or Dispatch's HTTP API, a JetStream publish,
-// and a core NATS publish with its connection's flush.
 const (
 	answerHTTP      = "http"
 	answerJetStream = "nats_jetstream"
 	answerCore      = "nats_core"
 )
 
-// The outcomes of a native publish, none of them an HTTP status. answerPubAck is JetStream's
-// acknowledgement that a stream stored the message, at StreamSeq. answerFlushed is the server's
-// answer to the flush the core publish's connection made after it: the server read the publish,
-// and nothing acknowledged that a stream stored it. answerPublishError is an error of either.
 const (
 	answerPubAck       = "pub_ack"
 	answerFlushed      = "flushed"
 	answerPublishError = "publish_error"
 )
 
-// answerOutcomeValid is whether answer's outcome is one its own transport has. An HTTP answer,
-// also a captured row that names no transport, has a three-digit HTTP status from 100 to 599 or
-// transport_error, and no native identity. A native publish is request kind publish with its
-// subject and no HTTP target; its outcome is its own transport's, and only a PubAck has a stream
-// sequence.
 func answerOutcomeValid(answer workloadAnswer) bool {
 	switch answer.Transport {
 	case "", answerHTTP:
@@ -91,12 +74,6 @@ func answerOutcomeValid(answer workloadAnswer) bool {
 	return false
 }
 
-// answered sets answer's times from the operation's start and end, captured before recording.
-// Offered publishes include envelope encoding; other native publishes time the call alone. The
-// duration is the monotonic one (end.Sub(start)), and the end time written is the start's wall
-// time plus that duration, so answered_at less started_at is answer_ms exactly: a wall clock the
-// host adjusts between the two readings moves neither the duration nor its agreement with the
-// written times.
 func (answer *workloadAnswer) answered(start, end time.Time) {
 	took := end.Sub(start)
 	answer.StartedAt = start.UTC()
@@ -104,8 +81,6 @@ func (answer *workloadAnswer) answered(start, end time.Time) {
 	answer.MS = float64(took) / float64(time.Millisecond)
 }
 
-// scopeAnswer gives answer the phase and step of ctx's scope, labelled preparation until its
-// step's drain labels its window, or outside_phase where ctx has no scope.
 func scopeAnswer(ctx context.Context, answer *workloadAnswer) {
 	if scope, ok := ctx.Value(answerScopeKey{}).(answerScope); ok {
 		answer.Phase, answer.Step, answer.Window = new(scope.phase), new(scope.step), "preparation"
@@ -114,17 +89,12 @@ func scopeAnswer(ctx context.Context, answer *workloadAnswer) {
 	}
 }
 
-// nativeAnswer is a native publish's observation before its call: its transport, its subject and
-// the step of ctx. It holds no payload.
 func (w *loadWorkload) nativeAnswer(ctx context.Context, transport, subject string) workloadAnswer {
 	answer := workloadAnswer{RequestID: w.answerID.Add(1), Kind: "publish", Transport: transport, Subject: new(subject)}
 	scopeAnswer(ctx, &answer)
 	return answer
 }
 
-// publishStored publishes data on subject through w.js and records the call as one native
-// publish, from just before the call to its PubAck or its error. Retries the SDK makes within
-// the call are part of that one publish.
 func (w *loadWorkload) publishStored(ctx context.Context, subject string, data []byte) error {
 	answer := w.nativeAnswer(ctx, answerJetStream, subject)
 	start := time.Now()
@@ -139,8 +109,6 @@ func (w *loadWorkload) publishStored(ctx context.Context, subject string, data [
 	return err
 }
 
-// publishOffered times a profile message from before envelope encoding to the publish's return.
-// R4's publish_ack keeps only successes, at the same times as their native pub_ack rows.
 func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envelope any) error {
 	answer := w.nativeAnswer(ctx, answerJetStream, subject)
 	start := time.Now()
@@ -156,14 +124,11 @@ func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envel
 	return err
 }
 
-// corePublisher is the part of *nats.Conn a core publish uses.
 type corePublisher interface {
 	Publish(subject string, data []byte) error
 	FlushTimeout(timeout time.Duration) error
 }
 
-// publishFlushed publishes data on subject through conn, flushes conn, and records the two as
-// one native publish, from just before the publish to the flush's answer or the first error.
 func (w *loadWorkload) publishFlushed(ctx context.Context, conn corePublisher, subject string, data []byte) error {
 	answer := w.nativeAnswer(ctx, answerCore, subject)
 	start := time.Now()
@@ -188,16 +153,12 @@ type answerScope struct {
 type answerScopeKey struct{}
 type replayAnswerKey struct{}
 
-// replayAnswerTransport leaves corpus deliveries to recordReplay, which already retains their
-// identity and complete HTTP answer time. They must not become a second transport observation.
 type replayAnswerTransport struct{ base http.RoundTripper }
 
 func (t replayAnswerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(req.WithContext(context.WithValue(req.Context(), replayAnswerKey{}, true)))
 }
 
-// answerBatchSize bounds the raw ledger in memory. Full batches spill to one local file, not to
-// object storage. Concurrent callers can each be spilling one batch; no spill holds w.mu.
 const answerBatchSize = 256
 
 func (w *loadWorkload) recordAnswer(answer workloadAnswer) {
@@ -223,8 +184,6 @@ func (w *loadWorkload) recordAnswer(answer workloadAnswer) {
 	}
 }
 
-// spillAnswers is called under answerFileMu, never mu. The file is removed after its rows have
-// been streamed to event parts. It holds no secrets and belongs to this workload's directory.
 func (w *loadWorkload) spillAnswers(batch []workloadAnswer) error {
 	if len(batch) == 0 {
 		return nil
@@ -272,12 +231,8 @@ func (window *answerWindow) label(answer workloadAnswer) string {
 	}
 }
 
-// writeAnswers drains a completed step's ledger, including failed and out-of-window answers.
-// Raw records are decoded and uploaded in bounded batches. Only the numeric steady-window
-// samples needed by the existing exact nearest-rank summaries grow with the step's traffic;
-// they are discarded here, not retained for the end record.
 func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (R3Answers, ObservationParts, error) {
-	w.answerSpills.Wait() // Callers have joined the schedule and replay before draining.
+	w.answerSpills.Wait()
 	w.answerFileMu.Lock()
 	defer w.answerFileMu.Unlock()
 	w.mu.Lock()
@@ -362,8 +317,6 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 	return result, refs, errors.Join(priorErr, err)
 }
 
-// requestAnswerIdentity reads only target identifiers. It never stores the body or arbitrary
-// headers; request_id identifies even a request with no target, such as a preparation probe.
 func requestAnswerIdentity(req *http.Request, answer *workloadAnswer) {
 	scopeAnswer(req.Context(), answer)
 	if answer.Kind == "webhook" {
@@ -396,8 +349,6 @@ func requestAnswerIdentity(req *http.Request, answer *workloadAnswer) {
 	}
 }
 
-// writeEventRecord writes recovery observations once, separately from the aggregate event line
-// and the end record. It also retains explicit null observations on a failed event.
 func (w *loadWorkload) writeEventRecord(ctx context.Context, record *EventRecord, step int) error {
 	if record.Name == "reconnect_all" || record.Name == "kill_delivering_replica" {
 		record.Fields["step"] = step

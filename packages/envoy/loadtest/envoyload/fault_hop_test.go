@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// hopTestUpstream is a listener stand-in that records each request it took whole and answers 200
-// with answerBody after delay, noting when it wrote the answer and whether the request's context
-// had ended by then. held, where set, receives once the request is read, and the answer waits for
-// release.
 type hopTestUpstream struct {
 	delay   time.Duration
 	held    chan struct{}
@@ -56,8 +52,6 @@ func (u *hopTestUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, hopTestAnswer)
 }
 
-// newHopTest serves upstream and a hop to it, each stopped when the test ends, and a client on a
-// transport of its own.
 func newHopTest(t *testing.T, upstream *hopTestUpstream) (*answerHop, *http.Client) {
 	t.Helper()
 	server := httptest.NewServer(upstream)

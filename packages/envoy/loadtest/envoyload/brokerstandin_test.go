@@ -33,25 +33,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// captureFixtures is this package's one -capture flag: a test that captures a real system's
-// answers writes its fixtures under it, and otherwise holds the committed fixtures to that system.
 var captureFixtures = flag.Bool("capture", false, "write captured fixtures from real rigs")
 
-// introspectionFixtures are the broker's captured introspection answers, each in
-// testdata/introspection-<name>.json: a live session token's, a live token of another project's
-// session (the edge's), a revoked token's and the answer to a token the broker never issued.
 var introspectionFixtures = []string{"active", "edge", "inactive", "unknown"}
 
-// introspectionCaptureCommand is the command that captures the fixtures, run in packages/envoy.
 const introspectionCaptureCommand = `BROKER_TEST_DATABASE_URL=<a Postgres the test may create databases in> go test -count=1 -run '^TestCaptureTheBrokersIntrospectionAnswers$' ./loadtest/envoyload -capture`
 
-// introspectionFixturePath is the fixture of the answer name.
 func introspectionFixturePath(name string) string {
 	return filepath.Join("testdata", "introspection-"+name+".json")
 }
 
-// introspectionManifest is testdata/introspection-manifest.json: the command that captured the
-// fixtures, from which rig, when, and each fixture's path, what it is and its SHA-256.
 type introspectionManifest struct {
 	Command    string                       `json:"command"`
 	Source     string                       `json:"source"`
@@ -59,8 +50,6 @@ type introspectionManifest struct {
 	Fixtures   []introspectionManifestEntry `json:"fixtures"`
 }
 
-// introspectionManifestEntry is one fixture of the manifest. PerRunFields are the fields whose
-// values each capture draws anew: the token's expiry and its key's thumbprint.
 type introspectionManifestEntry struct {
 	Path         string   `json:"path"`
 	Identity     string   `json:"identity"`
@@ -68,7 +57,6 @@ type introspectionManifestEntry struct {
 	PerRunFields []string `json:"per_run_fields,omitempty"`
 }
 
-// introspectionIdentities says what each fixture's token is.
 var introspectionIdentities = map[string]string{
 	"active":   "the token a pod of ciphertest.ExchangeAccount traded for, introspected at once",
 	"edge":     "the token a pod of ciphertest.OtherProjectAccount traded for, introspected at once: another project's session, as an edge listener serves one",
@@ -76,8 +64,6 @@ var introspectionIdentities = map[string]string{
 	"unknown":  "a token the broker never issued",
 }
 
-// brokerPostForm posts form to target through client, with bearer where it is not empty, and
-// answers the status and the body.
 func brokerPostForm(t *testing.T, client *http.Client, target, bearer string, form url.Values) (int, []byte, http.Header) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, target, strings.NewReader(form.Encode()))
@@ -100,9 +86,6 @@ func brokerPostForm(t *testing.T, client *http.Client, target, bearer string, fo
 	return response.StatusCode, body, response.Header
 }
 
-// brokerTrade is one trade at rig's token endpoint as a pod of account makes it: its subject
-// token, naming no session, proved with a fresh key through cipherclient's DPoP signer, as
-// ciphertest's own test trades. It answers the access token the trade minted.
 func brokerTrade(t *testing.T, rig *ciphertest.Rig, account string) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -124,9 +107,6 @@ func brokerTrade(t *testing.T, rig *ciphertest.Rig, account string) string {
 	return answer.AccessToken
 }
 
-// brokerIntrospect is the broker's answer to token, byte for byte, asked as the listener asks:
-// POST /v1/oauth/introspect with the token in a form, presenting the rig's ListenerToken. It
-// fails t on any status but 200, and on an answer Rig.Introspect reads otherwise.
 func brokerIntrospect(t *testing.T, rig *ciphertest.Rig, token string) []byte {
 	t.Helper()
 	status, body, _ := brokerPostForm(t, http.DefaultClient, rig.URL+brokerIntrospectPath, rig.ListenerToken, url.Values{"token": {token}})
@@ -143,8 +123,6 @@ func brokerIntrospect(t *testing.T, rig *ciphertest.Rig, token string) []byte {
 	return body
 }
 
-// decodeIntrospection reads data as exactly one oauthwire.Introspection, refusing a field the
-// struct does not declare.
 func decodeIntrospection(data []byte) (oauthwire.Introspection, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -158,7 +136,6 @@ func decodeIntrospection(data []byte) (oauthwire.Introspection, error) {
 	return answer, nil
 }
 
-// encodeLikeBroker is answer as the broker's route writes it (internal/cipher/api's writeJSON).
 func encodeLikeBroker(t *testing.T, answer any) []byte {
 	t.Helper()
 	var b bytes.Buffer
@@ -168,8 +145,6 @@ func encodeLikeBroker(t *testing.T, answer any) []byte {
 	return b.Bytes()
 }
 
-// checkBrokerAnswer holds data, the broker's answer name, to its kind: one introspection whose
-// encoding is data exactly, and for each name the identity its token is.
 func checkBrokerAnswer(t *testing.T, name string, data []byte) oauthwire.Introspection {
 	t.Helper()
 	answer, err := decodeIntrospection(data)
@@ -194,7 +169,6 @@ func checkBrokerAnswer(t *testing.T, name string, data []byte) oauthwire.Introsp
 	return answer
 }
 
-// readIntrospectionFixture is the committed fixture of the answer name.
 func readIntrospectionFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(introspectionFixturePath(name))
@@ -268,10 +242,6 @@ func TestCaptureTheBrokersIntrospectionAnswers(t *testing.T) {
 	}
 }
 
-// compareBrokerAnswer holds fixture, a committed answer, to live, the rig's answer of the same
-// kind asked at asked: the same fields, each with the same value but exp and jkt, which live
-// holds in their form: an expiry within the rig's fifteen-minute access tokens of asked, and the
-// base64url SHA-256 thumbprint RFC 7638 spells.
 func compareBrokerAnswer(t *testing.T, name string, fixture, live []byte, asked time.Time) {
 	t.Helper()
 	var want, got map[string]any
@@ -312,8 +282,6 @@ func compareBrokerAnswer(t *testing.T, name string, fixture, live []byte, asked 
 	}
 }
 
-// standInIntrospect asks the stand-in at base about token, presenting bearer where it is not
-// empty, and sending no token where token is empty.
 func standInIntrospect(t *testing.T, base, bearer, token string) (int, []byte, http.Header) {
 	t.Helper()
 	form := url.Values{}
@@ -323,10 +291,8 @@ func standInIntrospect(t *testing.T, base, bearer, token string) (int, []byte, h
 	return brokerPostForm(t, http.DefaultClient, base+brokerIntrospectPath, bearer, form)
 }
 
-// standInBearer is the account token the stand-ins of these tests take.
 func standInBearer() string { return "example-" + "listener-account" }
 
-// introspectionTemplates are the committed fixtures, each decoded and held to its kind.
 func introspectionTemplates(t *testing.T) (map[string][]byte, map[string]oauthwire.Introspection) {
 	t.Helper()
 	raw := make(map[string][]byte, len(introspectionFixtures))
@@ -417,8 +383,6 @@ func TestTheBrokerStandInAnswersIntrospectionAsTheBrokerDoes(t *testing.T) {
 	}
 }
 
-// standInThumbprint is a thumbprint for the key of the session named session: the base64url
-// SHA-256 RFC 7638 spells, drawn from the name so each session's is its own.
 func standInThumbprint(session string) string {
 	sum := sha256.Sum256([]byte(session))
 	return base64.RawURLEncoding.EncodeToString(sum[:])

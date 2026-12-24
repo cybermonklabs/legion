@@ -21,10 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// consumerGone is the server's answer to a CONSUMER.INFO of a consumer it does not hold.
 var consumerGone = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":404,"err_code":10014,"description":"consumer not found"}}`)
 
-// requireStoredReply fails t unless raw references want, stored byte for byte.
 func requireStoredReply(t *testing.T, store memoryStore, raw *ObjectRef, storageErr string, want []byte) {
 	t.Helper()
 	if raw == nil || storageErr != "" {
@@ -44,7 +42,6 @@ func requireConsumerPage(t *testing.T, store memoryStore, page consumerPageRecor
 	requireStoredReply(t, store, page.Raw, page.Error, want)
 }
 
-// loadNames is the consumer names load-<from> up to, not including, load-<to>.
 func loadNames(from, to int) []string {
 	names := make([]string, 0, to-from)
 	for i := from; i < to; i++ {
@@ -53,7 +50,6 @@ func loadNames(from, to int) []string {
 	return names
 }
 
-// consumerListReply is a CONSUMER.LIST answer at offset with an info for each of names.
 func consumerListReply(t *testing.T, total, offset int, names, missing []string, offline map[string]string) []byte {
 	t.Helper()
 	infos := make([]*jetstream.ConsumerInfo, 0, len(names))
@@ -68,7 +64,6 @@ func consumerListReply(t *testing.T, total, offset int, names, missing []string,
 	return raw
 }
 
-// sentNames is the name of each send server took, sorted.
 func sentNames(server *sampledConsumerServer) []string {
 	var names []string
 	for _, send := range server.sentRequests() {
@@ -207,15 +202,15 @@ func TestConsumerPagingAtScaleOne2169(t *testing.T) {
 		t.Fatalf("captured page 0 has SHA-256 %s, want the stored reply's", sum)
 	}
 	const gather, direct = 4 * time.Second, 100 * time.Millisecond
-	firsts := []int{0, 256, 512, 768, 1024, 1280, 1536, 1792, 2048} // the first consumer of each page
+	firsts := []int{0, 256, 512, 768, 1024, 1280, 1536, 1792, 2048}
 	for _, tc := range []struct {
 		name                    string
-		captured                bool // page 0 is the captured reply, of a total of 2140
+		captured                bool
 		pageDelay, infoDelay    time.Duration
-		missing, offline        []int    // consumers a page answers in missing, and those among them also offline
-		gone, unanswered        []string // missing names CONSUMER.INFO answers not found, or never answers
-		late                    []int    // offsets of pages answered after the bound
-		fails                   string   // "", "incomplete" or "deadline"
+		missing, offline        []int
+		gone, unanswered        []string
+		late                    []int
+		fails                   string
 		took                    time.Duration
 		values, pages, requests int
 		present, absent         []string
@@ -264,7 +259,6 @@ func TestConsumerPagingAtScaleOne2169(t *testing.T) {
 					}
 					replies[offset] = reply
 					request, delay := fmt.Sprintf("CONSUMER.LIST offset %d", offset), tc.pageDelay
-					// A page sent again before its resend time would draw the second reply at once.
 					again := sampledReply{raw: reply}
 					if slices.Contains(tc.late, offset) {
 						delay = bus.RequestTimeout + time.Second
@@ -318,9 +312,6 @@ func TestConsumerPagingAtScaleOne2169(t *testing.T) {
 				if len(sends) != tc.requests || len(record.Requests) != tc.requests {
 					t.Fatalf("%d requests sent, %d recorded; want %d", len(sends), len(record.Requests), tc.requests)
 				}
-				// Every page is sent together at the sample's start, and one with no answer once more five
-				// seconds later; each direct read once its page answered, and again each second while it has
-				// no answer.
 				for name, began := range sends {
 					first, again, times := start, 5*time.Second, 1
 					switch info := strings.HasPrefix(name, "CONSUMER.INFO "); {
@@ -541,26 +532,16 @@ func TestIncompleteLoadRunPreservesNATSServerLogs(t *testing.T) {
 	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
-// windowConsumer is one consumer a survivor's /jsz answer names, with the leader the answer names
-// for it; an empty leader is one not elected yet.
 type windowConsumer struct{ name, leader string }
 
-// windowLed is the three consumers of the kill window tests, each led by a server that the kill of
-// nats-2 left running.
 var windowLed = []windowConsumer{{"load-a", "nats-0"}, {"load-b", "nats-1"}, {"load-c", "nats-0"}}
 
-// windowAnswer is one /jsz read of a survivor: page 0 lists consumers under the stream's
-// consumer_count count, their number where count is 0, after delay; the page after it, which
-// holds no account, answers at once.
 type windowAnswer struct {
 	delay     time.Duration
 	consumers []windowConsumer
 	count     int
 }
 
-// windowRead is one /jsz read a survivor served: when it began and ended, ended zero while it is
-// unanswered, the pages it answered, and whether another read of the same server was in flight
-// when it began.
 type windowRead struct {
 	server       string
 	began, ended time.Time
@@ -568,11 +549,6 @@ type windowRead struct {
 	beside       bool
 }
 
-// windowMonitors stands in, as ReadStep, for the /jsz of the servers a kill left running and the
-// /varz of a restarted one. script gives each server's successive /jsz reads and varz each
-// server's successive /varz reads, each answering after its delay; a read past its server's script
-// answers nothing until its context ends. varzName is the server_name a server's /varz answers,
-// its own where unset. It answers the step collector's /jsz query and /varz alone.
 type windowMonitors struct {
 	t         *testing.T
 	script    map[string][]windowAnswer
@@ -643,7 +619,6 @@ func (m *windowMonitors) read(ctx context.Context, server StepServer, path strin
 	return page, nil
 }
 
-// served is each read server served, in the order they began.
 func (m *windowMonitors) served(server string) []windowRead {
 	synctest.Wait()
 	m.mu.Lock()
@@ -690,7 +665,6 @@ func (m *windowMonitors) readVarz(ctx context.Context, server string) ([]byte, e
 	return answer, nil
 }
 
-// servedVarz is each /varz read server served, in the order they began.
 func (m *windowMonitors) servedVarz(server string) []windowRead {
 	synctest.Wait()
 	m.mu.Lock()
@@ -704,8 +678,6 @@ func (m *windowMonitors) servedVarz(server string) []windowRead {
 	return reads
 }
 
-// windowEntry is the /jsz entry server answers for c as a follower answers it: num_pending and
-// num_waiting 0, and the group's members other than server as its replicas.
 func windowEntry(server string, c windowConsumer) map[string]any {
 	cluster := map[string]any{"name": "envoy-load", "raft_group": "C-R3F-" + c.name, "system_account": true, "traffic_account": "SYS"}
 	if c.leader != "" {
@@ -725,7 +697,6 @@ func windowEntry(server string, c windowConsumer) map[string]any {
 		"num_ack_pending": 1, "num_redelivered": 0, "num_waiting": 0, "num_pending": 0, "cluster": cluster, "ts": "2026-12-14T08:21:03.5Z"}
 }
 
-// windowPage is server's /jsz page 0 of answer: the stream's account, with answer's consumers.
 func windowPage(server string, answer windowAnswer) []byte {
 	entries := []any{}
 	for _, c := range answer.consumers {
@@ -740,8 +711,6 @@ func windowPage(server string, answer windowAnswer) []byte {
 			"state": map[string]any{"messages": 9, "consumer_count": count}, "consumer_detail": entries}}}}})
 }
 
-// windowSampler is a consumer sampler of a three-server cluster whose /jsz monitors answers, with
-// a node control directory for nats-2, the server each kill window test kills.
 func windowSampler(t *testing.T, server *sampledConsumerServer, monitors *windowMonitors) (*loadWorkload, memoryStore) {
 	t.Helper()
 	w, store := consumerSampler(t, server)
@@ -751,8 +720,6 @@ func windowSampler(t *testing.T, server *sampledConsumerServer, monitors *window
 	return w, store
 }
 
-// plantKill kills nats-2 as kill_nats_server does, through the workload's node exchange with a
-// stand-in node, and answers when the kill began.
 func plantKill(t *testing.T, w *loadWorkload) time.Time {
 	t.Helper()
 	node := &workloadTestNode{dir: w.opts.Servers[2].ControlDir, answer: func(command string) nodeAnswer {
@@ -771,9 +738,6 @@ func plantKill(t *testing.T, w *loadWorkload) time.Time {
 	return began
 }
 
-// plantRestart restarts nats-2 as kill_nats_server does once its down_for has passed, through the
-// workload's node exchange with a stand-in node that answers once release closes, and answers when
-// the restart completed.
 func plantRestart(t *testing.T, w *loadWorkload, release <-chan struct{}) (time.Time, error) {
 	node := &workloadTestNode{dir: w.opts.Servers[2].ControlDir, answer: func(command string) nodeAnswer {
 		return nodeAnswer{Command: command, At: time.Now().UTC()}
@@ -797,7 +761,6 @@ func plantRestart(t *testing.T, w *loadWorkload, release <-chan struct{}) (time.
 	return completed, err
 }
 
-// sampledLine is the value of the consumers line in event part n, as JSON values.
 func sampledLine(t *testing.T, store memoryStore, part int) map[string]any {
 	t.Helper()
 	data, err := store.ReadObject(context.Background(), fmt.Sprintf("events-%d.jsonl", part), "")
@@ -825,7 +788,7 @@ func TestAKillWindowRunsFromTheKillToTheFirstAnswersThatNameALiveLeaderForEveryC
 	names := []string{"load-a", "load-b", "load-c"}
 	for _, tc := range []struct {
 		name         string
-		nats0, nats1 windowConsumer // load-b as each survivor names it in the sample that keeps the window open
+		nats0, nats1 windowConsumer
 	}{
 		{"a consumer with no leader yet", windowConsumer{"load-b", ""}, windowConsumer{"load-b", ""}},
 		{"a consumer led by the killed server", windowConsumer{"load-b", "nats-2"}, windowConsumer{"load-b", "nats-2"}},
@@ -1144,17 +1107,13 @@ func TestASurvivorServesOneSamplerJszReadAtATime(t *testing.T) {
 	})
 }
 
-// unanswered is a send's answer that comes after any sample has ended.
 const unanswered = time.Hour
 
-// streamInfoAnswer is a STREAM.INFO answer whose stream holds consumers consumers.
 func streamInfoAnswer(consumers int) []byte {
 	return workloadRaw(map[string]any{"type": "io.nats.jetstream.api.v1.stream_info_response", "config": map[string]any{"name": bus.Stream},
 		"state": map[string]any{"messages": 1, "consumer_count": consumers}})
 }
 
-// requireSends fails t unless request was sent at each of began after start, and each send's answer
-// came at its answered after start, or none came where it is negative, and is stored as raws gives.
 func requireSends(t *testing.T, store memoryStore, request ConsumerReadRequest, start time.Time, began, answered []time.Duration, raws [][]byte) {
 	t.Helper()
 	if request.Sends != len(began) || len(request.SendRecords) != len(began) || !request.StartedAt.Equal(start.Add(began[0])) {
@@ -1196,7 +1155,7 @@ func TestAnInfoRequestWithNoAnswerIsSentAgainEachSecond(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		script   map[string][]sampledReply
-		request  int // the info request's place in the record
+		request  int
 		began    []time.Duration
 		answered []time.Duration
 		raws     [][]byte
@@ -1337,11 +1296,8 @@ func TestASampleFailsWhereAnInfoRequestStaysUnansweredOrAPageIsSentAgainInItsGat
 	})
 }
 
-// windowOnKilled is the three consumers with load-b led by nats-2, the server the tests kill.
 var windowOnKilled = []windowConsumer{{"load-a", "nats-0"}, {"load-b", "nats-2"}, {"load-c", "nats-1"}}
 
-// requireWindowLinesHoldTheirSchema fails t unless each of the first n consumers lines holds to
-// the schema.
 func requireWindowLinesHoldTheirSchema(t *testing.T, store memoryStore, n int) {
 	t.Helper()
 	for part := range n {
@@ -1433,9 +1389,9 @@ func TestALeaderOnTheKilledServerIsLiveOnceItsRestartCompletedAndItAnswered(t *t
 	})
 	for _, tc := range []struct {
 		name       string
-		varz       time.Duration // when nats-2's /varz answers, from the sample's start; the survivors answer at 1 s
-		answeredBy string        // the server_name that answer gives, nats-2's own where empty
-		afterCut   func()        // what the sample waits for once it took its cut
+		varz       time.Duration
+		answeredBy string
+		afterCut   func()
 		live       bool
 	}{
 		{"an answer after the cut keeps the window open", 1100 * time.Millisecond, "", func() { time.Sleep(200 * time.Millisecond) }, false},

@@ -1,11 +1,5 @@
 package listenerclient
 
-// A session's relay frames: what the listener's session relay sends on the session's relay
-// subject (bus.DeliverSubject), read as the pi plugin reads them
-// (packages/envoy-client/src/relay-frame.ts), and the one-word replies a session sends on a
-// frame's reply subject. The listener's relay frames come over NATS, not over the /v1 API, so
-// nothing here names a listener route.
-
 import (
 	"fmt"
 	"strconv"
@@ -36,22 +30,14 @@ const (
 // RelayFrame is one relay frame as a session reads it (ReadRelayFrame). A header the frame lacks,
 // or carries in a form it cannot be read in, leaves its field at the zero value.
 type RelayFrame struct {
-	// Subject is the subject the stream stored the message on (HeaderSubject).
-	Subject string
-	// StreamSeq is the message's stream sequence (HeaderStreamSeq).
+	Subject   string
 	StreamSeq uint64
-	// StreamID is the identity of the stream the sequence belongs to (HeaderStreamID).
-	StreamID string
-	// Delivered is how many times the consumer has delivered the message (HeaderDelivered).
+	StreamID  string
 	Delivered int
-	// StoredAt is when the stream stored the message (HeaderStoredAt).
-	StoredAt time.Time
-	// Gap says messages the session had not taken are gone before this frame (HeaderGap).
-	Gap bool
-	// Reply is the subject the frame's replies go to (Reply), "" on a frame that asked for none.
-	Reply string
-	// Data is the frame's body: the stored message, an envelope.
-	Data []byte
+	StoredAt  time.Time
+	Gap       bool
+	Reply     string
+	Data      []byte
 }
 
 // ReadRelayFrame reads m, a message on a session's relay subject that is no connection probe
@@ -80,9 +66,6 @@ func IsConnectionProbe(m *nats.Msg) bool {
 	return m.Header.Get(bus.ConnectionProbeHeader) == "1"
 }
 
-// replyBodies holds each word a session answers a relay frame with (bus.RelayReplyReceived,
-// bus.RelayReplyProgress, bus.RelayReplyDone and bus.RelayReplyNak), as the bytes its reply
-// carries.
 var replyBodies = map[string][]byte{
 	bus.RelayReplyReceived: []byte(bus.RelayReplyReceived),
 	bus.RelayReplyProgress: []byte(bus.RelayReplyProgress),

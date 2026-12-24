@@ -233,7 +233,7 @@ func TestAStagedCorpusFileThatDiffersFromItsManifestIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	tampered := bytes.Clone(original)
-	tampered[len(tampered)/2] ^= 1 // Same length: only the hash can catch this change.
+	tampered[len(tampered)/2] ^= 1
 	if err := os.WriteFile(bodyPath, tampered, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +431,6 @@ func TestTheReplaySignsEachDeliveryWithTheRunsSecret(t *testing.T) {
 	}))
 	defer server.Close()
 	seenIDs := make(map[string]bool)
-	// One second at a rate of the corpus's size sends each delivery once.
 	sent := len(manifest.Deliveries)
 	for _, foreignCount := range []int{0, sent, 7} {
 		clock := &replayTestClock{now: time.Now().UTC()}
@@ -522,8 +521,6 @@ func TestTheReplayHoldsItsStatedRate(t *testing.T) {
 			var sent atomic.Int64
 			release := make(chan struct{})
 			released := false
-			// Hold every response until the entire window has passed. The pacer
-			// must issue the remaining requests without waiting for an answer.
 			sleep := func(ctx context.Context, wait time.Duration) error {
 				if err := clock.Sleep(ctx, wait); err != nil {
 					return err

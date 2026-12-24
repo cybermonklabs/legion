@@ -1,20 +1,5 @@
 package envoyload
 
-// brokerstandin.go is `loadgen envoy-broker-standin`: the secrets broker as a run's listeners
-// meet it. The listener reads a session's broker token back through the broker's introspection
-// (internal/ciphertoken's introspect, POST /v1/oauth/introspect, at ENVOY_AGENT_SECRETS_URL), and
-// the edge listener reads each project's repositories (cmd/listener's edge_repositories.go,
-// GET /v1/project-repositories?project=<KEY>). The stand-in answers both for the identities a run
-// names, in the broker's own answer shape: an introspection answer is oauthwire.Introspection,
-// encoded as the broker's route encodes it (internal/cipher/api's writeJSON), and the answers it is
-// held to are captured from internal/cipher/ciphertest's rig (testdata/introspection-*.json,
-// TestCaptureTheBrokersIntrospectionAnswers).
-//
-// A token the run does not name, and one the run revoked, is answered {"active":false}, as the
-// broker answers a token it never issued, one it revoked and one that expired alike
-// (internal/cipher/api's handlers_introspect.go). An outage answers 503, as the broker answers a
-// storage it cannot read. A held membership is an identity whose answer holds `held`.
-
 import (
 	"context"
 	"crypto/subtle"
@@ -37,15 +22,10 @@ import (
 )
 
 const (
-	// brokerIntrospectPath is the broker's introspection route (ciphertoken.IntrospectPath).
-	brokerIntrospectPath = "/v1/oauth/introspect"
-	// brokerRepositoriesPath is the broker's route an edge listener reads a project's
-	// repositories on (cmd/listener's edgeRepositoriesPath).
+	brokerIntrospectPath   = "/v1/oauth/introspect"
 	brokerRepositoriesPath = "/v1/project-repositories"
-	// brokerMaxFormBytes caps an introspection's form, as the broker caps an OAuth form.
-	brokerMaxFormBytes = 64 << 10
-	// brokerStandInShutdown is how long the command waits for requests in flight at its end.
-	brokerStandInShutdown = 5 * time.Second
+	brokerMaxFormBytes     = 64 << 10
+	brokerStandInShutdown  = 5 * time.Second
 )
 
 // BrokerStandInConfig is what a stand-in answers: the bearer each caller must present, the
@@ -53,21 +33,13 @@ const (
 // project's repositories. Its JSON form is the command's -config file, which holds no bearer: the
 // command reads that from -bearer-file.
 type BrokerStandInConfig struct {
-	// BearerToken is the account token each caller presents (Authorization: Bearer), as the
-	// listener presents its own account's token (ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE).
-	BearerToken string `json:"-"`
-	// Identities is the answer of each token a run names, by token.
-	Identities map[string]oauthwire.Introspection `json:"identities"`
-	// Outage503 answers every request 503, as the broker answers one it cannot serve.
-	Outage503 bool `json:"outage_503,omitempty"`
-	// Revoked are the tokens answered {"active":false} whatever Identities says.
-	Revoked map[string]bool `json:"revoked,omitempty"`
-	// ProjectRepos are the repositories, each owner/name, of each project an edge serves.
-	ProjectRepos map[string][]string `json:"project_repositories,omitempty"`
+	BearerToken  string                             `json:"-"`
+	Identities   map[string]oauthwire.Introspection `json:"identities"`
+	Outage503    bool                               `json:"outage_503,omitempty"`
+	Revoked      map[string]bool                    `json:"revoked,omitempty"`
+	ProjectRepos map[string][]string                `json:"project_repositories,omitempty"`
 }
 
-// validate refuses a config no stand-in can serve: no bearer, an empty token, and a repository
-// that is not owner/name, which the edge itself refuses.
 func (c BrokerStandInConfig) validate() error {
 	if c.BearerToken == "" {
 		return errors.New("the stand-in has no bearer token for its callers to present")
@@ -187,11 +159,6 @@ func (b *BrokerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// introspect is POST /v1/oauth/introspect: a form whose token parameter names the token, under
-// the caller's bearer, answered with the token's identity as the broker's route answers it, or
-// {"active":false}. The broker's own refusals of a form it cannot read are its words; a bearer it
-// does not take is a 401 of the stand-in's own, which the listener reads as it reads every status
-// but 200: the broker unreachable, never a refusal of the token.
 func (b *BrokerStandIn) introspect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -220,10 +187,6 @@ func (b *BrokerStandIn) introspect(w http.ResponseWriter, r *http.Request) {
 	writeStandInJSON(w, http.StatusOK, answer)
 }
 
-// repositories is GET /v1/project-repositories?project=<KEY>: the project's repositories, as
-// {"project","repositories"}, under the caller's bearer. A project the stand-in names no list for,
-// and every project during an outage, is 503 REPOSITORIES_UNKNOWN, the broker's answer when it
-// cannot read the list.
 func (b *BrokerStandIn) repositories(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
@@ -253,7 +216,6 @@ func (b *BrokerStandIn) repositories(w http.ResponseWriter, r *http.Request) {
 	}{project, repositories})
 }
 
-// authorized reports whether r presents the stand-in's bearer.
 func (b *BrokerStandIn) authorized(r *http.Request) bool {
 	presented, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	b.mu.Lock()
@@ -262,20 +224,16 @@ func (b *BrokerStandIn) authorized(r *http.Request) bool {
 	return ok && subtle.ConstantTimeCompare([]byte(presented), []byte(bearer)) == 1
 }
 
-// writeStandInJSON writes v as the broker's routes write an answer: JSON from json.Encoder, which
-// ends it with a newline.
 func writeStandInJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeStandInError writes a refusal as the broker writes one: {"code","error"}.
 func writeStandInError(w http.ResponseWriter, status int, code, message string) {
 	writeStandInJSON(w, status, map[string]string{"code": code, "error": message})
 }
 
-// cloneIntrospection is answer with lists of its own.
 func cloneIntrospection(answer oauthwire.Introspection) oauthwire.Introspection {
 	answer.Projects = slices.Clone(answer.Projects)
 	if answer.CI != nil {
@@ -301,8 +259,6 @@ func IdentityAs(template oauthwire.Introspection, session, thumbprint string, ex
 	return answer, nil
 }
 
-// readBrokerStandInConfig reads the command's config file, refusing a field it does not know,
-// and its bearer file, whose token it trims.
 func readBrokerStandInConfig(configPath, bearerPath string) (BrokerStandInConfig, error) {
 	f, err := os.Open(configPath)
 	if err != nil {

@@ -13,27 +13,14 @@ import (
 	"strings"
 )
 
-// The generator's corpus is the form packages/envoy/loadtest/cmd/webhook-corpus writes: a
-// manifest.json of its own and a deliveries.jsonl of one delivery a line, beside the bodies. The
-// harness reads that form as the generator writes it (README "The generator's corpus").
-
 const (
-	// generatorCorpusSource is the source of a corpus of the generator's form, and the prefix of
-	// its name, webhook-corpus-<SHA-256 of manifest.json>.
-	generatorCorpusSource = "webhook-corpus"
-	// generatorDeliveriesFile is the corpus file that lists the deliveries, one JSON object a line.
+	generatorCorpusSource   = "webhook-corpus"
 	generatorDeliveriesFile = "deliveries.jsonl"
-	// reduceKeptFile is the one file envoy-corpus reduce accepts, and keeps, in its output directory.
-	reduceKeptFile = "README.md"
+	reduceKeptFile          = "README.md"
 )
 
-// generatorRoutes maps the generator's route names to the listener's routes.
 var generatorRoutes = map[string]string{"github": "/webhook/github", "slack": "/webhook/slack"}
 
-// generatorManifest is the generator's manifest.json, its fields in the order the generator writes
-// them, so that envoy-corpus reduce writes the same form. CILanePhase is a pointer so that a
-// manifest an older generator wrote without it is written again without it, never with zeros.
-// Reduced is written only by reduce, last.
 type generatorManifest struct {
 	Generator     string               `json:"generator"`
 	OctokitCommit string               `json:"octokit_commit"`
@@ -55,8 +42,6 @@ type generatorMix struct {
 	Reading     string `json:"reading"`
 }
 
-// generatorLargeBody is one of the supplemental bodies the generator writes beside the deliveries
-// at the mix: its phase, and whether it is one of the phase's minute templates.
 type generatorLargeBody struct {
 	Delivery int    `json:"delivery"`
 	Event    string `json:"event"`
@@ -65,9 +50,6 @@ type generatorLargeBody struct {
 	Template bool   `json:"template,omitempty"`
 }
 
-// generatorPhase is the generator's ci_lane_phase: the minutes, body bytes and chunk size of the
-// failing-CI-lane phase that its supplemental bodies feed, and the source payload and text field
-// those bodies are padded from. The replay schedules no phase; reduce keeps the field as written.
 type generatorPhase struct {
 	Minutes      int    `json:"minutes"`
 	BodyBytes    int64  `json:"body_bytes"`
@@ -77,8 +59,6 @@ type generatorPhase struct {
 	PaddingField string `json:"padding_field"`
 }
 
-// generatorPayload is the payload of one route, event and action of the mix. File is a file of the
-// corpus only for a derived payload; a recorded payload's file is one of the generator's inputs.
 type generatorPayload struct {
 	Route      string            `json:"route"`
 	Event      string            `json:"event"`
@@ -98,21 +78,17 @@ type generatorDerived struct {
 	FieldsRemoved []string `json:"fields_removed"`
 }
 
-// generatorFile is the size and SHA-256 of one file of the corpus other than manifest.json.
 type generatorFile struct {
 	Path   string `json:"path"`
 	Bytes  int64  `json:"bytes"`
 	SHA256 string `json:"sha256"`
 }
 
-// generatorReduction names the corpus a reduced corpus was cut from, and the body bound of the cut.
 type generatorReduction struct {
 	FromManifestSHA256 string `json:"from_manifest_sha256"`
 	MaxBodyBytes       int64  `json:"max_body_bytes"`
 }
 
-// generatorDelivery is one line of deliveries.jsonl; raw is the line as read, with its newline.
-// A supplemental line carries large, phase and, for a minute template, template.
 type generatorDelivery struct {
 	Delivery int               `json:"delivery"`
 	Route    string            `json:"route"`
@@ -127,17 +103,10 @@ type generatorDelivery struct {
 	raw      []byte
 }
 
-// atMix reports whether d is a delivery at the mix: neither large nor of a phase. Every other line
-// is supplemental, which the reader verifies and counts with the rest, and which neither the replay
-// nor reduce takes, however small its body.
 func (d generatorDelivery) atMix() bool { return !d.Large && d.Phase == "" }
 
-// generatorPair is one route, event and action of the mix.
 type generatorPair struct{ route, event, action string }
 
-// generatorCorpus is a corpus of the generator's form that verifyGeneratorCorpus checked: its
-// manifest.json as read, its lines in file order, its files entries by path, and the verified
-// bytes of every file, manifest.json included.
 type generatorCorpus struct {
 	raw        []byte
 	manifest   generatorManifest
@@ -146,8 +115,6 @@ type generatorCorpus struct {
 	files      map[string][]byte
 }
 
-// isGeneratorManifest reports whether raw is the generator's manifest.json: a nonempty generator
-// string and no schema field. Any other manifest is read as version 1.
 func isGeneratorManifest(raw []byte) bool {
 	var probe struct {
 		Schema    json.RawMessage `json:"schema"`
@@ -168,12 +135,6 @@ func parseGeneratorManifest(raw []byte) (generatorManifest, error) {
 	return m, nil
 }
 
-// verifyGeneratorCorpus checks every files entry against its file, through root, each derived
-// payload's metadata (checkGeneratorDerived), and then every line of deliveries.jsonl against the
-// files entries, supplemental lines included, so that nothing is sent, staged or reduced from a
-// corpus that differs from its manifest. Only then does a caller leave the supplemental lines out.
-// The lines are deliveries plus the large bodies, and of them deliveries are at the mix (atMix) and
-// the rest supplemental, one for each large body; each line counts once, as the index holds it.
 func verifyGeneratorCorpus(root *os.Root, raw []byte) (generatorCorpus, error) {
 	m, err := parseGeneratorManifest(raw)
 	if err != nil {
@@ -215,12 +176,6 @@ func verifyGeneratorCorpus(root *os.Root, raw []byte) (generatorCorpus, error) {
 	return generatorCorpus{raw: raw, manifest: m, deliveries: deliveries, entries: entries, files: snapshot.files}, nil
 }
 
-// checkGeneratorDerived refuses a derived payload whose metadata is not the generator's. Its file
-// is a files entry of its sha256, whose bytes the caller verified and nothing changes, and it names
-// its source and the source's sha256. Its schema follows its route: a GitHub derivation names the
-// octokit schema of its event and action (the generator's schemaPath), which the generator checked
-// it against; a Slack derivation names the empty schema, since no octokit schema describes a Slack
-// body and the generator checks Slack's documented fields instead.
 func checkGeneratorDerived(payloads []generatorPayload, entries map[string]generatorFile) error {
 	for _, p := range payloads {
 		if p.Derived == nil {
@@ -257,9 +212,6 @@ func checkGeneratorDerived(payloads []generatorPayload, entries map[string]gener
 	return nil
 }
 
-// parseGeneratorDeliveries reads each line of deliveries.jsonl and refuses one that does not
-// decode, names a route other than github or slack, is a GitHub delivery with no event, or names a
-// body that is no files entry or whose size differs from that entry's.
 func parseGeneratorDeliveries(index []byte, entries map[string]generatorFile) ([]generatorDelivery, error) {
 	var deliveries []generatorDelivery
 	for n := 1; len(index) > 0; n++ {
@@ -289,10 +241,6 @@ func parseGeneratorDeliveries(index []byte, entries map[string]generatorFile) ([
 	return deliveries, nil
 }
 
-// corpusManifest is the corpus as the replay reads a version 1 manifest: every files entry, and each
-// line at the mix in file order, on the listener's route, with the SHA-256 of its body's files
-// entry. A supplemental line was verified with the rest but is no delivery the replay sends: the
-// harness schedules no CI-lane phase and repeats no minute template.
 func (c generatorCorpus) corpusManifest() CorpusManifest {
 	m := CorpusManifest{
 		Schema: 1, Name: generatorCorpusSource + "-" + sha256Hex(c.raw), Source: generatorCorpusSource,
@@ -314,7 +262,6 @@ func (c generatorCorpus) corpusManifest() CorpusManifest {
 	return m
 }
 
-// runCorpusReduce is `loadgen envoy-corpus reduce`.
 func runCorpusReduce(args []string) error {
 	flags := flag.NewFlagSet("envoy-corpus reduce", flag.ContinueOnError)
 	in := flags.String("in", "", "the generator's corpus directory (required)")
@@ -335,13 +282,6 @@ func runCorpusReduce(args []string) error {
 	return nil
 }
 
-// reduceGeneratorCorpus writes into out a smaller corpus of the generator's form, cut from the
-// corpus in in once verifyGeneratorCorpus checked it, supplemental lines included: of each route,
-// event and action, the one delivery at the mix whose body is the smallest of at most maxBodyBytes
-// (the lowest delivery number among equals), never a supplemental line, however small. Each kept
-// body, line of deliveries.jsonl and derived payload is copied byte for byte, and manifest.json is
-// written last, with ci_lane_phase as the input gives it. It returns the new manifest.json's
-// SHA-256 and the deliveries kept.
 func reduceGeneratorCorpus(in, out string, maxBodyBytes int64) (string, int, error) {
 	if maxBodyBytes <= 0 {
 		return "", 0, errors.New("corpus reduce: the body bound must be positive")
@@ -405,7 +345,6 @@ func reduceGeneratorCorpus(in, out string, maxBodyBytes int64) (string, int, err
 			written[p.File] = corpus.files[p.File]
 		}
 	}
-	// Set last, so that no other entry can stand in for the new list of deliveries.
 	written[generatorDeliveriesFile] = index
 	m.Files = make([]generatorFile, 0, len(written))
 	for name := range written {
@@ -446,8 +385,6 @@ func reduceGeneratorCorpus(in, out string, maxBodyBytes int64) (string, int, err
 	return sha256Hex(data), len(kept), nil
 }
 
-// prepareReduceOutput makes out, or accepts it where it holds nothing but one README.md file, which
-// stays: the committed reduction keeps its README beside the files reduce writes.
 func prepareReduceOutput(out string) error {
 	entries, err := os.ReadDir(out)
 	if errors.Is(err, fs.ErrNotExist) {

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// installPostgresStubs puts stand-ins for initdb, pg_ctl and psql first on PATH: pg_ctl's start
-// exits $PG_TEST_START_EXIT and psql exits $PG_TEST_VECTOR_EXIT.
 func installPostgresStubs(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
@@ -41,7 +39,6 @@ exit "$PG_TEST_VECTOR_EXIT"
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// stopRecordedChildren stops every child rec started, so a failed assertion still ends them.
 func stopRecordedChildren(t *testing.T, rec *AttemptRecorder) {
 	t.Helper()
 	for _, child := range rec.children {
@@ -118,9 +115,9 @@ func TestRecordedPostgresSetupStartsNoStageOnceItsContextEnds(t *testing.T) {
 	t.Setenv("PG_TEST_START_EXIT", "0")
 	t.Setenv("PG_TEST_VECTOR_EXIT", "0")
 	for _, tc := range []struct {
-		program string   // the program whose command the setup asks for as its context ends
-		stage   string   // that stage's instance id
-		started []string // the instance ids of the stages started before it
+		program string
+		stage   string
+		started []string
 	}{
 		{"initdb", "postgres-init", nil},
 		{"sh", "postgres", []string{"postgres-init"}},

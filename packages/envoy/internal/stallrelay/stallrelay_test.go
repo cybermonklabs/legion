@@ -35,7 +35,6 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 	for _, link := range []struct {
 		name  string
 		stall func(*Relay)
-		// keeps says the link keeps what the server sends while it is stalled.
 		keeps bool
 	}{
 		{"stalled", (*Relay).Stall, false},
@@ -188,7 +187,6 @@ func TestTheStallRelayTakesAConnectionEndedBeforeTheStallAsParked(t *testing.T) 
 			default:
 				t.Fatal("the stall left the connection of a client that ended before it unparked, so AwaitParked waits for it to its bound")
 			}
-			// The server closed its side, so the relay's side closes: the socket ReadByRelay would peek.
 			testwait.Receive(t, "the ended client's connection to end at both ends", stalled[0].Ended)
 			if err := relay.AwaitParked(testwait.Context(t)); err != nil {
 				t.Fatalf("a connection whose client ended before the stall: %v", err)
@@ -204,21 +202,16 @@ func TestTheStallRelayTakesAConnectionEndedBeforeTheStallAsParked(t *testing.T) 
 	}
 }
 
-// server is the far end of the relay: a TCP listener that accepts one connection, the relay's, and
-// records every byte it reads of it until the stream ends, then closes its side.
 type server struct {
 	addr     string
 	accepted chan net.Conn
-	// conn is the relay's connection, once take has it; only the test's goroutine reads it.
-	conn net.Conn
-	// ended is closed once the server has read the end of the stream and closed its side.
-	ended chan struct{}
+	conn     net.Conn
+	ended    chan struct{}
 
 	mu   sync.Mutex
 	read []byte
 }
 
-// startServer listens on a loopback port for the relay's connection, which take waits for.
 func startServer(t *testing.T) *server {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -238,8 +231,6 @@ func startServer(t *testing.T) *server {
 	return s
 }
 
-// take waits for the relay's connection, which the relay makes once it accepts its client's, and
-// starts reading it.
 func (s *server) take(t *testing.T) {
 	t.Helper()
 	conn := testwait.Receive(t, "the relay's connection to the server", s.accepted)
@@ -251,8 +242,6 @@ func (s *server) take(t *testing.T) {
 	go s.readAll(conn)
 }
 
-// readAll records what conn carries until its stream ends, then closes conn, as a NATS server
-// closes a connection whose client ended its side once it has handled what came before the end.
 func (s *server) readAll(conn net.Conn) {
 	defer close(s.ended)
 	defer conn.Close()
@@ -268,14 +257,12 @@ func (s *server) readAll(conn net.Conn) {
 	}
 }
 
-// bytes is what the server has read so far.
 func (s *server) bytes() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return bytes.Clone(s.read)
 }
 
-// await waits until the server has read at least n bytes, and returns what it has read.
 func (s *server) await(t *testing.T, n int) []byte {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the server to read %d bytes", n), func() ([]byte, bool) {

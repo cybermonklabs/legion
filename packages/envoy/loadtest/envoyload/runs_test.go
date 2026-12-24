@@ -20,25 +20,18 @@ import (
 )
 
 var (
-	// checksTokenPattern is one backticked token of a checks table's cell.
-	checksTokenPattern = regexp.MustCompile("`([^`]+)`")
-	// checksFilePattern is a committed file of this package that a checks table names.
-	checksFilePattern = regexp.MustCompile(`^(runs/[-a-z0-9/]+\.yaml|controls/[-a-z0-9]+\.patch|testdata/[-a-z0-9]+\.(json|yaml))$`)
-	// checksClausePattern is a clause id of the manifest.
+	checksTokenPattern  = regexp.MustCompile("`([^`]+)`")
+	checksFilePattern   = regexp.MustCompile(`^(runs/[-a-z0-9/]+\.yaml|controls/[-a-z0-9]+\.patch|testdata/[-a-z0-9]+\.(json|yaml))$`)
 	checksClausePattern = regexp.MustCompile(`^[a-z0-9-]+\.[a-z0-9-]+$`)
 )
 
-// unknownEventControl is the control whose event the catalogues lack: the render refuses it.
 const unknownEventControl = "runs/controls/h-v-drive-events-unknown.yaml"
 
-// checksTable is one table between the checks markers of a file: its header's cells and each
-// row's cells.
 type checksTable struct {
 	header []string
 	rows   [][]string
 }
 
-// readChecksTables is each table between file's checks markers.
 func readChecksTables(t *testing.T, file string) []checksTable {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -75,7 +68,6 @@ func readChecksTables(t *testing.T, file string) []checksTable {
 	return tables
 }
 
-// cellTokens is each backticked token of a cell, in order.
 func cellTokens(cell string) []string {
 	var out []string
 	for _, m := range checksTokenPattern.FindAllStringSubmatch(cell, -1) {
@@ -84,9 +76,6 @@ func cellTokens(cell string) []string {
 	return out
 }
 
-// runEntry is what README's checks tables say of one run file: its check, the other tokens of its
-// entry (its harness and build patches, knobs, events, faults, commits and settings), and its
-// expected failure.
 type runEntry struct {
 	check      string
 	tokens     []string
@@ -94,8 +83,6 @@ type runEntry struct {
 	mustPass   bool
 }
 
-// planCommittedRun is a committed run file as the render plans it: each build's head commit made
-// testHarnessCommit and each baseline commit a fixed full commit.
 func planCommittedRun(data []byte) (*EffectiveRun, error) {
 	staged, err := resolveBuildCommits(data, testHarnessCommit, func(string) (string, error) { return strings.Repeat("b", 40), nil })
 	if err != nil {
@@ -104,7 +91,6 @@ func planCommittedRun(data []byte) (*EffectiveRun, error) {
 	return planJob(staged, testHarnessCommit, nil)
 }
 
-// runEventNames is each event and fault a run file's phases name.
 func runEventNames(rf *RunFile) []string {
 	var names []string
 	for _, p := range rf.Phases {
@@ -118,7 +104,6 @@ func runEventNames(rf *RunFile) []string {
 	return names
 }
 
-// runHasParam is whether an event or the fault of a run file's phases has param name with value.
 func runHasParam(rf *RunFile, name, value string) bool {
 	for _, p := range rf.Phases {
 		params := make([]map[string]any, 0, len(p.Events)+1)
@@ -137,10 +122,6 @@ func runHasParam(rf *RunFile, name, value string) bool {
 	return false
 }
 
-// checkRunEntry checks a run file against its entry of the checks tables: its check, harness
-// patches, build patches, knobs, variant, events and faults, commits, steps, expected failure and
-// must_pass. A patch token is a build's control where a build of the run file names it, and a
-// harness control otherwise.
 func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	t.Helper()
 	if !slices.Contains(rf.Checks, e.check) {
@@ -227,7 +208,6 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	if rf.MustPass != e.mustPass {
 		t.Errorf("must_pass %v, want %v", rf.MustPass, e.mustPass)
 	}
-	// expect_fail holds the exact set each leaf expands to through the manifest's aggregates.
 	claimed := 0
 	for _, check := range rf.Checks {
 		m, ok := CheckClauseManifest(check)
@@ -252,9 +232,6 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	}
 }
 
-// sameScheduleIssues names each way the audit run's schedule differs from the memory run's:
-// the seed, builds, programs, sessions, and each phase's profile version, steps, ramp and step
-// duration.
 func sameScheduleIssues(memory, audit *RunFile) []string {
 	var issues []string
 	differ := func(what string, m, a any) {
@@ -279,7 +256,6 @@ func sameScheduleIssues(memory, audit *RunFile) []string {
 	return issues
 }
 
-// readCommittedRun parses a committed run file.
 func readCommittedRun(t *testing.T, file string) *RunFile {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -296,7 +272,7 @@ func readCommittedRun(t *testing.T, file string) *RunFile {
 func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 	t.Parallel()
 	entries := map[string]*runEntry{}
-	listed := map[string][]string{} // "Side A/<check>" or "Side B/<check>" → required clause ids
+	listed := map[string][]string{}
 	var named, sideBNamed []string
 	var expectations [][]string
 	tableFiles := []string{"README.md"}
@@ -327,7 +303,6 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 					listed[side+"/"+strings.Trim(row[0], "`")] = cellTokens(row[1])
 				}
 			case file != "README.md":
-				// Side B's run files are side B's to check.
 			case len(table.header) == 4 && table.header[0] == "Check":
 				for _, row := range table.rows {
 					check := strings.Trim(strings.Fields(row[0])[0], "`")
@@ -371,7 +346,6 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 		}
 	}
 
-	// Every file a table names is committed, and every committed run file has its entry.
 	for _, file := range named {
 		if _, err := os.Stat(file); err != nil {
 			t.Errorf("the checks tables name %s: %v", file, err)
@@ -394,8 +368,6 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 		t.Errorf("the checks tables do not name the API audit control record and both its copies: %v", named)
 	}
 
-	// The tables' required clause ids are the manifest's: side A's in README, side B's in COUNTERS.md
-	// once it exists.
 	sides := []string{SideA}
 	if len(tableFiles) > 1 {
 		sides = append(sides, SideB)
@@ -538,8 +510,6 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 	})
 }
 
-// baselineRepo is a git repository of its own, with an identity and none of the machine's git
-// configuration.
 type baselineRepo struct {
 	t   *testing.T
 	dir string
@@ -552,7 +522,6 @@ func newBaselineRepo(t *testing.T) *baselineRepo {
 	return r
 }
 
-// git is git's standard output for args in the repository, trimmed.
 func (r *baselineRepo) git(args ...string) string {
 	r.t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", r.dir}, args...)...)
@@ -568,7 +537,6 @@ func (r *baselineRepo) git(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commit writes message into each of files and commits them on the current branch.
 func (r *baselineRepo) commit(message string, files ...string) string {
 	r.t.Helper()
 	for _, f := range files {
@@ -590,8 +558,6 @@ func TestBaselineBuildIsResolvedBeforeSubmission(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("git resolves the baseline: %v", err)
 	}
-	// main, the delivery change (which adds served-series.txt and a new program, probe) and the
-	// stack on it (the counters and the harness, which changes served-series.txt again).
 	r := newBaselineRepo(t)
 	r.commit("root", "packages/envoy/cmd/listener/main.go", "packages/envoy/cmd/dispatch/main.go")
 	forked := r.commit("main before the stack", "packages/envoy/README.md")

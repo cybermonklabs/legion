@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 )
 
-// The evaluator's Prometheus is the release the `promtool` row of .github/ci-tools.yaml pins
-// (README "An unsandboxed class"): that row's version, its digest of the whole release tarball and
-// its primary URL. The harness holds no pin of its own; it reads the row at its own checkout.
 const (
-	// ciToolsPath is the tool manifest, relative to a checkout of the repository.
-	ciToolsPath = ".github/ci-tools.yaml"
-	// prometheusRow is the row whose tarball holds the prometheus server beside promtool.
+	ciToolsPath   = ".github/ci-tools.yaml"
 	prometheusRow = "promtool"
 )
 
@@ -39,7 +34,6 @@ type PrometheusPin struct {
 	URL     string
 }
 
-// member is the path of the prometheus server inside the release tarball.
 func (p PrometheusPin) member() string {
 	return "prometheus-" + p.Version + ".linux-amd64/prometheus"
 }
@@ -53,7 +47,6 @@ func ReadPrometheusPin(checkout string) (PrometheusPin, error) {
 	if err != nil {
 		return PrometheusPin{}, fmt.Errorf("prometheus pin: %w", err)
 	}
-	// The manifest's rows carry more keys than these; a read of the pin needs these alone.
 	var manifest struct {
 		Tools []struct {
 			Name    string `yaml:"name"`
@@ -169,7 +162,6 @@ func FetchPrometheus(ctx context.Context, checkout, binary string, fetch Archive
 	return FetchedPrometheus{Binary: binary, Pin: pin, ArchiveSHA256: sum}, nil
 }
 
-// spoolArchive writes the bytes fetch answers for url to archive and answers their SHA-256.
 func spoolArchive(ctx context.Context, fetch ArchiveFetch, url string, archive *os.File) (string, error) {
 	body, err := fetch(ctx, url)
 	if err != nil {
@@ -183,9 +175,6 @@ func spoolArchive(ctx context.Context, fetch ArchiveFetch, url string, archive *
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// extractMember writes the regular file member of the gzipped tarball r to dest, mode 0755,
-// through a file beside dest that it renames into place, so dest holds the whole member or
-// nothing.
 func extractMember(r io.Reader, member, dest string) error {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
@@ -211,9 +200,6 @@ func extractMember(r io.Reader, member, dest string) error {
 	}
 }
 
-// writeExecutable writes r to dest, mode 0755, through a file of a new hidden name beside it that
-// it renames into place. programfile.Write writes that file, since the evaluator starts the binary
-// while other goroutines of its process start commands; r reads the archive spooled to local disk.
 func writeExecutable(r io.Reader, dest string) error {
 	tmp := filepath.Join(filepath.Dir(dest), ".prometheus-binary-"+rand.Text())
 	err := programfile.Write(tmp, os.O_EXCL, 0o755, r)

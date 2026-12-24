@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The eligible recipients of each stored message, from the harness's own record of its sessions,
-// their topics, the roles they hold and the stream's service durables, and never from a metric or
-// a predicate copied from the listener. A session record lives as long as
-// the listener keeps it: a stopped session whose record and interest are retained is still a
-// recipient, while a record past its lifetime, an unknown id and a row the harness declared
-// excluded receive nothing. Each recipient counts once by its kind, and the sender of a message is
-// never its recipient.
-
 // The kinds of recipient a stored message has, the keys of recipients_per_message_by_kind.
 const (
 	// RecipientSession: a session whose topics follow the message's subject, or whose own agent
@@ -33,7 +25,6 @@ const (
 	RecipientServiceDurable = "service_durable"
 )
 
-// recipientKinds is every kind EligibleResult.ByKind counts.
 var recipientKinds = [...]string{RecipientSession, RecipientRole, RecipientServiceDurable}
 
 // SessionState is the state of a session's record as the harness knows it.
@@ -53,19 +44,12 @@ const (
 
 // SessionRecord is one session's row as the harness keeps it.
 type SessionRecord struct {
-	SessionID string
-	// Topics are the topics its registration names, wildcards included.
-	Topics []string
-	State  SessionState
-	// Retained says a stopped session's record and interest are still kept, under their lifetime.
-	Retained bool
-	// ExpiredAt is when the record's lifetime ends; zero for none known. A message stored at or
-	// after it has no recipient in this record.
-	ExpiredAt time.Time
-	// ValidRow is false for a row the harness declared excluded: a corrupt row, or an older stored
-	// row whose full judgment excludes it. Such a row receives nothing, whatever its topics.
-	ValidRow bool
-	// InvalidReason is why a row is not valid, the reason its exclusion is recorded under.
+	SessionID     string
+	Topics        []string
+	State         SessionState
+	Retained      bool
+	ExpiredAt     time.Time
+	ValidRow      bool
 	InvalidReason string
 }
 
@@ -92,8 +76,6 @@ type Recipient struct {
 	ID   string
 }
 
-// keptRecipientPrefix begins the id of a kept copy's recipient, kept:<role>: the role's next
-// holder, whom no session's transcript names yet.
 const keptRecipientPrefix = "kept:"
 
 // Exclusion is one candidate a message reached and that receives nothing, with the reason.
@@ -103,8 +85,6 @@ type Exclusion struct {
 	Reason string
 }
 
-// The reasons an Exclusion is recorded under, beside a row's own InvalidReason and a declared
-// subject's reason (RecipientLedger.ExcludeSubjects).
 const (
 	exclusionSender         = "sender"
 	exclusionInvalidRow     = "invalid_row"
@@ -138,8 +118,6 @@ type RecipientLedger struct {
 	excluded []subjectExclusion
 }
 
-// subjectExclusion is a subject pattern the harness declared that no session receives on, such as
-// a subject the build does not advertise, with the reason.
 type subjectExclusion struct {
 	pattern, reason string
 }
@@ -212,7 +190,6 @@ func (l *RecipientLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 	return result
 }
 
-// sessionRecipients adds msg's session recipients and exclusions to result. Under mu.
 func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleResult) {
 	reason := ""
 	switch eventline.SubjectFamily(msg.Subject) {
@@ -245,7 +222,6 @@ func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleR
 	}
 }
 
-// roleRecipient adds msg's role recipient, or its exclusion, to result. Under mu.
 func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResult) {
 	if role, _, kept := bus.ParseKeptRoleSubject(msg.Subject); kept {
 		if r, ok := l.roles[role]; ok && r.KeptCopy {
@@ -258,8 +234,6 @@ func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResul
 	holder, direct := agentSubjectSession(msg.Subject)
 	switch {
 	case !direct:
-		// A cursor, an expiry notice, a resume or takeover record, or a subject that names no
-		// holder: no role is handed it.
 		result.exclude(RecipientRole, msg.Subject, exclusionPrivateLane)
 	case holder == msg.SenderSession:
 		result.exclude(RecipientRole, holder, exclusionSender)
@@ -277,7 +251,6 @@ func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResul
 	}
 }
 
-// holdsRole reports whether a role record names session as its holder. Under mu.
 func (l *RecipientLedger) holdsRole(session string) bool {
 	for _, r := range l.roles {
 		if r.HolderSessionID == session {
@@ -287,7 +260,6 @@ func (l *RecipientLedger) holdsRole(session string) bool {
 	return false
 }
 
-// durableRecipients adds msg's service-durable recipients and exclusions to result. Under mu.
 func (l *RecipientLedger) durableRecipients(msg StoredMessage, result *EligibleResult) {
 	for _, name := range slices.Sorted(maps.Keys(l.durables)) {
 		d := l.durables[name]
@@ -309,14 +281,11 @@ func (l *RecipientLedger) durableRecipients(msg StoredMessage, result *EligibleR
 	}
 }
 
-// The name prefixes of the stream's consumers that are no service durable: a session's consumer
-// (bus.SessionConsumerName) and the listener's passed-over pending reads.
 const (
 	sessionConsumerNamePrefix    = "s-"
 	passedOverConsumerNamePrefix = "p-"
 )
 
-// rowExclusion is why r receives nothing of a message stored at storedAt, "" when it receives.
 func rowExclusion(r SessionRecord, storedAt time.Time) string {
 	if !r.ValidRow {
 		if r.InvalidReason != "" {
@@ -350,9 +319,6 @@ func (r *EligibleResult) exclude(kind, id, reason string) {
 	r.Exclusions = append(r.Exclusions, Exclusion{kind, id, reason})
 }
 
-// agentSubjectSession is the session whose own agent subject subject is, in its old form
-// (contracts.LegacyAgentSubject) or its project form (contracts.AgentSubject), and whether it is
-// one. The wildcard project, which no publisher stores a message under, names no session.
 func agentSubjectSession(subject string) (string, bool) {
 	rest, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
 	if !ok || rest == "" {
@@ -368,8 +334,6 @@ func agentSubjectSession(subject string) (string, bool) {
 	return session, true
 }
 
-// subjectMatches reports whether subject, a literal subject, matches pattern by NATS's rules: a
-// `*` token matches one token, and a last `>` one or more.
 func subjectMatches(pattern, subject string) bool {
 	for {
 		p, pRest, pMore := strings.Cut(pattern, ".")

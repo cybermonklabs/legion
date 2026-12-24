@@ -44,8 +44,6 @@ func TestAFrameIsReadAndAnsweredWithEachWord(t *testing.T) {
 	if err := listener.FlushWithContext(ctx); err != nil {
 		t.Fatalf("flush the listener's subscription: %v", err)
 	}
-	// take sends msg on the relay subject from the listener's side and returns it as the session
-	// got it.
 	take := func(msg *nats.Msg) *nats.Msg {
 		t.Helper()
 		if err := listener.PublishMsg(msg); err != nil {
@@ -57,7 +55,6 @@ func TestAFrameIsReadAndAnsweredWithEachWord(t *testing.T) {
 		}
 		return got
 	}
-	// answered requires the next reply on the reply subject to be word.
 	answered := func(word string) {
 		t.Helper()
 		reply, err := replies.NextMsgWithContext(ctx)
@@ -98,7 +95,6 @@ func TestAFrameIsReadAndAnsweredWithEachWord(t *testing.T) {
 		answered(word)
 	}
 
-	// A frame with none of the headers reads as the zero frame but for its reply subject and body.
 	bare := nats.NewMsg(relaySubject)
 	bare.Reply = replySubject
 	bare.Data = []byte("{}")
@@ -117,7 +113,6 @@ func TestAFrameIsReadAndAnsweredWithEachWord(t *testing.T) {
 	}
 	answered(bus.RelayReplyDone)
 
-	// The listener's connection probe carries its one header and no body.
 	probe := nats.NewMsg(relaySubject)
 	probe.Reply = replySubject
 	probe.Header.Set(bus.ConnectionProbeHeader, "1")
@@ -130,7 +125,6 @@ func TestAFrameIsReadAndAnsweredWithEachWord(t *testing.T) {
 	}
 	answered(bus.RelayReplyDone)
 
-	// A frame with no reply subject is answered nothing.
 	unanswerable := nats.NewMsg(relaySubject)
 	unanswerable.Header.Set(HeaderStreamSeq, "50")
 	m = take(unanswerable)

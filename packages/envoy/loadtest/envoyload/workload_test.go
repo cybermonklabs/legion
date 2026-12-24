@@ -54,71 +54,40 @@ import (
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 type workloadTestRig struct {
-	mu            sync.Mutex
-	conn          *nats.Conn
-	js            nats.JetStreamContext
-	kv            nats.KeyValue
-	registrations map[string]listenerwire.SubscribeRequest
-	roles         map[string]string
-	sequence      atomic.Uint64
-	probes        atomic.Int64
-	frames        atomic.Int64
-	webhooks      atomic.Int64
-	// metricsReads is each GET /metrics the stubs answered: the route probe's and the rule
-	// evaluator's, never a readiness wait's.
-	metricsReads atomic.Int64
-	// secretFile, which mu guards, is where the listener's program writes the run's webhook
-	// secret; where set, the stub is ready once it exists and refuses a delivery signed otherwise.
-	secretFile string
-	// subscribes is each registration the stubs took, in order; unsubscribes is each unsubscribe;
-	// roleInstances is the client instance of each role's last claim; deletes is each session
-	// delete. mu guards all four.
-	subscribes    []workloadTestSubscribe
-	unsubscribes  []workloadTestUnsubscribe
-	roleInstances map[string]string
-	deletes       []workloadTestDelete
-	// subscribeDelay, set before the run starts, is how long a stub takes to answer each
-	// registration, so a step's preparation takes a measurable time.
-	subscribeDelay time.Duration
-	// beforeSubscribe, set before the run starts, can hold or fail a registration in its handler.
+	mu              sync.Mutex
+	conn            *nats.Conn
+	js              nats.JetStreamContext
+	kv              nats.KeyValue
+	registrations   map[string]listenerwire.SubscribeRequest
+	roles           map[string]string
+	sequence        atomic.Uint64
+	probes          atomic.Int64
+	frames          atomic.Int64
+	webhooks        atomic.Int64
+	metricsReads    atomic.Int64
+	secretFile      string
+	subscribes      []workloadTestSubscribe
+	unsubscribes    []workloadTestUnsubscribe
+	roleInstances   map[string]string
+	deletes         []workloadTestDelete
+	subscribeDelay  time.Duration
 	beforeSubscribe func(*http.Request, listenerwire.SubscribeRequest) error
-	// withhold, set before the run starts, makes deliver store each message as a listener stores it
-	// and relay none of its frames, as a listener whose consumers deliver nothing.
-	withhold bool
-	// metrics, set before the run starts, is the /metrics body the stubs answer, as the rule
-	// evaluator reads it at the run's start; where nil they answer /metrics with 404.
-	metrics []byte
-	// countAtSend, set before the run starts, makes each stub answer /metrics, in place of metrics,
-	// with the delivered counter a listener built with the tag envoyharnessfault serves: every frame
-	// relayed to a session registered at that stub, as the listener that holds a session's consumer
-	// relays its frames, counted received at send whether the session answered or not.
-	// sessionHosts is the stub address (the request's Host) each session last registered at, and
-	// relayed the frames relayed to each stub's sessions; mu guards both.
-	countAtSend  bool
-	sessionHosts map[string]string
-	relayed      map[string]int64
-	// replyInboxes, set before the run starts, is the inbox prefix of the listener generation each
-	// stub address (the request's Host) stands for: a stub relays a frame from it as the listener
-	// does (bus.SessionReplySubject), so its reply subject names that generation. A stub with none
-	// replies on a plain inbox.
-	replyInboxes map[string]string
-	// roleSets is each role claim the stubs took, and rolePublishes each publish to a role's topic;
-	// mu guards both.
-	roleSets      []workloadTestRoleSet
-	rolePublishes []workloadTestRolePublish
+	withhold        bool
+	metrics         []byte
+	countAtSend     bool
+	sessionHosts    map[string]string
+	relayed         map[string]int64
+	replyInboxes    map[string]string
+	roleSets        []workloadTestRoleSet
+	rolePublishes   []workloadTestRolePublish
 }
 
-// workloadTestRoleSet is a role claim a stub listener took (POST /v1/roles/set): its role, its
-// session, and when.
 type workloadTestRoleSet struct {
 	role    string
 	session string
 	at      time.Time
 }
 
-// workloadTestRolePublish is a publish to a role's topic a stub listener took: the stub's address
-// (the request's Host), the role, the source session the request named, its Authorization header,
-// and when the stub took it.
 type workloadTestRolePublish struct {
 	host          string
 	role          string
@@ -127,8 +96,6 @@ type workloadTestRolePublish struct {
 	at            time.Time
 }
 
-// workloadTestSubscribe is a registration a stub listener took: its session, the client instance
-// it named, when the stub took it, and when it had stored it and answered (zero for one it refused).
 type workloadTestSubscribe struct {
 	session  string
 	instance string
@@ -136,16 +103,12 @@ type workloadTestSubscribe struct {
 	answered time.Time
 }
 
-// workloadTestUnsubscribe is an unsubscribe a stub listener took: its session, the topics it named
-// (none for all of them), and the client instance it named.
 type workloadTestUnsubscribe struct {
 	session  string
 	topics   []string
 	instance string
 }
 
-// workloadTestDelete is a session delete a stub listener took (DELETE /v1/sessions/<id>): its
-// session and its client_instance_id.
 type workloadTestDelete struct {
 	session  string
 	instance string
@@ -286,8 +249,6 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 					authorization: req.Header.Get("Authorization"), at: time.Now()})
 				holder, held := r.roles[role]
 				if !held {
-					// Its claim was handed back: the listener keeps the message on the role's kept
-					// lane, which the stub does not model, and the stream stores no role lane.
 					r.mu.Unlock()
 					_, _ = w.Write([]byte(`{}`))
 					return
@@ -333,15 +294,12 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 	return server
 }
 
-// webhookSecretFile is the file the listener's program writes the run's webhook secret to, or ""
-// where the stub accepts any signature.
 func (r *workloadTestRig) webhookSecretFile() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.secretFile
 }
 
-// subscribeTimes is when the stubs took each registration of session, in order.
 func (r *workloadTestRig) subscribeTimes(session string) []time.Time {
 	var times []time.Time
 	for _, subscribe := range r.subscribesOf(session) {
@@ -350,7 +308,6 @@ func (r *workloadTestRig) subscribeTimes(session string) []time.Time {
 	return times
 }
 
-// subscribesOf is each registration of session the stubs took, in order.
 func (r *workloadTestRig) subscribesOf(session string) []workloadTestSubscribe {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -363,7 +320,6 @@ func (r *workloadTestRig) subscribesOf(session string) []workloadTestSubscribe {
 	return subscribes
 }
 
-// sessionSubscribes is how many registrations the stubs took of each load session.
 func (r *workloadTestRig) sessionSubscribes() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -376,8 +332,6 @@ func (r *workloadTestRig) sessionSubscribes() map[string]int {
 	return counts
 }
 
-// sessionUnsubscribes is how many unsubscribes of all their topics, the ones that name no topic,
-// the stubs took of each session.
 func (r *workloadTestRig) sessionUnsubscribes() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -390,8 +344,6 @@ func (r *workloadTestRig) sessionUnsubscribes() map[string]int {
 	return counts
 }
 
-// instanceOf is the client instance session's first registration named, "" for a session that
-// never registered.
 func (r *workloadTestRig) instanceOf(session string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -403,21 +355,18 @@ func (r *workloadTestRig) instanceOf(session string) string {
 	return ""
 }
 
-// roleInstance is the client instance role's last claim named.
 func (r *workloadTestRig) roleInstance(role string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.roleInstances[role]
 }
 
-// sessionDeletes is each session delete the stubs took, in order.
 func (r *workloadTestRig) sessionDeletes() []workloadTestDelete {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.deletes)
 }
 
-// claimsOf is each claim of role the stubs took, in order.
 func (r *workloadTestRig) claimsOf(role string) []workloadTestRoleSet {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -430,15 +379,12 @@ func (r *workloadTestRig) claimsOf(role string) []workloadTestRoleSet {
 	return claims
 }
 
-// publishedToRoles is each publish to a role's topic the stubs took, in order.
 func (r *workloadTestRig) publishedToRoles() []workloadTestRolePublish {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.rolePublishes)
 }
 
-// signedWithSecretIn reports whether req carries its route's signature under the secret in file:
-// GitHub's over the body, Slack's over its timestamp and body.
 func signedWithSecretIn(req *http.Request, file string) (bool, error) {
 	secret, err := os.ReadFile(file)
 	if err != nil {
@@ -459,9 +405,6 @@ func signedWithSecretIn(req *http.Request, file string) (bool, error) {
 	return req.Header.Get("X-Slack-Signature") == signature, nil
 }
 
-// deliver stores a message of text on subject as a listener stores it, the text in the envelope's
-// payload, and relays a frame of it to each of recipients, whose reply subject names inbox, the
-// inbox prefix of the listener generation the stub stands for, where it has one.
 func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox string, recipients []string) error {
 	id := fmt.Sprintf("stub-%d", r.sequence.Add(1))
 	envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
@@ -526,13 +469,6 @@ func (n *workloadTestNodes) WaitStreamAccepts(ctx context.Context) error {
 	return err
 }
 
-// workloadTestPorts are four loopback ports the kernel chose, each held until the test ends by a
-// reservation (testport.Reserve): a socket bound with SO_REUSEADDR that never listens. The
-// in-process NATS server, a listener or a probe the test gives one of them binds it beside its
-// reservation, and the kernel gives none of them to a socket that asks it for a port, to listen or
-// to dial. A port closed again before its program bound it could be taken in that gap: a listener
-// then exited before readiness, and the in-process NATS server, whose log file a test sets, ended
-// this whole test process through its logger's Fatalf, with exit status 1 and no test output.
 func workloadTestPorts(t *testing.T) []int {
 	t.Helper()
 	ports := make([]int, 4)
@@ -541,8 +477,6 @@ func workloadTestPorts(t *testing.T) []int {
 		if err != nil {
 			t.Fatalf("reserve a loopback port: %v", err)
 		}
-		// Registered before the test starts a program on the port, so the program's cleanup runs
-		// first and the port is released only once nothing serves on it.
 		t.Cleanup(func() { _ = syscall.Close(reservation) })
 		ports[i] = port
 	}
@@ -672,8 +606,6 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 				},
 				ReloadAuth: func(context.Context, AuthClusterSpec) error { return server.Reload() },
 				Schedule: func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
-					// Exercise the committed generator before replacing wall-clock
-					// volume with a short, deterministic transport fixture.
 					generated, err := BuildSchedule(resolved, seed, duration)
 					if err != nil {
 						return Schedule{}, err
@@ -722,7 +654,6 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			if end.Status != StatusComplete || !end.LoadOffered || len(end.Failures) != 0 {
 				t.Fatalf("end: status=%s failures=%q", end.Status, workloadRaw(end.Failures))
 			}
-			// Each listener and the evaluator's Prometheus.
 			if len(end.ProcessOutput) != 3 {
 				t.Fatalf("process output: %+v", end.ProcessOutput)
 			}
@@ -769,9 +700,6 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 	}
 }
 
-// workloadFaultRecord is the part of a planted fault's record in a stored results.json's faults
-// section that the normal-path fault tests read: the event envelope's outcome, error and evidence,
-// the fault's boundaries, and drop_after_storage's and count_at_send's own fields.
 type workloadFaultRecord struct {
 	Outcome          string           `json:"outcome"`
 	Error            string           `json:"error"`
@@ -788,9 +716,6 @@ type workloadFaultRecord struct {
 	DeliveredCounter map[string]int64 `json:"delivered_counter"`
 }
 
-// workloadFaultPhase is the part of a stored phase that the normal-path tests read: the accounting
-// of its measured window, the deliveries it counted lost, its settle and its cut, and its sessions'
-// frames.
 type workloadFaultPhase struct {
 	EndedAt         time.Time               `json:"ended_at"`
 	Counts          StorageToReceiptSummary `json:"counts"`
@@ -800,8 +725,6 @@ type workloadFaultPhase struct {
 	Frames          []FrameTranscript       `json:"recipient_transcripts"`
 }
 
-// storedFaultRecord reads the results.json that store holds, and answers it with the one record of
-// fault in its faults section and its one phase.
 func storedFaultRecord(t *testing.T, store memoryStore, fault string) (workloadFaultRecord, workloadFaultPhase, EndRecord) {
 	t.Helper()
 	recorded := storedEnd(t, store, resultsObject)
@@ -819,8 +742,6 @@ func storedFaultRecord(t *testing.T, store memoryStore, fault string) (workloadF
 	return faults[fault][0], phases[0], recorded
 }
 
-// faultEvidenceOf decodes into value the detail of the first entry of kind in evidence, and fails t
-// where there is none.
 func faultEvidenceOf(t *testing.T, evidence []EventEvidence, kind string, value any) {
 	t.Helper()
 	i := slices.IndexFunc(evidence, func(e EventEvidence) bool { return e.Kind == kind })
@@ -832,9 +753,6 @@ func faultEvidenceOf(t *testing.T, evidence []EventEvidence, kind string, value 
 	}
 }
 
-// requireOrderedFaultBoundaries fails t unless each of b's times is set and none is before the one
-// it follows: the arm, the measured window's start and its end, the settle, the comparison cut,
-// and the removal.
 func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
 	t.Helper()
 	bounds := []struct {
@@ -877,9 +795,6 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	schedule := run.options.Schedule
 	run.options.Schedule = func(profile ResolvedProfile, seed int64, d time.Duration) (Schedule, error) {
 		s, err := schedule(profile, seed, d)
-		// The rig's one-second schedule of three sessions, its messages replaced by two direct sends
-		// during the ramp, to sessions 0 and 1, and twelve after it, four to each session, so the
-		// filter sees fourteen distinct pairs.
 		s.Messages = []ProfileMessage{
 			{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
 			{At: 60 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}},
@@ -930,8 +845,6 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 		if slices.ContainsFunc(phaseRecord.Frames, func(f FrameTranscript) bool { return f.SessionID == r.SessionID && f.StreamSeq == r.StreamSeq }) {
 			t.Errorf("the rejected frame %+v is in the transcripts", r.FrameIdentity)
 		}
-		// The stubs relay each direct send on its target's agent subject, with the time the stream
-		// stored it.
 		if r.Subject != "notifications.agent."+r.SessionID || r.StoredAt.IsZero() || !r.StoredAt.After(armedAt) {
 			t.Errorf("the rejected frame %+v keeps subject %q and stored_at %v, want its agent subject and a storage time after the arm %v", r.FrameIdentity, r.Subject, r.StoredAt, armedAt)
 		}
@@ -950,8 +863,6 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 			t.Errorf("the lost delivery %+v is no rejected pair of the window", l)
 		}
 	}
-	// The ramp's rejected pair stays the driver's evidence and is no lost delivery: the stream
-	// stored it before each delivery the window lost.
 	if len(beforeWindow) != 1 {
 		t.Errorf("%d rejected pairs were stored before the window's start %v, want the ramp's one: %+v", len(beforeWindow), measuredFrom, rejected)
 	}
@@ -971,8 +882,6 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
-// sameLostDelivery reports whether a and b name one lost delivery: the same session, stream
-// sequence, subject and storage time.
 func sameLostDelivery(a, b LostDelivery) bool {
 	return a.SessionID == b.SessionID && a.StreamSeq == b.StreamSeq && a.Subject == b.Subject && a.StoredAt.Equal(b.StoredAt)
 }
@@ -996,7 +905,6 @@ func TestEachStepNamesTheDeliveriesItCountsLostAndWhetherItSettled(t *testing.T)
 				run.rig.withhold = true
 				read := run.options.ReadStep
 				run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
-					// The sampler fails once the stubs stored both of the schedule's messages.
 					if path == "/varz" && run.rig.sequence.Load() >= 2 && injected.CompareAndSwap(false, true) {
 						return nil, errors.New("injected process sample failure")
 					}
@@ -1052,13 +960,6 @@ func TestEachStepNamesTheDeliveriesItCountsLostAndWhetherItSettled(t *testing.T)
 	}
 }
 
-// countAtSendRun runs the stubs' load attempt with count_at_send planted over its one step at
-// absent_share 0.5 through the workload's own fault context, its listener built with tags, and
-// answers the run and its end record. The stubs serve the delivered counter of a listener built
-// with envoyharnessfault (workloadTestRig.countAtSend). The one-second schedule has four sessions,
-// 0 and 2 on listener-0 and 1 and 3 on listener-1 (the places workloadSessions.StartSession gives
-// them), and sends each of them three direct messages; the absent share makes sessions 0 and 1
-// absent, so each listener relays frames to a session that answers and to one that does not.
 func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []string) (*workloadTestRun, EndRecord) {
 	t.Helper()
 	run := newWorkloadTestRun(ctx, t, nil)
@@ -1066,8 +967,6 @@ func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []stri
 	run.effective.Builds[0].Tags = tags
 	phase := &run.effective.Phases[0]
 	phase.Fault = &ScheduledEvent{Name: "count_at_send", Phase: phase.Name, Params: map[string]any{"absent_share": 0.5}}
-	// The run makes a NATS user for each live session the profile names (loadWorkload's session
-	// users), so the profile names the schedule's four.
 	phase.Profiles[0].Axes.LiveSessions.Value = 4
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 		s := Schedule{Seed: seed, Duration: time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
@@ -1103,11 +1002,9 @@ func TestCountAtSendIsPlantedOnTheNormalRunPath(t *testing.T) {
 	if record.Excess <= 0 || record.Excess != delta-record.DistinctReceipts {
 		t.Errorf("excess %d of delivered delta %d and %d distinct receipts, want the delta less the receipts, above 0", record.Excess, delta, record.DistinctReceipts)
 	}
-	// The schedule's sends are the only frames the stubs relay, all between the two reads.
 	if relayed := run.rig.frames.Load(); delta != relayed {
 		t.Errorf("the delivered delta is %d, want the %d frames the stubs relayed", delta, relayed)
 	}
-	// An absent session's frame counts delivered and sends no receipt; each other frame is one.
 	if counts := phase.Counts; counts.Absent == 0 || record.Excess != int64(counts.Absent) || record.DistinctReceipts != int64(counts.Delivered) {
 		t.Errorf("excess %d and %d distinct receipts, want the window's %d absent and %d delivered deliveries", record.Excess, record.DistinctReceipts, counts.Absent, counts.Delivered)
 	}
@@ -1160,7 +1057,6 @@ func TestCountAtSendIsRefusedOnTheNormalRunPathWithoutTheTaggedBuild(t *testing.
 	if end.Status != StatusIncomplete || recorded.Status != StatusIncomplete || !refused {
 		t.Errorf("status %s, results.json %s with failures %s; want incomplete, the refusal naming %s its workload failure", end.Status, recorded.Status, workloadRaw(recorded.Failures), faultBuildTag)
 	}
-	// A failed fault record holds what it read before it stopped, and still keeps the schema.
 	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
@@ -1230,24 +1126,15 @@ func TestAClusterPreparationThatFailsKeepsWhatItObserved(t *testing.T) {
 	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
-// workloadTestRun is one load attempt on in-process stubs, as
-// TestLoadWorkloadRunsEndToEndWithInProcessStubs makes it: an in-process NATS server from the
-// rendered configuration, two stub listeners, builds of a sleeping script, and a one-second
-// transport schedule of three sessions and one role. A test changes effective and options
-// before run. A server whose LogFile a test sets logs there, as envoy-node has a Job's server log.
 type workloadTestRun struct {
 	store     memoryStore
 	rig       *workloadTestRig
 	effective *EffectiveRun
 	options   WorkloadRuntimeOptions
 	server    *natsserver.Server
-	// meta, where set, is the record's run in place of testRecorder's.
-	meta *RunMeta
+	meta      *RunMeta
 }
 
-// workloadTestJetStreamWait bounds the rig's own JetStream calls, the stub listener's registration
-// write among them. A file-store write on a runner busy with the package's parallel tests can take
-// longer than half a second, which no test means to fail.
 const workloadTestJetStreamWait = 5 * time.Second
 
 func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEvent) *workloadTestRun {
@@ -1367,7 +1254,6 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 	return r
 }
 
-// run makes the attempt and answers its end record.
 func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) EndRecord {
 	t.Helper()
 	rec := testRecorder(r.store, runID, "pod-1", time.Now().UTC(), ExecutorLoad)
@@ -1386,8 +1272,6 @@ func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) E
 	return end
 }
 
-// workloadAuditReads are the audit run's fake reads, which also note each program's start and,
-// at each system VARZ read, how many of the programs still run.
 type workloadAuditReads struct {
 	*auditFakeReads
 	mu   sync.Mutex
@@ -1412,7 +1296,6 @@ func (r *workloadAuditReads) SystemVarz(ctx context.Context, serverID string) ([
 	r.mu.Lock()
 	running := 0
 	for _, cmd := range r.cmds {
-		// A program the workload has awaited is reaped: its process id answers no signal.
 		if cmd.Process != nil && syscall.Kill(cmd.Process.Pid, 0) == nil {
 			running++
 		}
@@ -1422,7 +1305,6 @@ func (r *workloadAuditReads) SystemVarz(ctx context.Context, serverID string) ([
 	return r.auditFakeReads.SystemVarz(ctx, serverID)
 }
 
-// noteIndex is the index of the first note at or after from that is entry, or -1.
 func noteIndex(notes []string, from int, entry string) int {
 	if from < 0 {
 		return -1
@@ -1503,8 +1385,6 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	if err := json.Unmarshal(end.Events, &events); err != nil || len(events["run_end_stop"]) != 1 {
 		t.Errorf("the events are %s (%v), want run_end_stop once", end.Events, err)
 	}
-	// A run its options add no setup hook to runs the registered ones alone: none on side A's own
-	// tree, so its record has no setup key; each that another side registers at init, by its name.
 	hooks, err := setupHooksOf(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1534,22 +1414,14 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	}
 }
 
-// setupTestSubject is the subject on which the setup tests' hook stores its message, one the
-// notification stream carries (notifications.load.>).
 const setupTestSubject = "notifications.load.setup"
 
-// setupTestHook is what the setup tests' hook saw: how often it ran, the run file's seed, the
-// /metrics reads (the route probe's and the rule evaluator's) and the session registrations the
-// stubs had taken when it started, and the stream sequence of the message it stored.
 type setupTestHook struct {
 	runs, metricsReads, subscribes int
 	seed                           int64
 	seq                            uint64
 }
 
-// plant is a setup hook named plant that notes in seen what had happened when it started, stores
-// one message on the notification stream through the harness's own JetStream, adds that message's
-// sequence as its evidence and returns fail.
 func (seen *setupTestHook) plant(run *workloadTestRun, fail error) NamedSetupHook {
 	return NamedSetupHook{Name: "plant", Hook: func(ctx context.Context, s *SetupContext) error {
 		seen.runs++
@@ -1564,8 +1436,6 @@ func (seen *setupTestHook) plant(run *workloadTestRun, fail error) NamedSetupHoo
 	}}
 }
 
-// setupTestStream is the subject of each message the notification stream of run holds, by its
-// stream sequence.
 func setupTestStream(t *testing.T, run *workloadTestRun) map[uint64]string {
 	t.Helper()
 	info, err := run.rig.js.StreamInfo(bus.Stream)
@@ -1583,9 +1453,6 @@ func setupTestStream(t *testing.T, run *workloadTestRun) map[uint64]string {
 	return subjects
 }
 
-// setupTestRecord is plant's entry of end's setup section, which follows the entries of the hooks
-// registered at init, with its one evidence entry of kind planted holding seq, between its start
-// and its end.
 func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 	t.Helper()
 	n := registeredSetupHooks(t)
@@ -1603,8 +1470,6 @@ func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 	return record
 }
 
-// registeredSetupHooks is how many setup hooks are registered at init. Every load run runs them
-// before the hooks its options add (setupHooksOf), so a test's own hook's entry follows theirs.
 func registeredSetupHooks(t *testing.T) int {
 	t.Helper()
 	hooks, err := setupHooksOf(nil)
@@ -1742,8 +1607,6 @@ func TestASetupHookWithNoNameOrATakenNameIsRefused(t *testing.T) {
 	}
 }
 
-// probeTestBinary is the probe built from this checkout's cmd/envoy-probe with tags, once per test
-// process (cmdtest.BuildCommand).
 func probeTestBinary(t *testing.T, tags []string) string {
 	t.Helper()
 	var flags []string
@@ -1753,8 +1616,6 @@ func probeTestBinary(t *testing.T, tags []string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-probe", Dir: filepath.Join("..", ".."), Target: "./cmd/envoy-probe", Flags: flags})
 }
 
-// probeTestLines are the JSON objects of the probe's standard output (cmd/envoy-probe/README.md,
-// "Standard output") in data, each with its event; data's other lines, its log's, are not.
 func probeTestLines(data []byte) []map[string]any {
 	var lines []map[string]any
 	for line := range strings.Lines(string(data)) {
@@ -1766,8 +1627,6 @@ func probeTestLines(data []byte) []map[string]any {
 	return lines
 }
 
-// probeTestLine is the first of lines with event whose fields hold each of want, nil where none
-// does.
 func probeTestLine(lines []map[string]any, event string, want map[string]any) map[string]any {
 	for _, line := range lines {
 		if line["event"] != event {
@@ -1784,8 +1643,6 @@ func probeTestLine(lines []map[string]any, event string, want map[string]any) ma
 	return nil
 }
 
-// probeTestGet is the status GET path answers at address, 0 where address is empty or nothing
-// answers. Its transport is its own, so no other test's server close reaches it.
 func probeTestGet(ctx context.Context, address, path string) int {
 	if address == "" {
 		return 0
@@ -1805,12 +1662,6 @@ func probeTestGet(ctx context.Context, address, path string) int {
 	return response.StatusCode
 }
 
-// probeTestControl is what the probe test's bracket hook did through the run's probe control at its
-// event, and what each call answered: the first generation, its ready line read from its spool and
-// the status its control address answered (0 for a build with no control); StartNext while it ran;
-// Kill, and whether a generation ran after it; StartNext again, with the status the started
-// generation's /metrics and control address answered; StartNext once no generation was left; and
-// the generations the control reported at the end.
 type probeTestControl struct {
 	ran                                int
 	nilProbe                           bool
@@ -1822,7 +1673,6 @@ type probeTestControl struct {
 	generations                        []ProbeGeneration
 }
 
-// act is the hook's calls through p, the run's probe control, reading each spool through store.
 func (c *probeTestControl) act(ctx context.Context, store ObjectReader, p ProbeControl) {
 	c.ran++
 	if p == nil {
@@ -1834,9 +1684,6 @@ func (c *probeTestControl) act(ctx context.Context, store ObjectReader, p ProbeC
 		return
 	}
 	c.first = first
-	// The probe writes its ready line once both its sessions registered and its role's claim
-	// landed at the stub listener, after it dialed the run's NATS and subscribed its session's
-	// relay subject.
 	for c.firstReady == nil && ctx.Err() == nil {
 		data, _ := first.Spool.Snapshot(ctx, store)
 		if c.firstReady = probeTestLine(probeTestLines(data), "ready", nil); c.firstReady == nil {
@@ -1867,8 +1714,6 @@ func (c *probeTestControl) act(ctx context.Context, store ObjectReader, p ProbeC
 // resources and process output, and keeps the schema.
 func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testing.T) {
 	t.Parallel()
-	// The rows run one after the other, so the two builds of the probe, one for each set of tags,
-	// never run at once.
 	for _, row := range []struct {
 		name string
 		tags []string
@@ -1891,8 +1736,6 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 				if spec.Program != programProbe {
 					return stub(ctx, spec, out)
 				}
-				// A link to the probe cmdtest built writes no program file; the build's digest
-				// (fileSHA256) and the start (exec) follow it to the binary.
 				return os.Symlink(binary, out)
 			}
 			var commands struct {
@@ -1929,7 +1772,6 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 				t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
 			}
 
-			// The control at the hook's event.
 			if control.ran != 1 || control.nilProbe || len(control.generations) != 2 {
 				t.Fatalf("the hook ran %d times, saw a nil probe %t and %d generations, want once with the probe and its two generations", control.ran, control.nilProbe, len(control.generations))
 			}
@@ -1972,7 +1814,6 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 				t.Errorf("StartNext with no generation left answered %v, want a refusal naming that", control.noneLeft)
 			}
 
-			// Each generation's environment.
 			probes, listeners := startedOf(programProbe), startedOf(programListener)
 			if len(probes) != 2 || len(listeners) == 0 {
 				t.Fatalf("the run started %d probes and %d listeners, want 2 and some", len(probes), len(listeners))
@@ -2013,7 +1854,6 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 					"HOME":                    filepath.Join(workDir, "home-"+generation.InstanceID),
 				}
 				if observed {
-					// The probe binds a free port and names it (probeControlAddress).
 					want[probe.ControlAddrSetting] = "127.0.0.1:0"
 				}
 				for key, value := range want {
@@ -2031,7 +1871,6 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 				}
 			}
 
-			// The record: the order of the starts, each generation's entry, its lines and output.
 			var setup []SetupRecord
 			var routes, programs []map[string]any
 			var processes []R3Process
@@ -2245,9 +2084,6 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 	}
 }
 
-// stagedCorpusClient is a client of the bucket corpus-bucket, which holds the corpus in dir staged
-// under prefix, each object at generation 7 as change makes it from the file's bytes where change is
-// set; reads counts the objects' bytes it served.
 func stagedCorpusClient(t *testing.T, dir, prefix string, change func(name string, data []byte) []byte) (client *StorageClient, reads *atomic.Int64) {
 	t.Helper()
 	reads = &atomic.Int64{}
@@ -2302,8 +2138,6 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	}
 	run.meta = &meta
 	run.options.CorpusClient, run.options.CorpusBucket = client, "corpus-bucket"
-	// The listener's program hands the stub listeners the run's webhook secret, so they refuse a
-	// delivery signed with any other, as the intake does.
 	secretFile := filepath.Join(t.TempDir(), "webhook-secret")
 	run.rig.mu.Lock()
 	run.rig.secretFile = secretFile
@@ -2315,8 +2149,6 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	schedule := run.options.Schedule
 	run.options.Schedule = func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
 		s, err := schedule(resolved, seed, duration)
-		// Two seconds keep the replay's pacing well within 5% of its rate. The profile's webhook is
-		// the replay's to replace.
 		s.Duration, s.Webhooks = 2*time.Second, []ProfileWebhook{{At: 100 * time.Millisecond, Route: "github", Event: "push"}}
 		return s, err
 	}
@@ -2368,7 +2200,7 @@ func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
 		{"file", func(name string, data []byte) []byte {
 			if strings.HasPrefix(name, "bodies/") {
 				data = slices.Clone(data)
-				data[len(data)/2] ^= 1 // Same length: only the hash can catch this change.
+				data[len(data)/2] ^= 1
 			}
 			return data
 		}, "actual SHA-256"},
@@ -2408,16 +2240,11 @@ func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
 func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// second is the sessions of the second step; the first step's are 0, 1 and 2.
-		second []int
-		// subscribes and unsubscribes are each session's registrations, and its unsubscribes of
-		// all its topics, over the run.
+		name                     string
+		second                   []int
 		subscribes, unsubscribes map[string]int
-		// deleted is each session the run deleted, in order: the sessions the second step drops.
-		deleted []string
-		// steps is each step's record of how it came by its sessions: carried, started, dropped.
-		steps [2][3]int
+		deleted                  []string
+		steps                    [2][3]int
 	}{
 		{
 			name:         "adds",
@@ -2439,11 +2266,9 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			// Only the first step's event changes session 0's policy; the other sessions are untouched.
 			run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
 				{At: 100 * time.Millisecond, Name: "slow_recipients", Params: map[string]any{"share": 0.25}},
 			})
-			// Two steps of one phase; the run provisions the fourth session's NATS user.
 			phase := &run.effective.Phases[0]
 			profile := phase.Profiles[0]
 			profile.Axes.LiveSessions.Value = 4
@@ -2526,7 +2351,6 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 					session := scheduleSessionID(id)
 					wantFrames[session] = 1
 					if i == 0 || id == 3 {
-						// Carried sessions do not register again; only session 3 is new.
 						wantRegistrations[session] = 1
 					}
 				}
@@ -2640,10 +2464,6 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	if len(times) == 0 {
 		t.Fatal("the session never registered")
 	}
-	// The schedule begins a few milliseconds after the session's first registration, once its
-	// role is bound, so the window ends near the schedule's end: 400 ms after the schedule's last
-	// registration, and 200 ms before the session's own one, 600 ms after that last registration.
-	// A session that also registered on its own every 400 ms would register three more times in it.
 	windowEnd := times[0].Add(duration)
 	within := 0
 	for _, at := range times {
@@ -2715,7 +2535,6 @@ func TestTheKeepAliveSwitchesToThePluginHeartbeatPastTheLiveWindowLessOneHeartbe
 	}
 }
 
-// keepAliveTestRecord is the parts of a phase record the keep-alive tests read.
 type keepAliveTestRecord struct {
 	RampEndAt time.Time `json:"ramp_end_at"`
 	EndedAt   time.Time `json:"ended_at"`
@@ -2732,9 +2551,6 @@ type keepAliveTestRecord struct {
 	} `json:"registration_transcripts"`
 }
 
-// keepAliveTestRun runs one phase whose schedule starts session 0 with one topic, every 200 ms as
-// its interval, and registers it once, at 50 ms, with three topics, so the session registers on its
-// own every 300 ms after that; it answers the run and its one phase record.
 func keepAliveTestRun(t *testing.T, name string) (*workloadTestRun, keepAliveTestRecord) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -2874,7 +2690,6 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	if !phase.RampEndAt.Equal(phase.StartedAt) {
 		t.Errorf("ramp_end_at %v differs from started_at %v with no ramp", phase.RampEndAt, phase.StartedAt)
 	}
-	// The test schedule lasts one second; the settle and the step's reads come after its end.
 	if window := phase.EndedAt.Sub(phase.StartedAt); window < time.Second || window > 1500*time.Millisecond {
 		t.Errorf("the window lasts %v, want the schedule's 1s", window)
 	}
@@ -2897,10 +2712,6 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	})
 }
 
-// testEdgeListenerServesProject is TestTheEdgeListenerServesTheWorkloadProject for edgeProgram,
-// whose first generation it starts at a loopback address of its own, so that a run file's own edge
-// identity can be held to the same start, grant and broker answers. It calls t.Setenv, so its
-// caller is not parallel.
 func testEdgeListenerServesProject(t *testing.T, edgeProgram RunProgram) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -2921,7 +2732,6 @@ func testEdgeListenerServesProject(t *testing.T, edgeProgram RunProgram) {
 	}, run.options)
 	w.secret, w.apiToken, w.webhookSecret = authTestPassword, "load-edge-api-token", "load-edge-webhook-secret"
 	w.opts.HTTP = http.DefaultClient
-	// The real listeners take a run's ready bound (buildLoadWorkload's default), not the stubs'.
 	w.opts.ReadyTimeout = 90 * time.Second
 	binary := listenertest.Binary(t, listenertest.Build{})
 	var command *exec.Cmd
@@ -3000,7 +2810,6 @@ func testEdgeListenerServesProject(t *testing.T, edgeProgram RunProgram) {
 	if refusals.has(allowed) {
 		t.Errorf("NATS refused the edge's publish to its configured project on %s", allowed)
 	}
-	// Both publishes have been processed; flush the admin to receive every queued delivery.
 	if err := run.rig.conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -3096,7 +2905,6 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 				serving.Go(func() { reloaded <- run.server.Reload() })
 				select {
 				case <-gate.entered:
-					// The signal is acknowledged while NATS is still inside its reload.
 					return nodeAnswer{Command: command}
 				case <-ctx.Done():
 					return nodeAnswer{Command: command, Error: ctx.Err().Error()}
@@ -3191,8 +2999,6 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 	}
 }
 
-// workloadReloadLog holds a real static-authorization reload after its service imports have been
-// removed but before reloadAuthorization restores JetStream. Only the one revoked user is held.
 type workloadReloadLog struct {
 	authServerLog
 	ctx              context.Context
@@ -3228,7 +3034,6 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	run.options.SampleInterval = interval
 	read := run.options.ReadStep
 	run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
-		// A process sample reads the in-process server's /varz.
 		if path == "/varz" {
 			if err := workloadSleep(ctx, sampling); err != nil {
 				return nil, err
@@ -3257,15 +3062,11 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
 		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
 	}
-	// The session's first registration is its start, before the schedule's clock starts.
 	taken := run.rig.subscribesOf("load-session-00000000")
 	if len(taken) < 1+len(registrations) {
 		t.Fatalf("the session registered %d times, want its start's and the schedule's %d", len(taken), len(registrations))
 	}
 	for i, registration := range registrations {
-		// The schedule sends a registration once its offset passed and the one before it has its
-		// answer, which a stub slowed by other tests answers late. A registration that waited for
-		// a sample would reach the stub most of the sample's 600 ms after that.
 		ready := phases[0].StartedAt.Add(registration.At)
 		if answered := taken[i].answered; answered.After(ready) {
 			ready = answered
@@ -3300,7 +3101,6 @@ func TestASamplerFailureCancelsTheScheduleAndRecordsItsCauseFirst(t *testing.T) 
 		if body.SessionID != "load-session-00000000" || registrations.Add(1) != 2 {
 			return nil
 		}
-		// The first registration prepares the session; this second one belongs to the schedule.
 		close(requestEntered)
 		select {
 		case <-req.Context().Done():
@@ -3357,9 +3157,6 @@ func TestASamplerFailureCancelsTheScheduleAndRecordsItsCauseFirst(t *testing.T) 
 	}
 }
 
-// sampledReply is one send's answer. A delayed send can answer after its caller abandoned it.
-// Consumer pages keep the server's full limit even on a short page. A STREAM.INFO answer gives total
-// as its consumer count. A CONSUMER.INFO answer is the named consumer's info, or refusal alone.
 type sampledReply struct {
 	delay   time.Duration
 	names   []string
@@ -3368,10 +3165,6 @@ type sampledReply struct {
 	raw     []byte
 }
 
-// sampledConsumerServer serves a real nats.go connection over an in-memory pipe, so every timer
-// and request stays inside the synctest bubble. script gives each request's successive answers,
-// under its name: STREAM.INFO, CONSUMER.LIST offset <n> or CONSUMER.INFO <consumer>. A request
-// past its script gets no answer. made records actual sends and the reload lock.
 type sampledConsumerServer struct {
 	script map[string][]sampledReply
 	locked func() bool
@@ -3392,8 +3185,6 @@ func (s *sampledConsumerServer) InProcessConn() (net.Conn, error) {
 	return client, nil
 }
 
-// serve implements the NATS handshake and request/reply protocol, as the in-memory key-list
-// stand-in in internal/store/loops_test.go does. Delayed replies do not block later requests.
 func (s *sampledConsumerServer) serve(conn net.Conn) {
 	defer conn.Close()
 	done := make(chan struct{})
@@ -3530,8 +3321,6 @@ func (s *sampledConsumerServer) sentRequests() []sampledMade {
 	return slices.Clone(s.made)
 }
 
-// consumerSampler reads through a real connection and records each sample in store. The caller
-// closes its connection before leaving the bubble, including on a failed assertion.
 func consumerSampler(t *testing.T, server *sampledConsumerServer) (*loadWorkload, memoryStore) {
 	t.Helper()
 	store := newMemoryStore()
@@ -3606,8 +3395,6 @@ func requireSampleTiming(t *testing.T, record sampledConsumerRecord, start time.
 	}
 }
 
-// requireReloadLockFree fails t when authReloadMu is still held after a sample returned, where an
-// authorization reload would wait on it.
 func requireReloadLockFree(t *testing.T, w *loadWorkload) {
 	t.Helper()
 	if !w.authReloadMu.TryLock() {
@@ -3719,7 +3506,7 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 			firstCtx, cancelFirst := context.WithCancel(t.Context())
 			first, err := w.sampleConsumers(firstCtx, time.Time{})
 			firstTook := time.Since(first)
-			cancelFirst() // A completed step's context must not cancel the next sample's reads.
+			cancelFirst()
 			if err != nil || firstTook != 2*delay {
 				t.Fatalf("first sample = %v after %v, want two first-send answers in %v", err, firstTook, 2*delay)
 			}
@@ -3882,8 +3669,6 @@ func TestConsumerSamplesBoundEachRequestWithinTheWholeSample(t *testing.T) {
 	}
 }
 
-// workloadHeldStore holds each upload of an event part until release closes; entered closes when
-// the first one begins.
 type workloadHeldStore struct {
 	memoryStore
 	entered chan struct{}
@@ -3903,7 +3688,6 @@ func (s *workloadHeldStore) InsertOnce(ctx context.Context, object, contentType 
 	return s.memoryStore.InsertOnce(ctx, object, contentType, data)
 }
 
-// workloadTestAnswer is a transport that answers every request 200 at once.
 type workloadTestAnswer struct{}
 
 func (workloadTestAnswer) RoundTrip(*http.Request) (*http.Response, error) {
@@ -3963,9 +3747,6 @@ func TestAnAnswerDuringAnUploadRecordsItsOwnTime(t *testing.T) {
 	}
 }
 
-// workloadTestNode stands in for envoy-node (RunNodeCommand) over dir: it takes each request of
-// the driver and, once hold lets it where set, answers it with answer's answer to its command.
-// took counts the requests it took.
 type workloadTestNode struct {
 	dir    string
 	answer func(command string) nodeAnswer
@@ -4182,7 +3963,6 @@ func TestAChildProcessSamplePreservesLiveErrors(t *testing.T) {
 func TestAProcessSampleAsksEveryServersNodeAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	// The nodes end before their directories are removed.
 	var serving sync.WaitGroup
 	defer serving.Wait()
 	defer cancel()
@@ -4227,7 +4007,6 @@ func TestAProcessSampleAsksEveryServersNodeAtOnce(t *testing.T) {
 func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	// The nodes end before their directories are removed.
 	var serving sync.WaitGroup
 	defer serving.Wait()
 	defer cancel()
@@ -4285,7 +4064,6 @@ func TestPlannedServerOutagesKeepMemoryAndStitchGenerationCPU(t *testing.T) {
 		case "kill":
 			down = true
 		case "restart":
-			// The same PID with another start time is a new generation too.
 			start++
 			ticks = 7
 			down = false
@@ -4381,8 +4159,6 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 	}
 }
 
-// natsContainerAnswer is a node's read-cgroup answer of a live server whose container reads give
-// memory.max, memory.events counting oomKills, and GOMEMLIMIT.
 func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnswer {
 	return nodeAnswer{Command: command, At: at, PID: 41, Running: true,
 		Cgroup: &CgroupSnapshot{MemoryCurrent: 9 << 30, MemoryMax: new("10737418240"),
@@ -4390,8 +4166,6 @@ func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnsw
 		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
 }
 
-// natsContainerWorkload is a workload whose servers' nodes answer each request with answers[i].
-// Each node serves until ctx ends.
 func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.WaitGroup, answers ...func(command string) nodeAnswer) *loadWorkload {
 	t.Helper()
 	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "nats-container", "pod-1", time.Now().UTC(), ExecutorLoad)},
@@ -4544,7 +4318,6 @@ func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 		defer end()
 		_, _ = node.Shutdown(cleanup)
 	}()
-	// The shell's own environment lacks GOMEMLIMIT until it execs sleep.
 	execed := func() {
 		t.Helper()
 		testwait.Eventually(t, "the server to exec sleep", func() bool {
@@ -4600,9 +4373,6 @@ func (timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 }
 
-// timingTestJetStream answers each publish after its subject's next scripted delay, with the
-// scripted error or with a PubAck of the stream's next sequence. A subject with no script left is
-// acknowledged at once. It keeps no payload.
 type timingTestJetStream struct {
 	jetstream.JetStream
 	mu       sync.Mutex
@@ -4632,8 +4402,6 @@ func (s *timingTestJetStream) Publish(_ context.Context, subject string, _ []byt
 	return &jetstream.PubAck{Stream: bus.Stream, Sequence: s.sequence}, nil
 }
 
-// timingTestCore is a core NATS connection whose publish and flush each take their delay, and
-// whose flush answers flushErr.
 type timingTestCore struct {
 	publishDelay, flushDelay time.Duration
 	flushErr                 error
@@ -4699,8 +4467,6 @@ func timingTestLines(t *testing.T, store ObjectReader, parts []string) []timingT
 	return lines
 }
 
-// eventPartLineSchemaError is the schema's refusal of line as its part holds it, nil where the
-// schema takes it.
 func eventPartLineSchemaError(schema *jsonschema.Schema, line timingTestLine) error {
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(line)))
 	if err != nil {
@@ -4709,8 +4475,6 @@ func eventPartLineSchemaError(schema *jsonschema.Schema, line timingTestLine) er
 	return schema.Validate(value)
 }
 
-// timingTestPhase runs the real HTTP collector and part writer. Callers can keep unrelated
-// counts and faults in their fixture without inventing request timing evidence.
 func timingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[string]any {
 	t.Helper()
 	scope := answerScope{name, index}
@@ -4735,10 +4499,6 @@ func timingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[
 		"ended_at": ended, "answers": answers, "request_answers": parts}
 }
 
-// nativeTimingTestPhase is a phase as a real profile makes it, whose recipients make no HTTP topic
-// publish. Its send, role send and webhook go through the real HTTP collector; its publishes are
-// the harness's own native publishes through publishOffered, WaitStreamAccepts and publishFlushed,
-// acknowledged, refused and unflushed, and the real part writer writes them all.
 func nativeTimingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[string]any {
 	t.Helper()
 	refused := errors.New("the test stream refused the publish")
@@ -4925,7 +4685,6 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 			"notifications.load.other.previous":  {{delay: 23 * time.Millisecond}},
 			"notifications.load.other.unscoped":  {{delay: 29 * time.Millisecond}},
 		}}
-		// The drive hooks read the run's knobs; the workload has no NATS connection.
 		w.oc.Run = &EffectiveRun{}
 		hookSubject := bus.KeptRoleSubject("load-hook")
 		scope := answerScope{"native-times", 1}
@@ -5114,7 +4873,6 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 	})
 }
 
-// timingTestEnvelope delays JSON encoding of the real production envelope.
 type timingTestEnvelope struct {
 	envelope listenerwire.Envelope
 	delay    time.Duration
@@ -5149,7 +4907,6 @@ func TestOfferedPublishTimingIncludesEnvelopeEncoding(t *testing.T) {
 		if err := w.publishOffered(ctx, refused, envelope); !errors.Is(err, refusal) {
 			t.Fatalf("the refused encoded publish answered %v", err)
 		}
-		// Non-offered callers encode before publishStored; only its publish is timed.
 		if err := w.publishStored(ctx, stored, workloadRaw(envelope)); err != nil {
 			t.Fatal(err)
 		}
@@ -5206,7 +4963,6 @@ func TestOfferedPublishTimingExcludesCollectorSpill(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The next real observation fills a batch and cannot spill until this lock is released.
 	w.answerFileMu.Lock()
 	release := sync.OnceFunc(w.answerFileMu.Unlock)
 	defer release()
@@ -5223,7 +4979,6 @@ func TestOfferedPublishTimingExcludesCollectorSpill(t *testing.T) {
 		t.Fatalf("the offered publish did not wait for the collector's held spill lock: %v", err)
 	default:
 	}
-	// This is an observed recorder boundary, not a synthetic publish completion time.
 	releasedAt := time.Now().UTC()
 	release()
 	if err := testwait.Receive(t, "the offered publish to finish its real spill", published); err != nil {
@@ -5250,8 +5005,6 @@ func TestOfferedPublishTimingExcludesCollectorSpill(t *testing.T) {
 		samples = append(samples, answer.MS)
 		if answer.Subject != nil && *answer.Subject == subject {
 			offeredRows++
-			// publish_ack and answer_ms are the same monotonic duration; the wall timestamps
-			// agree with it within the judge's microsecond.
 			if !answer.At.Before(releasedAt) || !line.At.Equal(answer.At) || len(w.publishAcks) != 1 ||
 				answer.MS != float64(w.publishAcks[0])/float64(time.Millisecond) ||
 				math.Abs(float64(answer.At.Sub(answer.StartedAt))/float64(time.Millisecond)-answer.MS) > 0.001 {
@@ -5284,7 +5037,6 @@ func TestFailedTimingSpillDoesNotLeakIntoAnotherStep(t *testing.T) {
 	if err := w.answerFile.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Retain the real spilled rows, but make the final partial batch fail when flushed.
 	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -5368,8 +5120,6 @@ func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
 			if (err != nil) != failSecondPart {
 				t.Fatalf("recordReplay failure=%t: %v", failSecondPart, err)
 			}
-			// The drain must use the same samples even after a partial upload, without a raw
-			// replay ledger or a second write of a delivery.
 			if w.answerFile != nil || len(w.answers) != 0 {
 				t.Fatal("replay observations were copied into the request spill")
 			}
@@ -5428,9 +5178,6 @@ func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
 	}
 }
 
-// workloadTestServerReady is whether server, just started, accepts connections before the test
-// gives up (testwait.GiveUpAt): beside the rest of a CI leg's tests, a server can take longer to
-// become ready than any fixed few seconds.
 func workloadTestServerReady(t testing.TB, server *natsserver.Server) bool {
 	end, bounded := testwait.GiveUpAt(t)
 	for !server.ReadyForConnections(time.Second) {
@@ -5441,8 +5188,6 @@ func workloadTestServerReady(t testing.TB, server *natsserver.Server) bool {
 	return true
 }
 
-// registerTestSessionIdentitySource registers source under name until t ends. Every load run reads
-// the registry, so a test that calls it is not parallel.
 func registerTestSessionIdentitySource(t *testing.T, name string, source SessionIdentitySource) {
 	t.Helper()
 	RegisterSessionIdentitySource(name, source)

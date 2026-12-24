@@ -22,10 +22,8 @@ import (
 // DefaultPartSize is the size of each part of a child's output but a stream's last.
 const DefaultPartSize = 1 << 20
 
-// octetStream is the content type of every part of a child's output.
 const octetStream = "application/octet-stream"
 
-// instanceIDPattern is an instance id that is one plain path segment of an object name.
 var instanceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$`)
 
 // ObjectStore writes the write-once objects of one attempt. Each name is relative to the
@@ -49,7 +47,6 @@ type ObjectReader interface {
 	ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, error)
 }
 
-// resultsFolderPrefix is the folder in the bucket that holds every run of results folder folder.
 func resultsFolderPrefix(folder string) string {
 	return "results/" + folder + "/envoy-harness/"
 }
@@ -216,7 +213,6 @@ func (s *ProcessSpool) Start(ctx context.Context, cmd *exec.Cmd) error {
 	return nil
 }
 
-// spool reads stream i to its end into parts.
 func (s *ProcessSpool) spool(ctx context.Context, i int, r io.Reader) {
 	buf := make([]byte, cmp.Or(s.PartSize, DefaultPartSize))
 	n, stored := 0, true
@@ -260,7 +256,6 @@ func (s *ProcessSpool) spool(ctx context.Context, i int, r io.Reader) {
 	s.mu.Unlock()
 }
 
-// writePart writes data as stream i's next part; op names a failed write in the stream's errors.
 func (s *ProcessSpool) writePart(ctx context.Context, i int, data []byte, op string) bool {
 	s.mu.Lock()
 	st := &s.out.Streams[i]
@@ -289,8 +284,6 @@ func (s *ProcessSpool) writePart(ctx context.Context, i int, data []byte, op str
 		ObjectGeneration: ref.ObjectGeneration,
 		SHA256:           ref.SHA256,
 	})
-	// spool writes synchronously before reading again, so this is exactly the part just
-	// stored. Keep its allocation for the next part; Snapshot copies under the same lock.
 	s.pending[i] = s.pending[i][:0]
 	return true
 }
@@ -438,7 +431,6 @@ func (st OutputStream) problems() []string {
 	return problems
 }
 
-// checkParts checks that the parts are numbered from 0 and cover bytes 0 to Bytes with no gap.
 func checkParts(st OutputStream) error {
 	var offset int64
 	for i, p := range st.Parts {

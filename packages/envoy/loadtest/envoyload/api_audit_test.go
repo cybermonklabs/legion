@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// auditCaptured is the directory of the audit fixtures that spike.sh captured.
 var auditCaptured = filepath.Join("testdata", "captured", "audit")
 
 func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
@@ -66,7 +65,6 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 		t.Errorf("the capture's markers read as %v", markers)
 	}
 
-	// An advisory with a client gives its operation, client name, server and account.
 	first := byID["hkiz0wMR0KDQGG74cKleyX"]
 	if first.Operation != "STREAM.CREATE" || first.ClientBucket != "capture-accepted" || first.ClientKind != "Client" ||
 		first.Server != "nats-2" || first.Account != AccountENVOY || first.NoJS || first.UnnamedOtherKind {
@@ -76,12 +74,10 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 		missing.Operation != "STREAM.INFO" || missing.ResponseErrorCode != 10059 || missing.ResponseStatus != 404 {
 		t.Errorf("the captured stream-not-found answer reads as %+v, want err_code 10059 from its parsed response", missing)
 	}
-	// The clustered restore's answer from the stream leader has no subject; it counts in api.total.
 	if restore := byID["n7EjJ3c6ldNlqyO3LGtovE"]; restore.Subject != "" || restore.Operation != "STREAM.RESTORE" || restore.Server != "nats-0" {
 		t.Errorf("the captured subjectless restore answer reads as %+v", restore)
 	}
 
-	// One from NOJS is tallied apart.
 	if len(noJSAdvs) != 3 {
 		t.Fatalf("the capture holds %d NOJS advisories, want 3", len(noJSAdvs))
 	}
@@ -91,8 +87,6 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 		}
 	}
 
-	// The server's own request of CAPTURE_SOURCED (its source consumer JS_SRC_v2IcG3UV) carries a
-	// client of kind JetStream with no name and no user: it counts under no-client.
 	if len(jetStreamKind) != 1 {
 		t.Fatalf("the capture holds %d advisories of client kind JetStream, want CAPTURE_SOURCED's one", len(jetStreamKind))
 	}
@@ -134,8 +128,6 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 		t.Errorf("the tally's unknown clients are %v, want each name the map lacks", tally.UnknownClients)
 	}
 
-	// Negative control: an unnamed client of kind Client is a program connection without its
-	// name; it never counts under no-client, and is counted apart and reported.
 	unnamed := auditAdv{id: "unnamed-1", at: sourced.Timestamp, server: "nats-2", account: AccountENVOY, subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", kind: "Client"}
 	adv, err := ParseAuditAdvisory(unnamed.wireSubject(), unnamed.payload(), "spike-", noJS)
 	if err != nil {
@@ -171,9 +163,7 @@ func TestTheAuditWireNamesTheTrueLineOfAMalformedFrame(t *testing.T) {
 	payload, headers := string(adv.payload()), "NATS/1.0\r\nNats-Line: 3\r\n\r\n"
 	var wire strings.Builder
 	wire.WriteString("INFO {}\r\n")
-	// Lines 2 to 6: the HMSG line, its headers' three lines and its payload's.
 	fmt.Fprintf(&wire, "HMSG %s 1 %d %d\r\n%s%s\r\n", adv.wireSubject(), len(headers), len(headers)+len(payload), headers, payload)
-	// Lines 7 and 8: the MSG line and its payload's.
 	fmt.Fprintf(&wire, "MSG %s 2 %d\r\n%s\r\n", adv.wireSubject(), len(payload), payload)
 	wire.WriteString("BOGUS\r\n")
 	_, err := readAuditWire(strings.NewReader(wire.String()), "spike-", map[string]bool{AccountSYS: true, AccountNOJS: true})
@@ -186,8 +176,6 @@ func TestEveryAPISubjectFormHasItsOperationKey(t *testing.T) {
 	t.Parallel()
 	next := strings.ReplaceAll(natsserver.JSApiRequestNextT, "%s", "*")
 	reset := strings.ReplaceAll(natsserver.JSApiConsumerResetT, "%s", "*")
-	// Each subject constant of nats-server's server/jetstream_api.go (v2.15.4, linked here), with a
-	// subject a request sends.
 	rows := []struct {
 		constant, pattern, example, operation string
 		excluded                              bool
@@ -284,7 +272,6 @@ func TestEveryAPISubjectFormHasItsOperationKey(t *testing.T) {
 			t.Errorf("ClassifyAPISubject(%q) = %q, %v; want an error naming the subject", subject, op, err)
 		}
 	}
-	// An advisory whose subject no form matches fails the step's tally.
 	r := newAuditRig(t, time.Date(2026, 12, 9, 23, 0, 0, 0, time.UTC), "nats-0")
 	r.start(t)
 	t0 := r.clock.Now()
@@ -323,7 +310,6 @@ func TestTheAuditConnectionsArePinnedToTheirServers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// One URL, peer discovery off, no reconnect; the server's id recorded at connect.
 	opts := conn0.nc.Opts
 	if !opts.NoRandomize || opts.AllowReconnect || !opts.IgnoreDiscoveredServers || !slices.Equal(opts.Servers, []string{srv0.ClientURL()}) {
 		t.Errorf("the audit connection's options are %+v, want the one URL, no random order, no discovered servers and no reconnect", opts)
@@ -337,7 +323,6 @@ func TestTheAuditConnectionsArePinnedToTheirServers(t *testing.T) {
 		t.Error("an audit connection to nats-1 that reached nats-0 was taken")
 	}
 
-	// An advisory of another server on this connection is not this connection's.
 	admin := authMustConnect(t, srv0.ClientURL(), HarnessAdminUser)
 	foreign := auditAdv{id: "foreign-1", at: time.Now().UTC(), server: "nats-1", account: AccountENVOY, subject: "$JS.API.INFO", client: HarnessAdminUser}
 	if err := admin.Publish(advisorySubject, foreign.payload()); err != nil {
@@ -354,7 +339,6 @@ func TestTheAuditConnectionsArePinnedToTheirServers(t *testing.T) {
 		t.Errorf("nats-0's connection took %+v, want its own account-info advisory and not nats-1's", c)
 	}
 
-	// Each connection has one subscription: a second one is refused and fails the tally.
 	if err := conn0.Subscribe(">"); err == nil {
 		t.Error("the audit connection took a second subscription")
 	}
@@ -365,7 +349,6 @@ func TestTheAuditConnectionsArePinnedToTheirServers(t *testing.T) {
 		t.Errorf("a second subscription does not fail the tally: %v", engine.Failures())
 	}
 
-	// A disconnect fails the run's tally.
 	conn1, err := connect("nats-1", srv1.ClientURL())
 	if err != nil {
 		t.Fatal(err)
@@ -429,7 +412,6 @@ func TestTheAuditTallyCountsEachStepBetweenTwoVarzReads(t *testing.T) {
 		t.Errorf("nats-0's connection: %+v, want one advisory of another server and one before the first read", c)
 	}
 
-	// Fewer than 2,000 fails; the advisory after step 0's second read is step 1's.
 	r.send("nats-0", 1000, with(func(a *auditAdv) { a.at = t1.Add(10 * time.Second) }))
 	r.reads.server("nats-0").total += 1001
 	r.closeStep(t, "stepped", 1, t2)
@@ -437,7 +419,6 @@ func TestTheAuditTallyCountsEachStepBetweenTwoVarzReads(t *testing.T) {
 		t.Errorf("step 1 holds %d advisories, minimum %v, tolerance %v, failures %v; want 1,001 failing the minimum", s.Advisories, s.MinimumMet, s.WithinTolerance, s.Failures)
 	}
 
-	// A total more than 5% from the change of api.total fails; 5% itself holds.
 	r.send("nats-0", 2200, with(func(a *auditAdv) { a.at = t2.Add(10 * time.Second) }))
 	r.reads.server("nats-0").total += 2000
 	r.closeStep(t, "stepped", 2, t3)
@@ -612,7 +593,6 @@ func TestTheAuditRunReadsAtTheQuietPointAndClosesAtTheMarker(t *testing.T) {
 		shutdown := AuditShutdown{
 			StopProducers: func(context.Context) error { r.reads.note("stop producers and listeners"); return nil },
 			AwaitListeners: func(context.Context) error {
-				// A listener's last API call, made while it shuts down, before its Wait returns.
 				r.clock.Advance(time.Second)
 				a := listener
 				a.at, a.client = r.clock.Now(), "envoy-listener"
@@ -732,7 +712,6 @@ func TestTheAuditRunReadsAtTheQuietPointAndClosesAtTheMarker(t *testing.T) {
 		if d := r.engine.Record().Drain[0]; d.Marker.ReceivedAt != nil {
 			t.Fatalf("the marker reads taken before it arrived: %+v", d.Marker)
 		}
-		// An advisory that arrives after the silence and before the marker still counts.
 		r.send("nats-0", 1, inTransit)
 		r.engine.Receive("nats-0", advisorySubject, marker)
 		if err := testwait.Receive(t, "the tally to close at its marker", done); err != nil {
@@ -769,7 +748,6 @@ func TestADroppedAdvisoryFailsItsSteps(t *testing.T) {
 	r.start(t)
 	quiet := r.clock.Now()
 
-	// The four delivered advisories are step 0's; the client dropped the rest.
 	a := auditAdv{at: quiet.Add(time.Second), server: "nats-0", account: AccountENVOY, subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", client: "envoy-listener"}
 	r.send("nats-0", int(log.Delivered), a)
 	var summary SlowConsumerEvent
@@ -788,7 +766,6 @@ func TestADroppedAdvisoryFailsItsSteps(t *testing.T) {
 	r.reads.server("nats-0").total = log.Delivered + log.Dropped
 	step0End := time.Date(2026, 12, 9, 23, 57, 45, 0, time.UTC)
 	r.closeStep(t, "stepped", 0, step0End)
-	// The summary's count rose past the last error's with no error of its own.
 	r.clock.Set(summary.At)
 	conn.setDropped(summary.Dropped, conn.State().SlowConsumerEvents)
 	r.engine.ObserveDrops("nats-0", summary.Dropped, nil)
@@ -813,9 +790,6 @@ func TestADroppedAdvisoryFailsItsSteps(t *testing.T) {
 	}
 }
 
-// auditShutdownChild is a program that makes one counted JetStream API call while it shuts down:
-// it connects with the raw NATS protocol, says ready, and on SIGTERM asks $JS.API.INFO, prints the
-// answer and exits.
 const auditShutdownChild = `
 import json, os, signal, socket, sys
 host, port, user, name = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
@@ -888,7 +862,6 @@ func TestAuditIncludesRequestsMadeDuringCommonShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The program starts after the quiet point and makes its one API call during shutdown.
 	cmd := exec.Command(python, "-u", "-c", auditShutdownChild, clientURL.Hostname(), clientURL.Port(), HarnessAdminUser, child)
 	cmd.Env = append(os.Environ(), "AUDIT_CHILD_SECRET="+authTestPassword)
 	var stderr strings.Builder
@@ -967,9 +940,6 @@ func TestAuditIncludesRequestsMadeDuringCommonShutdown(t *testing.T) {
 	}
 }
 
-// auditStartServer starts nats-server in this process from the harness's rendered config, with
-// the accounts and users of authTestSpec, as server name; it returns the server and its monitor's
-// base URL.
 func auditStartServer(t *testing.T, name string) (*natsserver.Server, string) {
 	t.Helper()
 	spec := authTestSpec(t)
@@ -1005,8 +975,6 @@ func auditHasFailure(fs []FailureRecord, kind string) bool {
 	return slices.ContainsFunc(fs, func(f FailureRecord) bool { return f.Kind == kind })
 }
 
-// auditAdv is an advisory a test sends: a client named client of kind (Client where a name is
-// given), whose user is user, or client where user is empty; no client object with nullClient.
 type auditAdv struct {
 	id, server, account, subject, client, user, kind string
 	at                                               time.Time
@@ -1043,7 +1011,6 @@ func (a auditAdv) payload() []byte {
 	return data
 }
 
-// auditMemStore is an object store in memory.
 type auditMemStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
@@ -1068,7 +1035,6 @@ func (s *auditMemStore) get(name string) []byte {
 	return s.objects[name]
 }
 
-// auditFakeClock is a clock whose waits pass at once, moving it on by their length.
 type auditFakeClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -1103,9 +1069,6 @@ func (c *auditFakeClock) Set(t time.Time) {
 	c.now = t
 }
 
-// auditFakeServer is a server as the fake reads answer for it. unlisted is how many /subsz reads
-// do not list its audit connection (-1: none does); varz are answers it gives first; onVarz runs
-// before each other /varz answer.
 type auditFakeServer struct {
 	name, id   string
 	cid        uint64
@@ -1133,8 +1096,6 @@ func (s *auditFakeServer) varzJSON(now time.Time) []byte {
 	return data
 }
 
-// auditFakeReads answers the audit run's reads from fake servers on the fake clock, and keeps the
-// order of the reads, markers and shutdown steps.
 type auditFakeReads struct {
 	mu      sync.Mutex
 	clock   *auditFakeClock
@@ -1207,8 +1168,6 @@ func (r *auditFakeReads) SystemVarz(_ context.Context, serverID string) ([]byte,
 	return nil, fmt.Errorf("no server id %s", serverID)
 }
 
-// auditFakeConn is an audit connection whose messages a test hands the engine. Its marker goes
-// straight to the engine unless holdMarker, when the test delivers it from markers.
 type auditFakeConn struct {
 	mu         sync.Mutex
 	state      AuditConnState
@@ -1246,8 +1205,6 @@ func (c *auditFakeConn) PublishMarker(payload []byte) error {
 
 func (c *auditFakeConn) Close() error { return nil }
 
-// auditRig is an audit run on fake servers, fake connections and the fake clock: accounts ENVOY
-// and NOJS, the program map's envoy-listener, and polls of a second.
 type auditRig struct {
 	clock  *auditFakeClock
 	reads  *auditFakeReads
@@ -1290,7 +1247,6 @@ func newAuditRig(t *testing.T, start time.Time, servers ...string) *auditRig {
 	return r
 }
 
-// setServerID gives server another id, before the run reads it.
 func (r *auditRig) setServerID(server, id string) {
 	r.reads.server(server).id = id
 	conn := r.conns[server]
@@ -1299,7 +1255,6 @@ func (r *auditRig) setServerID(server, id string) {
 	conn.state.ServerID = id
 }
 
-// start is readiness and the quiet point.
 func (r *auditRig) start(t *testing.T) {
 	t.Helper()
 	if err := r.engine.CheckReadiness(testwait.Context(t)); err != nil {
@@ -1310,7 +1265,6 @@ func (r *auditRig) start(t *testing.T) {
 	}
 }
 
-// send hands server's connection n copies of a, each with an id of its own.
 func (r *auditRig) send(server string, n int, a auditAdv) {
 	for range n {
 		r.sent++
@@ -1319,7 +1273,6 @@ func (r *auditRig) send(server string, n int, a auditAdv) {
 	}
 }
 
-// closeStep ends a step at the time at.
 func (r *auditRig) closeStep(t *testing.T, phase string, index int, at time.Time) {
 	t.Helper()
 	r.clock.Set(at)
@@ -1328,8 +1281,6 @@ func (r *auditRig) closeStep(t *testing.T, phase string, index int, at time.Time
 	}
 }
 
-// auditControlLeaveOutEveryTenth leaves out each server's every tenth advisory, in the order its
-// connection received them, as controls/h-v-api-audit-tenth-left-out.patch does.
 func auditControlLeaveOutEveryTenth(advs []auditControlAdvisory) []auditControlAdvisory {
 	seq := map[string]int{}
 	return slices.DeleteFunc(slices.Clone(advs), func(a auditControlAdvisory) bool {
@@ -1365,7 +1316,6 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 		return data, &rec
 	}
 
-	// The minimum of 2,000 advisories a step is read from the record, before any copy's change.
 	_, original := read(t, apiAuditControlFiles[0].file)
 	stated := auditOf(t, original)
 	if len(stated.Steps) != len(SteppedSchedulePoints) {
@@ -1380,7 +1330,6 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 		t.Errorf("the record's whole run holds %d advisories against %d calls, want them equal", w.Advisories, w.APITotalDelta)
 	}
 
-	// -make-control-record makes each committed file, and each passes h-v-api-audit.
 	dir := t.TempDir()
 	if err := MakeAPIAuditControlRecords(dir); err != nil {
 		t.Fatal(err)
@@ -1420,8 +1369,6 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 		}
 	}
 
-	// A copy that also leaves out a tenth fails each step's total and the whole run's, and only
-	// those: its steps still hold the minimum.
 	tenth, err := apiAuditControlRecord("api-audit-control-tenth-out", func(advs []auditControlAdvisory) []auditControlAdvisory {
 		return auditControlLeaveOutEveryTenth(auditControlLeaveOutLast(20)(advs))
 	})
@@ -1449,7 +1396,6 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 			t.Errorf("the tenth-out copy's %s reads %s (%s), want %s", v.ID, v.Status, v.Detail, want)
 		}
 	}
-	// As the tenth-left-out control, which expects those two clauses to fail, it passes.
 	tenth.Run.MustPass, tenth.Run.ExpectFail = false, []string{"audit.step-total", "audit.whole-total"}
 	if report, err := JudgeRecord(ctx, "h-v-api-audit", tenth, JudgeOptions{}); err != nil || !report.Passed {
 		t.Errorf("the tenth-out copy as its control reads %s (%s, %v)\n%s", report.Status, report.Error, err, verdictText(report))

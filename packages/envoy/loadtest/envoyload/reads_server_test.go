@@ -12,7 +12,6 @@ import (
 	"github.com/google/pprof/profile"
 )
 
-// capturedServerID is the server nats-0 of the captures under testdata/captured/nats and audit.
 const capturedServerID = "NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL"
 
 func capturedTime(t *testing.T, text string) time.Time {
@@ -24,7 +23,6 @@ func capturedTime(t *testing.T, text string) time.Time {
 	return at
 }
 
-// replaceOnce replaces the one old of s, failing where s has none.
 func replaceOnce(t *testing.T, s, old, replacement string) string {
 	t.Helper()
 	if strings.Count(s, old) != 1 {
@@ -314,7 +312,6 @@ func TestTheServerReadsParseTheCapturedMonitorAnswers(t *testing.T) {
 func TestTheMemStatsSectionSumsToSys(t *testing.T) {
 	t.Parallel()
 	captured := string(capturedBytes(t, "nats/heap-debug1.txt"))
-	// A copy whose Stack has less in use than its sys, so that reading in use as sys shows.
 	stackSplit := replaceOnce(t, captured, "# Stack = 1441792 / 1441792\n", "# Stack = 1048576 / 1441792\n")
 	for _, row := range []struct {
 		name     string

@@ -29,10 +29,8 @@ import (
 const (
 	// DefaultRelayLogSetting is the setting that turns on the delivery change's relay log records.
 	DefaultRelayLogSetting = "ENVOY_RELAY_LOG"
-	// cranePackage is the pinned crane that exports an image's files.
-	cranePackage = "github.com/google/go-containerregistry/cmd/crane@v0.22.1"
-	// maxCommandOutput caps the bytes of a failed command's output kept in its error.
-	maxCommandOutput = 4096
+	cranePackage           = "github.com/google/go-containerregistry/cmd/crane@v0.22.1"
+	maxCommandOutput       = 4096
 )
 
 var (
@@ -40,9 +38,6 @@ var (
 	digestPattern = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 )
 
-// programPackages is the main package each program of a build is built from, relative to
-// packages/envoy: the listener's and Dispatch's own directories under cmd/, and the probe's,
-// cmd/envoy-probe. An image carries each as usr/local/bin/envoy-<program> (CraneExport).
 var programPackages = map[string]string{
 	programListener: "cmd/listener",
 	programDispatch: "cmd/dispatch",
@@ -170,7 +165,6 @@ func BuildProgram(ctx context.Context, spec BuildSpec, out string, fetch DigestF
 		var refs []PatchRef
 		if refs, err = patchRefs(spec.Controls); err == nil {
 			r.Controls = refs
-			// A list another build left beside out is no list of this one's commit.
 			if err = os.Remove(servedSeriesFile(out)); errors.Is(err, fs.ErrNotExist) {
 				err = nil
 			}
@@ -195,11 +189,8 @@ func BuildProgram(ctx context.Context, spec BuildSpec, out string, fetch DigestF
 	return r, nil
 }
 
-// servedSeriesFile is where GitBuild keeps, beside out, the served-series list of the listener it
-// built to out.
 func servedSeriesFile(out string) string { return out + ".served-series" }
 
-// readServedSeries is each line of the served-series list file, nil where there is no such file.
 func readServedSeries(file string) ([]string, error) {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -261,9 +252,6 @@ func (c CraneExport) Fetch(ctx context.Context, program, digest, out string) err
 	return extractImageFile(image, "usr/local/bin/envoy-"+program, out)
 }
 
-// extractImageFile writes the regular file name of the tar at image to out as an executable,
-// mode 0755. programfile.Write writes it, since the run starts the program while other goroutines
-// of its process start commands; its content is read from the tar on local disk.
 func extractImageFile(image, name, out string) error {
 	f, err := os.Open(image)
 	if err != nil {
@@ -319,7 +307,6 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 	if err := run(ctx, g.Repo, "git", "worktree", "add", "--detach", dir, spec.Commit); err != nil {
 		return err
 	}
-	// The binary is outside the checkout: a worktree left behind costs disk, never the build.
 	defer func() { _ = run(context.WithoutCancel(ctx), g.Repo, "git", "worktree", "remove", "--force", dir) }()
 	for _, control := range spec.Controls {
 		patch, err := filepath.Abs(control)
@@ -372,9 +359,6 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 	return os.WriteFile(servedSeriesFile(out), data, 0o644)
 }
 
-// linkerPaths finds the package-level variable of each name in the module at moduleDir and
-// returns its -X path. A main package's variable counts only in mainPackage, the directory of the
-// one main package the build links, relative to moduleDir.
 func linkerPaths(moduleDir, mainPackage string, names []string) (map[string]string, error) {
 	modFile, err := os.ReadFile(filepath.Join(moduleDir, "go.mod"))
 	if err != nil {

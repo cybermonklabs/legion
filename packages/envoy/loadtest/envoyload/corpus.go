@@ -205,9 +205,6 @@ func LoadAndVerifyCorpus(dir string) (CorpusManifest, map[string][]byte, error) 
 	return manifest, snapshot.files, nil
 }
 
-// corpusManifestFiles lists the files a manifest.json of either form names besides itself, each
-// once, in the manifest's order: the generator's files, or version 1's files and delivery bodies.
-// The driver downloads a staged corpus by this list.
 func corpusManifestFiles(raw []byte) ([]string, error) {
 	var names []string
 	if isGeneratorManifest(raw) {
@@ -241,7 +238,6 @@ func corpusManifestFiles(raw []byte) ([]string, error) {
 	return unique, nil
 }
 
-// checkCorpusPath refuses a path that is not one plain relative path inside the corpus directory.
 func checkCorpusPath(name string) error {
 	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
 		return fmt.Errorf("corpus: unsafe relative path %q", name)
@@ -249,8 +245,6 @@ func checkCorpusPath(name string) error {
 	return nil
 }
 
-// corpusSnapshot holds the bytes of each corpus file read so far, each read once through root, so
-// that a file a manifest names twice is checked against both of its entries.
 type corpusSnapshot struct {
 	root   *os.Root
 	files  map[string][]byte
@@ -261,7 +255,6 @@ func newCorpusSnapshot(root *os.Root, manifest []byte) *corpusSnapshot {
 	return &corpusSnapshot{root: root, files: map[string][]byte{"manifest.json": manifest}, hashes: map[string]string{}}
 }
 
-// verify reads name and checks its SHA-256 against hash and, where size is not nil, its byte count.
 func (s *corpusSnapshot) verify(name, hash string, size *int64) error {
 	if err := checkCorpusPath(name); err != nil {
 		return err
@@ -290,7 +283,6 @@ func (s *corpusSnapshot) verify(name, hash string, size *int64) error {
 	return nil
 }
 
-// corpusUsage is envoy-corpus's two forms: the fixture corpus, and the reduction of a generator's corpus.
 const corpusUsage = `usage: loadgen envoy-corpus -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]
        loadgen envoy-corpus reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>
          (-out may hold one README.md, which it keeps)`

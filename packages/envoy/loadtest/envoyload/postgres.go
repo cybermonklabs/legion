@@ -12,12 +12,8 @@ import (
 	"time"
 )
 
-// startRecordedPostgres starts the attempt's Unix-socket-only database and installs pgvector.
-// Every command belongs to rec, including on a setup failure; finalization stops the supervisor.
-// No command starts once ctx has ended, and each wait for a command ends with ctx.
 func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir string, command func(context.Context, string, ...string) *exec.Cmd, readyTimeout time.Duration) (string, error) {
 	if command == nil {
-		// The recorder, not CommandContext's SIGKILL, owns shutdown and the TERM trap.
 		command = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
 	}
 	bin, err := exec.LookPath("pg_ctl")
@@ -30,8 +26,6 @@ func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir st
 		bin = matches[len(matches)-1]
 	}
 	dir := filepath.Join(workDir, "postgres")
-	// start starts one stage's command while ctx lives. Its output's writes outlive ctx, since the
-	// finalization drains every command already started.
 	start := func(program, instanceID string, cmd *exec.Cmd) (*ProcessSpool, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("Postgres setup: %s not started: %w", instanceID, err)
@@ -54,11 +48,6 @@ func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir st
 	if !child.Output().WaitResult.Succeeded() {
 		return "", errors.New("Postgres setup: initdb failed; see postgres-init output")
 	}
-	// The recorded supervisor owns shutdown even if startup fails. TERM exits through its
-	// exit trap, whose failed stop remains a failed supervisor exit. The server preloads
-	// pg_textsearch, which Dispatch's search migration creates and refuses to run without, with its
-	// segment compression off as production's database flag sets it (loadtest/stack.sh does the
-	// same): a server whose image lacks the library fails here, at its start, not in a migration.
 	script := `trap '"$1" -D "$2/data" -m fast -w stop || exit $?' EXIT
 trap 'exit 0' TERM INT
 "$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433 -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off" -w start || exit
