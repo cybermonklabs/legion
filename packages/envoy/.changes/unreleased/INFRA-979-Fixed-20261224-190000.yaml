@@ -9,9 +9,10 @@ body: |-
   caused it (a head write's, else the head row's: a dropped spelling, the stored pass's move of a
   headed pull request, a head write that names no id); a move of a pull request Dispatch holds no
   head row of, and one of a row written before the migration, names none. Dispatch still keeps one
-  head row per owner/name and number under the same guards; a head write whose repository id
-  differs from the row's, both known, records a move from no issue naming its own id where the
-  guard applies it, even where the issue is unchanged. A repository deleted and re-created under
+  head row per owner/name and number under the same guards; a complete head write whose
+  repository id differs from the row's, both known, records a move from no issue naming its own id
+  where the guard applies it, even where the issue is unchanged. An incomplete write leaves the
+  row's id, so the next complete write still finds the change. A repository deleted and re-created under
   the same name, whose new pull request reaches the number of a merged old one, isn't attributed
   until Dispatch's head state is keyed by repository id (follow-up INFRA-9951). The server.started
   announcement lists

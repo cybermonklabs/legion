@@ -318,17 +318,20 @@ func markHeadNotStored(err error) error {
 // head stays the open head, and a push one second later keeps its former head. A head the
 // delivery reconcile or a read-through learns, which carry no `before`, records no former head.
 //
-// The row's repository_id is the write's RepositoryID where it names one, else the row's, under
-// the guard every other column is written under, and an attribution move this write appends names
-// the repository id of the write that caused it: the write's RepositoryID, else the row's where the
-// write names none, and none where neither does (IssuePullRequestAttributionEventPayload). A
-// spelling the write drops gives its move the surviving row's id, else the dropped row's. The row is
-// one per owner/name and number, as before: a write whose RepositoryID differs from the row's, both
-// known, writes the same row under the same guards, and where the guard applies it, it appends a
-// move even where the issue is the row's, from no issue, naming the write's id, since it credits
-// another repository's pull request. A write the guard refuses, such as an open pull request of a
-// repository re-created under the name of one whose pull request of that number merged, appends
-// nothing (INFRA-9951 keys the head state by repository id).
+// The row's repository_id is the write's RepositoryID where it names one and the write may replace
+// the row's issue (AttributionComplete), else the row's, under the guard every other column is
+// written under: an incomplete write leaves it, so the next complete write of a changed repository
+// still finds the change. An attribution move this write appends names the repository id of the
+// write that caused it: the write's RepositoryID, else the row's where the write names none, and
+// none where neither does (IssuePullRequestAttributionEventPayload). A spelling the write drops
+// gives its move the surviving row's id, else the dropped row's. The row is one per owner/name and
+// number, as before: a complete write whose RepositoryID differs from the row's, both known, writes
+// the same row under the same guards, and where the guard applies it, it appends a move even where
+// the issue is the row's, from no issue, naming the write's id, since it credits another
+// repository's pull request; a write whose attribution the recheck after the row lock refused
+// appends none, and the owed read decides. A write the guard refuses, such as an open pull request
+// of a repository re-created under the name of one whose pull request of that number merged,
+// appends nothing (INFRA-9951 keys the head state by repository id).
 //
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
@@ -444,7 +447,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		recordMove := records && (otherRepository || !sameText(left, head.IssueKey))
+		recordMove := records && head.AttributionComplete && (otherRepository || !sameText(left, head.IssueKey))
 		if recordMove {
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
 				return headWritten{}, markHeadNotStored(err)
@@ -839,7 +842,8 @@ var upsertHeadQuery = `
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
 		url = excluded.url,
-		repository_id = coalesce(excluded.repository_id, stored.repository_id),
+		repository_id = case when $13::boolean then coalesce(excluded.repository_id, stored.repository_id)
+			else stored.repository_id end,
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end

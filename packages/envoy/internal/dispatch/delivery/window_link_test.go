@@ -637,6 +637,80 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	}
 }
 
+func TestARepositoryChangeEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx, pool := t.Context(), r.pool
+	seedWindowRepository(t, ctx, pool)
+	seedLinkIssues(t, ctx, pool, 3)
+	seedReadHead(t, ctx, pool, "acme/widgets", 20, "open", "LINK-3")
+	if _, err := pool.Exec(ctx, `update pull_request_heads set repository_id = 101 where repo = 'acme/widgets' and number = 20`); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.rest[20] = linkTestPull(20, "LINK-3: the work")
+	fake.mu.Unlock()
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+	t.Cleanup(release)
+	if _, err := holder.Exec(ctx, `select from pull_request_heads where repo = 'acme/widgets' and number = 20 for no key update`); err != nil {
+		t.Fatal(err)
+	}
+	intake := newIntake(tuningFor(t), nil, pool, nil, r.github, events.NewBroker(), nil, r.attributor)
+	done := make(chan error, 1)
+	go func() {
+		_, err := intake.recordPullRequestHead(ctx, map[string]string{
+			"kind": "pr", "action": "edited", "repo": "acme/widgets", "number": "20", "repository_id": "202",
+			"title": "LINK-3: the work", "body": "", "head_ref": "branch-20",
+			"head_repo": "acme/widgets", "head_sha": "head-20", "base_ref": "main",
+			"state": "open", "merged": "false", "url": "https://github.com/acme/widgets/pull/20",
+			"updated_at": "2026-03-01T00:00:00Z",
+		}, 20)
+		done <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	link, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, link)
+	const url = "https://github.com/acme/widgets/pull/20"
+	if _, err := link.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ('LINK-1', $1, 'url')`, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RunWrite(ctx, link, func(b *store.WriteBatch) error {
+		r.attributor.QueueLinkedReads(b, []string{url})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Commit(ctx); err != nil {
+		t.Fatalf("commit the link while repository 202's event is waiting for the head lock: %v", err)
+	}
+	release()
+	if err := testwait.Receive(t, "repository 202's event after the head lock is released", done); err != nil {
+		t.Fatalf("the event: %v", err)
+	}
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)); got != "LINK-3, unread" {
+		t.Fatalf("#20 after repository 202's event waited across a link commit = %s, want LINK-3, unread", got)
+	}
+	for _, issue := range []string{"LINK-1", "LINK-3"} {
+		if moves := movesOf(t, ctx, pool, issue, 20); len(moves) != 0 {
+			t.Errorf("%s's moves of #20 after an event the link overtook = %+v, want none: the owed read decides the credit", issue, moves)
+		}
+	}
+	var repositoryID int64
+	if err := pool.QueryRow(ctx, `select coalesce(repository_id, 0) from pull_request_heads where repo = 'acme/widgets' and number = 20`).Scan(&repositoryID); err != nil {
+		t.Fatal(err)
+	}
+	if repositoryID != 101 {
+		t.Errorf("#20's repository id after an event the link overtook = %d, want 101: an incomplete write leaves it", repositoryID)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	t.Parallel()

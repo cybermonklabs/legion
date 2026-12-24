@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -328,6 +329,17 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequestsToTheWebhookIntake(t *testing
 	}
 	if got, want := movesOf(t, ctx, pool, issues.own, 1922), []creditedMove{{"", issues.own, 101}, {"", issues.own, 202}}; !slices.Equal(got, want) {
 		t.Errorf("%s's moves of #1922 = %+v, want %+v: one credit for each repository's pull request", issues.own, got, want)
+	}
+
+	deliver(1942, 101, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: "2026-11-28T12:00:00Z"})
+	deliver(1942, 202, "edited", firstSourcePull{title: "feat: the work", body: strings.Repeat("x", 50_000) + "\n\nDispatch: " + issues.own,
+		branch: "topic", updated: "2026-11-28T12:01:00Z"})
+	if head := readRepositoryHead(t, ctx, pool, 1942); head.repositoryID == nil || *head.repositoryID != 101 {
+		t.Errorf("after repository 202's cut body of #1942 the head row is %s; want repository 101's still: an incomplete write leaves the id", head)
+	}
+	deliver(1942, 202, "edited", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: "2026-11-28T12:02:00Z"})
+	if got, want := movesOf(t, ctx, pool, issues.own, 1942), []creditedMove{{"", issues.own, 101}, {"", issues.own, 202}}; !slices.Equal(got, want) {
+		t.Errorf("%s's moves of #1942 = %+v, want %+v: repository 202's complete write after its incomplete one credits it", issues.own, got, want)
 	}
 
 	deliver(1923, 0, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic"})

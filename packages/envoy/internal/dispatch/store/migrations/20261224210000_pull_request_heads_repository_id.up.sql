@@ -1,10 +1,10 @@
 -- pull_request_heads.repository_id is GitHub's numeric id of the pull request's own repository (the
 -- base repository): the `pull_request` envelope's repository_id, or base.repo.id of the REST read of
 -- the pull request that the head write carries (delivery.UpsertPullRequestHead). A write that names
--- none keeps the row's. A repository keeps its id through every rename, and a repository made later
--- under an old name has an id of its own, so each issue.pull_request_attribution_changed event a
--- head row decides names the repository by the id too (its repository_id), and a reader can tell
--- two repositories that held one name apart.
+-- none, or that may not replace the row's issue (an incomplete attribution), keeps the row's. A
+-- repository keeps its id through every rename, and a repository made later under an old name has
+-- an id of its own, so each issue.pull_request_attribution_changed event names the repository by
+-- the id too (its repository_id), and a reader can tell two repositories that held one name apart.
 --
 -- No stored row is backfilled: a row reads null until its next head write that names an id, and an
 -- attribution event of such a row names none. The previous release names its insert columns and
