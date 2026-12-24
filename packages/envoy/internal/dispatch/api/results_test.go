@@ -3684,8 +3684,9 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		github.answersPulls(openPullAt(91, issue.Key))
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
-			pullAsks: 1,
-			stored:   storedRows{heads: 1, events: 1},
+			pullAsks:   1,
+			heads:      1,
+			eventTypes: []string{delivery.AttributionEventType},
 		})
 		for _, answered := range []struct {
 			who  string
@@ -3750,7 +3751,9 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
 			compareAsks: 3,
-			stored:      storedRows{heads: 1, branches: 4, events: 1},
+			heads:       1,
+			branches:    4,
+			eventTypes:  []string{delivery.AttributionEventType, model.EngineEventPullRequestFinalized},
 		})
 		for _, answered := range []struct {
 			who  string
@@ -3888,7 +3891,8 @@ func countStoredRows(t *testing.T, database *store.Store) storedRows {
 
 type readOnlyDrive struct {
 	pullAsks, compareAsks int
-	stored                storedRows
+	heads, branches       int
+	eventTypes            []string
 }
 
 type timedResultsRead struct {
@@ -3915,6 +3919,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 	path := "/api/v1/issues/" + issueKey + "/results"
 	settleAndQuiesce(t, rig, fixture.documents)
 	before := countStoredRows(t, rig.database)
+	eventBefore := eventHead(t, rig.database)
 	drives := []struct {
 		what  string
 		serve func() *httptest.ResponseRecorder
@@ -3942,10 +3947,17 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 		}
 		after := countStoredRows(t, rig.database)
 		stored := storedRows{heads: after.heads - before.heads, branches: after.branches - before.branches, events: after.events - before.events}
-		if stored != step.drive.stored {
-			t.Fatalf("%s left %d more pull request heads, %d more branch answers and %d more events, want %d, %d and %d",
-				step.what, stored.heads, stored.branches, stored.events,
-				step.drive.stored.heads, step.drive.stored.branches, step.drive.stored.events)
+		var eventTypes []string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select array(select type from events where id > $1 order by id)
+		`, eventBefore).Scan(&eventTypes); err != nil {
+			t.Fatalf("%s: read the appended events: %v", step.what, err)
+		}
+		want := storedRows{heads: step.drive.heads, branches: step.drive.branches, events: len(step.drive.eventTypes)}
+		if stored != want || !slices.Equal(eventTypes, step.drive.eventTypes) {
+			t.Fatalf("%s left %d more pull request heads, %d more branch answers and %d more events %q, want %d, %d and %q",
+				step.what, stored.heads, stored.branches, stored.events, eventTypes,
+				want.heads, want.branches, step.drive.eventTypes)
 		}
 	}
 	first := answerButReadTimes(t, "the first read-only read", reads[0])
