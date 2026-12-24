@@ -1,10 +1,5 @@
 package record
 
-// news_holders.go is the one rule for who holds an agent's news of the approved design: the claim
-// of the member's running step that agent works (NewsClaims.HolderOf), what the record holds of
-// that claim (ReadOwedHolders), and whether a news-only start reaches it (NewsClaimTakes), so the
-// daemon's reconcile, its start and its send read the rule from one place.
-
 import (
 	"context"
 	"fmt"
@@ -18,22 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ToldKey names one told row: an audience of one issue, and for the holder audience the agent
-// whose record it is (DesignTold.Agent).
 type ToldKey struct {
 	Issue    string
 	Audience DesignAudience
 	Agent    claim.Agent
 }
 
-// OwedNewsItem is one item of a tree's owed news with the told row it is owed to.
 type OwedNewsItem struct {
 	Told ToldKey
 	Item NewsItem
 }
 
-// OwedNewsItems is every item news owes, each with its told row: each member agent's to its own
-// record, and the architect's to the tree root's architect row.
 func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 	var items []OwedNewsItem
 	for _, member := range news.Members {
@@ -47,14 +37,6 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 	return items
 }
 
-// NewsHolder is the claim that holds one agent's step of a member now, as the reconcile, the start,
-// the send and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the
-// role of the member's step that takes work and that agent works (PhaseHolder), or, for the
-// agent's step at accepting, the architect that owns the member. Issue is the issue whose role that
-// claim holds, the member itself or the issue the owning architect's token names, Role is that
-// role, Phase is the phase of that running step (accepting for the owning architect, empty for the
-// tree root's architect row), Task is the task of that step, whose line a holder at accepting
-// answers a move back on (empty for the root's architect row), and Token is the claim's.
 type NewsHolder struct {
 	Issue Issue
 	Role  claim.Role
@@ -63,11 +45,6 @@ type NewsHolder struct {
 	Token claim.Token
 }
 
-// PhaseHolder reads the claim of the stored run that works agent's open step.
-// A step that has not started uses the assigned claim name until its run exists.
-// Each step's run is read at the step's own place (RunOfStep, RunningStep.At), so where two tasks
-// each stand at a step of one role, each agent's holder is the claim of its own step, and a later
-// step of a join is held by the run at its own place, not by the run of the join's first step.
 func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	if len(member.Running) == 0 {
 		return NewsHolder{}, false, nil
@@ -105,9 +82,6 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 	return NewsHolder{}, false, nil
 }
 
-// newsAgent is the name whose record keeps the news of step: the agent of its stored run's claim,
-// or the assigned name before a run starts. A step with no assigned issue agent keeps the issue's
-// own record, including the key owner's acceptance and retro.
 func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 	if step.RunsAsAgent != "" && open {
 		_, agent, _ := run.Claim.Cut()
@@ -116,18 +90,6 @@ func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 	return step.RunsAsAgent
 }
 
-// NewsClaims names the holder of each member of one tree (HolderOf). project is the tree's project
-// token, read from its root's record as the daemon's notice routing reads it, "" where that
-// project names none. members is the tree's issues by key, none of them or every one: a caller
-// hands over the facts it read of the tree in its own transaction, whole (NewsFacts:
-// NewNewsClaims, Seed), and Member reads the tree whole on a miss. So the owner walk, which climbs
-// through a member's parents, reads every issue of the tree (owningIssue). Every reader takes a
-// member's issue from the record, through Member or, at the daemon's send, through Store.Issue,
-// which skips a key the record holds no issue of. So none mistakes such a key for an issue in no
-// phase. ownerRuns reads the owner walk's runs over the tree (OwnerRuns), which a reader with a
-// live view of the claims names (WithOwnerRuns), nil for a reader that weighs the claims the store
-// records (ArchitectRuns). owner is that walk, built the first time an owner is asked
-// (owningIssue), and nil until then. openRuns caches each member's open runs for this read.
 type NewsClaims struct {
 	project   string
 	root      Issue
@@ -137,16 +99,8 @@ type NewsClaims struct {
 	owner     func(Issue) string
 }
 
-// OwnerRuns reads in tx the owner walk's runs over tree, the issues of one tree by key (TreeByKey),
-// whose claim project token is project: whether an architect's claim holds its role for the walk
-// (OwningIssue's runs).
 type OwnerRuns func(ctx context.Context, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error)
 
-// NewNewsClaims names the holders of root's tree. facts is what the caller read of the tree in its
-// transaction (TreeNewsFacts), every issue of the tree among it, or nil for a caller that read
-// none: Member then reads the tree's issues the first time it is asked, or a later reader of the
-// facts hands them over (Seed). It takes the facts, never a list of issues, so c holds every issue
-// of the tree or none.
 func NewNewsClaims(root Issue, facts *NewsFacts) *NewsClaims {
 	claims := &NewsClaims{root: root}
 	claims.project, _ = claim.ProjectToken(root.Project)
@@ -159,12 +113,8 @@ func NewNewsClaims(root Issue, facts *NewsFacts) *NewsClaims {
 	return claims
 }
 
-// Root is the tree root whose tree c names the holders of.
 func (c *NewsClaims) Root() Issue { return c.root }
 
-// Seed holds each issue and its open runs from facts where c has not read that key yet.
-// Members with no runs are cached too. Facts and any cached values were read in the same
-// transaction, so Member and readRuns need not read them again.
 func (c *NewsClaims) Seed(facts *NewsFacts) {
 	var unread map[string][]Run
 	for _, member := range facts.Members {
@@ -192,11 +142,6 @@ func (c *NewsClaims) Seed(facts *NewsFacts) {
 	}
 }
 
-// Member is the issue of c's tree whose key is key. Where c holds no issue of key, it holds none
-// of the tree's (NewsClaims) or key is of no issue of the tree, and the tree's issues are read
-// again, whole (Store.TreeIssues), in the caller's transaction, so a member no caller handed over
-// is still named by its real phase. A key the record holds no issue of in the tree is an error: the
-// zero issue stands in no phase, names no holder, and would read as told at its next start.
 func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key string) (Issue, error) {
 	if issue, held := c.members[key]; held {
 		return issue, nil
@@ -215,7 +160,6 @@ func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key s
 	return issue, nil
 }
 
-// readRuns reads a member's open runs once for every agent whose news is being read.
 func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, issue string) ([]Run, error) {
 	if runs, read := c.openRuns[issue]; read {
 		return runs, nil
@@ -231,26 +175,6 @@ func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, iss
 	return runs, nil
 }
 
-// HolderOf is the one answer to which claim holds agent's step of member now, and whether one does:
-// for the agent's step at accepting (a running step of member that runs as accepting, that neither
-// the member's hold nor its own task's holds, and whose news agent, newsAgent, is agent, as OwedNews
-// names the agent of each step's news), the architect that owns member (owningIssue: the owner walk
-// from the member itself, as the reviewer's approval notice that moved it there was routed and as
-// sign_off accepts it, which ends at its own architect while that claim holds its role, else at the
-// nearest one above it whose claim does, else at the tree root's), told on the record of agent, its
-// accepting step's; for any other step, the claim that works the role of the agent's step that
-// takes work, read from the member's stored runs (PhaseHolder). It reads the agent's own step,
-// never the member's phase, which names the least finished task of a plan of several, so the
-// acceptance of one task is held while another task works behind it. The daemon's reconcile hands
-// an agent's news to it, a start carries the news of the agents it holds, a send tells an agent
-// only while the claim it is held for is it, and the root architect's summary says how it is told.
-//
-// An agent it names no holder of is held by no claim, in every one of those readers alike: an
-// agent that works no step that takes work, the agent of a held acceptance, and a token that cannot
-// be built, the owning architect's among them. No news-only start is queued for such an agent, no
-// start attaches its news, a send drops it, and the summary says that the next start of its phase
-// tells it, as it says of a member whose holder has no claim. The walk is read in the caller's
-// transaction, once.
 func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	if c.project == "" {
 		return NewsHolder{}, false, nil
@@ -277,10 +201,6 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 	return NewsHolder{Issue: owner, Role: claim.RoleArchitect, Phase: phase.Accepting, Task: accepting.Task, Token: token}, true, nil
 }
 
-// acceptingStepOf is the running step of member at accepting whose news agent is agent (newsAgent
-// over member's open runs), and whether member runs one. A step that the member's hold or its own
-// task's holds is none, as such a step of a phase worker takes no work (TakesWork): no claim holds
-// it until the hold ends.
 func (c *NewsClaims) acceptingStepOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (RunningStep, bool, error) {
 	steps := member.RunningAt(phase.Accepting)
 	if member.Hold != nil || len(steps) == 0 {
@@ -301,13 +221,6 @@ func (c *NewsClaims) acceptingStepOf(ctx context.Context, tx pgx.Tx, records Sto
 	return RunningStep{}, false, nil
 }
 
-// HoldsRecord is the holder of the step of an agent of member whose record is the one a delivery
-// names (agent, DeliveryNewsItem.Agent: the record ToldRow answers for that step's agent over told,
-// the agent's own, or the issue's own, "", where it has none), as HolderOf names that step's
-// holder, where token's claim is that holder, and whether it is. The daemon's send tells a holder's
-// item or opening only while its reader holds such a step: the record says what that step's agent
-// took, and a claim that holds no step whose agent reads it is told nothing of it. The holder names
-// the phase and the task of that step, which the send's holder form answers by.
 func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, member Issue, told []DesignTold,
 	agent claim.Agent, token claim.Token) (NewsHolder, bool, error) {
 	runs, err := c.readRuns(ctx, tx, records, member.Key)
@@ -331,12 +244,6 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 	return NewsHolder{}, false, nil
 }
 
-// owningIssue is the key of the issue whose architect owns member now: the owner walk from the
-// member itself (OwningIssue), built once for c's tree in the caller's transaction. The walk climbs
-// through the member's parents, so it reads every issue of the tree: c holds every one or none
-// (NewsClaims), and where it holds none, Member reads them, once, with the root's key. Its runs are
-// read once too, in the caller's transaction: by the reader the caller named (WithOwnerRuns), else
-// over the architect claims the store records (ArchitectRuns).
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
 	if c.owner != nil {
 		return c.owner(member), nil
@@ -359,19 +266,11 @@ func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, 
 	return c.owner(member), nil
 }
 
-// WithOwnerRuns makes c weigh the owner walk by the runs read reads, in place of the claims the
-// store records (ArchitectRuns). The daemon's start names its outbox's live view of its machines
-// (its liveOwnerRuns), which weighs them by the same rule (WalkHolds) and also passes over a claim
-// a decision in flight is stopping, so it names the holder of a member in accepting as the outbox
-// routes a notice of the member.
 func (c *NewsClaims) WithOwnerRuns(read OwnerRuns) *NewsClaims {
 	c.ownerRuns = read
 	return c
 }
 
-// RootArchitect is the holder of the tree root's architect row: the root's architect claim, which
-// works no phase but holds a phases row of the entries it is handed. A root whose project or key
-// names no token has none.
 func (c *NewsClaims) RootArchitect() (NewsHolder, bool) {
 	if c.project == "" {
 		return NewsHolder{}, false
@@ -383,7 +282,6 @@ func (c *NewsClaims) RootArchitect() (NewsHolder, bool) {
 	return NewsHolder{Issue: c.root, Role: claim.RoleArchitect, Token: token}, true
 }
 
-// OwedHolder records the holder, its run's entry and task, and its queued and claimed work.
 type OwedHolder struct {
 	NewsHolder
 	Entry    int64
@@ -391,16 +289,6 @@ type OwedHolder struct {
 	Run      RoleRun
 }
 
-// ReadOwedHolders is the one read of who is told each told row of keys, rows owed news: the holder
-// of the step of a member's agent whose record it is (NewsClaims.HolderOf), and of the tree root's
-// architect row (NewsClaims.RootArchitect), each with its entry and run, by told row. A row whose
-// holder cannot be named is absent, and a row of an issue the record does not hold in the tree is
-// an error (NewsClaims.Member). The daemon's reconcile asks it of the rows it sends news to, and
-// the root architect's summary of the record of each agent of a member owed news, to say how each
-// is told.
-// Worker entries come from their own stored runs (EntryRuns, by the holder's claim and role), so
-// two claims of one role on steps of two tasks each read their own step's entry and task, never
-// another step's of their role. The architect retains its own phase row.
 func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *NewsClaims, keys []ToldKey) (map[ToldKey]OwedHolder, error) {
 	holders := make(map[ToldKey]OwedHolder, len(keys))
 	for _, key := range keys {
@@ -478,65 +366,20 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 	return holders, nil
 }
 
-// NewsStartQueued says whether run holds a news-only start still to run (SuperviseRequest.News):
-// one is all a claim needs, since each reads what it carries when it runs.
 func NewsStartQueued(run RoleRun) bool {
 	return slices.ContainsFunc(run.Queued, func(queued QueuedSupervise) bool {
 		return queued.Request.Op == "start" && queued.Request.News
 	})
 }
 
-// HoldsUntakenTask says whether held, a claim as the record holds it, holds a task its worker has
-// not taken yet: a pending delivery with no confirmation. A role the record holds no claim of (nil)
-// holds none. A news-only start queued behind such a task would only wait, since the claim's
-// machine takes no second task while one is pending (supervise.ErrDeliveryPending), and its start
-// would retry on its backoff until a turn takes the first. So none is queued, and the news stays
-// owed: the daemon's sweep queues the reconcile again, which queues the start once that task is
-// taken, and the next start of the phase carries the news itself. The root architect's summary
-// reads the same rule over the same claim, for a phase holder and for the child's architect that
-// owns a member in accepting alike, and says that member's news waits until the task is taken.
-//
-// The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), as
-// workflow's owed reads it for the same question: it carries only the sentence of what the
-// relaunch ended, a newer task takes its place while no prompt of it waits on a result (the
-// machine's queue), and that task carries the sentence in front of its own text. So a claim that
-// holds it alone is queued its news-only start, and the summary says a task tells the member now.
-// Should the start meet a prompt of it still waiting on its result, the machine refuses the start
-// as it refuses one behind any untaken task, and the start retries on its backoff until that
-// prompt's turn has taken the delivery.
-//
-// A claim whose turn is working a task it took (a confirmed delivery) is queued its news-only
-// start, which does not take that task's place: the machine refuses a task of news alone behind
-// any task that holds work (supervise.RequestDeliver.NewsOnly), since retiring the task of a
-// running turn would lose it to that turn's provider error, which sends the task again only while
-// it is pending. The start waits on its backoff until the turn has ended, and its task is sent
-// then. The summary says a task tells such a member now, which is the task that start sends.
 func HoldsUntakenTask(held *RoleClaim) bool {
 	return held != nil && supervise.HoldsTask(held.Pending) && held.Pending.ConfirmedAt.IsZero()
 }
 
-// NewsClaimTakes is the one rule for whether a news-only start may hand its news to a claim the
-// caller holds, over what says it: it was given the entry of its own step's run (entry, 0 where
-// it names none), since a claim behind that entry is owed its phase start, which
-// carries the news — a root's architect among them, whose start of an entry carries its summary
-// as a phase worker's carries its news; and it has not ended (ClaimEnded), since a failed claim
-// is revived by its phase's own repair, whose start carries the news. A queued
-// claim takes the news, and the start that carries it starts the claim as any start does. A
-// phase worker's entry is the entry of its own step's run, the run its claim works
-// (ReadOwedHolders, EntryRuns), so where two claims of one role work steps of two tasks, each is
-// weighed at its own step's entry; an architect's is its own phases row. Both readers state it
-// through this: the reconcile and the architect's summary over the claim the record holds
-// (RecordedClaimTakesNews, at OwedHolder.Entry), and the daemon's start over the claim its machine
-// holds, at the entry of the run that claim runs (Store.RunOfClaim).
 func NewsClaimTakes(given, entry int64, state supervise.ClaimState) bool {
 	return given == entry && !ClaimEnded(state)
 }
 
-// RecordedClaimTakesNews is NewsClaimTakes over a claim as the record holds it (RoleClaim), nil
-// for a role the record holds no claim of, which takes no news. role is the role of the holder's
-// step, whose entry the claim's given entry of that same role is weighed against
-// (RoleClaim.GivenEntryOf): a claim whose agent works steps of two roles was given each role's
-// entries apart.
 func RecordedClaimTakesNews(held *RoleClaim, role claim.Role, entry int64) bool {
 	if held == nil {
 		return false

@@ -1,9 +1,5 @@
 package daemon
 
-// A pod no path can read (runtime.ErrNoWorkspaceReader) is told to the issue's architect and the
-// project's controller once, and read on no timer. An ordinary failed read keeps today's hourly
-// read (pods.DeclineUnreadRetry).
-
 import (
 	"context"
 	"errors"
@@ -25,10 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noticeRecipients has rig deliver the two notices of a pod no path can read: its tree root's
-// architect holds its role (created where noRoleRig has not made it already), and the project's
-// controller is registered and holds its role at the listener the runner publishes to, which it
-// answers and which records every publish.
 func noticeRecipients(t *testing.T, rig *idleRig) *outboxPublisher {
 	t.Helper()
 	publisher := &outboxPublisher{}
@@ -45,7 +37,6 @@ func noticeRecipients(t *testing.T, rig *idleRig) *outboxPublisher {
 	return publisher
 }
 
-// noReaderPublishes is every workspace-no-reader notice published to topic, in order.
 func noReaderPublishes(published []outboxPublish, topic string) []record.Notice {
 	var notices []record.Notice
 	for _, p := range published {
@@ -75,8 +66,6 @@ func wantToldOnceEach(t *testing.T, published []outboxPublish, tree, issue, pod 
 	}
 }
 
-// declineVersion is the version of the issue's decline row the table holds (xmin, which each write
-// of the row gives it anew), and "" where none stands.
 func declineVersion(t *testing.T, pool *store.Pool, issue string) string {
 	t.Helper()
 	var version string
@@ -87,8 +76,6 @@ func declineVersion(t *testing.T, pool *store.Pool, issue string) string {
 	return version
 }
 
-// backdateDecline moves the issue's decline row's moments back by more than
-// pods.DeclineUnreadRetry, as the hour past it leaves them.
 func backdateDecline(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update idle_release_declines set declined_at = declined_at - $2::interval,
@@ -97,8 +84,6 @@ func backdateDecline(t *testing.T, pool *store.Pool, issue string) {
 	}
 }
 
-// turnSinceTheDecline records a turn of rig's claim that started after the decline's last read and
-// has ended, and leaves the pod quiet again (quietPod), so the next pass decides the pod anew.
 func turnSinceTheDecline(t *testing.T, rig *idleRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(context.Background(), `update claims set last_turn_start = (select checked_at + interval '1 second'
@@ -108,7 +93,6 @@ func turnSinceTheDecline(t *testing.T, rig *idleRig) {
 	quietPod(t, rig)
 }
 
-// noReaderRows is how many outbox rows of rig's issue are workspace-no-reader notices.
 func noReaderRows(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	var rows int
@@ -119,13 +103,6 @@ func noReaderRows(t *testing.T, pool *store.Pool, issue string) int {
 	return rows
 }
 
-// noReaderToldOnceOverPasses runs an act of rig over a pod no path can read, whose role shim
-// refused the read (readsNoReader), through pass (a pass of its rule and a drain), and holds it to
-// "told once, read on no timer": the first pass keeps the pod, records the read and delivers one
-// notice to the architect and one to the controller; passes
-// past pods.DeclineUnreadRetry with no turn and no start read nothing, queue no row and write
-// neither the decline nor another hold streak; and a turn, then a restarted daemon after another
-// turn, read the pod again and tell nobody, and delete nothing.
 func noReaderToldOnceOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, act store.PodReleaseAct, hold workflow.IdleHold, pass func()) {
 	t.Helper()
 	baseline := suspendedPods(rig)
@@ -182,7 +159,6 @@ func noReaderToldOnceOverPasses(t *testing.T, rig *idleRig, publisher *outboxPub
 	}
 }
 
-// The close of a left pod through its live planner, whose read finds no reader of the pod.
 func TestNoReaderLeftPodCloseNotifiesBothOnce(t *testing.T) {
 	t.Parallel()
 	rig := leftPodCloseRig(t)
@@ -194,8 +170,6 @@ func TestNoReaderLeftPodCloseNotifiesBothOnce(t *testing.T) {
 	})
 }
 
-// noticeRunner is an outbox runner over rig's store that runs notice rows to publisher, which holds
-// every role topic, the controller's role among them, whose registration it writes.
 func noticeRunner(t *testing.T, rig *podUpdateRig, publisher *holderPublisher) *outbox {
 	t.Helper()
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
@@ -204,8 +178,6 @@ func noticeRunner(t *testing.T, rig *podUpdateRig, publisher *holderPublisher) *
 		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
-// runNotices runs each outbox row of ids through runner's executor, under a lease of its own, as
-// the lane runs a row.
 func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -222,11 +194,6 @@ func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 	}
 }
 
-// The round the project's controller asks for, over a drift that does not break the pod, whose
-// read finds no reader of the pod: the round keeps the pod with the record of that read and its
-// pair of notices in place of the workspace-kept notice, both notices publish once, and the round
-// is not asked again by a timer; a turn and the controller's next round, then a restarted daemon's
-// round, read the pod again and tell nobody, and replace nothing.
 func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
@@ -289,11 +256,6 @@ func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 	}
 }
 
-// Each notice of a pod no path can read waits for its recipient: while the issue's owning
-// architect holds no role at the listener and the project's controller holds none, both rows stay
-// queued and the store's record says neither was delivered; once each recipient holds its role,
-// its row is delivered and recorded as delivered. A row that ended undelivered, or one recorded as
-// delivered while it waits, fails the case.
 func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	t.Parallel()
 	rig, _ := noRoleRig(t, false)
@@ -331,7 +293,6 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	wantToldOnceEach(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
 }
 
-// Both recipients are told that the unreadable pod was being released because no claim owns it.
 func TestNoReaderNoticeNamesTheUnownedPodRelease(t *testing.T) {
 	t.Parallel()
 	rig, _ := noRoleRig(t, false)
@@ -350,17 +311,9 @@ func TestNoReaderNoticeNamesTheUnownedPodRelease(t *testing.T) {
 	}
 }
 
-// The evidence of a read that found no reader carries a shim's words from the pod, and the record
-// of that read (store.WorkspaceNoReader) keeps each line as the store keeps a far side's text
-// (storetext.FarSideErrorEnds), the bound under which the notices quote it (quotedEvidence): a
-// line longer than the bound keeps its start and its end, a URL's credentials do not stay, and a
-// short line stays whole. So neither the observation's row nor a read of the records carries more
-// of the pod's words than the notices do. The runtime's error keeps its own lines.
 func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
 	t.Parallel()
 	long := "the shim of the planner refused: " + strings.Repeat("x", 3*storetext.FarSideErrorRunes) + " the end"
-	// The userinfo is built here, as the URL tests of cmd/legion build theirs, so no URL with a
-	// credential stands in the source the push's leak check reads.
 	userinfo := "user:" + "hunter2" + "@"
 	credential := "the shim of the tester fetched https://" + userinfo + "example.com/repo and was refused"
 	noReader := &runtime.NoWorkspaceReaderError{Issue: "LEGION-208", PodUID: readerPod, Evidence: []string{long, credential, "a short line"}}
@@ -393,8 +346,6 @@ func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
 	}
 }
 
-// noReaderNoticesTold is the one workspace-no-reader notice published to the architect of rig's
-// tree and the one published to the project's controller, through publisher.
 func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher) []record.Notice {
 	t.Helper()
 	published := publisher.publishes()
@@ -405,13 +356,6 @@ func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher)
 	return []record.Notice{architect[0], controller[0]}
 }
 
-// Work that a read of a pod found survives a later read of the same pod that found no reader, so
-// no person's word deletes it. Over a pod no claim owns: the implementer's shim read pod-a and
-// found commit C before its claim stopped, so the decline is unpushed_work with one commit; a turn
-// of the planner, which pushes nothing, ends that hold; the release's read through the pod's
-// launcher then finds no reader. That decline keeps C and one commit, so the next passes hold the
-// pod unowned_unpushed_work and read nothing more. The notices name the pod and C; the store refuses
-// a person's confirmation (store.ErrPodReleaseNotNoReader) and records none; no pass asks a teardown.
 func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -454,7 +398,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 			}
 		}
 	}
-	if confirmed, _, err := rig.st.ConfirmPodRelease(ctx, "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
+	if confirmed, err := rig.st.ConfirmPodRelease(ctx, "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
 		By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "The operator lets the workspace go."}); !errors.Is(err, store.ErrPodReleaseNotNoReader) {
 		t.Fatalf("the confirmation of %s = %+v, %v; want it refused with %v while the decline keeps C", readerPod, confirmed, err, store.ErrPodReleaseNotNoReader)
 	}
@@ -466,14 +410,6 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	}
 }
 
-// The hold of a pod no path can read and its notices say what the read's evidence shows
-// (runtime.NoWorkspaceReaderError.ShimRefused). Where a role's shim refused the read, here the
-// close of a left pod through its live planner, the hold's detail as the state cuts it
-// (api.PodHoldViewOf) begins "the role shims of pod <uid> cannot read the workspace: ", and the
-// notices name the issue and the pod, say that the shims cannot read it, and quote the shim's
-// refusal. Where no shim was asked, here the release of a pod no claim owns that its launcher
-// alone read, the detail begins "no role shim of pod <uid> was asked to read the workspace: ", and
-// the notices name the issue and the pod, say that no shim was asked, and quote the launcher.
 func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -535,7 +471,6 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 	}
 }
 
-// A later shim refusal must not authorize discarding work that an earlier read found.
 func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"

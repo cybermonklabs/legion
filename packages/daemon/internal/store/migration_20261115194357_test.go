@@ -7,17 +7,8 @@ import (
 	"time"
 )
 
-// projectPauseVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const projectPauseVersion = 20261115194357
 
-// The pause's three tables do not exist before the migration, and neither does a resume's stuck
-// clock: the negative control is each refused as the undefined table (42P01) and column (42703)
-// it is, since any other error would satisfy a weaker control. After it every resume the database
-// already held starts its clock at its own wake (clock_at = at), a resume inserted without a
-// clock gets the same, and the tables refuse every row their checks exist for: a stop's claim
-// must be a role token of the pause's project, while its issue, and a held pod's, may be another
-// project's.
 func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -43,8 +34,6 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 		t.Fatalf("stamp LEGION-209's first turn: %v", err)
 	}
 
-	// Through every migration that keeps pod_resumes and project_pause_pod_holds, the tables this
-	// reads, which 20261222043457 drops: the later column of pod_resumes it writes (claim) stands.
 	migrateThrough(t, store, idleReleaseRemovedVersion-1)
 
 	for issue, woke := range seeded {
@@ -58,8 +47,6 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 	}
 	t.Logf("after the migration every resume's clock starts at its wake")
 
-	// A daemon of the earlier release names clock_at nowhere: its insert still writes a row, with
-	// the clock at the wake.
 	var clock time.Time
 	if err := store.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
 		values (0, 'legion', 'LEGION-210', 'tester', 'legion-legion-legion-210-tester', 'checks', $1) returning clock_at`, at).Scan(&clock); err != nil {
@@ -122,8 +109,6 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 	refused("a stop of a claim whose token only begins with the project's", "23514", stopOf, paused, "LEGION", "legion-legionx-legion-208-tester", "LEGION-208", "tester", at)
 	refused("a stop of a claim of no role token", "23514", stopOf, paused, "LEGION", "legion-208-tester", "LEGION-208", "tester", at)
 	refused("a stop naming its pause under another project", "23503", stopOf, paused, "INFRA", "legion-infra-infra-208-tester", "INFRA-208", "tester", at)
-	// The operator's spawn makes a claim of another project's issue under this project's token,
-	// and this project's pause stops it.
 	if err := exec(stopOf, paused, "LEGION", "legion-legion-infra-208-tester", "INFRA-208", "tester", at); err != nil {
 		t.Fatalf("open the stop of a claim of another project's issue under the pause's project: %v", err)
 	}
@@ -136,7 +121,6 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 		t.Fatalf("hold the pod of LEGION-208: %v", err)
 	}
 	refused("a second open hold of one pod", "23505", holdRow, paused, "LEGION", "LEGION-208", at)
-	// The pod of a claim of another project's issue, held by the pause of the claim's project.
 	if err := exec(holdRow, paused, "LEGION", "INFRA-208", at); err != nil {
 		t.Fatalf("hold the pod of a claim of another project's issue under the pause's project: %v", err)
 	}
@@ -154,7 +138,6 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 		t.Fatalf("record a resume the pause holds: %v", err)
 	}
 
-	// An end with who ended it is a row the table takes, and the project may be paused again.
 	if err := exec(`update project_pauses set ended_at = $2, ended_by_kind = 'operator', ended_by_session = '' where id = $1`, paused, at.Add(time.Hour)); err != nil {
 		t.Fatalf("end the pause: %v", err)
 	}

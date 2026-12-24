@@ -21,8 +21,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// volumeTrimOwnHoldEnv names the sweep TestASweepsOwnDeleterIsNoHoldHelper runs as PID 1 of
-// namespaces of its own (TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom).
 const volumeTrimOwnHoldEnv = "LEGION_LAUNCHER_VOLUME_TRIM_OWN_HOLD"
 
 // R3 by itself: the deleter's removal follows no symbolic link, with no containment to bound one
@@ -43,7 +41,7 @@ const volumeTrimOwnHoldEnv = "LEGION_LAUNCHER_VOLUME_TRIM_OWN_HOLD"
 func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	bait := t.TempDir() // a sibling of the entry's directory, which no removal of it may reach
+	bait := t.TempDir()
 	at := time.Now().Add(-2 * time.Hour)
 	planted := plantBait(t, bait, at,
 		filepath.Join("tester", RolePrivateDir, "notes.md"),
@@ -67,8 +65,6 @@ func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 			if info, err := os.Lstat(sub); err == nil && info.Mode()&os.ModeSymlink != 0 {
 				raced = true
 				t.Logf("trial %d: the swap landed inside the removal, which answered %v", trial, removal)
-				// The other half: what the removal held by its descriptor it removed, wherever
-				// the role had renamed it to.
 				if left, err := os.ReadDir(sub + ".real"); err != nil || len(left) != 0 {
 					t.Errorf("trial %d: the renamed subdirectory holds %d names (%v), want none: the removal stopped removing what it held open", trial, len(left), err)
 				}
@@ -176,7 +172,7 @@ func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
 	var removal error
 	for try := 1; try <= filledTries && removal == nil; try++ {
 		mkdirFixture(t, filling)
-		removal = removeWhileFilling(t, held, filling)
+		removal = removeWhileFilling(t, held, filling, nil)
 	}
 	if !errors.Is(removal, errStillFilling) {
 		t.Fatalf("the removal answered %v, want %v for the directory still being written in", removal, errStillFilling)
@@ -241,14 +237,11 @@ func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.
 //nolint:paralleltest // it writes the package variable beforeRemoveDir, which parallel tests read.
 func TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// refill is the window before the entry's rmdir number rmdir.
+		name       string
 		refill     func(t *testing.T, entry string, rmdir int) error
 		wantRmdirs int
-		// wantIs is what the removal's answer is (errors.Is), nil for none; wantText is its whole
-		// text, "" for none.
-		wantIs   error
-		wantText string
+		wantIs     error
+		wantText   string
 	}{
 		{
 			name: "a name made before the first rmdir alone",
@@ -272,9 +265,6 @@ func TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain(t *testing.T) {
 		},
 		{
 			name: "an ENOTEMPTY no read finds a name for",
-			// Past the most rmdirs a removal may make, an EIO, which the removal answers as it
-			// is: a removal that read the entry again after every such refusal ends there and
-			// fails this case by its text and its rmdir count, not by go test's timeout.
 			refill: func(_ *testing.T, _ string, rmdir int) error {
 				if rmdir > volumeRemovalPasses+1 {
 					return syscall.EIO
@@ -324,7 +314,6 @@ func TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain(t *testing.T) {
 	}
 }
 
-// writeLate makes the file late<n> in entry, a name that appears after the removal's read.
 func writeLate(t *testing.T, entry string, n int) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(entry, fmt.Sprintf("late%d", n)), nil, 0o644); err != nil {
@@ -370,9 +359,6 @@ func TestARemovalOfANameItCannotRemoveAnswersThatNamesErrorBeforeAnyRmdir(t *tes
 	}
 }
 
-// lockedDirHolding makes dir, where it is not there yet, with the empty file name in it, and makes
-// dir 0500 until the test ends: a name whose unlink fails with EACCES on every pass, for anyone but
-// root, which each case that holds it skips.
 func lockedDirHolding(t *testing.T, dir, name string) {
 	t.Helper()
 	mkdirFixture(t, dir)
@@ -407,7 +393,7 @@ func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T)
 	filling := filepath.Join(dir, "entry", "filling")
 	lockedDirHolding(t, filepath.Join(filling, "locked"), "kept")
 
-	removal := removeWhileFilling(t, held, filling)
+	removal := removeWhileFilling(t, held, filling, nil)
 	if !errors.Is(removal, syscall.EACCES) {
 		t.Fatalf("the removal answered %v, want the %v its unremovable name failed with", removal, syscall.EACCES)
 	}
@@ -445,14 +431,24 @@ func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T
 			}
 			defer held.Close()
 			entry := filepath.Join(dir, "entry")
+			filling := filepath.Join(entry, "filling")
+			mkdirFixture(t, filling)
 			locked := filepath.Join(entry, "locked")
-			filling := stageListedPair(t, entry, locked, order.fillingFirst)
 			lockedDirHolding(t, locked, "kept")
-			if listed := listedNames(t, entry); (listed[0] == filepath.Base(filling)) != order.fillingFirst {
-				t.Fatalf("%s lists %q, which is not the order %q stages", entry, listed, order.name)
+			var staged bool
+			removal := removeWhileFilling(t, held, filling, func(names []string) {
+				if len(names) != 2 || !(names[0] == "filling" && names[1] == "locked" ||
+					names[0] == "locked" && names[1] == "filling") {
+					return
+				}
+				if (names[0] == "filling") != order.fillingFirst {
+					names[0], names[1] = names[1], names[0]
+				}
+				staged = true
+			})
+			if !staged {
+				t.Fatal("the removal did not list both siblings together")
 			}
-
-			removal := removeWhileFilling(t, held, filling)
 			if !errors.Is(removal, syscall.EACCES) {
 				t.Fatalf("the removal answered %v, want the %v its sibling's unremovable name failed with", removal, syscall.EACCES)
 			}
@@ -463,81 +459,9 @@ func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T
 	}
 }
 
-// stageListedPair makes locked and a subdirectory of a fresh name in entry, and answers that
-// subdirectory once entry's getdents lists it where fillingFirst says: before locked, or after
-// it, which is the order removeEntryAt reads them in. A directory lists its names in its
-// filesystem's own order — the order they were made in on some, an order of the names on
-// others, as this pod's /legion, a 9p mount, does (measured in an issue pod of this deployment
-// on 2026-11-15: `mkdir zz locked filling-9 aa` and then `ls -f` listed `filling-9 zz aa
-// locked`) — so the pair is made again under a fresh name, each time in the other order of
-// making, until the entry lists it as the case asks, 64 times at most.
-func stageListedPair(t *testing.T, entry, locked string, fillingFirst bool) string {
-	t.Helper()
-	for try := range 64 {
-		candidate := filepath.Join(entry, fmt.Sprintf("filling-%d", try))
-		made := []string{candidate, locked}
-		if try%2 == 1 {
-			made = []string{locked, candidate}
-		}
-		for _, dir := range made {
-			mkdirFixture(t, dir)
-		}
-		if listed := listedNames(t, entry); (listed[0] == filepath.Base(candidate)) == fillingFirst {
-			return candidate
-		}
-		if err := os.RemoveAll(entry); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Fatalf("no pair of names made %s list its filling subdirectory where the case needs it (first: %t), so the case would stage nothing", entry, fillingFirst)
-	return ""
-}
-
-// listedNames is the names of dir in the order its getdents lists them.
-func listedNames(t *testing.T, dir string) []string {
-	t.Helper()
-	f, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	names, err := f.Readdirnames(-1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return names
-}
-
-// fillingLead is how many names removeWhileFilling's writer may keep ahead of the removal: it makes
-// a name only for a name the removal has reached, past its first fillingLead. So no pass of the
-// removal reads more than about fillingLead names, two passes reach at most about twice that, and
-// what stands for t.TempDir's cleanup to remove is bounded by a count, not by how long the writer
-// ran. It is far more than a pass needs to meet new names, since the removal's work per name is
-// four calls and the writer's one.
 const fillingLead = 4096
 
-// removeWhileFilling removes held's entry while a writer creates names in filling, a directory
-// under it, as fast as it can and at most fillingLead ahead of the removal, and answers the
-// removal. The question is whether the removal ends while something keeps writing, and its passes
-// are finite, so no verdict rides on a clock and the removal's share of a loaded machine's CPUs (a
-// fixed 30 s once failed a correct removal under 32 pinned hogs):
-//
-//   - the writer runs until the removal answers, paced by the removal's own progress, which the
-//     case reads through betweenUnlinkAndOpen, called once for each name of the writer's the
-//     removal reaches;
-//   - a removal that has reached three times fillingLead of the writer's names has made more than
-//     two passes' worth, and one with no bound on its passes fails there, on its own line, by
-//     count;
-//   - a removal that never answers fails at the hang guard, waitBound, on its own line.
-//
-// The writer is stopped, and the hook put back, in a cleanup registered after the caller's
-// t.TempDir, so it runs before that directory's removal and on every way out of the case, a
-// failure before the removal starts among them. With no -v, go test prints a case's lines only once
-// its cleanups end, and at most about fillingLead names are left to remove then, so the line comes
-// before the binary's alarm. The removal works on a descriptor of its own, a duplicate of held's
-// that it closes when it answers, so a removal still running after the case has closed held
-// reaches no descriptor the number is reused for.
-func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
+func removeWhileFilling(t *testing.T, held *os.File, filling string, orderNames func([]string)) error {
 	t.Helper()
 	tokens := make(chan struct{}, fillingLead)
 	for range fillingLead {
@@ -559,11 +483,6 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 			overrunOnce.Do(func() { close(overrun) })
 		}
 	}
-	// The writer creates names until it is told to stop, as fast as its tokens let it: a removal
-	// that read the directory again for as long as it found new names would never answer while it
-	// runs. Each name is an empty directory, which is one mkdir to the writer and an unlink, an
-	// open, a read and a second unlink to the removal, so the writer keeps its lead: 80 runs of 80
-	// answered errStillFilling, on 2026-11-14, kernel 4.19.0-gvisor, under go1.27.3.
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	var stopOnce sync.Once
 	stopWriter := func() {
@@ -590,8 +509,6 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 		return err == nil && len(names) >= 100
 	})
 
-	// The hang guard is read before the removal's descriptor and goroutine exist: waitBound
-	// fails the case when no time is left, and a failure there leaves neither behind.
 	guard := waitBound(t)
 	fd, err := unix.Dup(int(held.Fd()))
 	if err != nil {
@@ -600,12 +517,11 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 	own := os.NewFile(uintptr(fd), held.Name())
 	answered := make(chan error, 1)
 	go func() {
-		removal := removeEntryAt(own, "entry", make([]byte, volumeRemovalNamesBytes))
+		r := treeRemoval{names: make([]byte, volumeRemovalNamesBytes), orderNames: orderNames}
+		removal := r.remove(int(own.Fd()), "entry")
 		_ = own.Close()
 		answered <- removal
 	}()
-	// drained is what the removal did once the writer had stopped: it has at most about
-	// fillingLead names left to remove, so it answers soon, unless it never answers at all.
 	drained := func() string {
 		select {
 		case removal := <-answered:
@@ -630,7 +546,6 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 	return nil
 }
 
-// isFillingName is whether name is one removeWhileFilling's writer makes: d and seven digits.
 func isFillingName(name string) bool {
 	if len(name) != 8 || name[0] != 'd' {
 		return false
@@ -643,9 +558,8 @@ func isFillingName(name string) bool {
 // failed and how deep that name lay, and nothing of the path between: the error is the deleter's
 // one line of answer and the sweep's one line of log (trimmer.remove), so its size must be one
 // this package chose rather than one the roles' tree happened to have. The tree is a chain 1000
-// directories deep of 100-byte names, the last made 0500 and holding a file, whose unlink fails
-// with EACCES. The negative control is under renaming the error to its whole path on the way
-// back up, which answered an error as long as the path of more than 100 KB.
+// directories deep, the last made 0500 and holding a file, whose unlink fails with EACCES. The
+// negative control is reporting the full path instead of the entry, name and depth.
 func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -653,7 +567,7 @@ func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	}
 	const depth = 1000
 	const errorBytes = 512
-	name := strings.Repeat("d", 100)
+	const name = "deep"
 	held, err := os.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -662,9 +576,6 @@ func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	if err := unix.Mkdirat(int(held.Fd()), "entry", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The chain is made through descriptors, a name at a time, since its path is far past
-	// PATH_MAX; the descriptor of its last directory is kept, which is how the cleanup makes it
-	// writable again.
 	fd, err := unix.Openat(int(held.Fd()), "entry", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -757,18 +668,12 @@ func TestARemovalErrorQuotesTheNamesARoleChose(t *testing.T) {
 	})
 }
 
-// The sweeps TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom runs, each in a child of its own
-// that is PID 1 of its namespaces (TestASweepsOwnDeleterIsNoHoldHelper).
 const (
 	ownHoldContained = "the contained deleter"
 	ownHoldInProcess = "the in-process remover"
 	ownHoldSeparate  = "a separate process holding the root"
 )
 
-// ownHoldEntries is how many entries the one root of those sweeps holds: a few thousand, so the
-// set is read again in the middle of the deletions (refreshMidway), with the deleter holding the
-// directories it opened for the requests before it, after the refresh the case forces before the
-// first of them.
 const ownHoldEntries = 2000
 
 // The sweep's own deleter is no hold on the roots it deletes from. The deleter child holds every
@@ -817,13 +722,8 @@ func TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// No bound of the case's own on the child's end (reentry): its -test.timeout ends it,
-			// and so its sweep, its cleanups and its alarm all reach the case's output.
 			child := exec.Command(self, append(reentry(t, "TestASweepsOwnDeleterIsNoHoldHelper"), "-test.v")...)
 			child.Dir = "/"
-			// The child's temporary directory, under both names a test reads one by (t.TempDir
-			// reads GOTMPDIR first): an empty mount point here, which the child covers with a
-			// memory filesystem of its own before anything is made in it.
 			memory := t.TempDir()
 			child.Env = append(os.Environ(), volumeTrimOwnHoldEnv+"="+sweep, "TMPDIR="+memory, "GOTMPDIR="+memory)
 			child.SysProcAttr = attr
@@ -839,8 +739,6 @@ func TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom(t *testing.T) {
 	}
 }
 
-// ownHoldSwept begins the line the helper writes once its sweep has returned, which the case
-// reads so that a child that ran no sweep at all does not pass.
 const ownHoldSwept = "the sweep ran as PID"
 
 // TestASweepsOwnDeleterIsNoHoldHelper is one sweep of that case, as PID 1 of the namespaces it
@@ -861,9 +759,6 @@ func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
 	if err := mountProc("/proc"); err != nil {
 		t.Fatal(err)
 	}
-	// The temporary directory the case gave this child, which every directory of the fixture is
-	// made in: a memory filesystem of this namespace's own, which ends with it. t.TempDir reads
-	// GOTMPDIR before TMPDIR, and the case names the directory as both.
 	memory := os.Getenv("GOTMPDIR")
 	if memory == "" || os.Getenv("TMPDIR") != memory {
 		t.Fatalf("GOTMPDIR is %q and TMPDIR %q, want the one directory the case gave this sweep for its fixture", memory, os.Getenv("TMPDIR"))
@@ -879,12 +774,10 @@ func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
 	f := newTrimFixture(t, 0)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
 	f.proc, f.self = "/proc", os.Getpid()
-	root := f.roots[3] // bun's install cache, whose entries are its immediate children
+	root := f.roots[3]
 	for n := range ownHoldEntries {
 		f.addTree(filepath.Join(root.Path, fmt.Sprintf("pkg-%05d", n)), root.Entry)
 	}
-	// A volume that falls a little with every reading and never reaches the low mark, so the
-	// sweep ends when it runs out of entries rather than at the stall rule.
 	f.useVolume(func(call int) volumeUsage { return usageAt(90 - float64(call)/1000) })
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
@@ -892,9 +785,6 @@ func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
 	var ahead time.Duration
 	tr.now = func() time.Time { return time.Now().Add(ahead) }
 	tr.removals = func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
-		// After the listing and before the first deletion, which is where the sweep starts its
-		// deleter: the set the next entry is asked against is read again, with the deleter
-		// running and, for the control, the separate process holding the root open.
 		if sweep == ownHoldSeparate {
 			holdOpen(t, root.Path)
 		}
@@ -928,11 +818,6 @@ func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
 	f.assertProtected()
 }
 
-// refreshMidway is a sweep's remover that moves the case's clock on by volumeUsedPathsMaxAge once,
-// as it makes its at-th removal, so the sweep reads the used-path set again before the removal
-// after it: in the middle of the deletions, whatever the speed of the filesystem they are made
-// on. The deleter then holds what it opened for the requests before it, besides what the listing
-// passed it, and the set read before the first deletion saw only the latter.
 type refreshMidway struct {
 	entryRemover
 	removals, at int
@@ -947,9 +832,6 @@ func (r *refreshMidway) removeAll(dir *sweepDir, name string) error {
 	return r.entryRemover.removeAll(dir, name)
 }
 
-// holdOpen starts a process of its own that holds a descriptor open on dir, which is a hold on dir
-// through that process's /proc fd, and returns once the /proc this sweep reads names it there.
-// The process stands at /, and this one closes its own descriptor once the other has it.
 func holdOpen(t *testing.T, dir string) {
 	t.Helper()
 	handle, err := os.Open(dir)
@@ -968,7 +850,6 @@ func holdOpen(t *testing.T, dir string) {
 		_ = holder.Process.Kill()
 		_ = holder.Wait()
 	})
-	// ExtraFiles[0] is the child's descriptor 3.
 	fd := filepath.Join("/proc", strconv.Itoa(holder.Process.Pid), "fd", "3")
 	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fd+" to name "+dir, func() bool {
 		target, err := os.Readlink(fd)
@@ -991,26 +872,28 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The remover is closed once: by the case below, whose close is the wait it reads, or by the
-	// cleanup on a way out before it, so no deleter outlives the case and the guard forgets it.
 	closeRemover := sync.OnceFunc(remover.close)
 	t.Cleanup(closeRemover)
 	pid := remover.process()
-	// The end of the requests, which the deleter answers by exiting: it then waits, a zombie,
-	// for whoever reaps it.
 	_ = remover.requests.Close()
 	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fmt.Sprintf("the deleter %d to exit", pid), func() bool { return zombie(pid) })
 
+	took := time.After(waitBound(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal)
 	done := make(chan struct{})
 	managers := []*manager{{role: "architect", namespaced: true, log: &roleLog{}}}
 	go func() { reapOrphans(ctx, signals, managers, guard); close(done) }()
-	// The channel is unbuffered, so the second signal is taken only once the first pass is over.
-	signals <- syscall.SIGCHLD
-	signals <- syscall.SIGCHLD
+	for range 2 {
+		select {
+		case signals <- syscall.SIGCHLD:
+		case <-took:
+			cancel()
+			t.Fatal("the reaper had not taken both SIGCHLDs before its testwait bound expired: a pass of it never ended")
+		}
+	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the reaper's return after its context ended", done)
 
 	closeRemover()
 	if state := remover.cmd.ProcessState; state == nil || state.ExitCode() != 0 {
@@ -1114,11 +997,6 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	}
 }
 
-// requireLongNameRefusal ends t, by skipOutsideCI, where this kernel answers the unlink of a name
-// longer than NAME_MAX, made through a directory's descriptor as the deleter makes it, with an
-// answer the deleter reads as an entry already gone (nil or ENOENT, treeRemoval.remove): a build
-// pod's gVisor answers ENOENT, so no refusal of such a name can be shown there. Any answer but
-// those and ENAMETOOLONG fails the test.
 func requireLongNameRefusal(t *testing.T) {
 	t.Helper()
 	dir, err := os.Open(t.TempDir())
@@ -1153,7 +1031,8 @@ func TestARequestNamingADescriptorBelowTheFirstPassedIsRefused(t *testing.T) {
 // container's stop, and a close that waited on a child for ever would hold it there, in the
 // process that is PID 1 of the roles container. The child here is a `sleep` that never reads
 // its standard input, started through the guard as the deleter is. The close must return no
-// sooner than volumeRemoverGrace and no later than that grace and 30 s, with the child killed.
+// sooner than the remover's grace (volumeRemoverGrace in a pod, shortened here) and no later than
+// that grace and 30 s, with the child killed.
 // A close that kills only after some longer budget fails on that bound; one that never kills
 // fails on it and on the signal too, once the sleep's own 300 s are up, or at the hang guard the
 // wait for the close runs under, if that ends sooner.
@@ -1169,7 +1048,8 @@ func TestADeleterThatIgnoresTheEndOfItsRequestsIsKilledAtTheGrace(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	remover := &containedRemover{cmd: cmd, guard: guard, requests: requests, at: map[*sweepDir]int{}, said: &saidBuffer{}}
+	const grace = 200 * time.Millisecond
+	remover := &containedRemover{cmd: cmd, guard: guard, requests: requests, at: map[*sweepDir]int{}, said: &saidBuffer{}, grace: grace}
 
 	began := time.Now()
 	closed := make(chan struct{})
@@ -1180,11 +1060,11 @@ func TestADeleterThatIgnoresTheEndOfItsRequestsIsKilledAtTheGrace(t *testing.T) 
 		t.Fatalf("the remover's close had not returned %v after it began, with a child that ignores the end of its requests", time.Since(began))
 	}
 	took := time.Since(began)
-	if took < volumeRemoverGrace {
-		t.Errorf("the close returned after %v, before the %v grace: the child ended some other way", took, volumeRemoverGrace)
+	if took < grace {
+		t.Errorf("the close returned after %v, before the %v grace: the child ended some other way", took, grace)
 	}
-	if took > volumeRemoverGrace+30*time.Second {
-		t.Errorf("the close returned after %v, past the %v grace and 30 s: it did not kill the child at the grace", took, volumeRemoverGrace)
+	if took > grace+30*time.Second {
+		t.Errorf("the close returned after %v, past the %v grace and 30 s: it did not kill the child at the grace", took, grace)
 	}
 	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {

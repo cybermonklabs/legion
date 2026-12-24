@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A left pod close's workspace check reads through the first live claim the view read, and names
-// that claim's role, and the claim itself only where it is not that role's own token
-// (record.IssueWorkspaceCheck.Claim): a role's own claim is named by its role alone, and a keyed
-// worker's claim is named beside its role, where the role alone would reach the role's own claim.
 func TestALeftPodClosesCheckNamesItsFirstLiveClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
@@ -27,10 +23,8 @@ func TestALeftPodClosesCheckNamesItsFirstLiveClaim(t *testing.T) {
 	}
 	architect := mustClaimToken(t, issue, claim.RoleArchitect)
 	for _, test := range []struct {
-		name   string
-		claims []pods.IdleClaim
-		// wantRole and wantNamed are the check's role and the claim it names, and want the claim
-		// those read back as (record.ClaimOrOwn).
+		name      string
+		claims    []pods.IdleClaim
 		wantRole  claim.Role
 		wantNamed claim.Token
 		want      claim.Token

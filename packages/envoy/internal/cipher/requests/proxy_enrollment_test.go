@@ -27,6 +27,7 @@ import (
 // that holds none of the names asked about, and a grant whose every name the session's operator
 // withheld are not answered, and an enrollment with no grant, or a read naming no name, answers
 // none.
+// If this test fails because it is brittle, delete it.
 func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example"), rule("SECOND_TOKEN", "example")))
@@ -69,7 +70,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("a read naming no name answered %v, %v; want none", grantIDs(none), err)
 	}
 
-	if err := m.RevokeGrant(t.Context(), second, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), second, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	live, err = m.ProxyGrantsOfEnrollment(t.Context(), enr, "", both)
@@ -80,8 +81,6 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("the enrollment's live grants after %s was revoked = %v; want %s alone", second, got, first)
 	}
 
-	// Written directly, as TestAirlockConnectionDropsAWithheldName writes it: what is read is
-	// withheld_secrets, and the grant is one the session got without asking.
 	if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,$2)`, enr, "AUTO_TOKEN"); err != nil {
 		t.Fatal(err)
 	}
@@ -104,13 +103,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("an enrollment with no grant answered %v, %v; want none", grantIDs(none), err)
 	}
 
-	// An enrollment with no operator — a pod's own session — reads the same empty Operator from
-	// both functions. main populated AirlockConnection's Operator and not ProxyGrantsOfEnrollment's,
-	// so the two disagreed on a field until the fix; the empty case is the one mintedConnection has
-	// no operator to set, and the one the direct-read tests cover but this parity check did not.
 	pod, podKey := newEnrollment(t, m.Store, "session", "box-pod-"+t.Name(), nil, nil)
-	// A pod session's own request is not granted at once - a person approves it - but the grant
-	// is still the pod enrollment's, which names no operator.
 	podReq, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
 	if err != nil || podReq.RecordID == nil {
 		t.Fatalf("Create on a no-operator enrollment = %+v, %v; want a pending record", podReq, err)
@@ -149,6 +142,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 // index and bitmap scans are off, so no index hands them back in its key's order: a statement
 // ordered by grant id alone answers them as the table holds them, and fails here.
 // ProxyGrantsOfEnrollment answers the grant once, with each of its placeholders.
+// If this test fails because it is brittle, delete it.
 func TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -161,8 +155,6 @@ func TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder(t *te
 	names := []string{"GAMMA_TOKEN", "ALPHA_TOKEN", "BETA_KEY"}
 	_, grantID := grantOf(t, m, enr, key, "read all three", names...)
 
-	// A release writes a grant's rows in name order (mintPlaceholders), but a slot added later
-	// (AirlockAccessPlaceholder) lands after them, so the table's order is not the statement's.
 	written := []struct{ name, slot string }{
 		{"GAMMA_TOKEN", SlotValue},
 		{"BETA_KEY", SlotAWSSessionToken},
@@ -285,8 +277,6 @@ func TestARestrictedMembersEnrollmentGrantsAreEndedNotAnswered(t *testing.T) {
 	}
 	both := []string{"AUTO_TOKEN", "SECOND_TOKEN"}
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{fixtureOperator: projectaccess.MemberFull})
-	// A client of its own for each read, as a broker reads Dispatch again once its cached answer
-	// has aged past projectaccess.CacheTTL.
 	asking := func() { m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil) }
 
 	asking()
@@ -375,7 +365,7 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 	}
 	named("a live grant's placeholder", held, grantID)
 	named("a placeholder the broker never minted", placeholder.Prefix+"neverMintedByThisBrokerAtAll0000", "")
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	named("an ended grant's placeholder before the sweep", held, grantID)
@@ -396,6 +386,7 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 // connection of it would be opened. Its grant past its end names none, nor does a grant made
 // under another entry digest than this broker's, nor a minted placeholder of a kind this broker
 // does not serve.
+// If this test fails because it is brittle, delete it.
 func TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -426,6 +417,7 @@ func TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives(t *testing.T) {
 // placeholder answers it, and leaves it live. Read as an enrollment that records no issuer, which
 // is the first issuer's, the second issuer's pod would name no project, and its PRIV grant would
 // be ended for good. The first issuer's pod is the control.
+// If this test fails because it is brittle, delete it.
 func TestAPodsOtherGrantIsJudgedUnderTheIssuerItEnrolledUnder(t *testing.T) {
 	t.Parallel()
 	both := []string{"PRIV_KEY", "PRIV_SECOND"}

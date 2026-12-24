@@ -14,16 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// projectHistory is pgplan's history of other issues and trees (pgplan.HistoryFixture), and with
-// poisoned its poison (pgplan.PoisonClaims), spelled for cfg's project rather than LEGION: tokens
-// legion-<project>-<project>-<n>-<role>, issue and tree keys <PROJECT>-<n> from 1000 up. A test
-// config names a project of its own (testConfig), so the history is the daemon's own project's.
 func projectHistory(t *testing.T, cfg config.Config, poisoned bool) string {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -38,11 +34,10 @@ func projectHistory(t *testing.T, cfg config.Config, poisoned bool) string {
 		"'legion'", "'"+project+"'", "'LEGION-'", "'"+cfg.Project+"-'").Replace(sql)
 }
 
-// seedProjectHistory writes projectHistory to cfg's database.
 func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -52,7 +47,6 @@ func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	}
 }
 
-// countReads is how many of reads were sent by key's method.
 func countReads(reads []claimsRead, key string) int {
 	n := 0
 	for _, read := range reads {
@@ -63,22 +57,13 @@ func countReads(reads []claimsRead, key string) int {
 	return n
 }
 
-// The minute sweep's reconciliation reads the live claims alone (store.LiveClaims) and the
-// supervisor's machines: over a booted daemon whose project's history of 10,000 over claims of
-// other issues and trees, poisoned, is written after the boot, the sweep keeps the resources of a
-// queued and a failed claim and drops an over one's (a claim stopped, whose issue is then done), as
-// TestRunKnowsEverySuspendedClaimToTheOrphanSweep holds, so no read of the sweep returned a
-// poisoned row; and a live claim with a recorded locator, written straight to the store with no
-// machine in the supervisor (the window Create leaves between its store write and supervisor.add),
-// reaches ReconcileOrphans with that locator. The queued claim is one whose session the daemon
-// ended before this boot, restored from the store.
 func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	cfg := testConfig(t)
 	cfg.LaunchFailureLimit = 1
 	project, _ := claim.ProjectToken(cfg.Project)
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,14 +101,12 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 			t.Fatalf("%s is %s, want %s", token, c.State, want)
 		}
 	}
-	// The stopped reviewer's issue is done: the claim is over, and no live read names it.
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-3', 'LEGION-1', 'LEGION', 'a closed child', 'done', 1, 'done', 'C', 1)`); err != nil {
 		t.Fatalf("close the stopped reviewer's issue: %v", err)
 	}
 	seedProjectHistory(t, cfg, true)
 
-	// A live claim the store holds and no machine does: its row is written straight to the store.
 	unadded, _ := claim.NewToken(project, "LEGION-6", claim.RoleImplementer)
 	locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: unadded, Role: claim.RoleImplementer})
 	if err != nil {
@@ -154,10 +137,6 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A stopped claim whose issue is then done is over: a restart builds no machine of it and reads the
-// live claims in one statement (store.LiveClaims), and the operator's repeated stop and retry after
-// the restart load the claim from the store on demand (supervisor.MachineOf). The repeated stop
-// answers, and the retry resumes the claim's recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -178,7 +157,6 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 		t.Fatalf("the stopped reviewer is %s on session %q, want it queued with its session recorded", stopped.State, stopped.Session)
 	}
 	d.stop()
-	// The stopped reviewer's issue is done while no daemon runs: the store marks the claim over.
 	st := openTestStore(t, cfg)
 	putIssueRow(t, st.Pool(), cfg.Project, "LEGION-1", "LEGION-3", record.DoneStatus)
 	if c, found, err := st.ClaimOfProject(ctx, claimProjectOf(t, cfg), over); err != nil || !found || !supervise.ClaimOver(&c) {
@@ -219,11 +197,6 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	}
 }
 
-// The controller watch reads the daemon's own controller's claim by its token alone
-// (launchedController, store.ReadClaim): over the project's history of 10,000 retired claims of
-// other issues and trees, poisoned, and the controller's claim stored suspended with no process,
-// it answers that claim with no error, through one claims read sent by store.ReadClaim
-// whose argument is the controller's token.
 func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -232,7 +205,7 @@ func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

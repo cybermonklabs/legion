@@ -7,12 +7,8 @@ import (
 	"time"
 )
 
-// boundWriteKey marks a context Deps.BoundWrite made, so a store can tell it from one the
-// machine bounded itself.
 type boundWriteKey struct{}
 
-// boundSeeingStore records, for each claim write a decision makes, whether its context came from
-// Deps.BoundWrite and how long its deadline had left when the write began.
 type boundSeeingStore struct {
 	Store
 	mu   sync.Mutex
@@ -32,14 +28,6 @@ func (s *boundSeeingStore) PutClaim(ctx context.Context, c Claim) (bool, error) 
 	return s.Store.PutClaim(ctx, c)
 }
 
-// A decision's claim write takes its bound from Deps.BoundWrite, with both of the machine's
-// bounds: the wait in the store's pool queue (defaultClaimAcquire) and the write once the pool has
-// handed it a connection (Timeouts.ClaimWrite). The daemon's BoundWrite (pg.BoundAfterAcquire)
-// counts the write from its connection, so a wave of claim writes on a pool of a few connections no
-// longer cuts the last of them for the queue ahead (defaultClaimWrite). With no BoundWrite the
-// machine bounds the whole write by the claim-write bound, as it always did. Here a spawn writes
-// the claim launching. Every other bounded call of a decision goes through the same helper
-// (Machine.bounded), the one place either bound is read.
 func TestADecisionsClaimWriteTakesItsBoundFromDepsBoundWrite(t *testing.T) {
 	t.Parallel()
 	const acquire, write = defaultClaimAcquire, 3 * time.Second

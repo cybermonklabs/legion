@@ -11,40 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// claimIndex is an index of claims that the daemon builds while it serves (Store.BuildClaimIndexes)
-// and no migration builds: a migration runs in one transaction under the migration lock before the
-// daemon serves (Store.Migrate), where a create index holds a share lock on claims, which stops
-// every claim write for as long as the build reads the table, and where create index concurrently
-// cannot run at all.
 type claimIndex struct {
-	name string
-	// build is the index's create index concurrently if not exists, and drop its drop index
-	// concurrently if exists.
-	build, drop string
-	// method, key, predicate and options are the parts of the index's definition as the catalog
-	// gives them back (readClaimIndex).
+	name                            string
+	build, drop                     string
 	method, key, predicate, options string
 }
 
-// claimIndexes are the indexes of claims the daemon builds while it serves, in the order it builds
-// them. A change that adds or rebuilds an index of claims adds it here, not to a migration
-// (TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone).
-//
-// claims_architect holds the live architects of each tree, which record.Postgres.StepAgentClaims
-// reads, where claims_tree would read every claim the tree ever held. It keeps one entry for each
-// row version, as claims_live and claims_issue do (20261212194018_claims_without_deduplication says
-// why), and it reads role and over, which no write of a turn or a step changes, so
-// those writes stay HOT (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites). A database
-// that built it before 20261222043505_claims_over reads `NOT retired`, which that migration's
-// rename of the column makes `NOT over`, so the build keeps it.
-//
-// claims_relaunch_owed holds the claims of each project that owe the boot's relaunch of a launch
-// the boot released (relaunch_owed_at, supervise.Claim.OwedBootRelaunch), which
-// Store.OverClaimsOwingRelaunch reads: a claim whose issue left the workflow for good is over, and
-// claims_live holds no over claim, so the boot reads those claims here. It reads relaunch_owed_at,
-// which only the boot's release and the end of the relaunch it owes change, never a turn's or a
-// step's write, and a session's end only where the claim owes such a relaunch. Until its first build
-// ends, that read scans claims.
 var claimIndexes = []claimIndex{{
 	name:      "claims_architect",
 	build:     `create index concurrently if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not over`,
@@ -52,6 +24,14 @@ var claimIndexes = []claimIndex{{
 	method:    "btree",
 	key:       "tree",
 	predicate: "((role = 'architect'::text) AND (NOT over))",
+	options:   "deduplicate_items=off",
+}, {
+	name:      "claims_release_stopped",
+	build:     `create index concurrently if not exists claims_release_stopped on claims (project) with (deduplicate_items = off) where release_stopped`,
+	drop:      `drop index concurrently if exists claims_release_stopped`,
+	method:    "btree",
+	key:       "project",
+	predicate: "release_stopped",
 	options:   "deduplicate_items=off",
 }, {
 	name:      "claims_relaunch_owed",
@@ -63,21 +43,10 @@ var claimIndexes = []claimIndex{{
 	options:   "deduplicate_items=off",
 }}
 
-// ErrClaimIndexBuildHeld is what BuildClaimIndexes answers, having built nothing, where another
-// session holds the build's key (pg.KeyClaimIndexBuild): another daemon's builder, or the backend of a daemon killed in
-// mid-build, which builds on to the build's end and holds the key until it ends.
 var ErrClaimIndexBuildHeld = errors.New("store: another session holds the claim index build's advisory key, so this attempt builds nothing")
 
-// ErrClaimIndexNameTaken is what BuildClaimIndexes answers where the name of an index of
-// claimIndexes is held by another relation, or by a valid index of claims whose definition differs:
-// no build of the index can end while that relation stands, so it builds nothing more, and only an
-// operator's drop or rename of the relation lets the daemon's next boot build the index. The error
-// names the relation and each part that differs.
 var ErrClaimIndexNameTaken = errors.New("store: another relation holds the name of an index of claims the daemon builds")
 
-// claimIndexRead reads the relation named $2 in the schema of the table $1 names: its description
-// (pg_describe_object); for an index, its table, whether that table is $1's, whether it is valid,
-// and the parts of its definition, each column of its key as pg_get_indexdef gives it.
 const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0), c.relkind = 'i',
 	coalesce(i.indrelid::regclass::text, ''), coalesce(i.indrelid = t.oid, false),
 	coalesce(i.indisvalid and i.indisready and i.indislive, false), coalesce(a.amname::text, ''),
@@ -89,48 +58,10 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 	left join pg_am a on a.oid = c.relam
 	where t.oid = to_regclass($1)`
 
-// BuildClaimIndexes makes one attempt to build each of claimIndexes that claims does not hold
-// valid, beside the daemon's claim writes: a create index concurrently takes a share update
-// exclusive lock on claims, which no read or write of a claim waits on. The daemon starts it once
-// it serves and tries it again after a failed attempt (internal/daemon's buildClaimIndexes); the
-// test templates call it once after Migrate, so every clone holds the indexes, valid.
-//
-// It dials a connection of its own from a copy of the pool's configuration, with no tracer, since
-// pgx's ConnConfig.Copy keeps the pool's, and closes it when it returns: a build can wait for
-// hours, and a pooled connection held that long is one the claim writes and reads share. On it:
-//
-//  1. It takes pg.KeyClaimIndexBuild, session-level, with pg_try_advisory_lock. Where another session
-//     holds it, it builds nothing and answers ErrClaimIndexBuildHeld; it never waits for the key.
-//  2. It sets statement_timeout and lock_timeout to 0 on the session, and transaction_timeout too
-//     where the server has that setting, through pg_settings, so a server before PostgreSQL 17
-//     needs no other text.
-//  3. For each index it reads the catalog (claimIndexRead), with claims and the index's name as
-//     parameters. A valid index of claims of the parts the index declares is kept: nothing more is
-//     sent for it. An index of claims of its name that is not valid, the leftover of a build that
-//     stopped, is dropped with drop index concurrently, and then built. A name no relation holds is
-//     built. Any other relation of the name, or a valid index whose parts differ, answers
-//     ErrClaimIndexNameTaken, and nothing more is built.
-//  4. It reads the catalog again after a build, and answers an error unless the index is now valid,
-//     of the parts it declares.
-//  5. It frees the key, then closes the connection.
-//
-// The build waits as long as the oldest snapshot does, with no lock bound. A bound would end a
-// build whose last wait is for an old snapshot, which on a table of production's size leaves an
-// INVALID index whose next try reads the whole heap twice again; with none, the build ends when
-// that snapshot ends, which is also when vacuum can remove dead rows again. While it builds it
-// holds off autovacuum and analyze of claims, and a later migration that alters claims waits behind
-// it; the project's hold keeps a second daemon of the project off (ProjectLock). The end of ctx
-// cancels the build's statement, since pgx sends the server a cancel when a statement's context
-// ends, and the build leaves its index INVALID, which the next call drops and builds again.
-//
-// The way back from a release that builds an index here is `drop index concurrently if exists`
-// of its name, claims_architect's and claims_relaunch_owed's today: an older release builds nothing
-// and keeps any INVALID leftover a stopped build left. The way back of
-// 20261222160527_claims_relaunch_owed drops relaunch_owed_at, and claims_relaunch_owed with it.
 func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	config := s.pool.Config().ConnConfig.Copy()
 	config.Tracer = nil
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := pg.Dial(ctx, config, pg.ClassHold, s.pool.pg.Counts())
 	if err != nil {
 		return fmt.Errorf("store: dial the claim index build's connection: %w", err)
 	}
@@ -148,9 +79,6 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	if !took {
 		return ErrClaimIndexBuildHeld
 	}
-	// The unlock frees the key before it answers, where a close returns before the server's session
-	// has ended, so a call right after this one could still find the key held. An unlock that
-	// fails leaves the key to the close: the server frees it as the session ends.
 	defer func() {
 		_, _ = ReadOnly(ctx, conn, "store: free the claim index build's key", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
 			_, err := pg.Unlock(ctx, tx, pg.KeyClaimIndexBuild)
@@ -174,9 +102,7 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	return nil
 }
 
-// buildClaimIndex builds index on conn unless the catalog holds it valid, of its parts (steps 3
-// and 4 of BuildClaimIndexes).
-func buildClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) error {
+func buildClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) error {
 	found, err := readClaimIndex(ctx, conn, index)
 	if err != nil {
 		return err
@@ -207,16 +133,11 @@ func buildClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) erro
 	return nil
 }
 
-// concurrently sends statement, the build or the drop of an index of claimIndexes, on conn outside
-// any transaction, where PostgreSQL alone runs a create index concurrently or a drop index
-// concurrently.
-func concurrently(ctx context.Context, conn *pgx.Conn, statement string) error {
+func concurrently(ctx context.Context, conn *pg.Conn, statement string) error {
 	_, err := conn.Exec(ctx, statement)
 	return err
 }
 
-// claimIndexState is the relation of an index's name in the schema of claims, as claimIndexRead
-// reads it. described is "" where no relation holds the name.
 type claimIndexState struct {
 	described                       string
 	isIndex                         bool
@@ -225,8 +146,7 @@ type claimIndexState struct {
 	method, key, predicate, options string
 }
 
-// readClaimIndex reads the relation of index's name on conn (claimIndexRead).
-func readClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) (claimIndexState, error) {
+func readClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) (claimIndexState, error) {
 	return ReadOnly(ctx, conn, "store: read "+index.name+" in the catalog", func(ctx context.Context, tx pgx.Tx) (claimIndexState, error) {
 		var state claimIndexState
 		err := tx.QueryRow(ctx, claimIndexRead, "claims", index.name).Scan(&state.described, &state.isIndex, &state.table,
@@ -238,10 +158,6 @@ func readClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) (clai
 	})
 }
 
-// judge answers whether state keeps index: a valid index of claims of the parts index declares.
-// Another relation of the name, or a valid index of claims whose parts differ, answers
-// ErrClaimIndexNameTaken naming it and each part that differs. No relation of the name, and an
-// index of claims of the name that is not valid, answer false and no error: index is to be built.
 func (state claimIndexState) judge(index claimIndex) (bool, error) {
 	switch {
 	case state.described == "":

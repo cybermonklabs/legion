@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,35 +22,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The extra retired claims make a scan last long enough to observe real work.
-// Serving must still begin within 30 s and an unheld build must take at least one
-// second, so waiting behind a transaction cannot satisfy the size bound.
 const claimBuildBulk = 1_000_000
 
-// claimBuildOwn of the bulk's over claims are of the daemon's own project, as nearly every claim of
-// production's table is of the one project its daemon serves: the boot's read of that project's over
-// claims owing its relaunch (store.OverClaimsOwingRelaunch) meets them, and before
-// claims_relaunch_owed is built it must pass them all to find the ones that owe it. None does: the
-// boot relaunches each claim that owes one, and the read's cost is the rows it passes, not the ones
-// it returns.
 const claimBuildOwn = 250_000
 
-// Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
-// another rig's bulk writes and heap scans cannot evict the boot's working set.
-// Small-seed CI rigs need no such restriction.
 var claimBuildMeasured sync.Mutex
 
-// Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go, with its
-// `state <> 'retired'` read as `not over`: the claims_over migration (20261222043505) makes
-// every retired claim an over one, so the base's rows are the claims that are not over.
 const claimBuildBaseStepAgents = `select token from claims where issue = $1 and not over
 	union
 	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and not over
@@ -82,7 +69,7 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	cfg := workflowConfig(t, natsURL)
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,14 +94,14 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	}
 	r.project = project
 	if r.measured {
-		if _, err := st.Pool().Exec(r.ctx, claimseed.OverIn(claimBuildBulk, claimBuildOwn, project)); err != nil {
+		if _, err := st.Pool().Exec(r.ctx, claimseed.Over(claimBuildBulk, claimBuildOwn, project)); err != nil {
 			t.Fatalf("seed %d over claims, %d of them of the daemon's project: %v", claimBuildBulk, claimBuildOwn, err)
 		}
 		var bytes int64
 		if err := st.Pool().QueryRow(r.ctx, "select pg_relation_size('claims')").Scan(&bytes); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("the large seed adds %d over claims, %d of them of the daemon's project %s; claims heap: %d bytes (%d pages)",
+		t.Logf("the large seed adds %d over claims, %d of them of the daemon's project %s, each on a done issue of project BULK; claims heap: %d bytes (%d pages)",
 			claimBuildBulk, claimBuildOwn, project, bytes, bytes/8192)
 	}
 	for i := 1; i <= 5; i++ {
@@ -338,11 +325,11 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 	r.t.Logf("state-table row %d: /readyz 200; daemon stop, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
 }
 
-// ready is whether GET /readyz answers 200 within the boot's 30 s budget from began. Where
-// LEGION_CLAIMS_MEASURE=1 and it does not, it goes on asking for up to two minutes more and logs
-// when the daemon first served, so a measured boot over its budget still says how long it took.
-func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
+func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bool {
 	r.t.Helper()
+	if r.measured {
+		defer r.stages(began, logged)
+	}
 	answers := func(ctx context.Context) bool {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/readyz", nil)
 		if err != nil {
@@ -374,10 +361,6 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 	return false
 }
 
-// bootRead logs how long the boot's read of the over claims owing its relaunch
-// (store.OverClaimsOwingRelaunch) takes on the rig's table, and the plan it takes, explained from
-// the store's own statement (claimsTrace), with claims_relaunch_owed valid where built says and
-// absent otherwise.
 func (r *claimBuildRig) bootRead(built bool) {
 	r.t.Helper()
 	var valid bool
@@ -418,6 +401,44 @@ func (r *claimBuildRig) bootRead(built bool) {
 		built, took, r.measured, pgplan.Outline(r.t, pgplan.OnePlan(r.t, raw)))
 }
 
+func (r *claimBuildRig) stages(began time.Time, logged *syncBuffer) {
+	r.t.Helper()
+	at := map[string]time.Duration{}
+	var names []string
+	for _, message := range []string{"legion workflow boot stage", "fleet alert: lines open at boot", "admission: pass"} {
+		for _, line := range loggedMessages(r.t, logged.String(), message) {
+			name := message
+			if stage, ok := line["stage"].(string); ok {
+				name = stage
+			}
+			if _, seen := at[name]; seen {
+				continue
+			}
+			stamp, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["time"]))
+			if err != nil {
+				r.t.Fatalf("read the time of the daemon's line %v: %v", line, err)
+			}
+			at[name] = stamp.Sub(began)
+			names = append(names, name)
+		}
+	}
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
+	stamps := make([]string, 0, len(names))
+	for _, name := range names {
+		stamps = append(stamps, fmt.Sprintf("%s %.1fs", name, at[name].Seconds()))
+	}
+	span := func(from, to string) string {
+		start, started := at[from]
+		end, ended := at[to]
+		if !started || !ended {
+			return "not logged"
+		}
+		return fmt.Sprintf("%.1fs", (end - start).Seconds())
+	}
+	r.t.Logf("boot stages from the boot's start (measured): %s; intake to the first admission pass %s, that pass to the API %s",
+		strings.Join(stamps, ", "), span("intake", "admission: pass"), span("admission: pass", "api"))
+}
+
 func (r *claimBuildRig) duration(logged *syncBuffer) {
 	r.t.Helper()
 	line := testwait.Until(r.t, "the builder's INFO end line", func() (map[string]any, bool) {
@@ -442,12 +463,6 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 	}
 }
 
-// An index built before serving makes the held writer stop the boot; a plain build
-// in a migration also queues the independent insert. Neither can pass the first row.
-// The boot serves within its 30 s budget though it reads the over claims owing its relaunch
-// before claims_relaunch_owed is built. The run logs that read's time and plan before the daemon
-// starts and after the build (bootRead); where LEGION_CLAIMS_MEASURE=1 the daemon's project holds
-// claimBuildOwn of the bulk's over claims, which that read passes until the index is built.
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
@@ -482,12 +497,12 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	})
 	if !waiting {
 		if r.measured {
-			r.ready(d, began)
+			r.ready(d, began, logged)
 		}
 		t.Fatalf("the boot did not reach its claim index build within 30 s; daemon log:\n%s", logged.String())
 	}
 	writes := r.writes(1, builder)
-	ready := r.ready(d, began)
+	ready := r.ready(d, began, logged)
 	if !ready {
 		t.Errorf("GET /readyz gave no 200 within the boot's 30 s budget while the first writer's hold stood")
 	}
@@ -532,8 +547,6 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	}
 }
 
-// A cancelled build leaves an INVALID index, whose name alone must not make a
-// later boot skip it. The long retry pause keeps the first boot from repairing it.
 func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	for _, cancelled := range []bool{true, false} {
@@ -550,7 +563,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			o.claimIndexRetry = func(int) time.Duration { return 24 * time.Hour }
 			began := time.Now()
 			d := startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if !r.ready(d, began, logged) {
 				t.Fatal("GET /readyz gave no 200 within the boot's 30 s budget")
 			}
 			builder := r.phase("waiting for old snapshots", holder)
@@ -580,7 +593,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			logged = &syncBuffer{}
 			began = time.Now()
 			d = startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if !r.ready(d, began, logged) {
 				t.Fatal("the next boot's GET /readyz gave no 200 within its 30 s budget")
 			}
 			r.duration(logged)

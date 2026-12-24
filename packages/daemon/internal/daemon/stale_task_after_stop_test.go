@@ -12,16 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A stopped task's replacement can reach the same phase and run before the outbox stops its old
-// worker. That worker must drop its old entry at ready, before either queued row can retire it.
 func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -43,7 +42,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		Plan: planmodel.Plan{ArtifactID: document, Version: 1, Tasks: []planmodel.Task{{ID: "a", Text: oldText,
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}},
 	}, engine)
-	if err := store.Transact(engine.OpenFact(pg.InClass(ctx, pg.ClassFacts)), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(ctx), pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 			return err
 		}
@@ -70,7 +69,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	// As in the entry tests, execute the stored row and finish it by id, leaving unrelated writes alone.
 	run := func(row record.OutboxRow) {
 		t.Helper()
 		if err := runner.execute(ctx, row); err != nil {
@@ -86,7 +84,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	if !found {
 		t.Fatal("the implementing start created no worker")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	launched := machine.Claim()
 	pending := launched.Pending
 	if launched.State != supervise.StateLaunching || pending == nil || pending.Entry != entry || pending.PlanTask != "a" ||
@@ -130,7 +128,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		replaced.Generation != issue.Generation || replaced.Hold != nil {
 		t.Fatalf("issue after plan v2 = %+v, want implementing in the same run with no hold", replaced)
 	}
-	// A phase worker's entry is its run's: its phases row holds none (record.Store.PutPhase).
 	role := rolePhaseRow(t, pool, issue.Key, claim.RoleImplementer)
 	raised := roleEntryRun(t, pool, issue.Key, claim.RoleImplementer)
 	starts = roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
@@ -158,9 +155,8 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	}
-	// Neither queued row has run: readiness must exercise the delivery fence, not the stop's retirement.
 	oldConn := fake.NewConn()
 	ready(oldConn)
 	if prompts := oldConn.Prompts(); len(prompts) != 0 {
@@ -171,13 +167,13 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	}
 
 	run(stop)
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	if held := machine.Claim(); held.State != supervise.StateQueued || held.Pending != nil {
 		t.Fatalf("claim after step_stop = %+v, want queued, its session ended, with no pending task", held)
 	}
 	sup.deps.Conns.(*fake.Conns).Remove(token)
 	run(replacement.row)
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	if held := machine.Claim(); held.State != supervise.StateLaunching || held.Generation <= oldLaunch {
 		t.Fatalf("claim after the replacement start = %+v, want a new launch", held)
 	}

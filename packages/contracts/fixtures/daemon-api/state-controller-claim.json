@@ -11,6 +11,17 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "acme/widgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": 4,
@@ -528,6 +539,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",

@@ -29,7 +29,6 @@ func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 		{"an earlier writer ended the claim's session", "state = 'queued'", true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// These rows share one claim and run in order, each overwriting it from the same seed.
 			read, _ := putSlotsReadingClaim(t, st, claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 				c.Locator = tmuxClaim(c.Token).Locator
 				c.ProcessEnded = supervise.EndedProcess{At: at(2), Generation: c.Generation,
@@ -86,13 +85,8 @@ func TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently(t *testing.T
 	}
 }
 
-// claimProcessLifetimeVersion is the migration that adds the claims' process and start columns,
-// which the store's read of a claim names.
 const claimProcessLifetimeVersion = 20261207224058
 
-// The upgrade knows no historic observation or queue time. The way back drops all eight new
-// columns before an earlier writer runs; rolling forward never reuses a process or start fact
-// that writer could not have cleared.
 func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -122,7 +116,6 @@ func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testi
 			t.Fatalf("the %s way back left lifetime columns: %v", run, got)
 		}
 	}
-	// An earlier writer can still update the old row after the way back.
 	execAll(t, st, `update claims set generation = 2, state = 'launching'`)
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
 		t.Fatalf("roll forward applied %d migrations, %v, want this one alone", applied, err)

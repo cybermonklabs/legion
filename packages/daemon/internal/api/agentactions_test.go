@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// agentActionRoutes is two of the controller's four agent actions, each by its route and the
-// words its refusal of the role `controller` gives.
 var agentActionRoutes = []struct {
 	name        string
 	route       string
@@ -24,13 +22,13 @@ var agentActionRoutes = []struct {
 	{"retry", "/legion/v1/agents/retry", retryOp.invalidRole},
 }
 
-// askAgentAction posts one of the controller's agent actions with a fresh controller grant.
 func askAgentAction(t *testing.T, h *harness, route, issue string, role claim.Role) *httptest.ResponseRecorder {
 	t.Helper()
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, nil)
 }
 
 func TestAgentDoorReleasesItsClaimPin(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	readyImplementer(t, h)
 	grant := controllerGrant(t, h)
@@ -48,8 +46,6 @@ func TestAgentDoorReleasesItsClaimPin(t *testing.T) {
 	}
 }
 
-// wantAgentActionAnswer holds a success of the controller's agent actions to its status and
-// its body: the claim's state after the request.
 func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, status int, want AgentActionResponse) {
 	t.Helper()
 	if recorder.Code != status {
@@ -62,8 +58,6 @@ func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, st
 	}
 }
 
-// workingImplementer is readyImplementer in a turn: the claim stored working whose process the
-// fake runtime answers for as running.
 func workingImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
@@ -77,16 +71,8 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// Each of the two goes through the door fresh_session and compact share: a grant that is not
-// the controller's is refused, the role `controller` names no claim, and a claim the daemon does
-// not supervise is answered 404 (a deployment role with no supervised claim, `checker`, among them).
-//
-// The 404 is also the whole of the refusal of another project's claim. The door builds the token
-// from the daemon's own project (claim.NewToken(s.project, …)), so a request can name an issue
-// and a role and never a project: another project's claim reaches this daemon only as an issue it
-// supervises no claim for, which is what LEGION-777's tester is here. That is the only form such
-// a claim can take, so NO_CLAIM is the only answer it can get.
 func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsProject(t *testing.T) {
+	t.Parallel()
 	for _, op := range agentActionRoutes {
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -108,12 +94,11 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 
 			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleController),
 				http.StatusBadRequest, "INVALID_ROLE",
-				"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+				"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of the issue's plan; "+
 					"the project's controller is none of them, and "+op.invalidRole)
 			refused(t, askAgentAction(t, h, op.route, "LEGION-209", claim.Role("checker")),
 				http.StatusNotFound, "NO_CLAIM")
 
-			// Another project's claim: only an issue this daemon supervises no claim for.
 			refused(t, askAgentAction(t, h, op.route, "LEGION-777", claim.RoleTester),
 				http.StatusNotFound, "NO_CLAIM")
 
@@ -125,10 +110,8 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 	}
 }
 
-// The controller's stop runs the operator's: the agent is stopped, and its claim released and
-// retired. The controller's plain retry then starts a stopped phase worker through its issue's
-// phase, as the operator's retry does, and asks for no fresh session.
 func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h := freshSessionHarness(t, facts)
 	token := readyImplementer(t, h)
@@ -139,8 +122,6 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 		t.Fatalf("the stopped agent's claim is %s on session %q, want it queued with its session kept", got.State, got.Session)
 	}
 
-	// The issue holds no admission slot here, so the phase's start waits for one and the answer
-	// names the wait (dispatch://INFRA-5649 R1).
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
 		http.StatusAccepted, AgentActionResponse{State: "queued", PhaseNotRestarted: string(token) + " stays queued, and the start of its phase implementing " +
 			"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"})
@@ -157,11 +138,6 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	}
 }
 
-// The controller's stop reaches a tree root's architect whatever its tree's state, as it reaches a
-// worker: the architect of a root parked in backlog, or of a done root, is stopped, its process
-// released and its claim queued with its session kept, and the answer names the stopped claim, as
-// every stop answer does (answerAgentAction). Nothing waits for the tree to close
-// (dispatch://INFRA-3570/comment/9310eb63-4609-47d9-ab73-acd5b9722a14).
 func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -201,12 +177,8 @@ func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
 	}
 }
 
-// The retry reaches no agent in a turn, and refuses it before anything is asked in the code both
-// recoveries give a claim stored working, with nothing of the claim changed. The states the
-// refusal names the retry as reaching are spelled here rather than read off the route, so a route
-// that changes them fails: the asked retry reaches a claim that is queued, its session ended, or
-// failed (supervise's onAskedRetry row).
 func TestTheControllersRetryRefusesAnAgentInATurn(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := workingImplementer(t, h)
 
@@ -219,16 +191,12 @@ func TestTheControllersRetryRefusesAnAgentInATurn(t *testing.T) {
 	}
 }
 
-// agentDoorAction is one of the four agent actions, by its route and the words its
-// refusals name it by.
 type agentDoorAction struct {
 	name  string
 	route string
 	as    agentAction
 }
 
-// agentDoorActions is the four agent actions of the controller's door: the two the operator's
-// `legion claims` gives the controller, and the two recoveries.
 var agentDoorActions = []agentDoorAction{
 	{"stop", "/legion/v1/agents/stop", stopOp},
 	{"retry", "/legion/v1/agents/retry", retryOp},
@@ -236,9 +204,6 @@ var agentDoorActions = []agentDoorAction{
 	{"fresh_session", "/legion/v1/claims/fresh-session", freshSessionOp},
 }
 
-// treeArchitect is LEGION-208's root architect, live and in a turn as it is when it calls its
-// tool, with the tree's root recorded. LEGION-209, the child readyImplementer works, is recorded
-// in the same tree (workingIssue), so it is an issue this architect owns.
 func treeArchitect(t *testing.T, h *harness) liveClaim {
 	t.Helper()
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -246,23 +211,13 @@ func treeArchitect(t *testing.T, h *harness) liveClaim {
 	return architect
 }
 
-// askAsArchitect posts one of the four agent actions with a fresh grant of architect's.
 func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue string, role claim.Role) *httptest.ResponseRecorder {
 	t.Helper()
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: architect.grant(t), Issue: issue, Role: string(role)}, nil)
 }
 
-// An architect's grant opens none of the four agent actions — stop, retry, compact and
-// fresh_session — not even on an agent of an issue it owns: each refuses it 403
-// CONTROLLER_REQUIRED, in the words its door gives every grant that is not the controller's,
-// before the claim is looked up, and nothing of the claim changes and nothing reaches the
-// runtime. Each row starts from an agent its action would change if the architect were served:
-// the stop, the compaction and the fresh session from a ready worker, and the retry from one the
-// operator stopped.
-//
-// The negative control is agentDoor taking an architect's grant for an agent of an issue it owns,
-// as it did at 5205ab53: each row is then served, and the claim changes.
 func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
+	t.Parallel()
 	stopped := func(t *testing.T, h *harness) claim.Token {
 		t.Helper()
 		token := readyImplementer(t, h)
@@ -271,8 +226,6 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 		}
 		return token
 	}
-	// agents is, for each action, the agent the action would change if the architect were
-	// served.
 	agents := map[string]func(t *testing.T, h *harness) claim.Token{
 		"stop":          readyImplementer,
 		"retry":         stopped,

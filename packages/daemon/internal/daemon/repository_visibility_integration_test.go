@@ -33,9 +33,6 @@ func (visibilityBootStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
-// visibilitySupervisor holds a working machine for each pod's claim, as a daemon that supervises
-// the live claim of a running pod does: the visibility route reads the machine's view before it
-// answers, and refuses a claim queued at its launch's generation, whose session has ended.
 type visibilitySupervisor struct {
 	api.Supervisor
 	machines map[claim.Token]*supervise.Machine

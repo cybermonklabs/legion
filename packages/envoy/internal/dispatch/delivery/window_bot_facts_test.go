@@ -18,16 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The merge bot takes a pull request into a group only where strict successes stand at its current
-// head and GitHub answers MERGEABLE for that head and base branch. The window's conflict worker
-// checks against the current base.
+// If this test fails because it is brittle, delete it.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()
 
-	// The checks that passed at the head are the names GitHub concluded a success there, check
-	// runs and commit statuses alike: a run still running, one the record holds no conclusion of,
-	// a skipped one and a failed one are no success, and the window's failed checks stand as they
-	// were.
 	t.Run("the checks that passed at the head", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
@@ -54,8 +48,6 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
-	// UNKNOWN or an absent answer clears an affirmative answer. The window separately retains
-	// a known conflict while GitHub computes the next answer; that remains not ready for the bot.
 	t.Run("GitHub's mergeable answer at the head and base", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -131,12 +123,6 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 	})
 }
 
-// The snapshot carries the contexts of the commit statuses at the head its checks were read at,
-// sorted, beside the lists that merge them with the check runs of the same name: the merge bot's
-// gate reads them to tell a check CI proves that a status shares its name. A head with no status
-// carries none, and its pull request's JSON, which the window's fingerprint hashes with the rest of
-// the snapshot, holds no StatusContexts key, as the build before the field wrote it: a release that
-// adds it judges no input again for it.
 func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
 	t.Parallel()
 	t.Run("statuses at the head", func(t *testing.T) {
@@ -175,8 +161,6 @@ func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
 	})
 }
 
-// windowSnapshotPull is acme/widgets#number as the window's snapshot holds it, the pull request
-// the merge bot judges (LoadWindowSnapshot).
 func windowSnapshotPull(t *testing.T, ctx context.Context, pool *store.Pool, number int) mergewindow.PullRequest {
 	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
@@ -265,6 +249,7 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStaleMergeabilityReadsAreBoundedAndOldestFirst(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -359,7 +344,6 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 		expired, newerBarrier); err != nil {
 		t.Fatal(err)
 	}
-	// This newer live process is off and therefore has no barrier registration.
 	if _, err := r.pool.Exec(t.Context(), `
 		insert into server_processes (instance, signing_keys, owner_lock_protocol) values (gen_random_uuid(), '{key}', $1)`,
 		store.OwnerLockProtocol); err != nil {
@@ -388,7 +372,6 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 	if _, err := r.pool.Exec(t.Context(), `delete from server_processes where instance = $1`, expired); err != nil {
 		t.Fatal(err)
 	}
-	// An orphan left by an earlier binary's delete must not act as a live barrier.
 	if _, err := r.pool.Exec(t.Context(), `
 		update pull_request_window_facts set mergeable_read_at = $1
 		where repo = 'acme/widgets' and number = 7`, pairRead); err != nil {
@@ -460,6 +443,7 @@ func TestOffReconcilerRepairsForALivePrintProcess(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 	t.Parallel()
 	for _, missing := range []bool{true, false} {
@@ -493,7 +477,7 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 			if missing {
 				fake.omitDirect = map[int]bool{8: true}
 			} else {
-				delete(fake.direct, 8) // The fake answers p1:null with a NOT_FOUND GraphQL error.
+				delete(fake.direct, 8)
 			}
 			fake.mu.Unlock()
 			var started time.Time

@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A failed settlement on the issue's branch tells the architect and the tester of the task
-// that owns the branch. The downstream implementer is not told, and the settlement does not
-// start the tester's queued claim.
 func TestAFailedSettlementAtAnIntegrationTasksHeadTellsItsTester(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {

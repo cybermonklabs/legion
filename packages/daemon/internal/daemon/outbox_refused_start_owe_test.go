@@ -161,7 +161,7 @@ func (r *refusedStartRig) startAgain(t *testing.T) {
 			return fmt.Errorf("read %s: found %t, error %v", r.issue.Key, issue != nil, err)
 		}
 		started, err := r.engine.StartStep(ctx, tx, *issue, r.task, claim.RoleImplementer, record.PhaseRow{}, issue.Phase, false,
-			"the task starts again", record.ObligationRef{}, 0, time.Time{})
+			"the task starts again", record.ObligationRef{}, 0, time.Time{}, false)
 		if err != nil {
 			return err
 		}

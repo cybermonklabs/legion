@@ -23,22 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The teardown of the release of a pod no claim owns (outbox.releaseIssue): the answer it acts on,
-// and a teardown whose step fails after the runtime took the pod, which runs again and finishes.
-// The rig is idle_pod_rig_test.go's.
-
-// The teardown acts on the answer the runtime took under its pod lock, not on the one this row
-// read before it. The two differ: the release's rows run on the issue's lifecycle lane, and a
-// re-admission can move the issue's run on in between. A teardown that took the first answer and
-// ignored the second would record a release of a pod that still stands.
 func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.stoppedImplementer(t, false)
 	rig.w.releaseUnownedPods(ctx)
-	// Under the pod lock, before the store is asked: a re-admission moved the issue's run on,
-	// which is a close's business and not a release's.
 	rig.rt.beforeAuthorize = func() {
 		if _, err := rig.pool.Exec(ctx, `update issues set generation = 2 where key = $1`, rig.issue.Key); err != nil {
 			t.Errorf("move the issue's generation on: %v", err)
@@ -69,8 +59,6 @@ func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 	}
 }
 
-// If a root leaves the workflow under the teardown's pod lock, the unowned release cancels.
-// It must not start a claim or overtake the close that takes the Sandbox and its role Secrets.
 func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -116,9 +104,6 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	}
 }
 
-// clearRefusedOnce is the daemon's tree store with the teardown's last step refused once: the
-// first ClearIssueRelease answers an error, as a store that lost its connection would, and every
-// later one runs.
 type clearRefusedOnce struct {
 	outboxTrees
 	refused *bool
@@ -132,13 +117,6 @@ func (t clearRefusedOnce) ClearIssueRelease(ctx context.Context, project, issue 
 	return t.outboxTrees.ClearIssueRelease(ctx, project, issue)
 }
 
-// A release's teardown is one-way once the runtime has taken the pod (the reviewer's second
-// read-ahead of dispatch://INFRA-3589, D1). The teardown's record names the release's mark before
-// any step that can fail. Here the teardown's last step fails, so its row runs again. That
-// attempt finishes the release whatever happened meanwhile: it asks the runtime nothing, cancels
-// nothing, and records no second release. An attempt that read the mark again would cancel a
-// release whose pod was gone where the pod was given work or the issue's run moved on in between.
-// An attempt with nothing new would take the pod a second time and record a second release.
 func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.T) {
 	t.Parallel()
 	cases := append(slices.Clone(teardownInterleavings), struct {
@@ -174,13 +152,6 @@ func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.
 	}
 }
 
-// The runtime's read under the pod's launch turn is the teardown's point of no return: the runtime
-// takes the pod on it. So that read commits the release where it acts (store's
-// CommitIssueRelease), before the runtime's later steps. Here a later step of the runtime fails
-// after the pod is gone, which leaves no record of the release, and the row runs again after the
-// pod was given work or the issue's run moved on. That attempt finishes the release: it asks the
-// runtime again, records the release once, and cancels nothing. An attempt that read the mark
-// again would cancel a release whose pod was gone.
 func TestATeardownWhoseRuntimeFailsAfterItTookThePodFinishesOnItsNextAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range teardownInterleavings {
@@ -211,15 +182,6 @@ func TestATeardownWhoseRuntimeFailsAfterItTookThePodFinishesOnItsNextAttempt(t *
 	}
 }
 
-// The record of a release (store.Store.RecordPodRelease) is the teardown's first step once the
-// runtime has answered, and it can fail too: the runtime has taken the pod, and no record names
-// the mark yet (pod_releases.issue_release_id). A daemon that stops between the runtime's answer
-// and the record leaves the store in the same state, and the daemon that replaces it runs the row
-// again. Here the record fails once, and the row runs again after the pod was given work or the
-// issue's run moved on: in the same daemon, and in a daemon restarted from the store alone
-// (idleRig.restarted). The runtime's read committed the release (store's CommitIssueRelease), so
-// that attempt finishes it: it asks the runtime again, records the release once, and cancels
-// nothing. An attempt that read the mark again would cancel a release whose pod was gone.
 func TestATeardownWhoseRecordFailsOnceFinishesOnItsNextAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range teardownInterleavings {
@@ -262,12 +224,8 @@ func TestATeardownWhoseRecordFailsOnceFinishesOnItsNextAttempt(t *testing.T) {
 	}
 }
 
-// teardownInterleavings are what can come between two attempts of a release's teardown, each of
-// which cancels a release that no read of the runtime has committed: a start of another role
-// queued, which gives the pod work, and a re-admission that moves the issue's run on.
 var teardownInterleavings = []struct {
-	name string
-	// between is what happens between the two attempts of the teardown.
+	name    string
 	between func(t *testing.T, rig *idleRig)
 }{
 	{name: "a start of another role was queued", between: func(t *testing.T, rig *idleRig) {
@@ -280,9 +238,6 @@ var teardownInterleavings = []struct {
 	}},
 }
 
-// heldTeardown runs the release of the rig's pod, which no claim may own, up to its teardown and
-// answers the teardown's row. The row is held back an hour, so the drain leaves it, and the test
-// runs each of its attempts itself.
 func (r *idleRig) heldTeardown(t *testing.T) record.OutboxRow {
 	t.Helper()
 	ctx := context.Background()
@@ -300,10 +255,6 @@ func (r *idleRig) heldTeardown(t *testing.T) record.OutboxRow {
 	return teardown
 }
 
-// refusePodReleaseRecordOnce makes the database refuse the next record of a release: a trigger
-// on pod_releases raises an error at the first insert, so the record's transaction
-// (store.Store.RecordPodRelease) rolls back. The trigger counts on a sequence, which no rollback
-// takes back, so every later insert goes through.
 func refusePodReleaseRecordOnce(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	for _, statement := range []string{
@@ -324,7 +275,6 @@ func refusePodReleaseRecordOnce(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// implementerStarts is how many starts of the implementer the outbox holds.
 func (r *idleRig) implementerStarts(t *testing.T) int {
 	t.Helper()
 	var starts int
@@ -335,9 +285,6 @@ func (r *idleRig) implementerStarts(t *testing.T) int {
 	return starts
 }
 
-// restarted is the rig's daemon after a restart: a supervisor that restores every claim the store
-// holds, as the boot does (supervisor.restore), on the same store and runtime, and an outbox
-// runner over it that holds nothing of what the daemon before it did.
 func (r *idleRig) restarted(t *testing.T) *outbox {
 	t.Helper()
 	ctx := context.Background()
@@ -359,14 +306,8 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	}
 }
 
-// idleRigReadPodGone is the start of the line a teardown logs when it cancels a release because
-// the runtime no longer holds the pod the release was marked over, which its check read
-// (outbox.releaseIssue's authorize).
 const idleRigReadPodGone = "outbox: the pod the release was marked over is no longer the issue's pod"
 
-// teardownRow is the issue's teardown row as the outbox holds it: the pod it takes or nothing
-// (record.IssueRelease.PodUID), its attempts, and whether it is queued at all, since a row that
-// finished is gone.
 func (r *idleRig) teardownRow(t *testing.T) (pod string, attempts int, queued bool) {
 	t.Helper()
 	err := r.pool.QueryRow(context.Background(), `select coalesce(payload->>'podUid', ''), attempts from outbox
@@ -380,16 +321,6 @@ func (r *idleRig) teardownRow(t *testing.T) (pod string, attempts int, queued bo
 	return pod, attempts, true
 }
 
-// A teardown whose runtime read committed the release, and whose runtime failed after it took the
-// pod, runs again once the runtime no longer holds the pod the launcher's read found clean
-// (record.IssueRelease.PodUID): the runtime took it, so it holds no Sandbox of the issue and
-// answers no pod for it. The retry reads the mark as committed (store.ReleaseDecision.Committed),
-// and the pod check under the pod lock does not cancel it: the retry asks the runtime again, which
-// finds no Sandbox, and the retry records the release, since the mark notes that the first attempt
-// came to the runtime's first write (store.TeardownReached), and clears the mark. A teardown that
-// committed the release before that check turned the retry's answer into a cancel the store
-// refuses, since a committed release cannot be cancelled (store.CancelIssueRelease): every retry
-// failed the same way, and the release never ended.
 func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -402,7 +333,6 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 	rig.rt.failsAfterAuthorize = 1
 	rig.rt.mu.Unlock()
 	rig.w.releaseUnownedPods(ctx)
-	// The launcher's check runs first, alone: the teardown waits, and the test runs its attempts.
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if pod, _, queued := rig.teardownRow(t); !queued || pod != "pod-a" || launcherReads(rig) != 1 {
@@ -410,8 +340,6 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 			pod, queued, launcherReads(rig))
 	}
 
-	// The first attempt: the runtime's read commits the release, and the runtime takes pod-a and
-	// fails after its first write.
 	teardownDueAgain(t, rig, false)
 	if err := rig.runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the teardown's first attempt: %v", err)
@@ -427,7 +355,6 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 		t.Fatalf("after the first attempt the runtime took %d pods, the mark is committed = %t and notes %q, and the releases = %+v; want pod-a taken once, the mark committed and noting %q, and no record",
 			taken, committed, note, rig.records(t).Releases, store.TeardownReached)
 	}
-	// The runtime took pod-a: it holds no Sandbox of the issue now, and answers no pod for it.
 	rig.rt.mu.Lock()
 	rig.rt.sandboxGone = true
 	rig.rt.mu.Unlock()
@@ -459,22 +386,10 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 	}
 }
 
-// A committed release holds every start of its issue until its teardown finishes, a start queued
-// before the teardown row included (record's outboxInOrder). The release of a pod no claim owns
-// commits while a worker start queued before its rows waits for the issue's admission slot: such a
-// start holds no pod (store's idleWaitingRow), so neither the release's boundary nor its teardown
-// is cancelled for it. Here the runtime fails once after it authorized the teardown
-// (failsAfterAuthorize), so the release is committed and its teardown backs off, and then the
-// issue's slot comes, which makes the start due. The outbox run while the teardown waits for its
-// retry leaves the start queued and resumes the role in no pod. The retry finishes the release and
-// clears its mark, and the start then runs once, after it: the role is resumed once, in the pod
-// that comes back. Under the id rule alone the start, older than the teardown row, ran in that
-// outbox run, and resumed the role in the pod the retry then took.
 func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	// The daemon's suspension of the implementer leaves the pod no live claim, and holds no pod.
 	if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token, Reason: "the test stops the implementer"}); err != nil {
 		t.Fatalf("suspend the implementer: %v", err)
 	}
@@ -484,8 +399,6 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 		t.Fatalf("backdate the suspension: %v", err)
 	}
 	rig.rt.failsAfterAuthorize = 1
-	// The implementer's start as a re-admission writes it for an issue that holds no slot: it
-	// waits for the slot, and it keeps the phase's task the claim holds (outbox_suspended_start_test.go).
 	owed := record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleImplementer,
 		Generation: rig.issue.Generation, Phase: rig.issue.Phase, Task: "Continue. Reason: the tree came back.",
 		ResumeTask: true, NeedsSlot: true}
@@ -495,14 +408,11 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 		return c.State == supervise.StateQueued
 	}
 
-	// The release marks over the start and checks the workspace through the pod's launcher.
 	teardown := rig.heldTeardown(t)
 	if starts := rig.implementerStarts(t); starts != 1 {
 		t.Fatalf("the implementer's queued starts after the release's check = %d, want the one waiting for its slot", starts)
 	}
 
-	// The teardown's first attempt, run by its lane: the runtime's read commits the release, and the
-	// runtime takes the pod and fails after it, so the row backs off.
 	teardownDueAgain(t, rig, false)
 	if err := rig.runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the teardown's first attempt: %v", err)
@@ -519,8 +429,6 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 			taken, committed, attempts, nextAt, rig.runner.now())
 	}
 
-	// The issue's slot comes while the teardown backs off: the start is due, and older than the
-	// teardown row.
 	holdSlot(t, rig.pool, rig.issue.Key)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !suspended(got) || len(rig.rt.CallsOf("Resume")) != resumes || rig.implementerStarts(t) != 1 {
@@ -528,7 +436,6 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 			got.State, len(rig.rt.CallsOf("Resume"))-resumes, rig.implementerStarts(t))
 	}
 
-	// The retry asks the runtime again; at that ask, no start of the role has resumed it.
 	var resumedAtRetry atomic.Int32
 	resumedAtRetry.Store(-1)
 	rig.rt.mu.Lock()

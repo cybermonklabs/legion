@@ -12,14 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An operator's stop that lands in the backoff between two tries of a launch an outbox start row
-// runs holds as one that lands in a try's start does. The backoff runs on the start's context, so
-// the stop cuts it; the launch's error carries the stop's cause wherever the cut lands
-// (supervise.ErrStartStopped), so the row finishes rather than relaunching the stopped claim.
-// A cause carried only from a try's start would leave this cut a plain context error and the
-// outbox would retry the row.
 func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -37,7 +32,6 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
-	// The first try is refused, so the launch backs off before its second.
 	failed := make(chan struct{})
 	var spawns atomic.Int32
 	rt.OnSpawn = func(context.Context) error {
@@ -62,7 +56,6 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	case <-time.After(30 * time.Second):
 		t.Fatal("the start row's first try never reached the runtime")
 	}
-	// The launch now waits out its backoff of half to all of LaunchBackoff before its second try.
 	time.Sleep(2 * time.Second)
 	m, ok := sup.Machine(token)
 	if !ok {
@@ -80,10 +73,10 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	case <-time.After(20 * time.Second):
 		t.Fatal("the stop waited behind the backoff, want it to cut the start")
 	}
-	if err := <-ran; err != nil {
+	if err := testwait.Receive(t, "the outbox's run of the start row", ran); err != nil {
 		t.Fatalf("the outbox's run of the start row = %v", err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if got := m.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("after the stop the claim is %s, want queued", got)
 	}
@@ -95,7 +88,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("the outbox's next run = %v", err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateQueued || n != 1 {
 		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want queued after 1", got, n)
 	}

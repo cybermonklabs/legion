@@ -11,33 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261205174728
 
-// heldFailure is the sentence the release before wrote for a claim it failed and held on OpenAI's
-// cyber-policy refusal.
 const heldFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// 20261205174728 releases every claim the release before held for OpenAI's cyber-policy refusal
-// and takes the outbox key `decided` off every supervise row (dispatch://LINUX-2309). The
-// database is one the release before wrote, migrated through every version below this one, with
-// its rows written by plain SQL as that release's claim store and outbox wrote them: a failed
-// claim it held (failure_cause `provider_error` beside held_for `cyber_policy`, with its session
-// and its sentence), a held claim an operator stopped after it failed, and the control, a claim
-// failed under `provider_error` that it never held; a start someone decided, carrying `decided`
-// beside `resendEntry`, a start without it, and a notice carrying a `decided` of its own at the
-// top and under `catch_up`.
-//
-// Before the migration this release's decoder refuses the decided start (DisallowUnknownFields),
-// which is why the migration takes the key off. After it, held_for is empty on every claim and
-// every other column stands, and the claim store reads each held claim back as a claim failed (or
-// retired) under `provider_error`, with its session and its sentence: a claim every start of the
-// daemon's own retries, resuming that session (the daemon's
-// TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns runs one over a
-// store this migration released, and supervise's
-// TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy runs each retry). The decided start
-// decodes as the start it was, `resendEntry` kept; the start without the key is unchanged, and so
-// is the notice, both its keys kept. A second run of the file changes nothing.
 func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -95,7 +72,6 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}
 		if got, wantRows := rowsAsText(t, store, `select row(token, state, failure, failure_cause, pending_cause, held_for, session)::text from claims order by token`), []string{
 			`(legion-LEGION-208-tester,failed,"` + heldFailure + `",provider_error,"","",ses-refused)`,
-			// The release before's retired claim is queued by 20261222043505_claims_over.
 			`(legion-LEGION-209-tester,queued,"` + heldFailure + `",provider_error,"","",ses-refused)`,
 			`(legion-LEGION-210-tester,failed,"` + heldFailure + `",provider_error,"","",ses-refused)`,
 		}; !reflect.DeepEqual(got, wantRows) {
@@ -109,7 +85,6 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 			t.Fatalf("run %d: the store reads %d claims, want %d", run+1, len(read), len(claims))
 		}
 		for i, c := range read {
-			// The release before's retired claim reads queued: 20261222043505_claims_over queued it.
 			wantState := claims[i].state
 			if wantState == "retired" {
 				wantState = string(supervise.StateQueued)
@@ -135,8 +110,6 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}
 	}
 
-	// The way back deletes the version row alone and changes no row, so the roll-forward runs the
-	// file again over a hold the release before wrote meanwhile.
 	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
 	if _, err := openWayBackConn(t, store).run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
 		t.Fatalf("run the way back of %s: %v", release, err)
@@ -156,7 +129,6 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 	}
 }
 
-// migrationNamed is the SQL of the embedded migration of that file name.
 func migrationNamed(t *testing.T, name string) string {
 	t.Helper()
 	all, err := migrations.All()

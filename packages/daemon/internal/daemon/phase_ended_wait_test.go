@@ -14,14 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseEndedUndeliveredLine is the log line a phase-ended row ends with when no session of its
-// role was handed the message (phaseEnded).
 const phaseEndedUndeliveredLine = "outbox phase-ended message finished undelivered: no live session holds the role"
 
-// unheldTesterRunner is hookRunner against a listener that keeps nothing for a role no live
-// session holds, as the listener answers a publish that names no source session: every publish to
-// the tester's topic is refused notify.ErrNoHolder until the test hands the role to a session
-// (holderPublisher.setAbsent with no topic). Its log is logs.
 func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *syncBuffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -33,7 +27,6 @@ func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holde
 	return runner, sup, pool, publisher, topic, logs
 }
 
-// phaseEndedRowMadeAt enqueues endedByTheWait's row for LEGION-208 as made at made, due now.
 func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made time.Time) {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())
@@ -41,7 +34,6 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 	enqueueOutbox(t, pool, runner.records, row)
 }
 
-// endedLines is each line of logs that ends a phase-ended row undelivered.
 func endedLines(logs *syncBuffer) []string {
 	var ended []string
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -52,12 +44,6 @@ func endedLines(logs *syncBuffer) []string {
 	return ended
 }
 
-// A phase-ended message the listener refuses because no live session holds its role (a listener
-// that keeps nothing for a publish naming no source session, as the daemon's phase-ended messages
-// name none) waits for a session to hold the role, retried on the row's backoff, and reaches that
-// session once it holds the role inside the hour. The row is the message's keeper. At the head
-// before this wait the row ends at the first refusal with its log line, and the session that holds
-// the role a minute later gets nothing.
 func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, topic, logs := unheldTesterRunner(t)
@@ -88,10 +74,6 @@ func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(
 	}
 }
 
-// Once the hour after its row was made has passed with no session of the role handed the message,
-// the row ends before anything publishes it, with phaseEndedUndeliveredLine and the reason, and
-// no message on the issue: the role's next task from the daemon names its phase anyway. At the
-// head before this end the row publishes once more past its hour.
 func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, _, logs := unheldTesterRunner(t)
@@ -113,21 +95,11 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	}
 }
 
-// A role whose claim failed, or whose claim is over (queued on an issue that left the workflow for
-// good, the store's mark claims.over), has no session coming back for it, so its phase-ended row
-// ends at once, inside the hour, before anything publishes, with its log line naming that end. An
-// over claim's row ends so whether the daemon holds the claim's machine or holds none and reads the
-// stored claim (keptRoleMessageEnded). A queued claim of an issue in the workflow holds its role and
-// its next start comes back to it, so its row publishes and waits for a session to hold the role.
-// Each row is the others' control: a rule that ended no queued claim's row fails the over rows, and
-// one that ended every queued claim's row fails the queued row.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// claim makes the tester's claim on the runner's issue.
+		name  string
 		claim func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool)
-		// ended is what the row's end line says of the claim, "" for a row that waits.
 		ended string
 	}{
 		{name: "failed", ended: "failed to start", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {

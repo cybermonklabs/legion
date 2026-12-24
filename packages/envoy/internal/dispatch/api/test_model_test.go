@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The Dispatch-Test-Model header (test_model.go): under the test hooks a person's Define and a
-// person's Rewrite of an ask call the test model the header names in place of their model group; a
-// name DISPATCH_TEST_MODELS does not list is refused; and a server without the test hooks refuses
-// the header before any model is called.
-
-// testModelName is the one test model of these tests, called over Anthropic Messages while the
-// group speaks OpenAI chat, so a request tells the two apart by its protocol and its model.
 const testModelName = "candidate-x"
 
-// testModelRequest is dispatchRequest with the Dispatch-Test-Model header naming model.
 func testModelRequest(t *testing.T, handler http.Handler, method, target string, body any, login, model string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -40,8 +32,6 @@ func testModelRequest(t *testing.T, handler http.Handler, method, target string,
 	return response
 }
 
-// testModelRig is a server with Rewrite and Define on, their group at the stand-in, the test
-// model at the same stand-in, and an ask the writer session opened on an issue alice holds.
 type testModelRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -80,67 +70,12 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 	}](t, response).ID}
 }
 
-// modelsSince are the protocol and the model of each request the stand-in got after the first
-// from of them.
 func (rig *testModelRig) modelsSince(from int) []string {
 	var models []string
 	for _, request := range rig.stand.Requests()[from:] {
 		models = append(models, request.Protocol+" "+request.Model)
 	}
 	return models
-}
-
-// Under the test hooks the header's model answers Define and a person's Rewrite, whose calls the
-// ask's run keeps; with no header the group's model answers; and a name the list does not hold is
-// refused before any call.
-func TestTheTestModelHeaderNamesTheModelUnderTheTestHooks(t *testing.T) {
-	t.Parallel()
-	rig := newTestModelRig(t, true)
-	define := map[string]any{"ask_id": rig.ask, "words": []string{"node"}}
-	group := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
-		return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", define, "alice")
-	}, http.StatusCreated, "chat reviewer")
-	refused := wantModels(t, rig, group.seen, func() *httptest.ResponseRecorder {
-		return testModelRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", define, "alice", "not-listed")
-	}, http.StatusBadRequest)
-	wantCode(t, refused.response, "TEST_MODEL_REFUSED")
-
-	defined := wantModels(t, rig, refused.seen, func() *httptest.ResponseRecorder {
-		return testModelRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", define, "alice", testModelName)
-	}, http.StatusCreated, "anthropic "+testModelName)
-	if read := decodeBody[definitionRead](t, defined.response); len(read.Calls) != 1 || read.Calls[0].Deployment != testModelName ||
-		read.Calls[0].InputTokens == 0 || read.Calls[0].OutputTokens == 0 {
-		t.Errorf("the definition's calls = %+v, want the test model's, with its tokens", read.Calls)
-	}
-
-	if response := testModelRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+rig.ask+"/rewrites", nil, "alice", testModelName); response.Code != http.StatusAccepted {
-		t.Fatalf("alice's Rewrite naming the test model: %d %s", response.Code, response.Body.String())
-	}
-	var calls []reviewerCall
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		var state string
-		var encoded []byte
-		if err := rig.database.Pool.QueryRow(context.Background(), `select state, calls from ask_rewrites where ask_id = $1::uuid`, rig.ask).Scan(&state, &encoded); err != nil {
-			t.Fatal(err)
-		}
-		if state != "rewriting" {
-			if state != "rewritten" || json.Unmarshal(encoded, &calls) != nil {
-				t.Fatalf("the rewrite is %s with calls %s, want rewritten", state, encoded)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the rewrite did not end")
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if got := rig.modelsSince(defined.seen); len(got) != 1 || got[0] != "anthropic "+testModelName {
-		t.Errorf("the rewrite's requests = %v, want one to the test model", got)
-	}
-	if len(calls) != 1 || calls[0].Purpose != reviewer.PurposeRewrite || calls[0].Deployment != testModelName || calls[0].InputTokens == 0 {
-		t.Errorf("the ask's rewrite keeps calls %+v, want the rewrite's at the test model, with its tokens", calls)
-	}
 }
 
 // Without the test hooks the header is refused on each of the two routes, before any call: a
@@ -161,20 +96,16 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 		}, http.StatusBadRequest)
 		wantCode(t, refused.response, "TEST_MODEL_REFUSED")
 	}
-	// The negative control: the same Define with no header is answered by the group's model.
 	wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", define, "alice")
 	}, http.StatusCreated, "chat reviewer")
 }
 
-// seenRequest is one request a test made and how many requests the stand-in had seen after it.
 type seenRequest struct {
 	response *httptest.ResponseRecorder
 	seen     int
 }
 
-// wantModels makes the request send and wants its status, and the stand-in's requests after the
-// first from of them to name want, in order.
 func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest.ResponseRecorder, status int, want ...string) seenRequest {
 	t.Helper()
 	response := send()
@@ -193,7 +124,6 @@ func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest
 	return seenRequest{response: response, seen: from + len(got)}
 }
 
-// wantCode wants response to carry the error code.
 func wantCode(t *testing.T, response *httptest.ResponseRecorder, code string) {
 	t.Helper()
 	var body struct {

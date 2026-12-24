@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// From the daemon API's claim-words entry a claim's state is one of four words, never `working`,
-// and the intake records whether it is in a turn under `in_turn.<role>`. The reading holds a role
-// in a turn where its newest in_turn mark is true, and, of a daemon before the entry, where its
-// newest claim mark is `working`. The implementer works from hour 0 under a daemon before the
-// entry, which is upgraded at hour 1 while the turn goes on, and the turn ends at hour 2; the
-// reviewer is `running` out of a turn throughout. So the implementer is in a turn at hours 0 and 1
-// and not at 2, the reviewer at none, and the in_turn mark of hour 2 is a cut of its own.
 func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)

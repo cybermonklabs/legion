@@ -24,17 +24,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// firedHook is the row a hook of the deployment writes when it fires on a move back: the words of
-// the hook, the move, the count that fired it and every backward-move count of the issue.
 var firedHook = record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
 	From: phase.Reviewing, To: phase.Implementing, Count: 3,
 	Counts:      map[string]int{"reviewing-implementing": 3, "testing-implementing": 1},
 	PullRequest: "acme/widgets#86", Prompt: "Read the reviewer's thread before you write anything."}
 
-// A hook prompt is the deployment's own words for the round a move back opened, and the role the
-// hook named is who they were written for: the row publishes its own message — the daemon's facts
-// of the firing and then the hook's words — to that role's Envoy topic, under the row's own key and
-// with keep, so the listener keeps it for a role no live session holds, and the row ends there.
 func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -68,12 +62,6 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	}
 }
 
-// A listener that keeps a publish naming no source session for a role no live session holds —
-// every listener release before the one that refuses such a keep — answers the prompt kept,
-// holding it for an hour for the role's next holder, and the row ends with that listener as the
-// prompt's keeper. A listener that keeps nothing for it answers notify.ErrNoHolder, and the row
-// waits for a session to hold the role instead
-// (TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour).
 func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,20 +84,14 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	}
 }
 
-// The three answers of the confirmed publish route are other failures, and keep the ordinary retry:
-// a holder that did not confirm the prompt in time can take it on the next attempt, a holder that
-// does not advertise the delivery mode can be replaced by another session on the role, and a
-// forward the listener's own NATS grant denies goes through once an operator changes that grant.
-// A role with no live holder is a wait while the hour after the row was made runs. Past that hour
-// the row ends before it publishes, a failure no retry repairs, which finishes the row with a
-// message on the issue (keptRoleMessageEnded, permanentRefusal, finishRefused).
 func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now()))
+	row.CreatedAt = time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string
@@ -138,11 +120,6 @@ func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	}
 }
 
-// storingListener is the listener's publish route as a stream that stores a message once per
-// dedupe key meets it: the first key it stores is answered 503 maybe_stored with Retry-After, as
-// the route answers a forward whose acknowledgement it did not read, and any later new key is
-// stored and answered 200; a repeat of a stored key is the stream's duplicate, stores nothing and
-// is answered 200. stored is the set of copies the holder would read.
 type storingListener struct {
 	mu       sync.Mutex
 	keys     []string
@@ -178,22 +155,16 @@ func (l *storingListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// rekeyingPublisher is a daemon whose retry carries a message id of its own, the control of
-// TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce: each publish goes out under the row's
-// key with the attempt's number after it. Its role read is the wrapped listener's.
 type rekeyingPublisher struct {
 	outboxNotices
 	attempts int
 }
 
-func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
 	p.attempts++
 	return p.outboxNotices.PublishKept(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts))
 }
 
-// maybeStoredRow drives one hook-prompt row against a listener that stores its first publish and
-// answers it 503 maybe_stored, through the daemon's own publisher over HTTP (notify.HTTPPublisher)
-// wrapped by wrap, and answers why the holder did not receive the prompt once, or "".
 func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string {
 	t.Helper()
 	listener := &storingListener{stored: map[string]bool{}}
@@ -226,11 +197,6 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	return ""
 }
 
-// A hook prompt whose first publish the stream stored and the listener answered 503 maybe_stored
-// is retried, as any failure that is not permanent is, and the retry carries the first publish's
-// message id, the row's own key (record.OutboxPublishKey): the stream drops the second copy as a
-// duplicate, so the holder receives the work-back once. The control is a daemon whose retry
-// carries a new id: the stream stores a second copy, and the row fails.
 func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry carries the first publish's key", func(t *testing.T) {
@@ -249,14 +215,6 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 	})
 }
 
-// A relaunch the wake pacing parks over a process the claim still records holds no row: the
-// machine leaves that claim as it stands, idle on its process (supervise's waitOnMachine), and its
-// live session can take a publish now, so the row's first attempt publishes. The claim is one of
-// the wave TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt reads, a process on an
-// earlier plugin contract whose stale-plugin relaunch waits its turn (parkedOverItsProcess). A row
-// held there would hold every delivery to a live session behind that session's paced refresh. The
-// negative control is parkedLaunch without its first half, the claim launching with no process:
-// each row then waits for the relaunch (parkedWait) and publishes nothing.
 func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 	t.Parallel()
 	t.Run("a hook prompt", func(t *testing.T) {
@@ -300,18 +258,9 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 	})
 }
 
-// parkedOverItsProcess creates role's claim on issue, the root of its own tree, as the stale-plugin
-// wave of TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt leaves one: idle on
-// the process it records, which speaks the contract before the daemon's (liveClaim), under the
-// relaunch that lane raises for it, parked in the wake pacing over that process. The pacing lets
-// the relaunch's place out an hour ahead (parkedFor) and the machines' clock fires no timer the
-// test does not fire (heldClock), so the relaunch waits through the whole test. It is posted as
-// the daemon's pass posts an idle claim's, holding a credit of the refresh gate (StalePlugin.Credit).
 func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
-	// A machine takes its deps where it is built, so the clock and the pacing go in before the
-	// claim is created.
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
 	token := mustClaimToken(t, issue, role)
@@ -332,9 +281,6 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	return machine
 }
 
-// hookRunner is an outbox runner over an isolated database holding LEGION-208 in implementing,
-// the phase a move back to implementing leaves it in, with the admission slot its work holds. It
-// drains on the caller's goroutine (RunOnce).
 func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", publisher, quietLogger())
@@ -342,9 +288,6 @@ func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *s
 	return runner, sup, pool
 }
 
-// runnerIn is an outbox runner over an isolated database holding LEGION-208 in phase at with
-// Dispatch status status, its tree admitted, and a supervisor with no claim on it yet. It
-// publishes to publisher, logs to log, and drains on the caller's goroutine (RunOnce).
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -352,9 +295,6 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 	return runner, sup, pool
 }
 
-// runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
-// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
-// plan that names that step (seedCheckerStep), which the seed of the issue then places.
 func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
 	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -370,7 +310,6 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 	return runner, sup
 }
 
-// queuedClaim creates role's claim on the rig's issue, queued with its session kept.
 func queuedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
@@ -386,11 +325,6 @@ func queuedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Mach
 	return machine
 }
 
-// recordedQueuedClaim is queuedClaim with the claim's row in the rig's database too, as the
-// store's own tests put it (store.Store.PutClaim). A daemon's supervisor writes the row of every
-// claim it holds (supervisor.Create, store.Store.AdmitClaim); the rig's supervisor writes its
-// claims to a store of its own (outboxClaimStore), so the row is put here, in the store the runner
-// reads.
 func recordedQueuedClaim(t *testing.T, runner *outbox, role claim.Role) *supervise.Machine {
 	t.Helper()
 	machine := queuedClaim(t, runner.supervisor, role)
@@ -404,8 +338,6 @@ func recordedQueuedClaim(t *testing.T, runner *outbox, role claim.Role) *supervi
 	return machine
 }
 
-// drainAt drains runner's outbox with its clock held ahead of the wall clock by ahead, past the
-// backoff of every attempt before it, and answers the moment that clock reads through the drain.
 func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) time.Time {
 	t.Helper()
 	at := time.Now().Add(ahead).UTC()

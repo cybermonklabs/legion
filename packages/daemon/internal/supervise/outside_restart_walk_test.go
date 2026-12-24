@@ -1,9 +1,5 @@
 package supervise
 
-// The random walk of an end from outside the pod met again, beside the table of every order in
-// outside_restart_test.go, whose harness of the end and its events it shares; the invariants it
-// holds after every step are in outside_restart_walk_invariants_test.go.
-
 import (
 	"errors"
 	"fmt"
@@ -17,205 +13,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// outsideSeeds and outsideSteps bound TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders: the
-// seeds it walks, one subtest each, and the most random steps one walk takes after the end.
 const (
 	outsideSeeds = 1000
 	outsideSteps = 10
 )
 
-// The faults a random walk sets for the next writes (outsideWalk.setFault).
 const (
 	faultTakeBackRefused = "the take-back's PutDelivery refused"
 	faultClaimRefused    = "the claim's PutClaim refused"
 	faultUnknownLanded   = "writes of unknown outcome, landed"
 	faultUnknownLost     = "writes of unknown outcome, not landed"
-	// faultRelaunchRefused is the lifecycle recheck's refusal of every relaunch raised while it
-	// is set, which leaves the claim over its ended process with no relaunch waiting, so the
-	// reports after it reach judge rather than being dropped while one waits (launchWaits).
 	faultRelaunchRefused = "the relaunch refused by the lifecycle recheck"
 )
 
-// An end from outside the pod holds its invariants in random orders of the events that can meet
-// it, against the real machine and this file's harness, from a fixed list of seeds, so every run
-// walks the same orders and a failing seed is replayed by its subtest's name. Each seed stands
-// the claim in a turn of its confirmed task, ready holding its task sent and not confirmed, in
-// about one seed of five of those idle after a turn that ran its task to its end, in about one of
-// five relaunched over an earlier launch's death still untold, in a turn its agent was in when
-// the task came or, as often, in the task's own turn (standEarlier), or, in about one seed of
-// four, ready holding nothing, with no task and no turn, parks the relaunch behind another
-// claim's wake, maybe sets a fault for the next writes, and sends the end: in about one seed of
-// three a report read neither way, which died judges a death (diedFirst); in about one of the
-// rest in four the daemon's own replacement of the pod, which displaced judges first
-// (displacedFirst), its relaunch refused by the lifecycle recheck; a second after either; and
-// otherwise a Gone report read as an end from outside the pod.
-// Then come up to outsideSteps random steps, each one of a report read as outside, a report read
-// neither way, an Uncertain report (a claim write), a fault set for the next writes (a write
-// refused or of unknown outcome, or the relaunch refused by the lifecycle recheck), the faults
-// cleared, a second passing, a daemon restart, the boot's replay a restart owes where its store
-// held the decision (internal/daemon's recordedDeaths), and, while a running verdict, a read's or
-// a sweep's, found the process running, the daemon's replacement of its pod. Each report read
-// neither way carries a detail of its own, so each death's cause is its own. Before each step,
-// drawn from streams of their own so the steps above stay the ones each seed walked before them,
-// may come: the runtime's sweep reporting the process running (sweepRunning), as the reviewer's
-// probe sent it, at any step of a walk whose first report was read neither way before any report
-// read the pod ended, where the claim records the ended launch live and the store takes its
-// writes, whatever waits or runs: a death's relaunch waiting in the pacing, any launch waiting,
-// ready or idle, in a turn, after a restart; a read of the process at a caller's request that
-// finds it running (ReadProcess), once in a walk, in such a walk, wherever no launch waits; either
-// running verdict ends a death died judged once in a walk at most; on the daemon that read the
-// end, where the claim stood holding its task sent and still holds it, a late acknowledgement of
-// that task's prompt (acked), as the send in flight at the end gives one, or the shim's second
-// answer for one prompt; Oh My Pi's result of the prompt of the task the claim is in a turn of,
-// that turn having run nothing to its end, a provider error's or one not invoked (promptResult),
-// at any step where the claim records the ended launch working in a turn of its pending task,
-// confirmed, its pod read as ended or not (promptResult says why), after a restart too; the steps
-// of a process a running verdict found running (live): the end of its turn with an activity
-// report that says nothing runs, the turn start of the task sent again, an end answered that the
-// claim is in that turn (ErrInTurn), and an end of the process; and, once in a walk, the daemon's
-// end of the session, answered so where the claim is in a turn over a process the daemon does not
-// hold gone, and landing where it arrives otherwise. An event the machine answers with an error is
-// allowed. The walk closes with the faults cleared, the replay still owed, one report read neither
-// way, the relaunch's turn, the operator's start where the claim stands queued, and the
-// relaunch's ready.
-//
-// After every step, with the seed and the steps walked in each failure:
-//
-//  1. Where the end's first report was read as outside, or was the daemon's own replacement of
-//     the pod, and no restart came while the store held no record of the ended launch typed as
-//     an end from outside the pod or as displaced's, the claim is charged nothing, in memory or
-//     in the store; otherwise, at most one death and its launch failure for each death judged,
-//     and a running verdict ends a judged death (reportedProcess), so the end a later report
-//     finds is judged afresh. What the earlier launch's death charged before the walk began is
-//     no part of either (outsideWalk.base).
-//  2. The claim and the store hold the task, where the claim held one, at every step: it is
-//     never retired, but by the end of a turn that confirmed it in a process a running verdict
-//     found running, which served it.
-//  3. Once the claim reads the end decided (Claim.DeathCharged), the end of the turn
-//     (Claim.LastTurnEnd) does not move in it, and once the stored claim reads it decided, not in
-//     the store either (turnEndWatch). A decision D1 made in memory and its store refused is gone
-//     at a restart, and D2 makes it again, so the claim's watch starts again where the restored
-//     claim is undecided; the store's never does. A running verdict clears the decision, in the
-//     claim and in the store, so both watches start again there.
-//  4. At the relaunch's ready the task is sent once, never twice, and a claim that held nothing
-//     is sent nothing but the daemon's own delivery of a record that tells (queueRelaunch); an
-//     end the claim held decided from outside the pod is never told as a death
-//     (outsideWalk.relaunch). The walk's claim holds no record of a launch before the ended one
-//     but the earlier launch's death it stood over, so every other record it tells is one an end
-//     of the ended launch made.
-//  5. While the claim holds its end decided from outside the pod, a paced wake the machine holds
-//     at a place waits in the pacing's second queue: such an end charges no death, so its
-//     relaunch is never placed as a charged death's (outsideEndQueued). And once the claim holds
-//     a death of the ended launch that died judged (judgedDeath), decided or recorded with its
-//     take-back refused, that first judgement stands for as long as the claim holds that launch,
-//     or until a running verdict, a read's or a sweep's, finds the process running: the claim
-//     never reads as an end from outside the pod, a paced wake it holds waits in the first
-//     queue, no step logs a line of an end continued uncharged (continuedFromOutsideLine), and
-//     the relaunch tells the role nothing of an end from outside the pod (deathRetyped,
-//     outsideWalk.deathStands, outsideWalk.relaunch).
-//     Once the claim holds displaced's record of the ended launch (recordedDisplaced), that
-//     first judgement stands for as long as the claim holds that launch: no report reaches died,
-//     the claim never holds a death died judged, a paced wake it holds waits in the second queue,
-//     and the relaunch tells the role nothing of a death (displacementRejudged,
-//     outsideWalk.displacementStands, outsideWalk.relaunch). A restart whose store held neither
-//     the record nor the decision forgets the judgement, and the claim it restores is judged
-//     afresh. The claim reads a charged death only where died judged its process
-//     (deathUnjudged): an end endedFromOutside decided, displaced's first judgement of it
-//     included, reads as decided from outside the pod.
-//  6. No prompt failure is charged for a process reported gone, and the turn-start timer
-//     (TimerTurn) is never armed while the machine holds the process gone (Claim.ProcessGone). A
-//     process a running verdict found running can let the wait for a turn of a prompt sent to it
-//     run out, which charges a prompt failure as for any live process.
-//  7. A record that tells a turn cut off (EndedWork.Turn, TaskTurn) is told only where an end cut
-//     one off: it is a record an end of the process made — a report judged, a suspension landing,
-//     the relaunch's turn — that came while the claim was in a turn or held its task confirmed, or
-//     one joined over such a record while that record still told (outsideWalk.cutAts). A record
-//     an end made over a turn that ended normally, or over a task a turn confirmed and ran to its
-//     end, tells no turn cut off.
-//  8. A record of the ended launch, told or not, holds the cause of the end that first judged that
-//     launch: died's in that death's own words, displaced's or the end from outside the pod's, as
-//     judge routes the first report it judges (firstJudgement), and the claim types it as that
-//     judgement where displaced's or the end from outside the pod's judged first
-//     (recordedDisplaced, recordedFromOutside). A running verdict ends that judgement, and a
-//     restart whose store kept no judgement of the launch forgets it, so the next report judges
-//     afresh (storedJudgement); a judgement over the record of a death a running verdict ended
-//     leaves that record, where it is told by no delivery, holding no fact of that death — no
-//     turn, task's turn, background work or report — as the same end that ended nothing worth
-//     telling leaves its record with no death before it (retype, reportedProcess). An end that
-//     ended nothing worth telling over the earlier launch's record still untold keeps that
-//     record's words (leaveRecord), which are no cause of the ended launch.
-//  9. No end is told to a process that has not ended. While a process a running verdict found
-//     running lives — no report has found it gone, no suspension stopped it and no launch
-//     replaced it — the claim holds no record of the ended launch that tells, in memory or in
-//     the store, so no prompt, relaunch task or catch-up tells it an end of its own; no prompt to
-//     it says that it ended, that a turn of it was cut off or that its pod ran out of memory
-//     (tellsEnd); the task the death took back goes to it again behind the one sentence of a
-//     task sent again (sentAgainTask), and no other prompt carries that sentence. A false death
-//     erases nothing: where the claim stood over the earlier launch's death still untold, every
-//     prompt to that process tells that end in its own words, until a turn confirms one that
-//     told it, and tells no other, and the sentence of a task sent again follows that end's
-//     words. The death a running verdict ended, a read's or a sweep's, never came, so it is
-//     never told afterwards: no record that tells holds its cause, and no prompt, a relaunched
-//     role's among them, says it (outsideWalk.outlived); and no launch replaces the live process
-//     before a step has ended it, as the relaunch of that death would at its turn.
-//
-// The negative controls are the table test's: judge routing on decidedFromOutside fails
-// invariant 1, a report read neither way over a record with no decision charged a death, on one
-// daemon or after a restart that kept the record; endedFromOutside deciding again at every
-// report fails invariant 3, D2's report before the replay over a stored decision moving the end
-// of the turn after the decision; WakeQueue reading Claim.DeathCharged in place of
-// Claim.chargedDeath fails invariant 5; judge sending every report read as outside to
-// endedFromOutside whatever the claim holds, as it did before judgedDeath, fails invariant 5's
-// second half, a report read as outside over a death died judged continued as an end from
-// outside the pod and logging that end's line, or invariant 3 first, where that report over a
-// decided death moves the end of the turn; markFromOutside leaving a standing record of the
-// launch untyped fails invariant 5's last sentence, a report read as outside over displaced's
-// record deciding a charged death that died never judged; judge sending a report read neither
-// way over displaced's record to died fails invariant 1 or the displacement's sentence of
-// invariant 5; displaced leaving no record of an end that ended nothing worth telling fails
-// invariant 1 where the claim stood holding nothing or holding its task sent and not confirmed;
-// reportedProcess leaving the record's death judgement standing fails the running read's own
-// check, the claim and the store still holding the death after it; judge leaving TimerTurn armed
-// on a gone verdict, or acked arming it over a gone process, fails invariant 6; recordEnd
-// recording every end as one that cut off the task's turn, or recording the turn a claim idle
-// after a normal turn end ran as cut off (EndedWork.Turn of an idle state, seed 2 among others),
-// fails invariant 7; and markFromOutside letting a later report read as outside give every
-// standing record of the launch its own cause fails invariant 8 (seed 7 among others).
-//
-// Over the record of a death a running verdict ended: reportedProcess keeping the take-back's
-// mark (Machine.cutTurnOf) fails invariant 7 (37 seeds, 48, 638 and 976 among them), and keeping
-// the death's turn on the record fails it too (23 seeds, 9 and 48 among them); markDisplaced
-// leaving that record untyped fails invariant 8 (seeds 48, 271, 341, 457, 481, 504, 768), and so
-// does died typing it without its own cause (14 seeds, 9, 48 and 204 among them), markFromOutside
-// typing it so (seeds 74, 151, 206, 472, 754, 894); reportedProcess leaving it untold fails
-// invariant 9 (63 seeds, 9 and 48 among them), and so does Delivery.message sending the task sent
-// again with no sentence (41 seeds, 9 and 48 among them), and reportedProcess marking a record
-// that joined the earlier launch's told whole rather than putting that one back (18 seeds, 115,
-// 262 and 638 among them; at 638 and 906 the task the death took back goes again with no word of
-// that launch's end). retype untelling that record, and reportedProcess keeping on it the
-// background work and report the death read, are held by the rows of
-// TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeath, which compare
-// what the role is told with what the same end tells with no false death. judge leaving a death's
-// relaunch waiting when the sweep finds the process running, as it did before it dropped that
-// relaunch (dropOutlivedRelaunch), fails invariant 9 at the relaunch's turn, which records that
-// death again and tells it (seeds 247, 306, 403, 483, 687, 767), or invariant 6 first, a report
-// the waiting launch drops leaving the turn-start timer armed over the process it found gone
-// (seeds 125, 130, 359, 372, 544, 917).
-// The walk holds no project pause, so judge dropping only a relaunch the pacing holds walks here
-// as the fix does; the rows of a relaunch the pause's gate holds catch it (relaunch_waits_test.go).
-//
-// The test fails unless some seed walks each of the orders the walk was given for them: the
-// running read, the late acknowledgement over a gone process, a report read neither way over
-// displaced's record, an idle turn end, a turn start of the task sent again after a running
-// verdict, a suspension held for a turn, a daemon suspension that lands where it arrives,
-// after a running verdict, a displacement, a death and an end from outside the pod, a running
-// verdict over the earlier launch's death still untold, the task sent again behind that death's
-// words, the sweep's report of the process running, a prompt's result of each kind that ran no
-// turn to its end, and such a result after a running verdict ended a death, and unless some
-// sweep report lands while a death's relaunch waits in the pacing, while any launch waits, ready
-// or idle, in a turn and after a restart; it logs how many seeds walk each, how many of them
-// walk such a result after a read's verdict alone, and how many sweep reports land at each of
-// those points.
 func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 	t.Parallel()
 	var reads, acks, displacedReports, turnEnds, turnStarts, held, suspended, earlierReads, earlierSentAgain, sweeps int
@@ -259,167 +69,67 @@ func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 	}
 }
 
-// outsideWalk is one random order of the events that can meet an end from outside the pod, and
-// what its invariants read of the steps it has walked.
 type outsideWalk struct {
-	t    *testing.T
-	seed uint64
-	rng  *rand.Rand
-	// more is a second stream from the seed, of the choices drawn beside rng's: whether the end's
-	// first report is read neither way, whether the claim stands holding nothing, and whether a
-	// fault set is the relaunch's refusal. Drawn apart, they leave every draw of rng as it is, so
-	// a seed that takes none of them walks the order rng alone gives it.
-	more *rand.Rand
-	// extra is a fourth stream from the seed, of whether a running read or a late
-	// acknowledgement comes before a random step where one can (readRunning, lateAck), drawn
-	// apart for the reason more is.
-	extra *rand.Rand
-	// kinds is a fifth stream from the seed, of whether an idle turn end or a daemon suspension
-	// comes before a random step where one can (idleTurnEnd, suspend), drawn apart for the reason
-	// more is.
-	kinds *rand.Rand
-	h     *harness
-	// ended and generation are the process the end ended and its launch, task the task the claim
-	// held, "" for none, owing whether it stood holding that task sent and not confirmed, and sent
-	// how many prompts went out before the end.
-	ended      runtime.Locator
-	generation uint64
-	task       string
-	owing      bool
-	sent       int
-	// walked is every step so far, in order, which a failure prints with the seed.
-	walked []string
-	// fault is the fault set for the next writes, "" for none.
-	fault string
-	// replayOwed is whether the last restart's boot owes the claim its replay, and replayRead the
-	// generation that boot read.
-	replayOwed bool
-	replayRead uint64
-	// lost is whether a restart came while the store held no record of the end typed as one from
-	// outside the pod or as displaced's, and restarted whether any restart came.
-	lost      bool
-	restarted bool
-	// diedFirst is whether the end's first report was read neither way, so died judged the end
-	// a death, and displacedFirst whether it was the daemon's own replacement of the pod
-	// (runtime.Observation.Displaced), so displaced judged it first. displacedFirst is drawn
-	// from a third stream of the seed, for the reason more is drawn apart, and only where the
-	// first report is not read neither way.
-	diedFirst      bool
-	displacedFirst bool
-	// death is whether the claim holds a death of the ended launch that died judged
-	// (judgedDeath), the first judgement over that launch, and relaunchedDeath whether the
-	// claim held one when its relaunch let the ended process go (invariant 5's second half,
-	// deathStands). continued is how many lines of an end continued uncharged from outside the
-	// pod the claim had logged at the last check (continuedLines).
-	death           bool
-	relaunchedDeath bool
-	continued       int
-	// displacement is whether the claim holds displaced's record of the ended launch
-	// (recordedDisplaced), the first judgement over that launch, and relaunchedDisplacement
-	// whether it held one when its relaunch let the ended process go (invariant 5, the
-	// displacement's sentence).
-	displacement           bool
-	relaunchedDisplacement bool
-	// outside is whether the claim held its end decided from outside the pod
-	// (decidedFromOutside) at the last check that found it recording the ended launch, which
-	// the relaunch never tells as a death (outsideWalk.relaunch).
-	outside bool
-	// judged is how many deaths of the ended launch the claim may be charged: one, and one more
-	// for each running verdict, a read's or a sweep's, that ended a judged death (invariant 1).
-	judged int
-	// reads, acks and displacedReports are how many running reads, late acknowledgements, and
-	// reports read neither way over displaced's record the walk took.
-	reads, acks, displacedReports int
-	// alive is whether a running verdict, a read's or a sweep's, found the process running and no
-	// report has found it gone since, and podEnded whether a report read the pod ended, from
-	// outside it or by the daemon's replacement, after which no running verdict comes.
-	alive, podEnded bool
-	// turnEnds, turnStarts, held and suspended are how many idle turn ends, turn starts after a
-	// running verdict, suspensions held for a turn and suspensions landing where they arrived the
-	// walk took, suspensions how many suspensions it drew, and liveEnds how many displacements,
-	// deaths and ends from outside the pod it drew of a process a running verdict found running
-	// (liveEnd).
+	t                                                  *testing.T
+	seed                                               uint64
+	rng                                                *rand.Rand
+	more                                               *rand.Rand
+	extra                                              *rand.Rand
+	kinds                                              *rand.Rand
+	h                                                  *harness
+	ended                                              runtime.Locator
+	generation                                         uint64
+	task                                               string
+	owing                                              bool
+	sent                                               int
+	walked                                             []string
+	fault                                              string
+	replayOwed                                         bool
+	replayRead                                         uint64
+	lost                                               bool
+	restarted                                          bool
+	diedFirst                                          bool
+	displacedFirst                                     bool
+	death                                              bool
+	relaunchedDeath                                    bool
+	continued                                          int
+	displacement                                       bool
+	relaunchedDisplacement                             bool
+	outside                                            bool
+	judged                                             int
+	reads, acks, displacedReports                      int
+	alive, podEnded                                    bool
 	turnEnds, turnStarts, held, suspended, suspensions int
 	liveEnds                                           [3]int
-	// life is a seventh stream from the seed, of the steps of a process a running verdict found
-	// running (live), drawn apart for the reason more is.
-	life *rand.Rand
-	// ending is whether the step running is an end of the process (outsideWalk.step), cutAts the
-	// moments (EndedWork.At) of the records that may tell a turn cut off (invariant 7),
-	// judgedCause the cause of the end that first judged the ended launch, "" while none stands,
-	// readEnded whether the last running verdict, a read's or a sweep's, ended a death the claim
-	// held the record of, and judgedAfterRead whether the judgement came over that record
-	// (invariant 8).
-	ending                     bool
-	cutAts                     map[int64]bool
-	judgedCause                string
-	readEnded, judgedAfterRead bool
-	// cutSince is whether an end has cut off a turn since the walk began, or since the last
-	// running verdict, a read's or a sweep's, which ends the death that verdict found and every
-	// turn that death named (reportedProcess): a role is told a turn was interrupted only after
-	// such an end (outsideWalk.relaunch).
-	cutSince bool
-	// quietPrompts and quietFailures are how many prompts the claim had been sent and how many
-	// prompt failures it carried when the walk last held its process not running, which no step
-	// adds to until a running verdict finds it running again (invariant 6); closing is whether the
-	// relaunch's ready has begun, which sends the relaunched process its task.
-	quietPrompts, quietFailures int
-	closing                     bool
-	// dying is how many lines died had written for the claim when its displacement watch began
-	// (displacementStands): a death died judged before a running verdict found the process running
-	// wrote them, and no report after the displacement may add one.
-	dying int
-	// path is the path a process a running verdict found running takes (live), 0 until it is
-	// drawn.
-	path int
-	// details is how many reports read neither way the walk has sent, each with a detail of its
-	// own, so each death's cause is its own (invariant 8). takenBack is the id the last take-back
-	// that landed gave the claim's task, sentAgain that id where a running verdict found the
-	// process running over it, which goes to the process again (invariant 9), and seen how many
-	// prompts the claim had been sent at the last check.
-	details              int
-	takenBack, sentAgain string
-	seen                 int
-	// earlierCause is the cause of the death of a launch before the ended one, where the claim
-	// stood relaunched over it with its record still untold (standEarlier), "" otherwise;
-	// earlierTold is whether a confirmation told that record and no let-go has taken that
-	// telling back since; base is what that death charged before the walk began (invariant 1);
-	// earlierReads how many running verdicts, a read's or a sweep's, the walk took over it while
-	// it was untold; and earlierSentAgain how many prompts sent the task again behind its words
-	// (invariant 9).
-	earlierCause     string
-	earlierTold      bool
-	base             Budgets
-	earlierReads     int
-	earlierSentAgain int
-	// turnEnd holds the end of the turn where the decision of the end put it (invariant 3).
-	turnEnd turnEndWatch
-	// sweep is a ninth stream from the seed, of whether the runtime's sweep reports the ended
-	// process running before a random step where it can (sweepRunning), drawn apart for the
-	// reason more is. sweeps is how many such reports the machine judged, and sweepsAt how many
-	// came while a death's relaunch waited in the pacing, while any launch waited, ready or idle,
-	// in a turn, and after a restart. outlivedDeaths is how many running verdicts, a read's or a
-	// sweep's, ended a death died judged, which comes once in a walk at most: a second would let
-	// a third death fail the claim at the deaths limit (chargeDeath). outlived is the causes the
-	// records of those deaths held, which nothing may tell again (invariant 9). endedBy is the
-	// verdict that ended such a death, "the read" or "the sweep", "" while none has.
-	sweep          *rand.Rand
-	sweeps         int
-	sweepsAt       [5]int
-	outlivedDeaths int
-	outlived       []string
-	endedBy        string
-	// results is a tenth stream from the seed, of whether Oh My Pi answers the prompt of the task
-	// the claim is in a turn of with a result that ran no turn to its end before a random step
-	// where one can come (promptResult), and of which answer, drawn apart for the reason more is.
-	// answered is the id of the prompt the walk last answered so, resultsTaken how many results
-	// of each kind, a provider error's and one not invoked, the walk took, and resultsAfterVerdict
-	// and resultsAfterRead how many came while a process a running verdict found running over a
-	// death lives: after a verdict of either kind, and after a read's (endedBy).
-	results                               *rand.Rand
-	answered                              string
-	resultsTaken                          [2]int
-	resultsAfterVerdict, resultsAfterRead int
+	life                                               *rand.Rand
+	ending                                             bool
+	cutAts                                             map[int64]bool
+	judgedCause                                        string
+	readEnded, judgedAfterRead                         bool
+	cutSince                                           bool
+	quietPrompts, quietFailures                        int
+	closing                                            bool
+	dying                                              int
+	path                                               int
+	details                                            int
+	takenBack, sentAgain                               string
+	seen                                               int
+	earlierCause                                       string
+	earlierTold                                        bool
+	base                                               Budgets
+	earlierReads                                       int
+	earlierSentAgain                                   int
+	turnEnd                                            turnEndWatch
+	sweep                                              *rand.Rand
+	sweeps                                             int
+	sweepsAt                                           [5]int
+	outlivedDeaths                                     int
+	outlived                                           []string
+	endedBy                                            string
+	results                                            *rand.Rand
+	answered                                           string
+	resultsTaken                                       [2]int
+	resultsAfterVerdict, resultsAfterRead              int
 }
 
 func newOutsideWalk(t *testing.T, seed uint64) *outsideWalk {
@@ -435,24 +145,17 @@ func newOutsideWalk(t *testing.T, seed uint64) *outsideWalk {
 	return w
 }
 
-// fail ends the walk with the seed and the steps walked so far in front of what failed.
 func (w *outsideWalk) fail(format string, args ...any) {
 	w.t.Helper()
 	w.t.Fatalf("seed %d, after %s: %s", w.seed, strings.Join(w.walked, "; "), fmt.Sprintf(format, args...))
 }
 
-// run walks the seed's order: the claim stood, the end, the random steps and the close.
 func (w *outsideWalk) run() {
 	h := w.h
 	w.diedFirst = w.more.IntN(3) == 0
 	w.displacedFirst = !w.diedFirst && rand.New(rand.NewPCG(w.seed, 2)).IntN(4) == 0
 	nothing, inTurn := w.more.IntN(4) == 0, w.rng.IntN(2) == 0
-	// idle, drawn from a sixth stream for the reason more is drawn apart, stands one claim in
-	// five of the rest idle after a turn that ran its task to its end, so an end comes over a
-	// turn that ended normally and that no end cut off (invariant 7).
 	idle := !nothing && rand.New(rand.NewPCG(w.seed, 5)).IntN(5) == 0
-	// earlier, drawn from an eighth stream, stands one claim in five of the rest relaunched over
-	// an earlier launch's death still untold, in the turn that stream draws next (standEarlier).
 	stand := rand.New(rand.NewPCG(w.seed, 7))
 	earlier := !nothing && stand.IntN(5) == 0
 	switch {
@@ -478,10 +181,6 @@ func (w *outsideWalk) run() {
 	w.ended, w.generation, w.sent = h.locator(), h.generation(), len(h.prompts())
 	w.quietPrompts = w.sent
 	second := func() { w.step("a second passed", func() error { h.advance(time.Second); return nil }) }
-	// A fault before the end, so the end's own take-back and decision can fail as a later
-	// report's can. A displaced end's relaunch is refused, so the claim stands over the ended
-	// process holding displaced's record of the end, and the reports after it reach judge rather
-	// than being dropped while that relaunch waits (launchWaits).
 	switch {
 	case w.displacedFirst:
 		w.setFaultTo(faultRelaunchRefused)
@@ -491,13 +190,9 @@ func (w *outsideWalk) run() {
 	switch {
 	case w.diedFirst:
 		w.report("the end, read neither way", runtime.NotRecordedProcess, "")
-		// The runtime reads the end as one from outside the pod only at a later event of the pod,
-		// the one that carries DisruptionTarget, so the reports after this one come later.
 		second()
 	case w.displacedFirst:
 		w.observe("the end, the daemon's replacement of the pod", runtime.Observation{Kind: runtime.Gone, Displaced: true})
-		// A read of the same pod as ended from outside it comes at a later event, as after a
-		// restart that lost the runtime's record of the replacement (sandbox's meanToEndPod).
 		second()
 	default:
 		w.report("the end, read as outside", runtime.Gone, runtime.PodEndNotOurs)
@@ -529,15 +224,6 @@ func (w *outsideWalk) run() {
 	w.relaunch()
 }
 
-// standEarlier stands the claim relaunched over a death of its earlier launch that no prompt has
-// told yet: that launch, ready holding its task sent and not confirmed, dies of its pod's memory
-// limit, so its record tells in that death's plain words (endDied), and the relaunch's ready
-// sends the task behind that record's sentence. Where own is false, the agent answers that prompt
-// busy, in a turn of its own (recordBusyTurn), so the task is never confirmed and no end takes it
-// back. Where own is true, the turn is the task's own, its prompt's result still to come: its
-// confirmation tells the record, and an end takes that telling back with the task
-// (untellInFlight, interrupted), so a false death's take-back sends the task again behind that
-// record's sentence. What that death charged is the walk's base (invariant 1).
 func (w *outsideWalk) standEarlier(own bool) {
 	h := w.h
 	h.reach(StateReady)
@@ -561,12 +247,6 @@ func (w *outsideWalk) standEarlier(own bool) {
 	w.walked = append(w.walked, "stood relaunched over an earlier death still untold, "+stood)
 }
 
-// step runs one step, notes it, and checks the invariants after it. Its error is allowed: a
-// write the store refused or whose outcome is unknown fails the event that made it. A step that
-// is an end of the process (ending) and comes while the claim records the ended launch in a turn,
-// or holding its task confirmed, cuts that turn off, so the record of the launch it leaves may
-// tell a turn cut off; so may a record joined over such a record while that one still told
-// (invariant 7).
 func (w *outsideWalk) step(name string, run func() error) {
 	w.t.Helper()
 	pre := w.h.claim()
@@ -593,16 +273,10 @@ func (w *outsideWalk) step(name string, run func() error) {
 	w.check()
 }
 
-// report is a step of the runtime's report of the ended process, of kind read as reading.
 func (w *outsideWalk) report(name string, kind runtime.ObservationKind, reading runtime.PodEndReading) {
 	w.observe(name, runtime.Observation{Kind: kind, EndReading: reading})
 }
 
-// observe is a step of the runtime's report of the ended process, observation's locator and
-// moment its own, and a detail of its own where it is read neither way. A report that finds the
-// process gone is an end of it, which judges the launch first where no judgement of it stands
-// and the machine judges the report (judge: the claim records the launch's process and no launch
-// waits), under the cause firstJudgement gives.
 func (w *outsideWalk) observe(name string, observation runtime.Observation) {
 	h := w.h
 	c := h.claim()
@@ -626,22 +300,6 @@ func (w *outsideWalk) observe(name string, observation runtime.Observation) {
 	w.step(name, func() error { return h.handle(RuntimeObservation{Observation: observation}) })
 }
 
-// beside is the steps drawn before a random step, where each can come: from sweep, one time in
-// two, the runtime's sweep reporting the process running (sweepRunning), in a walk whose first
-// report was read neither way before any report read the pod ended, where the claim records the
-// ended launch live and the store takes every write but the relaunch's recheck; from extra, one
-// time in two, a running read (readRunning), once in a walk, in such a walk, where no launch
-// waits, and, one time in three, a late acknowledgement of the prompt of the task the claim stood
-// owing (lateAck); from results, one time in two, Oh My Pi's result of the prompt of the task
-// the claim is in a turn of, which ran no turn to its end (promptResult), where the claim records
-// the ended launch working in a turn of its pending task, confirmed and not answered so yet, at
-// any point, its pod read as ended or not (promptResult says why); the steps of a process a
-// running verdict found running (live); and from kinds, one time in two an idle turn end where
-// such a verdict found the process running and the claim is in a turn (idleTurnEnd), and one time
-// in eight a daemon suspension, once in a walk (suspend). A running verdict ends a death died
-// judged once in a walk at most (outlivedDeaths): a second would let a third death be judged,
-// which fails the claim at the deaths limit (chargeDeath) rather than relaunching it, and the walk
-// closes on the relaunch.
 func (w *outsideWalk) beside() {
 	c := w.h.claim()
 	ours := c.Generation == w.generation && c.Locator != nil
@@ -675,19 +333,6 @@ func (w *outsideWalk) beside() {
 	}
 }
 
-// live is the steps of a process a running verdict, a read's or a sweep's, found running, in a
-// row, on one of two paths drawn from life at the first of them (path). On the first, the end of
-// the turn the claim is in, with an activity report that says nothing runs (idleTurnEnd), at
-// whose end the task the death took back goes to the process again; the turn start of that task
-// (turnStart); a daemon suspension, held for that turn (suspend); and the end of that turn,
-// which runs the suspension. On the second, the end of the turn the claim is in, and then, one
-// time in two while the claim is in no turn, an end of the process (liveEnd). So a running
-// verdict is followed by the orders the reviews found by hand: a held suspension at the end of
-// the turn of the task a death took back and the process ran on, and a displacement, a death or
-// an end from outside the pod after a turn that ended normally, with the record the verdict left:
-// the cleared death's marked told by no delivery, which no prompt may tell, or the earlier
-// launch's record still untold that the verdict put back in its place, which every prompt tells
-// until a turn confirms one (invariant 9).
 func (w *outsideWalk) live() {
 	if w.path == 0 {
 		w.path = 1 + w.life.IntN(2)
@@ -713,9 +358,6 @@ func (w *outsideWalk) live() {
 	}
 }
 
-// turnStart is a step of the start of the turn of the task the claim sent again to a process a
-// running verdict, a read's or a sweep's, found running, which confirms the task and tells the
-// record its prompt carried (confirmCarrying).
 func (w *outsideWalk) turnStart() {
 	w.turnStarts++
 	w.step("a turn start of the task sent again", func() error {
@@ -723,30 +365,6 @@ func (w *outsideWalk) turnStart() {
 	})
 }
 
-// promptResult is a step of Oh My Pi's result of the prompt of the task the claim is in a turn
-// of, which ran no turn to its end: drawn from results one time in two, the result of a turn that
-// ended in a provider error (providerErrored), and otherwise a result that says no turn ran for
-// it, the turn the task was taken for being another input's (promptFailed). Each takes the task
-// back unconfirmed under its id (takeBackPending), to go again: the provider error's retry once
-// its wait has passed, the other at the turn's end. It answers the pending task's id, after a
-// restart too, where the daemon no longer waits on that prompt. The take-back is no death's, so
-// the task it names is none a death took back (takenBack), and a task sent again keeps that mark
-// on its id (EndedWork.SentAgain), which the walk follows.
-//
-// It is drawn at any point (beside), its pod read as ended or not. A result can reach the machine
-// after its pod's end is judged as well: the stream queues a prompt_result frame it has read with
-// the launch its connection's hello named and no incarnation (stream's Conn.read, conn.go), and
-// the connection's Closed only behind it (Listener.serve, listener.go); the runtime's reading of
-// the end reaches the same inbox from another goroutine; and the fence reads nothing of a result
-// but its delivery id and that launch (Machine.fence). The walk's results name no launch, which
-// the fence reads as the claim's own, so they stand for a result read before the relaunch. Where
-// the end's take-back left the task its id, such a result takes the task back and loses
-// nothing: the relaunch sends it. Drawn after the pod is read as ended, the step
-// meets the walk's store faults and restarts as well: takeBackPending clears the task's
-// confirmation in memory before its write lands (delivery.go), and where the store does not take
-// that write, every later claim write carries the delivery with it until a write of both lands
-// (carryTakeBack), so no claim write lands alone beside the confirmation the store still holds,
-// which settle after a restart would read as a turn run to its end and retire as served.
 func (w *outsideWalk) promptResult() {
 	h := w.h
 	id, invoked := h.claim().Pending.ID, w.results.IntN(2) == 0
@@ -775,9 +393,6 @@ func (w *outsideWalk) promptResult() {
 	w.takenBack = takenBack
 }
 
-// liveEnd is a step of an end of a process a running verdict found running, drawn from life: the
-// daemon's replacement of its pod (displace), a death read neither way, or an end from outside
-// the pod.
 func (w *outsideWalk) liveEnd() {
 	switch w.life.IntN(3) {
 	case 0:
@@ -792,17 +407,12 @@ func (w *outsideWalk) liveEnd() {
 	}
 }
 
-// displace is a step of the daemon's replacement of the pod of a process a running verdict found
-// running, drawn after a turn that ended normally (liveEnd) or among the random steps (run).
 func (w *outsideWalk) displace() {
 	w.liveEnds[0]++
 	w.observe("the daemon's replacement of the pod of the process a running verdict found running",
 		runtime.Observation{Kind: runtime.Gone, Displaced: true})
 }
 
-// idleTurnEnd is a step of the end of the turn the claim is in, in a process a running verdict
-// found running, with the process's activity report saying nothing runs: a turn that confirmed
-// the task served it, and the claim no longer holds it (invariant 2).
 func (w *outsideWalk) idleTurnEnd() {
 	w.turnEnds++
 	w.step("an idle turn end, its activity report saying nothing runs", func() error {
@@ -817,9 +427,6 @@ func (w *outsideWalk) idleTurnEnd() {
 	})
 }
 
-// suspend is a step of the daemon's end of the claim's session: answered that the claim is in a
-// turn (ErrInTurn) where its process is not one the daemon holds gone, and an end of the process
-// that lands where it arrives otherwise.
 func (w *outsideWalk) suspend() {
 	w.suspensions++
 	w.ending = true
@@ -839,13 +446,6 @@ func (w *outsideWalk) suspend() {
 	})
 }
 
-// readRunning is a step of a read of the process at a caller's request (ReadProcess) that finds
-// it running, with no launch waiting, which a read would not make (ProcessReplacedByLaunch), and
-// with the store taking the claim's write. A death it finds judged is over (reportedProcess): the
-// claim reads no judged death and no decision, in memory and in the store, and the process lives
-// on until a report finds it gone (outsideWalk.alive), so the watches of that judgement and of
-// the end of the turn its decision put start again (invariants 3 and 5), and the next death
-// judged of the process is one of its own (invariant 1).
 func (w *outsideWalk) readRunning() {
 	w.reads++
 	if w.earlierCause != "" && !w.earlierTold {
@@ -863,12 +463,6 @@ func (w *outsideWalk) readRunning() {
 	})
 }
 
-// outlive is the bookkeeping of a running verdict, a read's or a sweep's, that found the process
-// running over pre, the claim as it stood before the verdict. A death it finds judged is over
-// (reportedProcess), so a death of its own may come after it (invariant 1), and its cause, the
-// one its record holds, is never told again (invariant 9). The verdict ends the death and every
-// turn that death named, so a record it leaves tells no turn cut off, and only an end after it
-// may say one was (invariant 7).
 func (w *outsideWalk) outlive(pre Claim, verdict string) {
 	h := w.h
 	if c, stored := h.claim(), h.store.load(h.token); c.judgedDeath() || stored.judgedDeath() {
@@ -884,27 +478,13 @@ func (w *outsideWalk) outlive(pre Claim, verdict string) {
 	}
 	w.death, w.turnEnd, w.cutAts, w.cutSince = false, turnEndWatch{}, map[int64]bool{}, false
 	w.alive, w.judgedCause, w.judgedAfterRead, w.sentAgain = true, "", false, ""
-	// A record of an earlier launch the verdict put back in place of the death's is no record of
-	// this launch's end, and a later end of it is a first end (invariant 8).
 	w.readEnded = pre.EndedWork.Died && pre.EndedWork.Generation == w.generation &&
 		h.claim().EndedWork.Generation == w.generation
-	// The task that death took back goes to the process again (invariant 9).
 	if p := pre.Pending; p != nil && p.ID == w.takenBack {
 		w.sentAgain = p.ID
 	}
 }
 
-// sweepRunning is a step of the runtime's sweep reporting the ended process running (observe,
-// judge), as the reviewer's probe sends it, at any point of a walk where it can come: while a
-// death's relaunch waits for its turn in the pacing, or any launch waits, where a read cannot
-// come (ProcessReplacedByLaunch), and ready or idle, in a turn, and after a restart, where a read
-// can come too. The agent answers the sweep's question of its turn as the claim stands, in a turn
-// where the claim is working. A death the sweep finds judged is over, as a read ends it
-// (reportedProcess), and so is its waiting relaunch (dropOutlivedRelaunch), so the step keeps the
-// read's bookkeeping for it (outlive); over no death judged it says only that the process runs,
-// and the walk holds it alive. Left waiting, as judge left it before it dropped that relaunch,
-// the relaunch replaces the live process at its turn and tells the relaunched role the death the
-// sweep ended (invariant 9).
 func (w *outsideWalk) sweepRunning() {
 	h := w.h
 	pre, waiting := h.claim(), h.m.View().WakeWaiting != nil
@@ -931,11 +511,6 @@ func (w *outsideWalk) sweepRunning() {
 	})
 }
 
-// lateAck is a step of an acknowledgement, after the end, of the prompt of the task the claim
-// stood holding sent and not confirmed: one whose send was in flight when the end came, or the
-// shim's second answer for one prompt (shimwire's Dedupe). It comes only on the daemon that read
-// the end, which holds the process gone, so no wait for a turn is armed over it (acked,
-// invariant 6).
 func (w *outsideWalk) lateAck() {
 	w.acks++
 	w.step("a late acknowledgement of the task's prompt", func() error {
@@ -944,8 +519,6 @@ func (w *outsideWalk) lateAck() {
 	})
 }
 
-// setFault is a step that sets one fault, at random, for the next writes: one of the store's
-// four, or, one time in five, the lifecycle recheck's refusal of the relaunch, drawn from more.
 func (w *outsideWalk) setFault() {
 	faults := []string{faultTakeBackRefused, faultClaimRefused, faultUnknownLanded, faultUnknownLost}
 	fault := faults[w.rng.IntN(len(faults))]
@@ -955,7 +528,6 @@ func (w *outsideWalk) setFault() {
 	w.setFaultTo(fault)
 }
 
-// setFaultTo is a step that sets fault for the next writes.
 func (w *outsideWalk) setFaultTo(fault string) {
 	w.step("a fault set: "+fault, func() error {
 		w.fault = fault
@@ -964,7 +536,6 @@ func (w *outsideWalk) setFaultTo(fault string) {
 	})
 }
 
-// clearFaults is a step after which the store answers every write again.
 func (w *outsideWalk) clearFaults() {
 	w.step("the faults cleared", func() error {
 		w.fault = ""
@@ -973,8 +544,6 @@ func (w *outsideWalk) clearFaults() {
 	})
 }
 
-// applyFault makes the machine's store answer as the fault set says, the store of a machine a
-// restart built included.
 func (w *outsideWalk) applyFault() {
 	h := w.h
 	answerEveryWrite(h)
@@ -990,14 +559,10 @@ func (w *outsideWalk) applyFault() {
 	}
 }
 
-// restart is a step of a daemon restart: the machine is built from what the store holds, the
-// fault set stands, and the boot owes the claim its replay where the store holds the decision of
-// a live claim recording a process, as internal/daemon's recordedDeaths selects.
 func (w *outsideWalk) restart() {
 	w.step("a restart", func() error {
 		h := w.h
 		h.restart()
-		// Another role's place in the first queue stands for the restart's wave, as in walk.
 		firstAhead(h.deps.WakePace.Pacer, 1)
 		w.applyFault()
 		stored := h.store.load(h.token)
@@ -1006,9 +571,6 @@ func (w *outsideWalk) restart() {
 		}
 		w.restarted = true
 		w.turnEnd.restarted(h)
-		// The restored claim holds the death or the displacement only where a write carried its
-		// record or its decision into the store, which the step's check reads again
-		// (deathStands, displacementStands).
 		w.death, w.displacement = false, false
 		w.judgedCause = storedJudgement(stored, w.generation)
 		w.judgedAfterRead = w.judgedAfterRead && w.judgedCause != ""
@@ -1018,7 +580,6 @@ func (w *outsideWalk) restart() {
 	})
 }
 
-// replay is a step of the boot's replay the last restart owes, with the generation it read.
 func (w *outsideWalk) replay() {
 	w.replayOwed = false
 	w.step("the boot's replay", func() error {
@@ -1026,12 +587,6 @@ func (w *outsideWalk) replay() {
 	})
 }
 
-// relaunch is the close's relaunch: its turn, where it still waits for one, and its ready, at
-// which the task is sent once, and nothing to a claim that held none (invariant 4). A relaunch
-// charged no death waits in the second queue, where on the daemon that read the end the wake
-// queueAhead parked waits ahead of it, and that wake's turn's jitter puts the relaunch's turn
-// past the moment its view names: the clock moves on to that turn as the pacer gives it
-// (advanceToTurn).
 func (w *outsideWalk) relaunch() {
 	h := w.h
 	if c := h.claim(); c.Generation == w.generation && c.State != StateQueued {

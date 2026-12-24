@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The silence pass tells an owner each acceptance of its that is open, whatever task the issue's
-// own standing names. Task a stands at the owner's acceptance and task b implements, so the issue
-// stands where b does; the owner, silent past the bound since a's acceptance started, is told a's
-// acceptance.
-//
-// The control is the issue with b gone from the plan: a alone stands at the acceptance, which the
-// pass told before this change too.
 func TestTheSilencePassTellsAnOwnerEachOpenAcceptanceWhateverTheIssuesStanding(t *testing.T) {
 	t.Parallel()
 	for _, beside := range []bool{true, false} {

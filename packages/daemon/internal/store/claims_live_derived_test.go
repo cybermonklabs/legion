@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim is live when it runs or failed, when its issue stands in the workflow (a backlogged issue
-// among them), or when it is of no issue (the project's controller): what the desired state can
-// still want of it. A queued claim of an issue out of the workflow — done, in triage or in the
-// icebox — is over, and no live read names it, whatever its tree. The live reads are the project's
-// (LiveClaims) and one tree's (TreeLiveClaims).
-//
-// The control is a queued claim of the done issue moved back to todo, as a reopen moves it: the
-// same row is live again with nothing of the claim written.
 func TestALiveReadNamesTheClaimsTheDesiredStateCanStillWant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

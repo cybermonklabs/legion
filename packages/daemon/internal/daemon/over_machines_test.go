@@ -7,12 +7,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// openClaimsStore opens a claims store of the test's own over pool.
 func openClaimsStore(t *testing.T, pool *store.Pool) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,17 +20,11 @@ func openClaimsStore(t *testing.T, pool *store.Pool) *store.Store {
 	return st
 }
 
-// onTheClaimsStore puts sup on st, the claims store a daemon's supervisor reads, as eviction
-// needs, keeping an over claim's machine in memory where keep holds (keepOverMachines).
 func onTheClaimsStore(sup *supervisor, st *store.Store, keep bool) {
 	sup.store, sup.deps.Store = st, st
 	sup.keepOverMachines = keep
 }
 
-// putOverClaim stores c queued on its issue after it moves the issue's status to done, so the
-// store's trigger marks the claim over (claims.over: queued, its issue out of the workflow for
-// good), and fails t unless the stored claim reads over. The issue's row must exist. It answers the
-// claim as stored.
 func putOverClaim(t *testing.T, st *store.Store, pool *store.Pool, c supervise.Claim) supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -49,8 +43,6 @@ func putOverClaim(t *testing.T, st *store.Store, pool *store.Pool, c supervise.C
 	return stored
 }
 
-// loadOverMachine has sup build token's machine from its row and release it, as an over claim's
-// first lookup does; requireOverMachines then reads what sup kept of it.
 func loadOverMachine(t *testing.T, sup *supervisor, token claim.Token) {
 	t.Helper()
 	_, release, found, err := sup.MachineOf(context.Background(), token)
@@ -60,8 +52,6 @@ func loadOverMachine(t *testing.T, sup *supervisor, token claim.Token) {
 	release()
 }
 
-// requireOverMachines fails t unless sup holds the over claim's machine in memory exactly where
-// keep holds: one machine kept, none once evicted.
 func requireOverMachines(t *testing.T, sup *supervisor, keep bool) {
 	t.Helper()
 	want := 0

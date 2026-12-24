@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// layIssueDisk lays an issue pod's disk out under root where provisioning lays it out
-// (workspace.Location), since the read's guards derive the shared clone from the workspace's place
-// in that layout: a bare origin whose main holds one commit, which adds base.txt; the shared clone
-// of it, colocated with jj; and the issue's jj workspace beside it, on main. run runs each command.
-// It lives in this file, which no build constraint holds back, since the launcher's read rows are
-// linux's alone (workspaceread_test.go's readFixture reads it from here).
 func layIssueDisk(t *testing.T, run fixturegit.Runner, root string) (clone, ws string) {
 	t.Helper()
 	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
@@ -43,12 +37,6 @@ func layIssueDisk(t *testing.T, run fixturegit.Runner, root string) (clone, ws s
 	return clone, ws
 }
 
-// squashMergedHead leaves the disk layIssueDisk laid out under root holding one commit origin does
-// not: H, the final head of the issue's last pull request, after GitHub squash-merged it and
-// deleted its branch. The workspace ws commits H and pushes it as the issue's branch; origin's main
-// takes a new commit of H's tree, and the branch goes; and a fetch in ws, which keeps unreachable
-// commits as Legion's clones do, deletes the tracked local bookmark with it. The working copy stays
-// an empty commit on H, which is no ancestor of origin's main. It answers H.
 func squashMergedHead(t *testing.T, run fixturegit.Runner, root, ws string) string {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("the pull request's change\n"), 0o644); err != nil {

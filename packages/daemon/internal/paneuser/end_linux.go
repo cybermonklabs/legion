@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// watchExit watches cmd's process for its exit without reaping it: exited closes once the
-// process has exited, and reap reaps it and answers cmd.Wait's error, which a caller calls once
-// exited has closed. The process stays a zombie until then, so its pid — which is the id of the
-// session it leads (Host) — is taken by no other process, and the end of a helper that would not
-// stop (OpEnd) can name that session with no other session of the same id standing beside it.
 func watchExit(cmd *exec.Cmd) (exited <-chan struct{}, reap func() error) {
 	done := make(chan struct{})
 	pid := cmd.Process.Pid
@@ -33,8 +28,6 @@ func watchExit(cmd *exec.Cmd) (exited <-chan struct{}, reap func() error) {
 		defer close(done)
 		for {
 			var info unix.Siginfo
-			// WNOWAIT leaves the process to be reaped by cmd.Wait. An error other than EINTR —
-			// ECHILD, a process something else reaped — leaves nothing to wait for.
 			if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil); !errors.Is(err, unix.EINTR) {
 				return
 			}
@@ -43,27 +36,8 @@ func watchExit(cmd *exec.Cmd) (exited <-chan struct{}, reap func() error) {
 	return done, cmd.Wait
 }
 
-// endPoll is how often an end asks whether a session's processes have gone: as procgroup's own
-// stop asks of a group, short enough that an end costs little past the processes' exit, long
-// enough that a process that will not go costs a few dozen scans of /proc.
 const endPoll = 20 * time.Millisecond
 
-// EndSession ends every process of this user's in session, the session of a helper the daemon
-// told to stop and that did not stop (OpEnd): it is the session the daemon's own child leads,
-// sudo's or the helper's, and so every process of this user's in it was started for that one op,
-// by the helper or by something the helper started. A process that left the session (setsid) is
-// not in it, and no helper starts one.
-//
-// The end is in order first: each such process is sent SIGTERM and then SIGCONT, so a helper the
-// pane user stopped goes on and handles the SIGTERM as a daemon's stop — it ends the group of
-// every child it started, git's lock files removed by git's own handler, and answers — and each
-// is given the grace and the delay such a stop takes (procgroup). Whatever is left then is
-// killed, the scan repeated until nothing of the session's is left or ctx ends.
-//
-// A process is read by its own /proc entry, its session and its real uid, through a pidfd opened
-// before the read, so a signal reaches the process that was read and never one that took its pid
-// since. Only this user's processes are signalled; sudo, the session's leader where there is one,
-// is root's, and ends itself once its command has ended.
 func EndSession(ctx context.Context, session int) error {
 	own, err := unix.Getsid(0)
 	switch {
@@ -95,8 +69,6 @@ func EndSession(ctx context.Context, session int) error {
 	}
 }
 
-// sessionGone is whether no process of uid's is left in session within span, asked every
-// endPoll; it gives up early, answering false, where ctx ends.
 func sessionGone(ctx context.Context, session, uid int, span time.Duration) bool {
 	deadline := time.Now().Add(span)
 	for {
@@ -110,8 +82,6 @@ func sessionGone(ctx context.Context, session, uid int, span time.Duration) bool
 	}
 }
 
-// signalSession sends each of signals, in order, to every process of uid's in session, and
-// answers how many it found; with no signals it only counts them.
 func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 	dir, err := os.Open("/proc")
 	if err != nil {
@@ -141,11 +111,6 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 	return found, nil
 }
 
-// signalMember sends signals to pid, which a read of /proc just found to be a process of uid's
-// in session, where it still is one, and answers whether it is. The pidfd is opened before
-// /proc is read again, so where pid has since gone and its number been taken by another
-// process, that read is of that process and the signal reaches neither: a pidfd names the
-// process it was opened on. A kernel with no pidfd (ENOSYS) is signalled by pid, read first.
 func signalMember(pid, session, uid int, signals []syscall.Signal) (bool, error) {
 	fd, err := unix.PidfdOpen(pid, 0)
 	switch f := fault.ProcError(fault.ProcSignal, err); {
@@ -177,16 +142,11 @@ func signalMember(pid, session, uid int, signals []syscall.Signal) (bool, error)
 	return true, nil
 }
 
-// inSessionOf is whether pid is a process whose real uid is uid, in session, and not yet a
-// zombie, as /proc reads it. A process that is gone, or whose entry this user may not read, is
-// not.
 func inSessionOf(pid, session, uid int) bool {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		return false
 	}
-	// The fields after the name, which ends at the last ')' since a name may hold one: the
-	// state, the parent, the process group and the session (proc(5)).
 	end := bytes.LastIndexByte(stat, ')')
 	if end < 0 {
 		return false

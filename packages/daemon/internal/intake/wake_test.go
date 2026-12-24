@@ -8,16 +8,6 @@ import (
 	"time"
 )
 
-// The Envoy listener's wake report arrives on one subject of its own, which the daemon's fourth
-// durable consumer filters on whole. Its payload names the kind, the role token or the session,
-// the topic for a followed report, and the listener's own clock in epoch milliseconds. The
-// stream's store time is the NATS server's clock, and the daemon
-// measures a wake against its own.
-//
-// A report of a kind this build has no wake for, one that names neither a role nor a session,
-// and one with no time are no fact rather than poison: a listener of a later release can report
-// what this daemon cannot act on, and acknowledging it loses nothing. An envelope from another
-// source on that subject, and a payload that is not an object, are poison.
 func TestDecodeTheListenerWakeReport(t *testing.T) {
 	t.Parallel()
 	const role = "legion-capture-capture-208-implementer"
@@ -164,8 +154,6 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 	}
 }
 
-// The wake subject is a new leaf under notifications.legion.>, which the stream already carries,
-// and the fourth durable's name is the project's own, beside the other three.
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	t.Parallel()
 	if legionWakeSubject != "notifications.legion.wake" {
@@ -181,11 +169,6 @@ func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	}
 }
 
-// Security[untrusted-input]: the report's clock is the payload's, and the payload is whatever
-// reached the subject. The listener refuses a client publish on its own wake subject
-// (packages/envoy/cmd/listener/api.go), but a publisher that reaches the stream another way
-// chooses every field of the envelope and the payload, the envelope's source among them, so the
-// daemon bounds the time it reads to its own: a report dated in the year 9999 is read as now.
 func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	t.Parallel()
 	const year9999 = 253370764800000

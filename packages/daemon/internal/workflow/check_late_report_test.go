@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The implementer's verdict on the check's current look counts however that look ended: its bound
-// came due while the implementer was still driving the change, or its claim failed and was
-// restarted in it. The look is over either way; what the implementer saw in production is not, and
-// refusing it threw the only report of that deploy away and left the check to close as not run.
 func TestALateReportOfTheCurrentLookIsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -21,13 +17,10 @@ func TestALateReportOfTheCurrentLookIsRecorded(t *testing.T) {
 	}{
 		{name: "a pass after the look ended closes the check as recorded", verdict: "pass", outcome: record.CheckRecorded},
 		{name: "a fail after the look ended closes it as a defect", verdict: "fail", outcome: record.CheckDefect},
-		// A late pending is recorded as the other two are: the look it reports is over, and the
-		// check waits for its next wake, open.
 		{name: "a pending after the look ended leaves the check open", verdict: "pending", open: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := childCheckRig(t)
-			// The look ends with nobody reporting it, as its bound does (intake.CheckLookEnded).
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || !check.LookOpen {
 				t.Fatalf("the check before its look ended = %+v, want look 1 open", check)

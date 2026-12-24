@@ -8,30 +8,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A start of a tree root's architect whose own exit ended its session starts it again in the
-// session it kept: the exit leaves the claim queued with its session (supervise's exit), and the
-// outbox's start executor launches a queued claim by resuming that session. So the start a message
-// queues (workflow's sessionWake, workflow.SessionWakeRow) resumes it once, and so does a task's
-// start, which no message queued and which carries a task for the architect: the claim then holds
-// that task for its relaunched agent. A message's start that finds the claim running again, because
-// another start brought it back first, finishes without acting (sessionWakeStale): it launches
-// nothing more, records no start and hands the running session no task that says its session
-// ended.
-//
-// The control: with the exit keeping no session (supervise's exit clearing the claim's session),
-// every row fails at its premise; with sessionWakeStale taken away, the message's start after the
-// task's start acts on the running claim.
 func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// task is whether the start is a task's start rather than the start a message queued.
-		task bool
-		// cameFirst is whether a task's start brought the claim back before the message's start.
+		name      string
+		task      bool
 		cameFirst bool
 	}{
 		{name: "a message's start"},
@@ -61,7 +47,7 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 				if err := runner.execute(ctx, row); err != nil {
 					t.Fatalf("run the start %+v: %v", start, err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 				return row
 			}
 

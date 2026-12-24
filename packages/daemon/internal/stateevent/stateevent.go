@@ -1,19 +1,3 @@
-// Package stateevent is the wire shape of the daemon's state events, below every package that
-// writes one: the payload of each of the three state rows (Change, Admission, Boot), the fields a
-// change can name (Field), the JSON null a change carries for a field that holds none (Null), and
-// the phase the state route and a change serve for an issue the daemon holds no record of
-// (Unrecorded), with the checks a row must pass before it is queued (Validate).
-//
-// internal/record queues the rows of its own issue, slot, design-gate and admission-block writes,
-// internal/store computes the change of each claim write, and internal/daemon queues each run's
-// boot row, with the design-gate answers that boot's reset moved, through record's insert
-// (record.Postgres.Enqueue). The tests of internal/record import internal/store, so
-// internal/store cannot import internal/record. So the shape is written here once: record's state
-// payloads are types over this package's (record.StateChange over Change, StateAdmission over
-// Admission, StateBoot over Boot), and the store hands each change it computes to the record
-// store's queue of a state change (record.Postgres.EnqueueStateChange, which the daemon hands it
-// through store.Store.PublishState), which checks it and inserts it as it checks and inserts the
-// changes of record's own writes (record.NewOutboxRow, record.Postgres.Enqueue).
 package stateevent
 
 import (
@@ -26,23 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The outbox kinds of the three state rows, as record spells them (record.OutboxKindStateChange,
-// record.OutboxKindStateAdmission and record.OutboxKindStateBoot).
 const (
 	KindChange    = "state_change"
 	KindAdmission = "state_admission"
 	KindBoot      = "state_boot"
 )
 
-// Change is what one write moved of an issue's state on the lane (the fields Dispatch observes of
-// it, and its design gate's answers), a write that moves several issues (a tree's slot release)
-// queueing one Change for each: the issue and each field the write moved, from its old value to its
-// new one (FieldChange). Project is the Dispatch project key the daemon works for, and the row's
-// issue column holds that key too, so every state row of the project runs on its one state lane
-// (record.LaneState). Issue is the issue the change is of. Run is the id of the daemon run that
-// wrote the row. The row carries no sequence and no time: it takes both when its transaction
-// commits (record.OutboxRow.StateSeq, StateAt), and the executor puts them, Project and Run on the
-// message it publishes.
 type Change struct {
 	Project string        `json:"project"`
 	Run     string        `json:"run"`
@@ -50,16 +23,8 @@ type Change struct {
 	Changes []FieldChange `json:"changes"`
 }
 
-// Field names one field of an issue that a state change can move.
 type Field string
 
-// The six fields Dispatch observes of an issue, named as the state route serves them. stepRole is
-// the role of the running step of an issue at step or held from it, a role the deployment defines.
-//
-// designGate is a seventh field, which Dispatch does not observe: whether one step of the issue's
-// design gate stands open (record.GateOpen), the answer the daemon holds the tree's work on. The
-// lane carries it so that a reader of the bus that keeps the lane's history can tell when each
-// gate opened and closed, a fact that no other record keeps: the gate's row holds its answer now.
 const (
 	FieldPhase      Field = "phase"
 	FieldTree       Field = "tree"
@@ -67,36 +32,19 @@ const (
 	FieldWaitingOn  Field = "waitingOn"
 	FieldClaim      Field = "claim"
 	FieldStepRole   Field = "stepRole"
+	FieldGeneration Field = "generation"
 	FieldDesignGate Field = "designGate"
 )
 
-// Fields is every Field, which is every field a change may name.
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldDesignGate}
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldGeneration, FieldDesignGate}
 
-// The two values of a designGate change, beside Null for a step whose gate the issue holds no row
-// of: its first registration's Old, and the New of a clear that deletes the row.
 var (
 	GateOpen   = json.RawMessage(`"open"`)
 	GateClosed = json.RawMessage(`"closed"`)
 )
 
-// FieldInTurn is the field a published change names beside a claim's from the daemon API's
-// claim-words entry on: whether the claim of its role is in a turn, true, false, or null where the
-// issue holds no claim of that role. No row queues it: a row's claim change keeps the stored states
-// it moved between, and the lane's executor reads the claim's word and this field from them
-// (api.StateChangesAt), so it is no member of Fields.
 const FieldInTurn Field = "inTurn"
 
-// FieldChange is one field a write moved. Role names the claim's role on a claim change and on an
-// inTurn change, and is empty on a change of any other field; Step names the design gate's step
-// (record.DesignStep) on a designGate change, and is empty on a change of any other field. Old and
-// New are the field's values before and after the write: in a row, a phase string, a tree key, a
-// slot's index, the waitingOn object, the state a claim is stored in, the running step's role, or
-// null where the issue holds none (and as Old on the issue's first write); in a published change,
-// each as the state route serves it at that issue, a claim's word and its inTurn among them
-// (api.StateChangesAt); a designGate change's are GateOpen, GateClosed or Null, which the route
-// serves no member of. They are raw JSON so that a null stays null and a value is the route's own
-// encoding. A change carries both, so a nil value is refused: null is written as null (Null).
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`
@@ -105,23 +53,12 @@ type FieldChange struct {
 	New   json.RawMessage `json:"new"`
 }
 
-// Admission is the judged admission block (record.AdmissionBlock, including `p0Holders` and
-// without `p0Bound`, which the state route adds separately on api.Admission), written when an
-// admission pass changed it. Project and Run are a Change's. The block is raw JSON because the
-// writer cannot import api: it encodes record.AdmissionBlock, whose JSON is the route's own
-// without `p0Bound` (record.Postgres.QueueAdmissionBlock).
 type Admission struct {
 	Project   string          `json:"project"`
 	Run       string          `json:"run"`
 	Admission json.RawMessage `json:"admission"`
 }
 
-// Boot is a daemon run's first state event: the settings the state route serves (api.SettingsOf),
-// as raw JSON for the reason Admission's block is, and SchemaVersion, the highest migration version
-// the store records once that boot's migrations ran (store.Store.SchemaVersionTx, read in the
-// boot's record), which the state route serves as `daemon.schemaVersion`. A reader compares it with
-// the version its starting point holds: a boot that moved the schema can have rewritten what
-// Dispatch observes outside every write that queues a state event. Project and Run are a Change's.
 type Boot struct {
 	Project       string          `json:"project"`
 	Run           string          `json:"run"`
@@ -129,28 +66,10 @@ type Boot struct {
 	SchemaVersion int64           `json:"schemaVersion"`
 }
 
-// Null is the JSON null, the value a change names for a field that holds none: a tree cleared, a
-// slot released, a wait ended, a claim the store held no row of, and every field before an issue's
-// first write.
 var Null = json.RawMessage("null")
 
-// Unrecorded is the phase the state route serves, and a change names, for an issue the workflow does
-// not record, where an operator's claim exists and an issue does not (LEGION-272). It is not a
-// workflow phase: no issue record holds it, the transition table never reaches it, and no role
-// works it, so it lives with the wire shapes that carry it (api.Unrecorded is this constant)
-// rather than in the domain's phases.
 const Unrecorded phase.Phase = "unrecorded"
 
-// A state row's message is what Dispatch writes its observations from, so each row is checked
-// before it is queued, by the checks below. They check the row's own fields, not the whole message
-// the contract takes (legionStateMessage), which holds more than they do: each changed field's old
-// and new value to that field's values, the run to a UUID, and the admission block and the
-// settings to their own schemas.
-
-// Validate refuses a change with no bare project key or no run (checkRow), of no issue key, that
-// names no field, or that names a field outside Fields, a claim change with no claim role, a role
-// on any other change, a designGate change with no step, a step on any other change, or an old or
-// a new value that is no JSON value.
 func (c Change) Validate() error {
 	if err := checkRow(KindChange, c.Project, c.Run); err != nil {
 		return err
@@ -184,8 +103,6 @@ func (c Change) Validate() error {
 	return nil
 }
 
-// Validate refuses an admission event with no bare project key or no run (checkRow), or whose
-// block is no JSON object.
 func (a Admission) Validate() error {
 	if err := checkRow(KindAdmission, a.Project, a.Run); err != nil {
 		return err
@@ -196,8 +113,6 @@ func (a Admission) Validate() error {
 	return nil
 }
 
-// Validate refuses a boot event with no bare project key or no run (checkRow), whose settings are
-// no JSON object, or whose schema version is below zero.
 func (b Boot) Validate() error {
 	if err := checkRow(KindBoot, b.Project, b.Run); err != nil {
 		return err
@@ -211,8 +126,6 @@ func (b Boot) Validate() error {
 	return nil
 }
 
-// checkRow holds the two fields every state row carries: the bare project key its lane is keyed
-// by, in the one shape the contract takes for one (claim.IsProjectKey), and the run that wrote it.
 func checkRow(kind, project, run string) error {
 	if !claim.IsProjectKey(project) {
 		return fmt.Errorf("a %s row names the project %q, which is no bare Dispatch project key", kind, project)
@@ -223,7 +136,6 @@ func checkRow(kind, project, run string) error {
 	return nil
 }
 
-// jsonObject says whether raw is one JSON object.
 func jsonObject(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return json.Valid(trimmed) && len(trimmed) > 0 && trimmed[0] == '{'

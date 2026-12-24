@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// GraphQLWait is the wait that keeps a reader inside its share of GitHub's 60 seconds of GraphQL
-// processing a minute: a query of d under a budget of B a minute is followed by d × (60 s − B) / B,
-// rounded down to the nanosecond. The rows hold budgets whose ratio to the rest of the minute is
-// whole (20 s, the window's, and 30 s) and budgets whose ratio is not (25 s,
-// 45 s, 7 s), the full minute, which leaves no wait, and queries long enough that the product of a
-// nanosecond duration and a budget overflows 64 bits, which saturate.
 func TestGraphQLWaitIsExactForEveryBudget(t *testing.T) {
 	t.Parallel()
 	const maxDuration = time.Duration(math.MaxInt64)
@@ -40,8 +34,6 @@ func TestGraphQLWaitIsExactForEveryBudget(t *testing.T) {
 	}
 }
 
-// Over every millisecond of a minute's query and every whole second of budget, GraphQLWait is the
-// exact quotient, computed here in arbitrary precision rather than by the function's own steps.
 func TestGraphQLWaitMatchesArbitraryPrecision(t *testing.T) {
 	t.Parallel()
 	for budget := time.Second; budget <= time.Minute; budget += time.Second {

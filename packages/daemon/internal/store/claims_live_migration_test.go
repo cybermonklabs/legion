@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// The minute sweeps' read of the project's live claims (LiveClaims) goes through claims_live from
-// the first sweep after 20261205105245_claims_reads and 20261222043505_claims_over, not only once
-// the table is analyzed again. A deployed claims table keeps the statistics of its columns from
-// before the migrations and has none of the column over that claims_over adds, and autovacuum
-// analyzes it again only after a tenth of its rows change. Until then the planner guesses half the
-// claims live and reads every claim of the table in token order through claims_pkey. The store here
-// has the shape of a deployed one: 13,500 claims of one project, 2,000 of them live and the rest
-// retired claims of done issues, analyzed before the migrations, and nothing analyzes it after.
 func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

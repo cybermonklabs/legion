@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// endTaskText is the task of the claim's phase each row of
-// TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt gives the claim before its end.
 const endTaskText = "carry the phase on"
 
-// readyWithAPhaseTask walks h's claim to ready and gives it a task of its phase, sent and
-// acknowledged with no turn started, and answers the task's id.
 func readyWithAPhaseTask(t *testing.T, h *harness) string {
 	t.Helper()
 	h.reach(StateReady)
@@ -27,23 +23,6 @@ func readyWithAPhaseTask(t *testing.T, h *harness) string {
 	return p.ID
 }
 
-// Every end of a claim's session keeps the task of the claim's phase it finds the claim holding,
-// or retires it, by who ends the session (Machine.endKeepsTask). A worker's stop keeps it, so the
-// operator's retry sends it (R3 of the provider-error ladder); a worker's exit keeps it, so the
-// worker started again is sent it again; every close keeps it, so the start of the tree's
-// re-admission gives the claim that task once; and an end over a process a report found gone keeps
-// the task it took back from the dead turn, so the relaunch sends it again marked interrupted. A
-// tree root's stop and exit end the root's phase and retire it, and so does every other end the
-// daemon makes on its own — its end, a relaunch the tree's lifecycle refuses, a start whose work
-// the issue left — so the next start of the claim is handed the task its start brings. Each row
-// gives the claim an unconfirmed task of its phase, ends its session one way, and reads the claim
-// and its stored delivery, then reads them again after a daemon restart and the operator's retry
-// that follows it: the claim records which end it was (Claim.EndKeptTask), so the build from the
-// store keeps or retires the task as the end did (endRetiresOf).
-//
-// The fault it catches is an end that keeps the task where its kind retires it, or retires it where
-// its kind keeps it. The kept rows and the retired rows are each other's controls: a rule that kept
-// or retired every task alike passes one half and fails the other.
 func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 	t.Parallel()
 	ofClaim := func(c Claim, end func(h *harness)) func(t *testing.T) (*harness, string) {
@@ -60,8 +39,6 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 	daemonEnds := func(h *harness) { h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"}) }
 	for _, row := range []struct {
 		name string
-		// end gives a claim a task of its phase, ends the claim's session, and answers the harness
-		// and the task's id.
 		end  func(t *testing.T) (*harness, string)
 		kept bool
 	}{
@@ -109,8 +86,6 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 				h.advance(testRPC)
 				h.observe(runtime.Alive)
 			}
-			// The prompt retirement's stop reserves the tree's cleanup while it waits out its grace,
-			// so the relaunch that follows it is refused over a claim with no process.
 			h.m.deps.Runtime = &reservingSuspend{Runtime: h.rt, store: store}
 			h.advance(testRPC)
 			if lines := h.logs.lines("the tree's lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session"); len(lines) != 1 {
@@ -166,10 +141,6 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			}
 			h.wantState(StateQueued)
 			want("after the end")
-			// A retirement an end left owed is made by the next decision of the claim built from the
-			// store, before anything else (endRetiresOf), so the read after the restart follows the
-			// operator's retry, which brings the claim back. Whether the retry launches is not this
-			// test's question: a refused launch still makes that decision.
 			h.restart()
 			_ = h.handle(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 			want("after a restart and the retry that follows it")

@@ -13,19 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A boot must replay a ready or failure even if an older release removed the task named by the
-// claim's last run. Its merge-forward request must not go to another task or stop the boot.
 func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state string
 		fact  func(key string) intake.Fact
-		// did holds the did of each skipped step's WARN line, in order.
-		did  []string
-		died int
+		did   []string
+		died  int
 	}{
 		{name: "the ready", state: "ready",
 			fact: func(key string) intake.Fact { return intake.ClaimReady{Issue: key, Role: claim.RolePlanner, Launch: 2} },
@@ -55,7 +53,7 @@ func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *test
 			before := len(mergeForwardMessages(t, pool))
 			logged.Reset()
 
-			result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", fmt.Sprintf("supervise:%s:2:%s", planner, tc.state),
+			result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", fmt.Sprintf("supervise:%s:2:%s", planner, tc.state),
 				tc.fact(root.Key), engine, admissionStub{})
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("apply the planner's %s = %+v, %v; want it applied", tc.state, result.Refusal, err)

@@ -19,28 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// claimSuspensionRemovedUpgrade is 20261222043500_claim_suspension_removed, the migration that
-// releases every suspended claim.
-const claimSuspensionRemovedUpgrade = 20261222043500
+const claimSuspensionRemovedUpgrade = 20261223203744
 
-// This release has no suspension, so the upgrade releases every claim a v28 database holds
-// suspended, whatever recorded it: the operator, the controller, the idle release, the daemon, a
-// root's exit, or none known. Each comes out queued with no process recorded (its pod and process
-// are gone; the recorded session is kept, so the next start resumes it, R6), and no claim is left
-// in a state this release's code cannot read. The migration only releases the row; two production
-// paths do the rest, and the test runs both over the migrated row:
-//
-//   - the boot's own start of every queued owner of an open step in a running tree
-//     (queuedPhaseOwners, through intake.DaemonBooted) queues the claim's start at its step, with
-//     the work its step's entry names;
-//   - the claim's machine, built from the migrated row, retires the phase task the suspension left
-//     on it at its first decision (supervise's endRetiresOf), so that start hands over its step's
-//     task and not the old one.
-//
-// Each row is seeded as v28 writes it: the state suspended, its source in claims.suspended_by
-// under v28's check of six sources, a process recorded and a phase task held.
 func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,
@@ -58,8 +41,6 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// v28's schema of claims: the way back of the migration under test puts the state
-			// and the two columns back, and v28's check admits all six sources.
 			wayBack, err := migrations.WayBack(claimSuspensionRemovedUpgrade)
 			if err != nil {
 				t.Fatalf("read the way back: %v", err)
@@ -111,7 +92,7 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 			}
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
 			starts := superviseRowsOf(t, pool, entryIssue, "start")
@@ -130,10 +111,9 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 			}
 			machine, err := supervise.NewMachine(ctx, supervise.Deps{
 				Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Clock: supervise.RealClock{},
-				Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-				Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-				Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-				// Any contract the machine accepts: the decision under test reads none.
+				Log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				PluginContract: 1,
 			}, released)
 			if err != nil {
@@ -155,8 +135,6 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 	}
 }
 
-// upgrade runs the embedded up migration stamped version over pool, the statements the store
-// applies for it.
 func upgrade(t *testing.T, pool *pgxpool.Pool, version int) {
 	t.Helper()
 	all, err := migrations.All()

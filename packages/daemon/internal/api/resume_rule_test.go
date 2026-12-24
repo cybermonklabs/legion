@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each operator request that changes a claim and succeeds says so in one Info line naming its
-// route, the claim and the caller, so a day's operator requests can be counted from the log alone.
-// A request the claim refuses logs no such line.
 func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var logged bytes.Buffer
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -42,7 +40,6 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 			t.Fatalf("%s %s = %d, want %d; body %s", s.method, s.target, recorder.Code, want, recorder.Body)
 		}
 	}
-	// operatorLines is every Info line an operator request logged, in order.
 	operatorLines := func() []string {
 		var lines []string
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -78,7 +75,6 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 	run(step{method: http.MethodGet, target: "/legion/v1/operator/claims"}, http.StatusOK)
 
 	lines := operatorLines()
-	// The first spawn succeeded too, before the refused retry.
 	if len(lines) != len(succeeded)+1 {
 		t.Fatalf("logged %d operator request lines, want one per successful request (%d):\n%s", len(lines), len(succeeded)+1, logged.String())
 	}

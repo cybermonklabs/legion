@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -38,7 +39,7 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	c.Pending = &Delivery{ID: "outbox:56", Task: "check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch}, LookID: "look-1", QueuedAt: epoch}
 	h, s := refusingHarness(t, c, func(h *harness) {
 		stepStandsAnswering(&holds, nil)(&h.deps)
-		h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+		h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 			reads++
 			if failAt > 0 && reads >= failAt {
 				return false, context.DeadlineExceeded
@@ -140,7 +141,7 @@ func TestARetirementWhileTheBootsRelaunchWaitsKeepsItOwed(t *testing.T) {
 				c.Pending.LookID = "look-1"
 			}
 			h, _ := refusingHarness(t, c, func(h *harness) {
-				h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+				h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 					return lookHolds, nil
 				}
 			})

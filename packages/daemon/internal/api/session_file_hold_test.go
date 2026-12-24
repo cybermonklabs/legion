@@ -10,22 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An Oh My Pi relaunch resumes the session FILE its claim recorded, whatever session id the claim
-// recorded: the Agent Sandbox runtime starts it with `--resume=<recorded file>`
-// (runtime/sandbox/manifest.go, agentArgv), and the launcher checks only that the deployment's one
-// session table holds that file (launcher's resumable). That is the takeover this pull request
-// closes for a Claude Code transcript (holdRecorded), and it is open for an Oh My Pi session file:
-// a role that registers a fresh id of its own with another claim's Oh My Pi session file is
-// admitted and records that file, and its next relaunch continues the other claim's session, its
-// transcript read and written. Its registration then reports that claim's id and is refused, so no
-// grant moves; the session itself is taken.
-//
-// Each case holds the outcome and not a mechanism: a registration naming another claim's session
-// file is refused 409 before anything of the claim changes and with no broker call; a claim whose
-// record names another claim's session file, as a daemon before the hold could write it, is never
-// resumed into it. At fb53e0e1f2 both cases fail: the registration is answered 200 and records
-// the file, and the relaunch resumes it.
 func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
+	t.Parallel()
 	const holderFile = "/sessions/ses_holder.jsonl"
 
 	t.Run("a registration naming another claim's session file", func(t *testing.T) {
@@ -67,8 +53,6 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		if err := m.Handle(h.ctx, supervise.RequestEnd{Claim: taker, Reason: "the daemon ended the session"}); err != nil {
 			t.Fatal(err)
 		}
-		// A record a daemon before the hold wrote: the taker's own session id, and the holder's
-		// Oh My Pi session file, which a resume continues.
 		stored := h.stored(taker)
 		stored.SessionFile = holderFile
 		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
@@ -78,7 +62,6 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		h.runtime.ScriptResume(fake.SpawnResult{Locator: podLocator(taker, "pod-legion-902", 2)})
 		resumes := len(h.runtime.CallsOf("Resume"))
 
-		// The start of the queued claim, which the desired state's start makes (supervise.RequestSpawn).
 		restarted, _ := h.supervisor.Machine(taker)
 		err := restarted.Handle(h.ctx, supervise.RequestSpawn{Claim: taker, From: supervise.AutomaticLaunch()})
 		for _, call := range h.runtime.CallsOf("Resume")[resumes:] {

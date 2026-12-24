@@ -14,16 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// endedByTheWait is the phase-ended message the admission pass queues when it stops a parent's
-// tester in the middle of testing because a Dispatch child of it is open (workflow's
-// StopForChildren, dispatch://INFRA-3320 R10).
 var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 	Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 
-// A relaunch the wake pacing parks over a process the claim still records holds no phase-ended
-// row, as it holds no hook prompt (TestARelaunchParkedOverALiveProcessHoldsNoRow): the claim's live
-// session can take a publish now, so the row's first attempt publishes the message to the
-// stopped worker's topic and ends.
 func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -46,20 +39,14 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 	}
 }
 
-// The three answers of the confirmed publish route are other failures, and keep the ordinary retry:
-// a holder that did not confirm the message in time can take it on the next attempt, a holder that
-// does not advertise the delivery mode can be replaced by another session on the role, and a
-// forward the listener's own NATS grant denies goes through once an operator changes that grant.
-// A role with no live holder is a wait while the hour after the row was made runs
-// (publishKeptToRole), since a listener that refuses to keep a publish naming no source session
-// keeps nothing for it.
 func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now()))
+	row.CreatedAt = time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string

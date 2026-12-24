@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A request made on a reading of the record is judged under the machine's lock at its first act,
-// and is the record's from then on (Standing). A suspension of a ready claim whose standing no
-// longer holds is refused with ErrStepLeft before anything of it acts: the claim stays ready and no
-// process is stopped. One whose standing holds is decided, and the next act of the same request is
-// decided too though the standing would answer false by then: a move after the request's first act
-// finds the request under way. The standing is read once for the two acts beside the suspension's
-// filter. A request whose reading fails is that failure, and changes nothing.
 func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 	t.Parallel()
 	t.Run("a standing that no longer holds", func(t *testing.T) {
@@ -60,11 +53,6 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 	})
 }
 
-// startInTheRuntime kills the idle claim's process, so its relaunch is a start in flight that
-// holds the machine's lock inside the runtime's Resume until its context ends, which a
-// suspension's cancel does (stopStart), or until finish lets the start run to its end.
-// cut receives the context's error when the start was cut short, and dying what the
-// relaunch's decision answered.
 func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan error) {
 	t.Helper()
 	started := make(chan struct{})
@@ -89,18 +77,6 @@ func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan
 	return finish, cut, dying
 }
 
-// A suspension cancels a start in flight before it takes the lock (Handle), and a request refused
-// for its standing cut none. A fresh session's first act on a live agent is such a suspension, and
-// the start is a launch that began after the route read the claim.
-//
-//   - The step left before the suspension arrived: it is refused with ErrStepLeft while the start
-//     still holds the lock, the start is not cancelled and runs to its end, and the claim records
-//     the process it started.
-//   - The step left after the suspension cancelled the start, between its judgment there and the
-//     one under the lock, where a phase's transaction can commit: the cancel was the request's
-//     first act, so the request is refused no more, the standing is read once, and the
-//     suspension's row suspends the claim it left launching with no process. Refused there, the
-//     claim would stay launching with nothing running behind an answer that nothing changed.
 func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 	t.Parallel()
 	suspension := RequestEnd{Claim: testToken, Reason: "the controller asked for a fresh session"}

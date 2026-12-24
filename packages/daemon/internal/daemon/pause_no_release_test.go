@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A pause holds on a daemon whose Kubernetes block names no idle release and that paces no wake.
-// Two issues each have an idle worker of their open phase. The pause stops both, each suspended by
-// the daemon with its session kept, and holds a hook's prompt queued for the first worker. The
-// second issue is moved to backlog while the project is paused. The resume releases the held
-// prompt and starts the first worker again, and never launches the backlogged issue's worker,
-// which the park's close then retires: a resume never starts a backlogged issue.
 func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -31,7 +25,6 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
 	r.seed(r.root(kept, phase.Implementing), r.running(kept, claim.RoleImplementer, supervise.StateIdle))
 	r.seed(r.root(parked, phase.Implementing), r.running(parked, claim.RoleImplementer, supervise.StateIdle))
-	// The rig sweeps once an hour; the check after the resume waits out whole sweeps of its own.
 	r.o.orphanSweep = 200 * time.Millisecond
 	r.boot()
 

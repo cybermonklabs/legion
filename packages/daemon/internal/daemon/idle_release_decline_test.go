@@ -15,17 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// idleRigUnpushed is what the rig's shim reads in a workspace that holds one commit no branch or
-// tag on origin holds: the working copy sits on it and holds no change of its own.
 var idleRigUnpushed = runtime.WorkspaceWork{Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Count: 1,
 	Commits: []string{"9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c"}}
 
-// idleRigPasses is how many pod passes a test runs where it asserts that a pass did nothing: each
-// one a pass of the rules over the pod and a drain of the outbox after it, as the daemon's own pod
-// pass and outbox runner make them.
 const idleRigPasses = 6
 
-// passes runs n pod passes over the rig's pod, each followed by a drain of the outbox.
 func (r *idleRig) passes(t *testing.T, n int) {
 	t.Helper()
 	for range n {
@@ -34,9 +28,6 @@ func (r *idleRig) passes(t *testing.T, n int) {
 	}
 }
 
-// sequenceValue is the last id the sequence of table's id column handed out: an insert into that
-// table takes the next one, so a value that does not move is a table nothing was inserted into,
-// rows written and deleted again included.
 func (r *idleRig) sequenceValue(t *testing.T, table string) int64 {
 	t.Helper()
 	var last *int64
@@ -50,7 +41,6 @@ func (r *idleRig) sequenceValue(t *testing.T, table string) int64 {
 	return *last
 }
 
-// roleMessages is every message the outbox published to the topic of the rig's role.
 func roleMessages(publisher *outboxPublisher, token string) []string {
 	var messages []string
 	for _, published := range publisher.publishes() {
@@ -61,15 +51,6 @@ func roleMessages(publisher *outboxPublisher, token string) []string {
 	return messages
 }
 
-// A pod no claim owns whose release the launcher's check declined for unpushed work runs no role
-// to read its disk through again, and the release of a pod no claim owns reads the decline
-// instead (pods.IdleDecline.HoldsUnpushedWork): the disk holds the work the check found, so the
-// pass holds the pod as unowned_unpushed_work, records that hold, marks no release and asks for no
-// teardown. A role started again in that same pod and stopped since can have pushed the work, so
-// the release reads the disk again through the pod's launcher first (the Legion reviewer's point 2
-// on R6), and a read that finds the same work keeps the pod as before. Only a pod made again — the
-// runtime answering another pod for the issue than the one the check read — takes the disk the
-// decline spoke of, and the pass releases it.
 func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -101,9 +82,6 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 		t.Fatalf("holds = %+v, want one %s streak the unowned passes counted on", rig.records(t).Holds, workflow.IdleHoldUnownedUnpushedWork)
 	}
 
-	// A start of the implementer after the decline, whose relaunches ran out again, in the same
-	// pod: its process can have pushed the work, so the pass has the launcher read the disk again,
-	// once, and the read finds the same work there, which keeps the pod.
 	if _, err := rig.pool.Exec(ctx, `update claims set last_start_row = $2, updated_at = now() - interval '30 minutes'
 		where token = $1`, string(rig.token), started+1); err != nil {
 		t.Fatalf("record a start of the implementer after the decline: %v", err)
@@ -117,8 +95,6 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 		t.Fatalf("teardowns asked after a start in the same pod = %v, want none: the read found the work still there", asked)
 	}
 
-	// A relaunch built pod-b in pod-a's place: the disk, and the work on it, went with pod-a. The
-	// release reads pod-b's disk through its launcher first (R6), which holds nothing origin lacks.
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
 	if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) {
@@ -130,12 +106,6 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 	}
 }
 
-// A clean read is the daemon's newest word of the workspace, and the work a decline on record
-// named is gone from it: the check deletes that decline before it goes on (store.ForgetIdleDecline).
-// Kept, the decline would hold the pod for work that is no longer there, through the release of a
-// pod no claim owns or a later close, once its roles have stopped. The test stands a decline that
-// no longer holds the pod after a turn, then the close reads the workspace through the planner.
-// The read is clean and the decline is removed.
 func TestACleanReadForgetsTheDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -144,8 +114,6 @@ func TestACleanReadForgetsTheDecline(t *testing.T) {
 	rig.drain(t)
 	leftPodGone(rig)
 	resumeAsOperator(t, rig)
-	// The decline of the rig's issue for one commit, read two hours ago in a pod the runtime could
-	// not name, and a turn of the planner an hour ago, after that read.
 	if _, err := rig.pool.Exec(ctx, `insert into idle_release_declines
 		(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
 		values ('legion', $1, now() - interval '2 hours', now() - interval '2 hours', $2, $3, $4, 1, false, 0, '')`,
@@ -169,8 +137,6 @@ func TestACleanReadForgetsTheDecline(t *testing.T) {
 	}
 }
 
-// readClockRuntime is the idle rig's runtime with a hook run as the workspace read begins, before
-// the fake answers it.
 type readClockRuntime struct {
 	*releaseRuntime
 	reading func()
@@ -181,11 +147,6 @@ func (r *readClockRuntime) WorkspaceWork(ctx context.Context, issue string, toke
 	return r.releaseRuntime.WorkspaceWork(ctx, issue, token, mergedHeads)
 }
 
-// A decline is stamped with the moment its read began, not the moment the read answered: a turn
-// that started while the read ran may have pushed the work the read found, and it is a turn after
-// the decline, which ends it, only where the decline's moment is the read's start
-// (pods.IdleDecline.Stands). The runner's clock reads t1 until the pod launcher's read begins and
-// t2, ten seconds later, from then on; the decline reads t1.
 func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -225,12 +186,6 @@ func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 	}
 }
 
-// A decline holds the pod its check read, and that pod's disk is where the work it found lives. A
-// relaunch that builds the issue's pod again takes that disk, and the work with it, with no turn
-// and no start row a pass could read: the runtime answers another pod for the issue
-// (runtime.IssuePodReader), and the decline ends there (pods.IdleDecline.Stands). The next pass
-// marks the release of the pod no claim owns again and its launcher's check reads the new pod
-// once; that read finds nothing, and the release takes the pod.
 func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -245,7 +200,6 @@ func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 		t.Fatal("the read of pod-a's unpushed commit recorded no decline")
 	}
 
-	// The relaunch built pod-b in pod-a's place: its workspace was made again from origin.
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{})
 	rig.passes(t, 1)

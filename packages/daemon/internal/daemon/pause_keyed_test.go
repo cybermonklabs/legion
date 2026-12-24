@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A pause's stop row names the claim it stops where that claim is not its role's own token
-// (pause.StopRow, record.SuperviseClaimNamed): the agent of key a, `…-implementer`, holding the
-// tester's role, is named, and the executor stops it (record.SuperviseRequest.ClaimOf). The
-// tester's own claim is not named, and its row carries no `claim` key, so with no plan that names a
-// key a release before this one reads every stop row.
 func TestAPauseStopRowNamesAClaimThatIsNotItsRolesOwn(t *testing.T) {
 	t.Parallel()
 	held := store.Pause{ID: 7, Project: "LEGION", Reason: "the model provider is down"}

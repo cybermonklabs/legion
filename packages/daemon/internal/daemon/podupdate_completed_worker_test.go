@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The worker of an open step finished its phase's task and answered an update round from its idle
-// session with no act. The round replaces the pod, and the worker resumes its session in the pod
-// that replaced it, ready with nothing owed: its completion stands, so its ready queues no task
-// (workflow's readyWorkerTask), and its own reminder is what takes it back to work. The worker
-// stays quiet past the quiet period while the daemon's pod passes run, and the pod and the worker's
-// process are kept, so the reminder's turn runs in the pod that replaced the old one: the daemon
-// launches the role no third time.
 func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *testing.T) {
 	t.Parallel()
 	rig, _ := aWorkerWithItsPhasesTask(t)
@@ -61,9 +54,6 @@ func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *test
 	}
 }
 
-// quietPodPasses leaves the issue's pod quiet for half an hour on the rig's clock, past the
-// daemon's quiet period, runs the daemon's pod passes over it on that clock for half a second, and
-// drains the outbox.
 func (r *podUpdateRig) quietPodPasses() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `update claims set updated_at = $2 where issue = $1`, podUpdateIssue,

@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A new version of an approved spec closes the tree's design gate under the workers already
-// running on it, and its approval opens it again. The close sends one message naming the version
-// to every worker holding a phase in the tree and to the root architect, so nobody goes on
-// building to a design the person is being asked about again (dispatch://INFRA-714/spec R5). The
-// opening reaches each of them once as well: here each took version 3 and is owed version 4, so
-// each is told the opening by the task that carries that news, which leads with it. None is sent
-// the opened message beside that task: each told row records the opening as owed, and the approval
-// queues the reconcile that sends the news.
 func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -35,7 +27,6 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a child under test", Parent: new("LEGION-208"), Phase: phase.Testing,
 		Generation: 4, Status: "testing", Rank: "V"}, phase.Testing)
-	// A member waiting before its first phase holds none, so nobody is addressed for it.
 	seedIssue(t, pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a child not started", Parent: new("LEGION-208"), Phase: phase.Admitted,
 		Generation: 4, Status: "todo", Rank: "W"})
@@ -66,8 +57,6 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 	assertOutboxCount(t, pool, "design_changes", 1)
 }
 
-// The design-approved notice always tells the root architect it owns the work, both when
-// approval opens the registered gate and when registration carries that approval.
 func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
 	t.Parallel()
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
@@ -100,12 +89,6 @@ func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T
 	}
 }
 
-// The opening is decided for each holder in one place (openingDelivery): a holder owed news of the
-// approved design is told the opening by the task that carries that news and is sent no role
-// message, its told row recording the opening as owed; a holder owed nothing is sent the opened
-// message with the clause that nothing its issue holds changed since the version its phase took.
-// Here a new version of the Verification document is approved: its checks are the root's alone, so
-// the root's reviewer and the root architect are owed it, and the child is not.
 func TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnowedChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -142,14 +125,6 @@ func TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnow
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 }
 
-// A member in accepting is held by the architect that owns it (the owner walk,
-// record.OwningIssue), and the gate's opening reaches that architect with the member's news. A
-// child whose own architect holds its role, and whose holder row is owed the approved version, has
-// the opening settled as owed on that row, so the news-only start the reconcile queues for the
-// child's architect leads with the opening. That architect is sent no role message, at the close
-// or at the opening: a child's own architect is not told of the root's gate. The control is the
-// same child with no architect of its own, which the tree root's architect holds: its row owes no
-// opening, since the root's architect is told the opening once, on its own row.
 func TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -196,12 +171,6 @@ func TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt(
 	}
 }
 
-// A version whose only change is an answered ask block arrives as Dispatch writes it: the
-// approval it carries forward first, then the version (docs/mutation.go appends the carried
-// approval before the version), so the gate goes from open to open and never moves. Nothing is
-// sent: no role message, and no opening is owed to anyone. The carried approval raises the gate's
-// approved version, so it queues the reconcile, which finds the change ask-only and raises
-// what each holder took without a task (the daemon's design_changes executor).
 func TestADecisionOnlyCarryFromOpenToOpenSendsNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -218,8 +187,6 @@ func TestADecisionOnlyCarryFromOpenToOpenSendsNothing(t *testing.T) {
 	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took4)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	// Dispatch's carry onto version 5 of the person's approval of version 4, told by its
-	// carries_version and keeping the person's actor and kind.
 	applyMirrored(t, pool, engine, "carried-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactApproved, Version: 5, Reason: "Carried forward from the approval of version 4.", Mark: record.EventMark{Seq: 11},
 		Actor: askPerson, ReviewKind: new("person"), CarriesVersion: new(4), CarryKnown: true})
@@ -234,10 +201,6 @@ func TestADecisionOnlyCarryFromOpenToOpenSendsNothing(t *testing.T) {
 	assertOutboxCount(t, pool, "design_changes", 1)
 }
 
-// A changes request closes the gate on the version its holders took, and a person's approval of
-// that same version opens it again. Nothing any holder took changed, so nobody is owed a news task:
-// every holder told the gate closed is sent the opened message, with the clause that nothing its
-// issue holds changed since that version, and the architect with the words for the tree.
 func TestAChangesRequestThenARestoreTellsEveryHolderNothingChanged(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -274,8 +237,6 @@ func TestAChangesRequestThenARestoreTellsEveryHolderNothingChanged(t *testing.T)
 	assertOpeningsOwed(t, pool, gatedRoot)
 }
 
-// A gate event that moves nothing — an approval of a gate already open — tells nobody: the
-// messages are of the two moves, not of every event of the document.
 func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -290,17 +251,6 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 	assertOutboxCount(t, pool, "role_message", 0)
 }
 
-// Under more than one gated step, the message is of the standing of every step the deployment
-// gates, not of the one row the event names. The start of a merger that has not started is held
-// while any required step is closed (classify.StandingGate), so
-// an "opened" message sent while another document is still under review would say that a merge
-// the closed gate held is released while the gate still holds it (dispatch://INFRA-714/spec R5,
-// under the steps INFRA-1272 gates). The opening is told at the spec's own approval and at no
-// earlier event: the merger and the architect each took the versions before the two new ones, so
-// each is owed their news, and each is told the opening by the task that carries it, its told row
-// recording the opening as owed once the spec's approval opens the gate, and not before. At the
-// close the merger at work is told that its phase goes on, and the architect that a merger that
-// has not started waits.
 func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -315,9 +265,6 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took)
 	engine := stepsEngine(twoSteps(), nil)
 
-	// The spec's new version closes the standing gate; the Verification document's own new
-	// version finds it closed already, and the approval of that document leaves the spec closed.
-	// One message for the move, and none for the two events that move nothing.
 	applyMirrored(t, pool, engine, "spec-4", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
 	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
@@ -327,23 +274,15 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot)
 
-	// The spec's own approval is the one that opens every gated step, so it is the one told.
 	applyMirrored(t, pool, engine, "spec-approved-4", stepApproval(gatedRoot, "artifact-208", 4, record.EventMark{Seq: 12}))
 	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 }
 
-// The message and the merger's start hold ask one question, so they read one predicate
-// (classify.StandingGate). A step the deployment gates that
-// nothing has registered names no document, so the hold passes it over; a message decided over a
-// predicate that let such a step hold the work would say nothing at all while the hold moved,
-// which is what a step list that grew left behind (dispatch://INFRA-714/spec R5).
 func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergingRoot(t, pool)
-	// The criteria step is gated and registered by nothing; the spec step is approved, so the
-	// merger's hold lets it go and the tree's work stands released.
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
 		LatestVersion: 3, ApprovedVersion: new(3)})
 	seedTreeLifecycle(t, pool, gatedRoot)
@@ -355,11 +294,6 @@ func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
 	assertCloseLetsTheMergerGoOn(t, pool, gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false))
 }
 
-// A registration writes a gate row as much as an artifact event does, and under more than one
-// gated step it can close the standing gate by itself: the architect registers its spec anew at a
-// version nobody has approved. Every phase holder is told of the close, the merger among them: a
-// merger at work goes on, and a registration that told nobody would leave it merging under a
-// document that is with its reviewer without its knowing.
 func TestARegistrationThatClosesTheStandingGateTellsTheMerger(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -377,19 +311,12 @@ func TestARegistrationThatClosesTheStandingGateTellsTheMerger(t *testing.T) {
 	assertCloseLetsTheMergerGoOn(t, pool, gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false))
 }
 
-// The other half of the same hole: a registration whose read of Dispatch carries the person's
-// approval opens the standing gate, and a merger told the gate closed is told that it opened
-// again. Without it that merger would hear of no opening, since the approval the registration
-// carries moves no gate afterwards. The merger and the architect took the
-// version the registration finds approved (a changes request had closed the gate on it), so each
-// is owed no news, and each is sent the opened message with the words that nothing changed since.
 func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergingRoot(t, pool)
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc,
 		LatestVersion: 1, ApprovedVersion: new(1)})
-	// The spec step stands at a version with its reviewer, so the merger's hold holds it.
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
 		LatestVersion: 4})
 	seedTreeLifecycle(t, pool, gatedRoot)
@@ -410,17 +337,12 @@ func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
 	assertOpeningsOwed(t, pool, gatedRoot)
 }
 
-// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase: a
-// merger at work, which merges a head while a new version of the design is with its reviewer,
-// since the design gate holds only a merger that has not started.
 func seedMergingRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 4, Status: "retro", Rank: "U"}, phase.Merging)
 }
 
-// gateMovedBody is the whole message a role but a merger at work is sent for one move of
-// LEGION-208's design gate (workflow's tellGateMoved).
 func gateMovedBody(step record.DesignStep, document string, version int, open bool) string {
 	if open {
 		return fmt.Sprintf("The design gate of LEGION-208 opened: a person approved version %d of its %s document (%s), "+
@@ -432,11 +354,6 @@ func gateMovedBody(step record.DesignStep, document string, version int, open bo
 		"every gated step stands open again.", version, step, document)
 }
 
-// assertCloseLetsTheMergerGoOn holds the close's role messages of gatedRoot: one to its merger,
-// then one to its architect, which is closed, the close every holder but a merger at work is
-// told. The merger's opens with the same sentence of the closed gate and tells it to wait for
-// nothing: the merger the close reaches is at work, and the gate holds only a merger that has not
-// started.
 func assertCloseLetsTheMergerGoOn(t *testing.T, pool *pgxpool.Pool, closed string) {
 	t.Helper()
 	got := roleMessagesOf(t, pool, gatedRoot)
@@ -453,7 +370,6 @@ func assertCloseLetsTheMergerGoOn(t *testing.T, pool *pgxpool.Pool, closed strin
 	}
 }
 
-// treeRoleToken is the Envoy role token of one issue's role, the address a role message carries.
 func treeRoleToken(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
@@ -463,28 +379,19 @@ func treeRoleToken(t *testing.T, issue string, role claim.Role) string {
 	return string(token)
 }
 
-// nothingChangedClause is the clause the opened message carries to a holder owed no news, whose
-// phase took version of the step's document (openingDelivery).
 func nothingChangedClause(version int) string {
 	return fmt.Sprintf("Nothing your issue holds changed since version %d, which your phase took.", version)
 }
 
-// treeNothingChangedClause is the same clause in the words the root architect is sent, which took
-// version for the tree.
 func treeNothingChangedClause(version int) string {
 	return fmt.Sprintf("Nothing the tree holds changed since version %d, which you took.", version)
 }
 
-// seedTold records what issue's audience took of its tree's approved design: each step of versions
-// raised to its version from whatever the row took. For the holder audience the row is the issue's
-// own record (agent ""), which an agent with no record of its own reads.
 func seedTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, versions map[record.DesignStep]int) {
 	t.Helper()
 	seedAgentTold(t, pool, issue, audience, "", versions)
 }
 
-// seedAgentTold is seedTold on the record of agent (record.Store.RaiseTold): the agent's own
-// record where it has one, and the issue's own where it has none (design_news_recipient).
 func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, agent claim.Agent,
 	versions map[record.DesignStep]int) {
 	t.Helper()
@@ -497,8 +404,6 @@ func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience reco
 	})
 }
 
-// assertOpeningsOwed holds the told rows of tree that owe the opening, each `<issue>/<audience>`,
-// to want, in any order.
 func assertOpeningsOwed(t *testing.T, pool *pgxpool.Pool, tree string, want ...string) {
 	t.Helper()
 	var owed []string

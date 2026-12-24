@@ -20,17 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// mergeWindow is the hold a merger of these cases waits on: a hold it cannot move, named in its
-// declaration's text alone. Nothing of the daemon's records it, so the issue and its task stand
-// unheld in merging, and the merger owes its merge throughout.
 const mergeWindow = "the merge window opens at 09:00 UTC"
 
-// mergeRunOf is the stored run token's claim works on issue at generation 1, read as the wait
-// route reads it (record.Store.RunOfClaim), failing t unless it is that claim's own open merge
-// run: the run a merger in merging works.
 func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
 	t.Helper()
 	var run record.Run
@@ -48,9 +41,6 @@ func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue stri
 	return run
 }
 
-// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
-// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
-// and attempt, and its claim.
 func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run) {
 	t.Helper()
 	want := api.WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
@@ -65,9 +55,6 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id s
 	}
 }
 
-// registersThroughTheAPI is bringUp through the daemon's own routes: the shim's hello, the agent's
-// registration on session (POST /legion/v1/claims/register), which issues the secret the agent's
-// later calls carry, and its ready (POST /legion/v1/claims/ready). It answers that secret.
 func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) string {
 	r.t.Helper()
 	launch := r.machine(token).Claim().Generation
@@ -94,12 +81,6 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 	return answer.Secret
 }
 
-// A declared wait of a claim that was never released or suspended reaches its worker at its time.
-// The implementer stands idle in its live session after the turn that declared the wait a minute
-// ago; the wait's timer row comes due, the daemon applies its time (workflow's waitDue), and the
-// start that time queues reaches the running session as a prompt naming the wait, with no launch
-// of any kind. Idle pod release and its backstop are gone (plan p-agents), so this is what wakes a
-// live worker whose wait heard no news.
 func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {
 	t.Parallel()
 	const waitingOn = "the remote check"
@@ -121,9 +102,9 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	declared := r.clock.Now().UTC().Add(-workflow.MinWaitAhead)
+	declared := r.clock.Now().UTC().Add(-time.Minute)
 	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
-		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(workflow.MinWaitAhead), TakenEntry: run.Entry.Entry})
+		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
 
 	prompt := promptWithin(t, sh, 10*time.Second)
 
@@ -138,12 +119,6 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 	}
 }
 
-// A merger in merging that waits on a hold it cannot move declares its wait through the daemon's
-// own route, with the secret its registration issued, and the wait is recorded on the merge run
-// it works. read_record (GET /legion/v1/issues/{key}/record, built from the state's own
-// projection) and the owed answer name that run as the declaration's answer and the stored run
-// do: the same task, the merge kind, its position and attempt, the merger's claim and the
-// declaration's id. Before the declaration the record names no wait.
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger-window"
@@ -154,9 +129,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
-	// The merger's ready queued the start that hands it its merging task (workflow's
-	// readyWorkerTask), which it takes: its claim then serves its generation's task, the stored run
-	// the wait route reads (supervise.Claim.ServingRun).
 	r.runStarts(leftRoot, claim.RoleMerger)
 	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
@@ -213,12 +185,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
 }
 
-// A merger in merging whose wait stands on the merge run it works is quiet past
-// worker_silence_minutes, and the silence sweep writes it no start row and its architect no
-// worker-silent notice, and leaves the wait standing. The sweep's fact is left unspent, so once
-// the merger's session hears news that ends the wait, the next sweep applies the same fact and
-// repairs the merger as it repairs any silent phase worker: one start row with its phase's resume
-// task and one worker-silent notice. Each sweep's rows are read before anything runs them.
 func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleMerger
@@ -266,9 +232,6 @@ func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) 
 	}
 }
 
-// promptWithin is the prompt the daemon sends sh's agent within d, answering each negotiation and
-// each question of whether the agent is in a turn before it, as Oh My Pi answers them out of a
-// turn. It fails the test where none comes.
 func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {
 	t.Helper()
 	if err := sh.conn.SetReadDeadline(time.Now().Add(d)); err != nil {

@@ -1,14 +1,5 @@
 package daemon
 
-// A whole daemon over a pool of one connection: the state route reads its whole state
-// from inside a transaction it already holds, so it never asks the pool for a second connection
-// while holding its only one. On the deployment where this was measured all 32 connections sat
-// `idle in transaction`, and a pool of one is that deployment in miniature.
-//
-// The test bounds the operation it drives with a deadline of its own, so a daemon that goes back
-// to acquiring twice fails the test where it is measured instead of hanging the package's run
-// until the binary's timeout kills it.
-
 import (
 	"context"
 	"io"
@@ -26,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The state route answers over real HTTP while the daemon's pool holds one connection. The route
-// reads its whole state in one repeatable-read transaction, so a read that went to the pool would
-// wait on the connection the route's own transaction holds and the request would never be
-// answered. The deadline on the request is what makes that a failure here rather than a hung
-// package.
 func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	t.Parallel()
 	cfg := oneConnectionDaemonOfASuspendedWorker(t)
@@ -57,12 +43,6 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	}
 }
 
-// oneConnectionDaemonOfASuspendedWorker configures a daemon whose one-connection database
-// already carries an issue at work with a suspended implementer.
-//
-// The fixture is written over the test's own pool, before the one-connection DSN becomes the
-// daemon's: a seeding that shared that single connection would say nothing about the route this
-// file measures, and the daemon migrates the database on its boot either way.
 func oneConnectionDaemonOfASuspendedWorker(t *testing.T) config.Config {
 	t.Helper()
 	pool := isolatedOutboxPool(t)

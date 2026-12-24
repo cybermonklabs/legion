@@ -23,26 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A finished root's close ends the session of every member of its tree, and the daemon's end of a
-// role in a turn changes nothing (supervise.ErrInTurn): the close's suspend row waits on its
-// backoff and asks again. A child carried into a tree of its own before that turn ends — a person's
-// label on it (admission's orphan carry) or the root's hand-over at its linger's expiry
-// (admission's consumption of the hand-over) — moves to a new generation, which the close's suspend
-// row serves an earlier one of; the row still asks the end while the role runs in the old tree
-// (stopInLeftTree), waiting until it stops. The new tree's starts end that role too, keeping its
-// session, and launch nothing of the new tree while it runs in the old one. They do so whether the
-// close's row already asked or not, as after a restart before it ran. No turn is cut off: once the
-// turn ends, the new tree's architect launches and the role resumes its session in the new tree.
 func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
 	carries := []struct {
-		name string
-		// handOver is whether the carry is the root's hand-over, whose row only the end of the
-		// root's linger writes.
+		name     string
 		handOver bool
-		// carry moves the child into a tree of its own, through admission.
-		carry func(apply func(id string, fact intake.Fact))
+		carry    func(apply func(id string, fact intake.Fact))
 	}{
 		{"a person's label on the child", false, func(apply func(string, intake.Fact)) {
 			apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
@@ -53,8 +40,7 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 		}},
 	}
 	stops := []struct {
-		name string
-		// closeAsked is whether the close's suspend row has asked its end when the child is carried.
+		name       string
 		closeAsked bool
 	}{
 		{"with the close's end asked", true},
@@ -69,19 +55,12 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	}
 }
 
-// carriedChildStops runs one case of TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches:
-// carry moves the child at hand-over or before linger expiry. closeAsked runs the close's
-// end-session row before carrying the child.
 func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, carry func(apply func(id string, fact intake.Fact)), closeAsked bool) {
-	// stopTimeout is the machines' stop timeout, and linger the old root's time left to linger.
 	const stopTimeout, linger = 7 * time.Second, time.Hour
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	// Whole seconds, so the linger expiry Postgres stores (to the microsecond) reads back as set, and
-	// the deadline the daemon names from it is the moment the held suspension is armed for.
 	start := time.Now().UTC().Truncate(time.Second)
-	// A hand-over can already be queued only once the root's linger has expired.
 	until := start.Add(linger)
 	if handOver {
 		until = start
@@ -110,8 +89,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}); err != nil {
 		t.Fatalf("seed the finished root and its child: %v", err)
 	}
-	// The claims live in the daemon's real store, as in production, so admission's promotion reads
-	// the implementer's stored claim as it stands: working, in the old tree.
 	trees := outboxTreeStore(t, pool, rootKey)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machineClock := &heldClock{at: start}
@@ -141,7 +118,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		}
 	}
 
-	// The child's implementer works in its old tree, in a turn when the root's close ends it.
 	implementer := launchedClaim(t, sup, rootKey, childKey, claim.RoleImplementer)
 	machine, _ := sup.Machine(implementer)
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
@@ -170,17 +146,11 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || carried.Phase != phase.Implementing {
 		t.Fatalf("the carried child = %+v, %v; want its own tree at generation 2 in implementing", carried, err)
 	}
-	// Promotion read the implementer's stored claim working in the old tree, and still queued its
-	// start in the new one: that claim was started by the old tree, not by this run.
 	var state, tree string
 	if err := pool.QueryRow(ctx, `select state, tree from claims where token = $1`, string(implementer)).Scan(&state, &tree); err != nil ||
 		state != string(supervise.StateWorking) || tree != rootKey {
 		t.Fatalf("the implementer's stored claim at the carry = %s in %s, %v; want working in %s", state, tree, err, rootKey)
 	}
-	// Promotion queues the phase worker's start as one row, which carries the task and waits for
-	// the issue's admission slot (workflow.StartOrOwe), beside a task-less row for each of the
-	// member's other roles that holds a claim row (admit's startMidPhaseMembers). One start of
-	// the phase's own role means one row carrying a task.
 	var starts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts); err != nil || starts != 1 {
@@ -188,9 +158,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 
 	run("the carry's rows while the implementer's turn runs")
-	// Every suspend of the old tree for the implementer waits on it while its turn runs there: the
-	// close's own row, where the close asked its end first, and the one the carry queued for the
-	// claim it left standing in the old tree (workflow.Engine.StopLeftTree).
 	wantStops := 1
 	if closeAsked {
 		wantStops = 2
@@ -237,9 +204,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want its turn ended and its process and session kept until a row ends it", got)
 	}
-	// The work the old generation did — its pushed branch, its handoff, a completion refused as
-	// a stale generation — is the resumed session's own: the start that resumes it delivers
-	// its phase's resume task at the new generation.
 	var task string
 	if err := pool.QueryRow(ctx, `select payload->>'task' from outbox where kind = 'supervise' and issue = $1
 				and payload->>'op' = 'start' and payload->>'role' = 'implementer' and (payload->>'generation')::int = 2
@@ -262,11 +226,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 }
 
-// A start whose issue's claims all name its own tree waits on none of them: the outbox runs one row
-// at a time, and a machine holds its lock through the runtime call its decision makes, so reading a
-// sibling claim that way would hold every row behind it for as long as a Sandbox relaunch waits on
-// the cluster. The check before a start reads each claim's view, which only Retree changes, and
-// goes on while the issue's architect launches.
 func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	t.Parallel()
 	sup, fakeRuntime := newOutboxSupervisor(t, "legion", t.TempDir())

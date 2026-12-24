@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// From the daemon API's claim-words entry a claim is served as one of four claim words and whether
-// its agent is in a turn: the observed view's claim carries `inTurn` beside its `state`, and the
-// state lane names an `inTurn` change, with the claim's role, where that moved, and a change of no
-// field where a write moved neither (packages/contracts' legionStateChange). A whole read observes
-// the word under `claim.<role>` and whether the claim is in a turn under `in_turn.<role>`
-// (InTurnFieldPrefix), and an event observes each change as the whole read of the same state does.
-// A claim of a daemon before the entry carries no inTurn, and the read observes no in_turn for it.
 func TestAClaimsInTurnIsObservedFromAWholeReadAndFromTheLane(t *testing.T) {
 	t.Parallel()
 	inTurn, between := true, false

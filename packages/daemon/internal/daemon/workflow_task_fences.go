@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stepStands checks a delivery or start against its own task and entry, not the issue's phase
-// or the latest work of its claim. A delivery with generation zero uses the current generation.
-// An unrecorded issue is not workflow work, so the workflow does not refuse a start on it.
-// A task that names no plan task, as a release before deliveries named one queued it, is held to
-// the run it is provably of (boundUnnamedTask): the run its entry raised for its role where it
-// keeps an entry, else the one task whose steps its claim ran at the generation. A keyed agent's
-// claim that ran several tasks binds it to none, and it is dropped rather than sent to the task its
-// claim runs now: neither the issue's phase nor the role's newest run says whose work it was.
 func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -56,7 +48,6 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		reportedJoin := d.ID == "" && d.ReportedJoin
 		if d.ID == "" && role == "" && d.Task == "" && entry == 0 && !d.NewsOnly &&
 			(c.Role == claim.RoleTester || c.Role == claim.RoleReviewer) {
-			// A legacy work-free start can only bring back the claim's own joined role.
 			role, reportedJoin = c.Role, true
 		}
 		run, holds, err := stepStandsIn(ctx, tx, w.records, record.RunScope{Issue: c.Issue, Generation: generation,
@@ -72,16 +63,6 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-// boundUnnamedTask is the plan task a phase task or start that names none is provably of, read in
-// tx, and true: the task of the run of token's claim whose start raised entry for role at
-// generation of issue, where the task keeps an entry and that run is stored
-// (record.Store.RunOfEntry), else the one task whose steps the claim ran at generation
-// (record.Store.TasksOfClaim). It is "" and false where neither binds it: the claim ran the steps
-// of several tasks, or of none. The run the claim works now is no proof: a keyed agent's claim runs
-// another task once the first has ended, and that task's open run would take the old task's work.
-// The supervisor's check of a delivery or start (stepStands), the outbox's start fence
-// (outbox.supervise) and admission's read of an owed start (record's queuedStartStandsSQL) bind
-// such a task by this one rule.
 func boundUnnamedTask(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token,
 	role claim.Role, entry int64) (string, bool, error) {
 	if entry > 0 {
@@ -97,9 +78,6 @@ func boundUnnamedTask(ctx context.Context, tx pgx.Tx, records record.Store, issu
 	return tasks[0], true, nil
 }
 
-// stepStandsIn reads the exact run for ordinary phase work. A retro already running at the
-// close keeps its worker on the entry the close recorded, even after leaving the issue's
-// phases. A retro opened after the close (entry zero) gets a separate task of no phase.
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, scope record.RunScope) (record.Run, bool, error) {
 	if scope.Phase == phase.Retro {
 		stands, decided, err := records.RetainedRetroStands(ctx, tx, scope)
@@ -114,15 +92,11 @@ func signOffRunHolds(run record.Run, entry int64) bool {
 	return entry != 0 && run.Entry.Entry == entry && run.Entry.Given != ""
 }
 
-// lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
-// read-only transaction: a look's task holds only while the check is open, it is the check look
-// names, look is its current look and is open, the issue is out of the workflow, and lookID is
-// non-empty and matches the check's current look id (record.ReadLookHolds, record.LookHolds).
-func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look supervise.CheckLook, lookID string) (bool, error) {
+func (w *workflowRuntime) lookHolds(ctx context.Context, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		holds, err = record.ReadLookHolds(ctx, w.records, tx, key, look, lookID)
+		holds, err = record.ReadLookHolds(ctx, w.records, tx, key, role, look, lookID)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read %s for the production check look of its task: %w", key, err)
@@ -130,11 +104,6 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look superv
 	return holds, nil
 }
 
-// retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
-// key, whose architect's claim holds the task of a retro's wake, still takes that wake
-// (workflow.RetroWakeStands, the rule the outbox's start of the wake is fenced on too), at this
-// daemon's clock. A root the record does not hold holds the task, as stepStands holds a task of an
-// issue it does not record.
 func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
 	return w.readRetroWake(ctx, key, nil)
 }
@@ -162,18 +131,6 @@ func (w *workflowRuntime) readRetroWake(ctx context.Context, key string, generat
 	return stands, nil
 }
 
-// retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
-// read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
-// key or beside its merge, on the run the claim's held task names, is still open
-// (record.RunRetro.Open), and the issue takes its task (record.RetroTaskHolds). A todo that takes
-// the issue into a new run and a next change's start (workflow's EndOpenRetro, with its cause) and
-// its task's leaving its merge (workflow's endRetroBesideMerge) each end the retro as stopped
-// and stop no claim of the issue, so a
-// retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
-// report or its bound ended has nothing left to ask either. A run of which the record holds no
-// retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
-// the record does not hold holds the task, as stepStands holds a task of an issue it does not
-// record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	return w.readRetroAfterClose(ctx, key, run, "")
 }
@@ -201,7 +158,6 @@ func (w *workflowRuntime) readRetroAfterClose(ctx context.Context, key string, r
 	return open, nil
 }
 
-// specialStartHolds adds the accepted launch's identity to the existing workflow checks.
 func (w *workflowRuntime) specialStartHolds(ctx context.Context, key string, token claim.Token, start supervise.StartWork) (bool, error) {
 	switch fence := start.Fence; fence.Special {
 	case supervise.StartRetro:
@@ -228,19 +184,6 @@ func (w *workflowRuntime) specialStartHolds(ctx context.Context, key string, tok
 	}
 }
 
-// rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
-// run names no phase, so no phase ever drops it, and it waits on the claim until that claim next
-// runs — which a park, a hand back to `todo` or a linger can put generations later. The decisions
-// such a task names are held by its delivery and told when the turn that takes it starts
-// (store's holdKeptDecisions, tellKeptDecisions), so sending it while the tree has nobody to act on
-// it would spend a person's decision on an architect no run of the root owns. The answer is the
-// workflow's one reading of that question
-// (workflow.ArchitectHears), which the hand-over of a released decision reads too, in a short
-// read-only transaction of its own: a root that hears is one that is its tree's root, runs, does
-// not linger and does not wait in `todo` for its slot.
-//
-// A claim on an issue the daemon does not record hears, as it holds for the phase: there is no
-// record only for a claim the workflow never made.
 func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	var hears bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -257,16 +200,6 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 	return hears, nil
 }
 
-// rootRunHears answers supervise's Deps.RootRunHears from one read of the root issue's record, in
-// a read-only transaction of its own: whether d, a root architect's task held by a launch that
-// waited across its tree's close and reopen, is of the run the root's architect of c's tree runs
-// on, the tree's run (record.Issue.ArchitectGeneration), which is the run such a task is stamped
-// with (the workflow's start of it, record.Issue.GenerationOf) and which a root's next change
-// leaves, and whether that root has an architect to hear it (workflow.ArchitectHears, as
-// rootHears reads it). The run and the answer come from the same read: a re-admission that commits
-// between two reads raises the tree's run and can give the root its slot, so a run read before it
-// and an answer read after it would launch an earlier run's task. A tree no issue backs stands in
-// no run, and answers false.
 func (w *workflowRuntime) rootRunHears(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -283,14 +216,6 @@ func (w *workflowRuntime) rootRunHears(ctx context.Context, c supervise.Claim, d
 	return holds, nil
 }
 
-// treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
-// its linger expires, never on an operator's close of its root claim. The machine asks it where
-// the close is decided rather than a round trip before it, for the operator's own close and for a
-// refused stop of the tree's root, whose refusal then names that close. The workflow's linger
-// close is never asked: it holds that same issue record, so asking would refuse exactly the
-// closes the workflow is entitled to make. It is not a lock on what it reads: admission and the
-// engine commit issue records in their own transactions and take no machine lock, so one can
-// still land between this answer and the retire.
 func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (bool, error) {
 	issue, err := w.recordedIssue(ctx, c.Tree)
 	if err != nil {
@@ -299,9 +224,6 @@ func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (
 	return issue == nil, nil
 }
 
-// recordedIssue reads one issue in a transaction of its own, which is what both supervisor
-// predicates need: the machine asks them while holding its own lock, and neither answer may take
-// a lock of the daemon's.
 func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*record.Issue, error) {
 	var issue *record.Issue
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

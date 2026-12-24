@@ -17,12 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// servedHold is an issue's `podHold` as `GET /legion/v1/state` writes it. The test reads the
-// wire through a type of its own, so it builds against a daemon that writes no such key and
-// fails there on what the body carries.
 type servedHold struct {
 	Reason  string    `json:"reason"`
 	FirstAt time.Time `json:"firstAt"`
@@ -30,9 +28,6 @@ type servedHold struct {
 	Detail  string    `json:"detail"`
 }
 
-// servedHolds is the `podHold` of each issue of keys in the state server answers, keyed by issue
-// and nil for an issue that carries none. An issue of keys the body does not name fails the test:
-// an absent key is a hold the state does not show only where the issue it belongs to is there.
 func servedHolds(t *testing.T, server *httptest.Server, keys ...string) map[string]*servedHold {
 	t.Helper()
 	response, err := operatorGet(context.Background(), &http.Client{Timeout: 30 * time.Second}, server.URL+"/legion/v1/state")
@@ -66,16 +61,6 @@ func servedHolds(t *testing.T, server *httptest.Server, keys ...string) map[stri
 	return holds
 }
 
-// Each issue of `GET /legion/v1/state` names its pod's standing hold: the idle rule's word for it
-// as idleHoldNames spells it, when its streak began, its last pass, and its detail cut to the
-// first 200 characters. A pod with no hold row carries no hold; a
-// pod whose hold the state showed carries none once the pod is released (RecordPodRelease ends
-// its streak) and none once a pass ends the streak (EndPodHoldStreaks); and a pass under another
-// reason leaves one standing hold, the new one, since RecordPodHold ends every other reason's
-// streak in the transaction that records it.
-//
-// Each subtest that expects no hold first reads the hold shown, so each fails against a state
-// that carries no hold at all, which is the state before this change.
 func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -89,13 +74,11 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	putPreviousRun(t, cfg, run)
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	// pod_holds is keyed on the claim token's spelling of the project, which is what the idle
-	// pass writes under and what the daemon's source reads under.
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -129,9 +112,6 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	}
 	first := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
 
-	// Two passes of one streak, with a detail longer than the state shows: the start is the
-	// first pass, the last pass the second, and the detail its first 200 characters, counted as
-	// characters and not bytes (each `é` is two bytes).
 	t.Run("held", func(t *testing.T) {
 		detail := strings.Repeat("async-job,é", 25)
 		last := first.Add(2 * time.Hour)
@@ -143,8 +123,6 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		if got == nil {
 			t.Fatalf("the state carries no podHold for %s, whose pod is held for background_work", held)
 		}
-		// The 200 is the spec's own number, written here rather than read from the daemon, so the
-		// test holds the daemon to it.
 		want := servedHold{
 			Reason: "background_work", FirstAt: first, At: last,
 			Detail: string([]rune(detail)[:200]),

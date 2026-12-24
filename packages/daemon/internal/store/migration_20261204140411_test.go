@@ -10,11 +10,6 @@ import (
 
 const claimStartPlanTaskVersion = 20261204140411
 
-// A parked launch the earlier schema wrote reads back with the phase and generation of its start and
-// no task, and once migrated it keeps the task of its start. The way back drops start_plan_task
-// alone and this version's row: every other claims column, those of the later migrations the store
-// holds among them, stays, and so does the claim with its start's phase and generation. The roll
-// forward reads the start back as the earlier schema left it.
 func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -62,9 +57,6 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	if want := slices.DeleteFunc(slices.Clone(migrated), func(column string) bool { return column == "start_plan_task" }); !slices.Equal(got, want) {
 		t.Fatalf("claims columns after the way back = %v, want %v: start_plan_task gone and every other column kept", got, want)
 	}
-	// A later migration that drops a column of the earlier schema (20261222043458: stopped_at) has
-	// taken it before this way back runs, so the earlier columns this way back must keep are those
-	// the migrated database still holds.
 	for _, column := range before {
 		if slices.Contains(migrated, column) && !slices.Contains(got, column) {
 			t.Fatalf("claims columns after the way back = %v, want %s, a column of the schema before this migration, kept", got, column)

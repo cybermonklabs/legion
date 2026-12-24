@@ -11,19 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// waitingParentsAsk is the ask an older daemon queued for the implementer of LEGION-208 when it
-// confirmed a conflict in testing, before the admission pass stopped its tester into
-// awaiting_children: the merge forward of main onto sha-1, asked because the base's rules were
-// unread. The daemon asks no merge forward during a tester's round now, but a row that daemon
-// queued is still delivered by this one.
 var waitingParentsAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1",
 	Base: "main", Phase: phase.Testing, PullRequest: 86, Why: record.ConflictRulesUnread}
 
-// waitingParentRunner is an outbox runner over LEGION-208 as the admission pass leaves it once it
-// stopped the tester into awaiting_children: the record in awaiting_children holding the start of
-// testing, and its pull request #86 open at head sha-1 with no merge forward, since the move
-// dropped the one the older daemon asked for (workflow's clearMergeForward). It drains on the
-// caller's goroutine and logs to the buffer it answers, as mergeForwardRunner's does.
 func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
@@ -36,9 +26,6 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 	return runner, sup, pool, logs
 }
 
-// A move to awaiting_children drops the outstanding merge forward before it lands. The ask an
-// older daemon queued in testing must finish without publishing or starting the queued
-// implementer, because the record no longer holds a merge forward (workflow.MergeForwardAt).
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the implementer's merge-forward ask still queued once the pass dropped the merge forward finishes undelivered, starting no role", func(t *testing.T) {

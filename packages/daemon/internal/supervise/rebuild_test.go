@@ -16,27 +16,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// refusingStore is the store double of a refused claim write: it counts every claim write of the
-// machine that a decision asks for, the refused one included, and refuses each call that refuse
-// picks with err, writing nothing, as a server that judged the row refuses it, so every claim
-// write is counted in one place. It counts the reads of the claim too (ReadClaim), which are
-// memStore's, as is the rest of the store. Where now is set (refusingHarness sets the harness
-// clock's), it records the clock's time of each claim write it is asked for and of each read
-// (asked, ReadClaim).
 type refusingStore struct {
 	*memStore
-	err    error
-	mu     sync.Mutex
-	calls  []string
-	reads  int
-	refuse func(method string, c Claim) bool
-	now    func() time.Time
-	// askedAt and readAt are the clock's times of each claim write asked for and each read, in
-	// order, where now is set.
+	err             error
+	mu              sync.Mutex
+	calls           []string
+	reads           int
+	refuse          func(method string, c Claim) bool
+	now             func() time.Time
+	readsFail       bool
 	askedAt, readAt []time.Time
 }
 
@@ -153,7 +146,11 @@ func (s *refusingStore) ReadClaim(ctx context.Context, token claim.Token) (Claim
 	if s.now != nil {
 		s.readAt = append(s.readAt, s.now())
 	}
+	failing := s.readsFail
 	s.mu.Unlock()
+	if failing {
+		return Claim{}, false, s.err
+	}
 	return s.memStore.ReadClaim(ctx, token)
 }
 
@@ -169,9 +166,6 @@ func (s *refusingStore) timesSince(mark, reads int) (asked, read []time.Time) {
 	return slices.Clone(s.askedAt[mark:]), slices.Clone(s.readAt[reads:])
 }
 
-// rowMachine is the machine a daemon start builds over the claim's row (NewMachine over
-// memStore.load), and the call that quiets it: the timers it arms are the harness clock's, and a
-// test that moves the clock must not have them fire.
 func (h *harness) rowMachine() (*Machine, func()) {
 	h.t.Helper()
 	fresh, err := NewMachine(h.ctx, h.deps, h.store.load(h.token))
@@ -292,7 +286,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			h.store.fillHolds(h.token, 2)
 			refuse()
 			_, err := h.m.ReleaseNames(h.ctx)
-			h.m.Wait()
+			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 			return err
 		}},
 	} {
@@ -343,6 +337,7 @@ var rebuildFields = map[string]string{
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":    "kept: a test's hook",
+	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
@@ -376,6 +371,7 @@ var rebuildFields = map[string]string{
 	"send":                  built,
 	"helloDuringSend":       built,
 	"heldSend":              built,
+	"refusedEarly":          built,
 	"unansweredPrompt":      built,
 	"unsaved":               built,
 	"owedWrite":             built,
@@ -393,12 +389,14 @@ var rebuildFields = map[string]string{
 	"answeredBusy":          built,
 	"waitedOut":             built,
 	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
+	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"ranTask":               built,
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
 	"askFirst":              built,
+	"inTurn":                built,
 	"unansweredAsks":        built,
 	"staleRelaunch":         built,
 	"turnRepoint":           built,
@@ -413,6 +411,7 @@ var rebuildFields = map[string]string{
 	"processGone":           built,
 	"goneDeath":             built,
 	"relaunch":              built + ", and set for a row that names a launch no process carries (D4)",
+	"launchCheckWaiting":    built,
 	"podRoundWaiting":       built,
 	"awaitsPod":             built,
 	"wake":                  built,
@@ -426,7 +425,6 @@ var rebuildFields = map[string]string{
 	"endRetires":            built,
 }
 
-// fieldValue is the value of the field numbered i of v, a Machine, unexported as it is.
 func fieldValue(v reflect.Value, i int) any {
 	f := v.Field(i)
 	return reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface()
@@ -440,12 +438,6 @@ func armedTimers(timers map[TimerKind]armed) map[TimerKind]string {
 	return kinds
 }
 
-// wantBuiltAsAtStart is every field of the machine the rebuild builds equal to the machine
-// NewMachine builds over the row: the claim and everything memory alone holds, the timers by their
-// kinds and the deliveries they are for. relaunchOwed is a row that names a launch no process
-// carries, which the rebuild leaves to be made again at the probe interval, a difference from a
-// start it makes on purpose. A confirmation in doubt the row holds is built as a start builds it,
-// named by the rebuild's own event rather than a start's (Machine.restoredDoubt).
 func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 	h.t.Helper()
 	fresh, quiet := h.rowMachine()
@@ -516,9 +508,9 @@ func (c *orderedConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.Conn.GetState(ctx)
 }
 
-func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	c.note("prompt " + deliveryID)
-	return c.Conn.Prompt(ctx, deliveryID, message)
+func (c *orderedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	c.note("prompt " + send.Delivery)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 func (c *orderedConn) note(what string) {
@@ -557,17 +549,6 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 	}
 }
 
-// A refused write leaves the machine as a daemon start builds it over the row the store holds: one
-// row for each claim state with a table row that makes a claim write, named by that row, and two
-// that a start's machine alone would leave stuck. Every field of Machine is compared, by
-// reflection, with the machine NewMachine builds over the row, but for those the rebuild keeps
-// (rebuildFields), so a field added to Machine fails this test until the build builds it or the
-// list keeps it with its reason.
-//
-// A process memory records and the row does not — the locator write of a start refused — is
-// stopped and becomes the process the claim last ran, and a row live with no process is left to be
-// launched again at the probe interval. A turn start refused over a task leaves the agent asked its
-// state before the task is sent.
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	t.Parallel()
 	failed := queuedClaim()
@@ -579,14 +560,11 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	unfinished.State, unfinished.Generation = StateLaunching, 1
 	unfinished.LaunchFrom = AutomaticLaunch()
 	for _, tc := range []struct {
-		name  string
-		claim Claim
-		// before brings the claim to the decision, refuse picks the writes refused, and decide
-		// makes it.
-		before func(h *harness) *orderedConn
-		refuse func(method string, c Claim) bool
-		decide func(h *harness) error
-		// relaunch is a row that names a launch no process carries.
+		name     string
+		claim    Claim
+		before   func(h *harness) *orderedConn
+		refuse   func(method string, c Claim) bool
+		decide   func(h *harness) error
 		relaunch bool
 	}{
 		{
@@ -595,9 +573,6 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
 		},
 		{
-			// The row read again still names a launch no process carries. The boot releases only
-			// once it has reconciled (Deps.BootReconciled), so the rebuild relaunches the claim
-			// itself, and the boot's next sweep finds that relaunch waiting.
 			name: "an unfinished launch: the boot's release", claim: unfinished,
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error {
@@ -681,8 +656,6 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			relaunch: true,
 		},
 		{
-			// The first try's start fails, which leaves the row launching with no process, and the
-			// launching write of the charged try after it is refused.
 			name: "a live row with no process", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn {
 				h.specs.err = errors.New("the spawn's spec could not be built")
@@ -730,11 +703,6 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	}
 }
 
-// The refusal of a claim write is logged once and told once, with what a person reads it by: the
-// claim, the store call, the state the row holds and the state it refused, the SQLSTATE and the
-// constraint. A second refusal of the same write, with the same key, is logged and told again: what
-// is told once for a key is the daemon's to decide, not the machine's. The second is made a probe
-// interval after the first, past the window in which no claim write reaches the store.
 func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -811,8 +779,6 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 	if !owed {
 		t.Fatalf("control: the failed retirement of %s left no retirement owed", held)
 	}
-	// A write of another delivery committed, and its answer was lost: the row holds another
-	// delivery than the one the repair retires.
 	h.store.mu.Lock()
 	other := h.store.deliveries[h.token]
 	other.ID = "delivery-other"
@@ -839,9 +805,6 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 	}
 }
 
-// The rebuild gives back what the refused decision held of the gates the daemon's machines share:
-// a start parked at the issue pod's gate leaves the gate, and a refresh credit and the paced
-// wake's place in the pacing both go back, so the refusal leaks none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 	t.Parallel()
 	t.Run("a refresh credit and a paced wake", func(t *testing.T) {
@@ -900,15 +863,11 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 		reports, confirmed, backstopped, lost, providerErrors int
 	}
 	for _, tc := range []struct {
-		name  string
-		claim Claim
-		specs func(h *harness)
-		// decide brings the claim to the decision, arms the refusal (refuse) right before it, and
-		// makes it.
+		name   string
+		claim  Claim
+		specs  func(h *harness)
 		decide func(t *testing.T, h *harness, refuse func(func(string, Claim) bool)) error
-		// then, where it is set, goes on once the store takes writes again, with what the daemon
-		// was told so far (told).
-		then func(t *testing.T, h *harness, told func() heard)
+		then   func(t *testing.T, h *harness, told func() heard)
 	}{
 		{
 			name: "a refused turn start", claim: queuedClaim(),
@@ -1026,11 +985,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 	}
 }
 
-// A claim rebuilt over a row that holds a task no turn confirmed asks its agent its state before
-// it sends that task, as a daemon start does for a restored claim (askFirst): the agent's turn
-// whose confirmation the store refused may be the task's, and a send into it would hand the agent
-// the task twice. Here the claim is idle, the task sent and acknowledged, and the turn start's
-// write of its confirmation is refused.
 func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
@@ -1055,13 +1009,6 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 	h.wantAskedBeforeSent(conn)
 }
 
-// A decision whose settle meets a refusal ends there, as one whose repair does (handle): the
-// settle's write of a delivery a failed write left unsaved is the decision's first claim write, and
-// once the store refuses it nothing more of the decision is made. Here the agent refuses the
-// prompt after its acknowledgement, and the store does not take the take-back's write, so the task
-// is left unsaved under its id (takeBackPending); an observation of the live process, whose row
-// would send that task again, then meets the refusal of the settle's write. No prompt goes to the
-// agent, no other claim write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
@@ -1231,39 +1178,19 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 	})
 }
 
-// A launch that meets the window after a refused claim write's read is made after the window, once,
-// and is never dropped. Each row refuses one claim write once, which opens the window, posts the
-// launch inside it as the daemon posts it, and moves the clock past the window's end
-// (Machine.writesWaitUntil): no process starts inside the window, and once the clock has passed its
-// end one start is made and the claim records its process.
-//
-// The boot releases an unfinished launch (launching, no process) and spawns it only once the
-// release answers released. A release the store refused leaves the claim launching with no process
-// in memory as in the store, and the rebuild after it relaunches the claim itself at the probe
-// interval, since the boot releases only once it has reconciled (Deps.BootReconciled): the sweep's
-// release inside the window finds that relaunch waiting and leaves the claim to it (launchMet),
-// and the machine makes the launch at the window's end. A workflow start's spawn inside the window
-// is answered the window's wait with nothing written (revive, writesHeldUntil), which names the
-// window's end, and the outbox asks again once the window is over: the launch is made then, once.
-// An operator's resume inside the window is done when asked: the claim is admitted and written
-// launching with no process, and the machine makes its launch at the window's end, once.
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	t.Parallel()
 	unfinished := queuedClaim()
 	unfinished.State, unfinished.Generation = StateLaunching, 1
 	unfinished.LaunchFrom = AutomaticLaunch()
 	for _, tc := range []struct {
-		name  string
-		claim Claim
-		// before brings the claim to the decision that opens the window, nil for none; refuse
-		// picks the claim write the store refuses once, in the decision open makes.
+		name   string
+		claim  Claim
 		before func(h *harness)
 		refuse func(method string, c Claim) bool
 		open   func(h *harness) error
 		inside func(t *testing.T, h *harness, until time.Time) (again bool)
-		// after is what the row's requester does once the window is over, for a row whose inside
-		// answered again: the boot's sweep, or a request asked again.
-		after func(t *testing.T, h *harness)
+		after  func(t *testing.T, h *harness)
 	}{
 		{
 			name: "the boot's release, then its launch", claim: unfinished,
@@ -1461,4 +1388,34 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
 		wantStoredMark(t, h, false)
 	})
+}
+
+func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the store broke the connection"},
+		{name: "the daemon's stop cut the read short", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := refusingHarness(t, queuedClaim())
+			conn := h.connectOrdered()
+			h.reach(StateReady)
+			conn.take()
+			if tc.stopped {
+				h.stopIn("ReadClaim")
+			} else {
+				h.store.fail("ReadClaim", brokenConnection())
+			}
+			s.refuseCalls("PutClaim")
+			if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+				t.Fatalf("the turn start returned %v, want the store's refusal", err)
+			}
+			if h.m.rereadOwed == "" {
+				t.Fatal("the read that failed left no read owed")
+			}
+			wantStoreFailureLine(t, h, rereadFailed, slog.LevelWarn, tc.stopped)
+		})
+	}
 }

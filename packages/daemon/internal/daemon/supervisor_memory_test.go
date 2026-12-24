@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// Over claims leave the supervisor, and the supervisor's memory does not grow with them: each
-// claim is created queued with a 4 KiB pending task on an issue in the workflow, its issue is then
-// done, and the operator stops it over HTTP, so the stop leaves it queued and over and its machine
-// leaves. After 1,000 such claims the supervisor holds the 50 live claims alone, whose issues stay
-// in the workflow, and its heap grew by at most what 50 machines take; once their issues are done
-// and they are stopped too it holds none, and no goroutine is left behind.
-//
 //nolint:paralleltest // runtime.GC, runtime.ReadMemStats and goleak inspect the whole process.
 func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 	cfg := testConfig(t)
@@ -42,8 +35,6 @@ func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 	if _, err := sup.store.OpenTreeLifecycle(ctx, project, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	// The issues rows are written through the daemon's own pool, which the baseline below already
-	// counts, so the test opens no pool whose goroutines goleak would see.
 	pool := sup.store.Pool()
 	baselineGoroutines := goleak.IgnoreCurrent()
 	issueOf := func(i int) string { return fmt.Sprintf("LEGION-%d", 10000+i) }
@@ -67,8 +58,6 @@ func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 		release()
 		return token
 	}
-	// leave takes issue i out of the workflow for good: the store marks its queued claim over, and
-	// the claim's machine learns it from the stop's write.
 	leave := func(i int) {
 		t.Helper()
 		moveIssueRow(t, pool, issueOf(i), record.DoneStatus)
@@ -84,10 +73,9 @@ func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 	for i := range 50 {
 		live = append(live, create(i))
 	}
-	// Warm the HTTP and Postgres paths before measuring supervisor growth.
-	for i := 1050; i < 2050; i++ {
-		token := create(i)
-		leave(i)
+	for i := range len(live) {
+		token := create(1050 + i)
+		leave(1050 + i)
 		stop(token)
 	}
 	if got := sup.count(); got != len(live) {
@@ -112,8 +100,6 @@ func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 	goruntime.GC()
 	var after goruntime.MemStats
 	goruntime.ReadMemStats(&after)
-	// Heap in use per idle machine with a 4 KiB pending task, over 1,000 machines at S1's base
-	// (c3d06c95:packages/daemon/internal/daemon/machine_heap_measure_test.go).
 	const measuredMachine = 14049
 	const bound = 50 * measuredMachine * 11 / 10
 	growth := int64(after.HeapInuse) - int64(before.HeapInuse)

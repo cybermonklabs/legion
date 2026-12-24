@@ -13,20 +13,8 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// StandingRun read with no task, role or entry is what a start or a delivery queued for a phase on
-// a run reads of its claim's work: the claim runs one open run of the issue at that generation whose
-// place's phase is that phase, and whose task is neither held nor stopped. A start of the phase its
-// claim's open run stands at stands; a start of a phase that run has left, or has not reached, stands
-// no longer, and neither does one on an earlier run, one of a claim whose run there has ended, or one
-// whose task is held or stopped. It reads the runs and the task rows and never the copy of the
-// issue's phase, so a copy that names another phase moves no answer.
-//
-// The faults it catches are a check of the copy of the issue's phase (its control: standingRunSQL
-// joined to issues on `issues.phase = $4`, under which the start of testing stands no longer once
-// the copy names reviewing), and a check that leaves the task's hold out (its control: the run
-// fence's eligibility without its `not exists` clause, under which the held and the stopped task's
-// start stands).
 func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -39,8 +27,6 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 		return got
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		// The seed opened the tester's run at testing, as the entry into testing opens it, and
-		// ended the implementer's run before it.
 		seeded := seedAt(t, tx, issue, phase.Testing)
 		for _, tc := range []struct {
 			name       string
@@ -82,19 +68,6 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 	})
 }
 
-// A start names the entry its role stands on at its run's place (workflow's entryRunOn,
-// record.EntryRunAt): the latest entry a run of the role raised there. The run open there need not
-// have raised it: admission's start of a member's step whose worker it does not launch (workflow's
-// startNamedStep), and the boot's run of a step no start of this release counted (workflow's
-// OpenUncountedRuns), open the place's run with no entry, and that run carries on the entry raised
-// before it. So a start of that entry stands on it, as a start that names no entry does, and a start
-// of an older or a later entry does not. The control is the run that raised the entry itself, on
-// which a start of that entry alone stands.
-//
-// The fault it catches is the fence holding a start to the entry the open run's own start raised
-// (its control: matchingRunsSQL comparing `r.entry` with the start's entry): the boot's resume of a
-// queued tester whose stop was cleared then stands no longer, and admission finishes its row
-// (internal/daemon's TestABootResumesNoStoppedStepAndNoHeldParent, its control arm).
 func TestAStartStandsOnARunThatRaisedNoEntryAtTheEntryItsPlaceRaisedLast(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -121,8 +94,6 @@ func TestAStartStandsOnARunThatRaisedNoEntryAtTheEntryItsPlaceRaisedLast(t *test
 		raised := seedEntry(t, tx, issue.Key, claim.RoleTester, RunEntry{Entry: 3}, time.Time{})
 		want(t, tx, "the run that raised entry 3", map[int64]bool{0: true, 2: false, 3: true, 4: false})
 
-		// The run ends, and the place's next run opens with no entry, as admission's start of a
-		// step whose worker it does not launch opens it.
 		if _, ended, err := records.EndRun(ctx, tx, raised.Ref, ""); err != nil || !ended {
 			t.Fatalf("end the run that raised entry 3: ended %t, %v", ended, err)
 		}
@@ -136,18 +107,6 @@ func TestAStartStandsOnARunThatRaisedNoEntryAtTheEntryItsPlaceRaisedLast(t *test
 	})
 }
 
-// A run that raised no entry in a generation whose role has raised none in it yet — the first run
-// of the role's step after a re-admission, opened by a start of a step whose worker it does not
-// launch (workflow's startNamedStep) — carries on the highest entry the role raised on the issue,
-// the number the generation's first raise rises above (record.EntryRunAt, RoleEntryRun), which
-// the boot's resume of the queued owner names (workflow's entryRunOn): a start of that entry
-// stands on it, and a start of an older or a later entry does not. Once the role has raised an
-// entry in the generation at another place, the open run carries on its own place's latest entry
-// in that generation, none, so only a start that names no entry stands.
-//
-// The fault it catches is the fence reading a run that raised no entry at its own place and
-// generation alone (its control: runEntrySQL without its last branch), under which the boot's
-// resume of entry 4 stands no longer, and admission finishes its row.
 func TestARunOfAGenerationItsRoleRaisedNoEntryInCarriesOnTheRolesLatestEntry(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -174,26 +133,19 @@ func TestARunOfAGenerationItsRoleRaisedNoEntryInCarriesOnTheRolesLatestEntry(t *
 	inTx(t, st, func(tx pgx.Tx) {
 		exec(t, tx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-213', 'LEGION-213', 'LEGION', 'a re-admitted issue', 'implementing', 2, 'in_progress', 'A', 1)`)
-		// Run 1 raised entry 4 at the implementer's place and ended; run 2 opened the same place
-		// with no entry.
 		exec(t, tx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values
 			('LEGION-213', 1, 'default', 'step', 1, 1, 'legion-legion-legion-213-implementer', 'ended', 4, 'legion/LEGION-213', 'implementer'),
 			('LEGION-213', 2, 'default', 'step', 1, 1, 'legion-legion-legion-213-implementer', 'open', 0, 'legion/LEGION-213', 'implementer')`)
 		want(t, tx, "with no entry raised in run 2", map[int64]bool{0: true, 3: false, 4: true, 5: false})
 
-		// The role raises entry 1 in run 2 at the place of another task.
 		exec(t, tx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values
 			('LEGION-213', 2, 'other', 'step', 1, 1, 'legion-legion-legion-213-implementer', 'ended', 1, 'legion/LEGION-213', 'implementer')`)
 		want(t, tx, "once run 2 raised an entry at another place", map[int64]bool{0: true, 1: false, 4: false})
 	})
 }
 
-// A completion is of the phase of its claim's run (Run.Phase, on the run RunOfClaim reads): the
-// phase of the place of the run the claim runs, or last ran, at the generation, as the plan rows
-// of that generation read it, and none for a claim that runs no run there. The tester's open run
-// is of testing, the implementer's ended run of implementing whatever the issue stands at, and the
-// reviewer, whose step no run has reached, runs no run and completes no phase.
 func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -201,7 +153,6 @@ func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
 		"legion-legion-legion-209-reviewer"
 	issue := issueFixture("LEGION-209")
 	inTx(t, st, func(tx pgx.Tx) {
-		// The seed opened the tester's run at testing and ended the implementer's before it.
 		seedAt(t, tx, issue, phase.Testing)
 		for _, tc := range []struct {
 			token claim.Token

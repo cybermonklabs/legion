@@ -16,33 +16,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// slotsProject is the Dispatch project every slots reading test records its issues under.
 const slotsProject = "ACME"
 
-// slotsAt is the instant the slots reading tests project at, and every time of their records is
-// counted back from it.
 var slotsAt = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-// slotsBefore is the instant minutes before slotsAt.
 func slotsBefore(minutes int) time.Time {
 	return slotsAt.Add(-time.Duration(minutes) * time.Minute)
 }
 
-// slotsBeforePtr is slotsBefore as the pointer a time the record may not hold is carried in.
 func slotsBeforePtr(minutes int) *time.Time {
 	at := slotsBefore(minutes)
 	return &at
 }
 
-// slotsRoot is a root of its own tree under slotsProject, built by lineIssue, this package's one
-// builder of a record with the fields each judgement of the pass reads.
 func slotsRoot(key, status string, stands phase.Phase, rank string) record.Issue {
 	issue := lineIssue(key, key, status, stands, rank)
 	issue.Project = slotsProject
 	return issue
 }
 
-// slotsChild is a child of the root tree, hanging directly under it.
 func slotsChild(key, tree, status string, stands phase.Phase, rank string) record.Issue {
 	issue := lineIssue(key, tree, status, stands, rank)
 	issue.Project = slotsProject
@@ -50,9 +42,6 @@ func slotsChild(key, tree, status string, stands phase.Phase, rank string) recor
 	return issue
 }
 
-// linkWaitKeepsTheSlot is the daemon's own rule with one choice changed: a started issue that
-// waits on an unfinished Dispatch blocked_by link keeps its slot through the wait, which is the
-// rule under which a slot holder waits on another issue and the holder state `issue` is read.
 func linkWaitKeepsTheSlot() record.SlotRule {
 	rule := record.MainRule
 	rule.Name = "main with a link wait that keeps the slot"
@@ -61,9 +50,6 @@ func linkWaitKeepsTheSlot() record.SlotRule {
 	return rule
 }
 
-// slotsFixture is one project's records as the projection reads them, built issue by issue: the
-// store, the claims of the moment, the claims the daemon judges nothing will wake, the slot rule
-// and the admission cap.
 type slotsFixture struct {
 	store  projectionStore
 	claims []supervise.Claim
@@ -71,9 +57,6 @@ type slotsFixture struct {
 	cap    int
 }
 
-// runs opens tree: its lifecycle stands open under the workflow and its root's design gate
-// stands open, approved ten hours before slotsAt, unless the fixture gave that root a gate of
-// its own already.
 func (f *slotsFixture) runs(tree string) {
 	if !slices.Contains(f.store.lifecycles, tree) {
 		f.store.lifecycles = append(f.store.lifecycles, tree)
@@ -86,21 +69,16 @@ func (f *slotsFixture) runs(tree string) {
 	}
 }
 
-// add records issue, holding no slot.
 func (f *slotsFixture) add(issue record.Issue) {
 	f.store.issues = append(f.store.issues, issue)
 }
 
-// hold records issue as a slot holder: its record, its slot taken at admitted and its tree
-// running (runs).
 func (f *slotsFixture) hold(issue record.Issue, admitted time.Time) {
 	f.add(issue)
 	f.store.slots = append(f.store.slots, record.Slot{Issue: issue.Key, Index: len(f.store.slots), AdmittedAt: admitted})
 	f.runs(issue.Tree)
 }
 
-// waitsOn records that issue, already recorded, is blocked_by blocker on Dispatch, its own row at
-// the status its record shows Dispatch, and blocker's row at status.
 func (f *slotsFixture) waitsOn(issue, blocker, status string) {
 	own := ""
 	for _, recorded := range f.store.issues {
@@ -118,12 +96,10 @@ func (f *slotsFixture) waitsOn(issue, blocker, status string) {
 	f.store.mirror = append(f.store.mirror, record.DispatchIssueRow{Key: blocker, Project: slotsProject, Status: status})
 }
 
-// owes records that issue owes its worker a start whose row was written at created.
 func (f *slotsFixture) owes(issue string, created time.Time) {
 	f.store.owed = append(f.store.owed, record.OwedStart{Issue: issue, ID: int64(len(f.store.owed) + 1), CreatedAt: created})
 }
 
-// claim records the claim of role on issue in state, shaped by shape where it is not nil.
 func (f *slotsFixture) claim(t *testing.T, issue, tree string, role claim.Role, state supervise.ClaimState, shape func(*supervise.Claim)) supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken(slotsProject)
@@ -143,8 +119,6 @@ func (f *slotsFixture) claim(t *testing.T, issue, tree string, role claim.Role, 
 	return current
 }
 
-// project is the state Project builds from the fixture at slotsAt, its holders' claims read from
-// the fixture's whole claims (record.HolderClaimsOf).
 func (f *slotsFixture) project(t *testing.T) api.State {
 	t.Helper()
 	state, err := Project(context.Background(), Inputs{Store: f.store, Project: slotsProject, Claims: f.claims,
@@ -155,7 +129,6 @@ func (f *slotsFixture) project(t *testing.T) api.State {
 	return state
 }
 
-// slotsReadingOf is the state's slots reading, failing the test where the state carries none.
 func slotsReadingOf(t *testing.T, state api.State) record.SlotsReading {
 	t.Helper()
 	if state.Admission.Slots == nil {
@@ -165,7 +138,6 @@ func slotsReadingOf(t *testing.T, state api.State) record.SlotsReading {
 	return *state.Admission.Slots
 }
 
-// countSaid is one count of the reading as a failure message reads it.
 func countSaid(count record.StateCount) string {
 	if count.Oldest == nil {
 		return fmt.Sprintf("%d with no oldest time", count.Count)
@@ -173,12 +145,10 @@ func countSaid(count record.StateCount) string {
 	return fmt.Sprintf("%d, oldest %s", count.Count, count.Oldest.Format(time.RFC3339))
 }
 
-// countsEqual says whether two counts of a reading are the same number with the same oldest time.
 func countsEqual(a, b record.StateCount) bool {
 	return a.Count == b.Count && sameInstant(a.Oldest, b.Oldest)
 }
 
-// sinceSaid is a holder's time as a failure message reads it.
 func sinceSaid(at *time.Time) string {
 	if at == nil {
 		return "no time"
@@ -186,7 +156,6 @@ func sinceSaid(at *time.Time) string {
 	return at.Format(time.RFC3339)
 }
 
-// stateCounts is the five holder-state counts of a reading, by state.
 func stateCounts(reading record.SlotsReading) map[record.HolderState]record.StateCount {
 	return map[record.HolderState]record.StateCount{
 		record.HolderWorking: reading.Working,
@@ -197,15 +166,6 @@ func stateCounts(reading record.SlotsReading) map[record.HolderState]record.Stat
 	}
 }
 
-// Every slot in use is counted under exactly one of the five holder states,
-// so the five numbers add up to the slots in use, which is every issue `admission.active` names,
-// beside the cap, and a P0 holder is one of them, so the slots in use can be more than the cap.
-// The reading also gives how many of those holders are P0, the number `admission.p0Holders`
-// gives (record.SlotHolders.Add, which reads record.Issue.StartsNow), so the two are one count.
-// Five projects: one holder in each state with a slot left free, every holder at work under a
-// full cap, no holder at all while a root waits, P0 holders within the cap (one by its own
-// priority, one by the priority Dispatch resolves, and a child of a P0 tree root that Dispatch
-// resolves to nothing, which is no P0), and P0 holders that put the slots in use above the cap.
 func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -262,19 +222,15 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 			cap:    5,
 			wantP0: 2,
 			build: func(t *testing.T, f *slotsFixture) {
-				// A root that is P0 by its own priority, at work.
 				ownP0 := slotsRoot("ACME-31", "in_progress", phase.Implementing, "a")
 				ownP0.Priority = record.P0
 				f.hold(ownP0, slotsBefore(180))
 				f.claim(t, "ACME-31", "ACME-31", claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 					c.LastTurnStart = slotsBefore(30)
 				})
-				// A root with no priority of its own that Dispatch resolves to P0 from another issue.
 				resolvedP0 := slotsRoot("ACME-32", "in_progress", phase.Implementing, "b")
 				resolvedP0.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 				f.hold(resolvedP0, slotsBefore(180))
-				// A child of the P0 root with no priority that Dispatch resolves to nothing: no P0,
-				// since admission never reads its root's priority (record.Issue.StartsNow).
 				f.hold(slotsChild("ACME-33", "ACME-31", "in_progress", phase.Implementing, "c"), slotsBefore(180))
 			},
 			want: map[record.HolderState]int{record.HolderWorking: 1, record.HolderIdle: 2},
@@ -284,7 +240,6 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 			cap:    2,
 			wantP0: 3,
 			build: func(t *testing.T, f *slotsFixture) {
-				// Two holders that the cap counts, which fill it.
 				f.hold(slotsRoot("ACME-41", "in_progress", phase.Implementing, "a"), slotsBefore(180))
 				f.claim(t, "ACME-41", "ACME-41", claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 					c.LastTurnStart = slotsBefore(40)
@@ -292,8 +247,6 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 				held := slotsRoot("ACME-42", "in_progress", phase.Held, "b")
 				held.Hold = &record.Hold{From: phase.Implementing}
 				f.hold(held, slotsBefore(180))
-				// Three P0 holders outside it: an own P0 at work, an own P0 that Dispatch resolves
-				// to P0 too, which waits on a person, and one resolved from another issue.
 				ownP0 := slotsRoot("ACME-43", "in_progress", phase.Implementing, "c")
 				ownP0.Priority = record.P0
 				f.hold(ownP0, slotsBefore(180))
@@ -358,32 +311,17 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 	}
 }
 
-// Readings (a) and (b) of started work that waits without a slot, each with its
-// number and its oldest time. Reading (a) is the members of the line's returned part that hold no
-// slot and stand in no row of admission.blocked: here an owed start, and a root released for a
-// wait whose wait has ended, which keeps the kind waiting_on_issue until its promotion, so the
-// kind does not decide it. Reading (b) is every member of the returned part that holds no slot:
-// those two and a root released for a wait that still waits on a link. A root a person answered
-// that holds its slot is a returned member in neither; an issue past its review owing a start is
-// in no line and in neither, and so are the members of the starting part. The oldest time of each
-// reading is the place in the line of its oldest member, which the issue past its review would
-// move if it were counted.
 func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	f := &slotsFixture{cap: 4}
-	// A running tree whose root holds a slot at work, its child owing its tester a start, and a
-	// second child whose first phase waits in the starting part.
 	f.hold(slotsRoot("ACME-10", "in_progress", phase.Implementing, "b"), slotsBefore(400))
 	f.add(slotsChild("ACME-12", "ACME-10", "testing", phase.Testing, "d"))
 	f.owes("ACME-12", slotsBefore(180))
 	f.add(slotsChild("ACME-11", "ACME-10", "todo", phase.Admitted, "c"))
-	// A root a person answered, holding the slot its wait kept.
 	answeredAt := slotsBefore(150)
 	answered := slotsRoot("ACME-20", "in_progress", phase.AwaitingPerson, "e")
 	answered.Awaiting = &record.Awaiting{Ask: "ask-20", Since: record.EventMark{Seq: 5, At: slotsBefore(300)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
 	f.hold(answered, slotsBefore(400))
-	// A root released for a wait on a link that has since finished, and one whose link is still
-	// open.
 	ended := slotsRoot("ACME-30", "in_progress", phase.Implementing, "f")
 	ended.ReleasedForWaitAt = slotsBeforePtr(240)
 	f.add(ended)
@@ -394,11 +332,9 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	f.add(waiting)
 	f.runs("ACME-40")
 	f.waitsOn("ACME-40", "ACME-92", "in_progress")
-	// An issue past its review that owes a start, older than every member of the line.
 	f.add(slotsRoot("ACME-50", "needs_review", phase.Merging, "h"))
 	f.runs("ACME-50")
 	f.owes("ACME-50", slotsBefore(360))
-	// A root waiting for its tree to be opened.
 	f.add(slotsRoot("ACME-60", "todo", phase.Admitted, "z"))
 
 	state := f.project(t)
@@ -444,37 +380,17 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	}
 }
 
-// The count of holders below the first issue that waits for a slot, and that issue's key, both
-// from the stored decision: First names the issue, and a holder counts where the decision says it
-// is below First. An issue waits for a slot where it is a member of the line, in either part,
-// that holds no slot and stands in no row of admission.blocked (blockers.SlotWaiters), and the
-// count is the decision's only while it was read for exactly those issues, the holders, and the
-// returned keys in each band's order, as they are now. Each case names them, so a case with a
-// count shows which members wait. A case that stores no order of its own reads under one that
-// keeps the line's order (waitingOrder). A key the decision ranks that the line no longer holds
-// keeps it current. Where the stored decision is not current — a member of the line it does not
-// rank, or it expired — admission.rank.unread says why; where it is current but was read for
-// other holders, other issues that wait for a slot, or another order of the returned keys within a
-// band, it says nothing. Either way the reading gives no belowFirstWaiting, and its line says the
-// count waits for Dispatch's decision.
 func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
-	// line81 is a project whose one waiting issue is ACME-81 and whose one holder is ACME-82.
 	line81 := func(f *slotsFixture) {
 		f.add(slotsRoot("ACME-81", "todo", phase.Admitted, "a"))
 		f.hold(slotsRoot("ACME-82", "in_progress", phase.Implementing, ""), slotsBefore(180))
 	}
 	for _, tc := range []struct {
-		name  string
-		build func(f *slotsFixture)
-		// waiting is the fixture's issues that wait for a slot, first the decision's First, and
-		// below the holders the decision puts below First.
+		name    string
+		build   func(f *slotsFixture)
 		waiting []string
 		first   string
 		below   []string
-		// spoil changes the decision after the case built it, and unread is why that leaves the
-		// stored decision not current, "" where it is. refresh is a current decision read for
-		// other holders, other issues that wait for a slot, or other returned keys or another
-		// order of them within a band, than now.
 		spoil   func(d *record.RankDecision)
 		unread  string
 		refresh bool
@@ -496,12 +412,9 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 		{
 			name: "a first-phase child, beside a member a link holds back",
 			build: func(f *slotsFixture) {
-				// The tree whose child waits: its root holds a slot at admitted under an open
-				// gate, and a second child of it holds one at work.
 				f.hold(slotsRoot("ACME-30", "in_progress", phase.Admitted, ""), slotsBefore(180))
 				f.add(slotsChild("ACME-31", "ACME-30", "todo", phase.Admitted, "p"))
 				f.hold(slotsChild("ACME-32", "ACME-30", "in_progress", phase.Implementing, ""), slotsBefore(180))
-				// A returned member a link holds back, and a root waiting for its tree.
 				released := slotsRoot("ACME-37", "in_progress", phase.Implementing, "b")
 				released.ReleasedForWaitAt = slotsBeforePtr(100)
 				f.add(released)
@@ -584,7 +497,6 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			refresh: true,
 		},
 		{
-			// Read while a link held ACME-81 back, which has since finished.
 			name:    "a decision read before an issue started to wait for a slot",
 			build:   line81,
 			waiting: []string{"ACME-81"},
@@ -658,8 +570,6 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 	}
 }
 
-// waitingOrder is the line f projects with no stored decision, in its own order, as the one band
-// of a board-rank-alone decision: its returned members, then its starting ones.
 func waitingOrder(t *testing.T, f *slotsFixture) record.RankBand {
 	t.Helper()
 	state := f.project(t)
@@ -674,13 +584,6 @@ func waitingOrder(t *testing.T, f *slotsFixture) record.RankBand {
 	return band
 }
 
-// Each holder's state and time, one holder for each way the spec dates a holder's state,
-// read from the projected state as a reader of it reads them: on each holder's `slot` as `state`
-// and `since`, and counted in `admission.slots` with each state's oldest time. Two rows' times
-// are times the record does not hold yet — when a hold began, and when a holder's wait on another
-// issue began — so those two holders carry their state and no time, and so does the stopped count.
-// The project runs a rule under which a link wait keeps the slot, which is what makes a holder
-// that waits on an issue a holder.
 func TestHolderStatesInTheState(t *testing.T) {
 	f := &slotsFixture{rule: linkWaitKeepsTheSlot(), cap: 11}
 	admitted := slotsBefore(180)
@@ -694,14 +597,11 @@ func TestHolderStatesInTheState(t *testing.T) {
 	}
 	var holders []holder
 
-	// A role's claim working: the oldest lastTurnStart of the two claims in a turn.
 	f.hold(implementing("ACME-1", "a"), admitted)
 	f.claim(t, "ACME-1", "ACME-1", claim.RoleArchitect, supervise.StateWorking, func(c *supervise.Claim) { c.LastTurnStart = slotsBefore(20) })
 	f.claim(t, "ACME-1", "ACME-1", claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) { c.LastTurnStart = slotsBefore(50) })
 	holders = append(holders, holder{"ACME-1", record.HolderWorking, slotsBeforePtr(50)})
 
-	// No claim in a turn and a start of one of its roles queued: a claim still launching, queued
-	// its task fifteen minutes ago.
 	f.hold(implementing("ACME-2", "b"), admitted)
 	f.claim(t, "ACME-2", "ACME-2", claim.RoleImplementer, supervise.StateLaunching, func(c *supervise.Claim) {
 		c.Pending = &supervise.Delivery{ID: "task-2", Task: "Implement ACME-2.", Generation: 1, Entry: 1, Phase: phase.Implementing,
@@ -710,7 +610,6 @@ func TestHolderStatesInTheState(t *testing.T) {
 	})
 	holders = append(holders, holder{"ACME-2", record.HolderWorking, slotsBeforePtr(15)})
 
-	// No turn and a claim holding a task no turn has taken, its last turn long over.
 	f.hold(implementing("ACME-3", "c"), admitted)
 	f.claim(t, "ACME-3", "ACME-3", claim.RoleImplementer, supervise.StateIdle, func(c *supervise.Claim) {
 		c.LastTurnStart, c.LastTurnEnd = slotsBefore(70), slotsBefore(65)
@@ -719,13 +618,11 @@ func TestHolderStatesInTheState(t *testing.T) {
 	})
 	holders = append(holders, holder{"ACME-3", record.HolderWorking, slotsBeforePtr(10)})
 
-	// Phase held, its hold's start a time the record does not hold yet.
 	held := slotsRoot("ACME-4", "in_progress", phase.Held, "d")
 	held.Hold = &record.Hold{From: phase.Implementing}
 	f.hold(held, admitted)
 	holders = append(holders, holder{"ACME-4", record.HolderStopped, nil})
 
-	// A root in awaiting_person on an ask, and one on its design gate, neither in a turn.
 	asking := slotsRoot("ACME-6", "in_progress", phase.AwaitingPerson, "f")
 	asking.Awaiting = &record.Awaiting{Ask: "ask-6", Since: record.EventMark{Seq: 5, At: slotsBefore(120)}}
 	f.hold(asking, admitted)
@@ -736,26 +633,21 @@ func TestHolderStatesInTheState(t *testing.T) {
 	f.hold(gated, admitted)
 	holders = append(holders, holder{"ACME-7", record.HolderPerson, slotsBeforePtr(90)})
 
-	// A holder with an unfinished blocker, keeping its slot under the rule, no turn: when its
-	// wait began is a time the record does not hold yet.
 	f.hold(implementing("ACME-8", "h"), admitted)
 	f.waitsOn("ACME-8", "ACME-98", "in_progress")
 	holders = append(holders, holder{"ACME-8", record.HolderIssue, nil})
 
-	// A holder in a turn that also waits on an issue.
 	f.hold(implementing("ACME-9", "i"), admitted)
 	f.waitsOn("ACME-9", "ACME-98", "in_progress")
 	f.claim(t, "ACME-9", "ACME-9", claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) { c.LastTurnStart = slotsBefore(5) })
 	holders = append(holders, holder{"ACME-9", record.HolderWorking, slotsBeforePtr(5)})
 
-	// A held holder whose claim is in a turn.
 	heldAtWork := slotsRoot("ACME-10", "in_progress", phase.Held, "j")
 	heldAtWork.Hold = &record.Hold{From: phase.Implementing}
 	f.hold(heldAtWork, admitted)
 	f.claim(t, "ACME-10", "ACME-10", claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) { c.LastTurnStart = slotsBefore(3) })
 	holders = append(holders, holder{"ACME-10", record.HolderWorking, slotsBeforePtr(3)})
 
-	// None of the above and its turns ended: the newest lastTurnEnd of its two claims.
 	f.hold(implementing("ACME-11", "k"), admitted)
 	f.claim(t, "ACME-11", "ACME-11", claim.RoleArchitect, supervise.StateIdle, func(c *supervise.Claim) {
 		c.LastTurnStart, c.LastTurnEnd = slotsBefore(55), slotsBefore(45)
@@ -765,7 +657,6 @@ func TestHolderStatesInTheState(t *testing.T) {
 	})
 	holders = append(holders, holder{"ACME-11", record.HolderIdle, slotsBeforePtr(45)})
 
-	// None of the above and no turn yet: its slot's admittedAt.
 	f.hold(implementing("ACME-12", "l"), admitted)
 	holders = append(holders, holder{"ACME-12", record.HolderIdle, &admitted})
 

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -10,17 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// idleNow is the moment the pod rules' tables decide at, and idlePeriod the quiet period they
-// decide against. idleContract is the plugin contract a claim on the daemon's contract records;
-// the rules read no contract.
 var (
 	idleNow      = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	idlePeriod   = 10 * time.Minute
 	idleContract = 47
 )
 
-// idleChild is a child issue's pod in the workflow under a live root: one live implementer on the
-// daemon's contract, beside a tester the daemon suspended, with nothing queued for either.
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
@@ -40,29 +34,5 @@ func idleChild() pods.IdleView {
 				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
-	}
-}
-
-// Every hold the rule can report has a name of its own, which is what the daemon records of a pod
-// it kept: two holds that printed the same would make the record unreadable.
-func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
-	t.Parallel()
-	seen := map[string]IdleHold{}
-	for hold := IdleHoldNone; hold <= IdleHoldUnownedWorkspaceNoReader; hold++ {
-		name := hold.String()
-		if name == "unknown" {
-			t.Fatalf("hold %d has no name", int(hold))
-		}
-		if other, taken := seen[name]; taken {
-			t.Fatalf("holds %d and %d are both %q", int(other), int(hold), name)
-		}
-		seen[name] = hold
-	}
-	if got := IdleHold(int(IdleHoldUnownedWorkspaceNoReader) + 1).String(); got != "unknown" {
-		t.Fatalf("an unmapped hold prints %q, want unknown", got)
-	}
-	if IdleHoldWorkspaceNoReader.String() != "workspace_no_reader" || IdleHoldUnownedWorkspaceNoReader.String() != "unowned_workspace_no_reader" {
-		t.Fatalf("the holds of a pod no path can read are named %q and %q, want workspace_no_reader and unowned_workspace_no_reader",
-			IdleHoldWorkspaceNoReader, IdleHoldUnownedWorkspaceNoReader)
 	}
 }

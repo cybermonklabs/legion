@@ -42,9 +42,8 @@ func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testin
 // state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
 // that list's order (planner before implementer, which no sort by name gives) and the rest after
 // them by name. A claim written `null`, the intake's word for a claim gone, and a claim whose
-// value is no string are no claim. These claims are a daemon's before the claim-words entry, which
-// serves no inTurn: Working is the roles whose claim is `working`, by name, which is the board
-// card's order, and each of them is in a turn in Roles too.
+// value is no string are no claim. Working is the roles whose claim is `working`, by name, which
+// is the board card's order.
 func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T) {
 	t.Parallel()
 	var empty IssueState
@@ -80,12 +79,6 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 	}
 }
 
-// TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking: from the daemon API's claim-words entry
-// a claim's word says where it is in its life, `running` for an agent in a turn and for one between
-// turns alike, and `in_turn.<role>` whether it is in a turn. A role is in a turn where its newest
-// in_turn observation is true, and in none where it is false, `null` (the intake's word for a field
-// gone) or no boolean. A daemon before the entry serves no inTurn, and a role whose claim it serves
-// as `working` is in a turn as before. Working and Roles answer the same roles.
 func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
 	t.Parallel()
 	var state IssueState
@@ -160,8 +153,9 @@ func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t 
 // no other project's, and whether a `phase` row older than the newest holds a value distinct from
 // the newest one's, a `null` counting as a value. Two equal rows in a row, which the intake never
 // writes, are no start: a probe that asked only whether an older row exists would call that one
-// seen. An issue whose newest phase is `null`, or that has no row, is not recorded, and an
-// admission block written `null` is none.
+// seen, and the phase stands since the first of the two, when Dispatch first saw its value
+// (legion_current.changed_at keeps it through the repeat). An issue whose newest phase is `null`,
+// or that has no row, is not recorded, and an admission block written `null` is none.
 func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -249,7 +243,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	}{
 		{"a phase that moved", "INFRA-2", PhaseImplementing, hour(2), true},
 		{"a phase that came back after a null", "INFRA-3", PhasePlanning, hour(3), true},
-		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(2), false},
+		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(1), false},
 	} {
 		got := read("INFRA", row.key)
 		if !got.Recorded || got.State.Phase != row.phase || !got.State.PhaseSince.Equal(row.since) || got.PhaseStartSeen != row.seen {

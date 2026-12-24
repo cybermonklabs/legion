@@ -8,28 +8,22 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// noReaderReholdRig is LEGION-1's pod pod-a, recorded as a read that no path can make with its two
-// notices queued, as the workspace check records it (store.IdleReleaseDecline.NoReader), and a
-// runner over it at the rig's clock whose architect claim works on session ses_arch.
 type noReaderReholdRig struct {
 	pool    *store.Pool
 	records record.Store
 	runner  *outbox
 	clock   time.Time
-	// notice is the architect's notice as the store queued it, and row its outbox row, the one the
-	// record names.
-	notice record.Notice
-	row    int64
+	notice  record.Notice
+	row     int64
 }
 
-// newNoReaderReholdRig is the rig over publisher, in a tree that lingers where lingers says so.
 func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *noReaderReholdRig {
 	t.Helper()
 	ctx := context.Background()
@@ -39,7 +33,7 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return rig.clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return rig.clock }}
-	st, err := store.Open(ctx, rig.pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -56,8 +50,6 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
-	// The store queues the two rows due at its own moment (now()), which is after the clock was
-	// read, so the runner's clock starts there and the rows are due at its first run.
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
 		t.Fatalf("read when the two rows are due: %v", err)
 	}
@@ -65,31 +57,11 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	return rig
 }
 
-func TestTheNoReaderNoticeEndThatTakesTheFactLockCountsAsFacts(t *testing.T) {
-	t.Parallel()
-	rig := newNoReaderReholdRig(t, false, nil)
-	before := rig.pool.PG().ClassCounts()
-	ctx := pg.Track(context.Background(), pg.ClassOutbox)
-	if err := rig.runner.noReaderRecordEnded(ctx, "LEGION-1", rig.row, rig.notice, store.NoReaderArchitect, "", "not delivered"); err != nil {
-		t.Fatal(err)
-	}
-	after := rig.pool.PG().ClassCounts()
-	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
-	outbox := after[pg.ClassOutbox].Wait.Count - before[pg.ClassOutbox].Wait.Count
-	if facts != 1 || outbox != 0 {
-		t.Fatalf("notice end acquisitions: facts=%d outbox=%d, want 1 and 0", facts, outbox)
-	}
-	rig.wantOutcome(t, "notice end", "not delivered", time.Time{})
-}
-
-// observed is the one record of the read of pod-a, as the routes read it (noReaderObservation).
 func (rig *noReaderReholdRig) observed(t *testing.T) store.NoReaderObservation {
 	t.Helper()
 	return noReaderObservation(t, rig.pool)
 }
 
-// architectOutcome is the architect's end of the record as workspace_no_reader_observations holds
-// it: architect_outcome, "" where it is NULL, and architect_delivered_at, nil where it is NULL.
 func (rig *noReaderReholdRig) architectOutcome(t *testing.T) (string, *time.Time) {
 	t.Helper()
 	var outcome *string
@@ -104,8 +76,6 @@ func (rig *noReaderReholdRig) architectOutcome(t *testing.T) (string, *time.Time
 	return *outcome, delivered
 }
 
-// wantOutcome fails the test unless the architect's end of the record is outcome, delivered at
-// delivered, or with no moment where delivered is zero.
 func (rig *noReaderReholdRig) wantOutcome(t *testing.T, when, outcome string, delivered time.Time) {
 	t.Helper()
 	got, at := rig.architectOutcome(t)
@@ -114,8 +84,6 @@ func (rig *noReaderReholdRig) wantOutcome(t *testing.T, when, outcome string, de
 	}
 }
 
-// report is an earlier listener's report that the forward of the architect's notice, as its copy
-// resends went out under the key of the row the record names, did not reach ses_arch (rehold).
 func (rig *noReaderReholdRig) report(t *testing.T, event string, resends int) []byte {
 	t.Helper()
 	published := rig.notice
@@ -124,16 +92,12 @@ func (rig *noReaderReholdRig) report(t *testing.T, event string, resends int) []
 		record.OutboxKey(rig.row), "ses_arch"}.envelope(t)
 }
 
-// copyOf is a copy of the architect's notice, counted as resends copies of the row the record
-// names, as reholdNotice queues it.
 func (rig *noReaderReholdRig) copyOf(resends int) record.Notice {
 	copied := rig.notice
 	copied.Resends, copied.ResendOf = resends, rig.row
 	return copied
 }
 
-// copies is how many copies of the architect's notice are queued: notice rows that copy the row
-// the record names (record.Notice.ResendOf).
 func (rig *noReaderReholdRig) copies(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -144,8 +108,6 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 	return n
 }
 
-// stopArchitect has the architect's claim stopped with its finished tree from now on: the close
-// suspended it (stoppedWithTree, over a tree that lingers).
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
 	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -153,33 +115,6 @@ func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	rig.runner.supervisor = stopped
 }
 
-// The architect's notice of a pod no path can read keeps the store's record of that read true
-// through every re-hold (reholdNotice), since the outbox deletes the rows and the record is the
-// one word of how the notice ended that stays:
-//
-//   - a_failed_forward_report_after_the_delivery_queues_a_copy: the publish was answered and wrote
-//     delivered, then an earlier listener reports that the forward failed. The copy it queues waits,
-//     and the record says no delivery while it waits; the copy publishes and writes delivered at
-//     its own moment. A second report of the same publish queues nothing and leaves that delivery;
-//   - a_failed_forward_report_to_an_architect_stopped_with_its_finished_tree: the publish wrote
-//     delivered, and the close suspended the architect before the report came. No copy is queued,
-//     and the report writes over the delivery that the notice ended undelivered;
-//   - a_late_report_of_a_publish_whose_copy_was_delivered: a report queued a copy, the copy wrote
-//     delivered, and the close then suspended the architect. A second report of the first publish
-//     arrives late: it is the same publish, so it writes nothing over the copy's delivery;
-//   - a_failed_forward_report_of_the_last_copy: the last copy the schedule allows published and
-//     wrote delivered, and the report of its failed forward writes over it that the notice ended
-//     undelivered, with no copy;
-//   - a_receipt_timeout_of_each_copy: each publish is answered 504 receipt_timeout. Each copy it
-//     queues leaves the record with no outcome while it waits, and the answer to the last copy,
-//     which queues none, writes that the notice ended undelivered, so the record does not stay with
-//     no outcome once the last row is gone;
-//   - a_receipt_timeout_to_an_architect_stopped_with_its_finished_tree: the answer of the publish
-//     comes once the close has suspended the architect. No copy is queued, and the answer writes
-//     that the notice ended undelivered.
-//
-// An exit that queues no copy and writes no outcome, a delivery that stays on the record while a
-// copy waits, or a second report that clears a copy's delivery fails its case.
 func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -32,7 +32,6 @@ func TestAClaimKeepsItsOriginalStartObligationAcrossReload(t *testing.T) {
 	if got := onlyClaim(t, st); got.Start != want.Start {
 		t.Fatalf("a rejected partial identity changed the start: %+v", got.Start)
 	}
-	// Clearing a finished start must clear its identity too, not let a later start inherit it.
 	want.Start = supervise.StartWork{}
 	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)

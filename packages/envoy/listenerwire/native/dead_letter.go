@@ -2,14 +2,24 @@ package native
 
 import (
 	"fmt"
+	"slices"
 	"unicode/utf8"
 )
 
-// DecodeDeadLetter refuses incomplete routing or copy identities before a position may advance.
+var (
+	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
+	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
+)
+
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	r := readRecord("dead letter", body, 0)
-	r.keys([]string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"})
+	r.keys(deadLetterKeys, holderKeys...)
 	d := DeadLetter{Form: r.word("form", deadLetterForms)}
+	if d.Form == DeadLetterFormRole {
+		r.keys(slices.Concat(deadLetterKeys, holderKeys))
+	} else {
+		r.keys(deadLetterKeys)
+	}
 	identity := r.object("identity", r.fields["identity"])
 	if d.Form == DeadLetterFormRole {
 		identity.keys([]string{"mailbox_subject", "mailbox_seq"})
@@ -25,11 +35,18 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	recipient := r.object("recipient", r.fields["recipient"])
 	if d.Form == DeadLetterFormRole {
 		recipient.keys([]string{"project", "role"})
-		d.Recipient.Project = recipient.matching("project", func(s string) bool { return s != "" && utf8.ValidString(s) }, "a project")
-		d.Recipient.Role = recipient.matching("role", ValidSubjectToken, "a role")
-		mailbox, err := RoleMailboxSubject(d.Recipient.Project, d.Recipient.Role)
-		if err != nil || mailbox != d.Identity.MailboxSubject {
+		recipient.decode("project", &d.Recipient.Project, "a string")
+		recipient.decode("role", &d.Recipient.Role, "a string")
+		if _, err := RoleDeadLetterSubject(d.Recipient.Project, d.Recipient.Role); err != nil {
+			r.fail("recipient names no role's dead-letter subject")
+		}
+		if d.Identity.MailboxSubject != RoleMailboxPrefix+d.Recipient.Project+"."+d.Recipient.Role {
 			r.fail("role identity does not name its recipient's mailbox")
+		}
+		d.DeadLetterHolder = &DeadLetterHolder{
+			Holder:           r.session("holder"),
+			HolderGeneration: r.integer("holder_generation", JSONSequenceMax),
+			HolderEpoch:      r.integer("holder_epoch", JSONSequenceMax),
 		}
 	} else {
 		recipient.keys([]string{"session_id", "context"})
@@ -67,9 +84,12 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	return d, nil
 }
 
-// EncodeDeadLetter has no payload field; only the identity and sender routing survive a refusal.
 func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
-	raw, err := encodeRecord(d, d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.SessionID, d.SenderRouting.Subject)
+	texts := []string{d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.SessionID, d.SenderRouting.Subject}
+	if d.DeadLetterHolder != nil {
+		texts = append(texts, d.Holder)
+	}
+	raw, err := encodeRecord(d, texts...)
 	if err != nil {
 		return nil, err
 	}
@@ -79,12 +99,21 @@ func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
 	return raw, nil
 }
 
-// DeadLetterIdentity excludes stream incarnation so a repeated inherited report names the same record.
+type roleCopyIdentity struct {
+	MailboxStreamID string `json:"mailbox_stream_id"`
+	MailboxSubject  string `json:"mailbox_subject"`
+	MailboxSeq      uint64 `json:"mailbox_seq"`
+}
+
 func DeadLetterIdentity(d DeadLetter) (string, error) {
 	if _, err := EncodeDeadLetter(d); err != nil {
 		return "", err
 	}
-	raw, err := encodeRecord(d.Identity, d.Identity.Context, d.Identity.MailboxSubject)
+	var identity any = d.Identity
+	if d.Form == DeadLetterFormRole {
+		identity = roleCopyIdentity{MailboxStreamID: d.MailboxStreamID, MailboxSubject: d.Identity.MailboxSubject, MailboxSeq: d.Identity.MailboxSeq}
+	}
+	raw, err := encodeRecord(identity, d.MailboxStreamID, d.Identity.Context, d.Identity.MailboxSubject)
 	if err != nil {
 		return "", fmt.Errorf("dead-letter identity: %w", err)
 	}

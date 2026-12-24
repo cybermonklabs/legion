@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The CI message of a child goes to the architect that owns the child, as its phase's notices do
-// (owningArchitect): the child's own architect while its claim holds its role, and once it has
-// failed, or while the child has none, the nearest architect above it whose claim holds its role
-// (here the tree root's). A child's own architect whose session ended, which leaves its claim
-// queued over the session it kept with no process, owns nothing for the message while no start
-// that brings it work is queued, since nothing starts it before its child's next phase start
-// (record.WalkHolds): the message goes to the root's. Its controls keep the child's own architect
-// where it is still the one to tell: a start of it that brings it work is queued, or its queued
-// claim never launched and records no session. The child's phase worker and its implementer are
-// told as before, and the message is queued on the child either way. A child in accepting, whose
-// phase is its architect's own, tells that architect once.
 func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -50,16 +39,14 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name    string
-		state   supervise.ClaimState
-		session string
-		// startQueued queues a start of the child's architect that brings it work.
+		name        string
+		state       supervise.ClaimState
+		session     string
 		startQueued bool
 		at          phase.Phase
 		status      string
-		// owner is the issue whose architect is told; roles are the child's roles told after it.
-		owner string
-		roles []claim.Role
+		owner       string
+		roles       []claim.Role
 	}{
 		{"its architect working", supervise.StateWorking, "ses", false, phase.Testing, "testing", child, []claim.Role{claim.RoleTester, claim.RoleImplementer}},
 		{"its architect working, in accepting", supervise.StateWorking, "ses", false, phase.Accepting, "needs_review", child, []claim.Role{claim.RoleImplementer}},
@@ -103,11 +90,6 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 	}
 }
 
-// A child whose repository Legion does not serve (acme/gadgets, whose review App is not installed)
-// is not recorded, and the architect told why is the one that owns its Dispatch parent: the notice
-// is queued on that parent when the record holds it in the tree, so a child released under a child
-// of the root reaches that child's architect while it holds its role, and a child released under
-// the root reaches the root's.
 func TestAChildNotRecordedIsToldOnItsRecordedParent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// runRoot and runMember are the tree of the tests of the tree's run: its root and a member at
-// work in it.
 const runRoot, runMember = "ACME-1", "ACME-2"
 
-// runIssue is key standing in runRoot's tree at generation one, in the workflow.
 func runIssue(key string) Issue {
 	issue := Issue{Key: key, Tree: runRoot, Project: "ACME", Title: key, Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "U", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -30,7 +27,6 @@ func runIssue(key string) Issue {
 	return issue
 }
 
-// runGenerationOf is the tree_generation the record holds for key, read from its row.
 func runGenerationOf(t *testing.T, st *store.Store, key string) uint64 {
 	t.Helper()
 	var generation int64
@@ -40,12 +36,8 @@ func runGenerationOf(t *testing.T, st *store.Store, key string) uint64 {
 	return uint64(generation)
 }
 
-// A whole tree's rerun is admission's readmit: it writes the root at its next generation and then
-// clears the generation of the whole tree (ClearTreeGeneration). The clear is what raises the
-// tree's run, to the root's new generation, and a member's idle release queued in the run that
-// ended then finishes without tearing its pod down, as it does today. The release is read before
-// the rerun too, where it tears the pod down, so the fence is seen to read the release.
 func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -57,8 +49,6 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	if _, err := st.OpenTreeLifecycle(ctx, "acme", runRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", runRoot, err)
 	}
-	// The member's idle release as ReleaseIdleIssue marks it, its rows 5 to 10, and the claim its
-	// stops suspended.
 	if _, err := st.Pool().Exec(ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, marked_at)
 		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', now())`, runMember); err != nil {
@@ -102,11 +92,8 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	}
 }
 
-// A member handed over or re-admitted as an orphan becomes the root of a tree of its own: the write
-// that moves it to that tree starts the tree's run at its own generation, and the tree it left
-// keeps its own run. A later write of the new root in the same tree, a next change among them,
-// leaves that run.
 func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -132,13 +119,8 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	}
 }
 
-// The generation a person's re-admission opened and the sequence of that move in the issue's
-// Dispatch event log (Issue.ReadmittedGeneration, ReadmittedSeq) are the issue's own columns,
-// written whole by PutStanding and read back, so the first phase's starts of that generation, which a
-// later fact writes, name the re-admission (Issue.Readmitted). A next
-// change raises the generation and leaves the columns, which read as no re-admission of the run it
-// opens, and an issue no re-admission reopened reads none.
 func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

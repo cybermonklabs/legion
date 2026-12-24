@@ -8,15 +8,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// bootRelaunchRig is one row's boot relaunch of
-// TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval: the harness, its store's
-// refusals, and how the row's read of the production check look answers: failing
-// (lookReadFails), or with the look ended (lookEnded), each read counted (lookReads).
 type bootRelaunchRig struct {
 	h             *harness
 	s             *refusingStore
@@ -25,13 +22,10 @@ type bootRelaunchRig struct {
 	lookReads     atomic.Int32
 }
 
-// admissions is how many admissions of the claim the store was asked for.
 func (r *bootRelaunchRig) admissions() int {
 	return len(slices.DeleteFunc(r.s.since(0), func(call string) bool { return call != "AdmitClaim" }))
 }
 
-// spawnUnfinished is the boot's relaunch of the launch it released (internal/daemon's
-// launchUnfinished).
 var spawnUnfinished = RequestSpawn{Claim: testToken, Unfinished: true}
 
 // The boot launches again a launch the previous daemon left, which it released to queued with the
@@ -72,18 +66,12 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 		task      *Delivery
 		start     StartWork
 		startLeft bool
-		// edit changes the released claim before the machine is built over it.
-		edit    func(c *Claim)
-		retried bool
-		// outage is how many probe intervals the store stays silent past the relaunch's own
-		// decision, each asked again (attempts rises) with nothing launched.
-		outage   int
-		attempts func(r *bootRelaunchRig) int
-		// relaunch makes the boot's relaunch over the row's fault, and every decision of it up to
-		// the one that ends it, and answers what removes the fault (answer).
-		relaunch func(t *testing.T, r *bootRelaunchRig) (answer func())
-		// after checks what the row's recovery left beside its one launch.
-		after func(t *testing.T, r *bootRelaunchRig)
+		edit      func(c *Claim)
+		retried   bool
+		outage    int
+		attempts  func(r *bootRelaunchRig) int
+		relaunch  func(t *testing.T, r *bootRelaunchRig) (answer func())
+		after     func(t *testing.T, r *bootRelaunchRig)
 	}{
 		{name: "its admission is not answered", retried: true, relaunch: func(t *testing.T, r *bootRelaunchRig) func() {
 			r.h.store.fail("AdmitClaim", unanswered("admit"))
@@ -102,9 +90,6 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 			}},
 		{name: "the take-back written before its admission is not answered", task: phaseTask, retried: true,
 			relaunch: func(t *testing.T, r *bootRelaunchRig) func() {
-				// The store's row holds the task confirmed, and memory took the confirmation back with
-				// a write that failed, so the next claim write carries the task (carryTakeBack): the
-				// state no machine built over a row reaches before its first decision.
 				confirmed := *phaseTask
 				confirmed.ConfirmedAt = epoch
 				if err := r.h.store.PutDelivery(r.h.ctx, testToken, confirmed); err != nil {
@@ -267,7 +252,7 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				tc.edit(&released)
 			}
 			r.h, r.s = refusingHarness(t, released, func(h *harness) {
-				h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+				h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 					r.lookReads.Add(1)
 					if r.lookReadFails {
 						return false, errors.New("read the look of LEGION-209: connection refused")
@@ -392,7 +377,7 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 		t.Run(refusal, func(t *testing.T) {
 			h := newBareHarness(t)
 			reads := 0
-			h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+			h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
 				reads++
 				if reads > 1 {
 					return false, context.DeadlineExceeded

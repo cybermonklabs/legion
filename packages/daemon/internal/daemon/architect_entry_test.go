@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A start that hands the architect a task of no phase entry carries no entry, so the claim's two
-// entry numbers stand where the entry's own start left them, the turn that takes that task
-// included (supervise.Claim.GivenEntry and ServedEntry). The architect's phases row stands with
-// them: the record still names the entry it was handed and the work of it.
 func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntryTheArchitectConfirms(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -19,8 +15,6 @@ func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntryTheArchitectConfirms
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	// The architect takes the work of the entry its admission raised, which is the premise: both
-	// numbers stand on that entry.
 	r.takeTheTask()
 	entry := rolePhaseRow(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if entry.Entry != 1 || entry.EntryTask == "" {
@@ -33,7 +27,6 @@ func TestTheArchitectEntryNumbersStandThroughAStartOfNoEntryTheArchitectConfirms
 	}
 
 	task := "Look at the root's record again before you answer anything."
-	// The start row of that task, which runStarts runs as the supervise lane does.
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.key, record.SuperviseRequest{Op: "start", Tree: mainPathRoot,
 		Role: claim.RoleArchitect, Generation: r.issue().Generation, Task: task}, time.Now().UTC()))
 	r.runStarts()

@@ -154,10 +154,11 @@ func (admission *Admission) UnmarshalJSON(value []byte) error {
 
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
 type Issue struct {
-	Key   string `json:"key"`
-	Phase string `json:"phase"`
-	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
-	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
+	Key        string `json:"key"`
+	Phase      string `json:"phase"`
+	Generation int64  `json:"generation,omitempty"`
+	// StepRole is the built-in or plan-defined role that runs the issue's step, including
+	// while held from that step. It is absent elsewhere and from daemons before the field.
 	StepRole string `json:"stepRole,omitempty"`
 	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
 	// pointer so "the daemon sent no tree field" and "the daemon named a root" stay apart.
@@ -177,12 +178,8 @@ type Slot struct {
 	Index int `json:"index"`
 }
 
-// Claim is one role's claim, in the two fields Dispatch observes. State is where it is in its life:
-// from the daemon API's claim-words entry one of the four claim words (`queued`, `starting`,
-// `running`, `failed to start`), and from a daemon of a release before it the state the claim is
-// stored in (supervise.ClaimState). InTurn is whether its agent is in a turn, which the entry added
-// beside the word, and nil from a daemon before it, whose `working` says the same
-// (InTurnObserved, WorkingObserved).
+// Claim is one role's claim, in the one field Dispatch observes: where it is in its life
+// (supervise.ClaimState).
 type Claim struct {
 	State  string `json:"state"`
 	InTurn *bool  `json:"inTurn,omitempty"`
@@ -206,6 +203,8 @@ const (
 	// observed only for an issue carrying one: a daemon that sends none leaves the reader to the
 	// parent chain rather than to a guess.
 	FieldTree = "tree"
+	// FieldGeneration records the issue's workflow generation even before it starts a step.
+	FieldGeneration = "generation"
 	// FieldAdmission is the daemon's whole admission block, observed once per read under
 	// AdmissionKey rather than on any issue: the waiting line's order, the blockers and the cap
 	// belong to the project, not to one issue.
@@ -216,10 +215,7 @@ const (
 	FieldSettings = "settings"
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.
-	ClaimFieldPrefix = "claim."
-	// InTurnFieldPrefix starts the field of whether one role's claim is in a turn
-	// (`in_turn.implementer`): true or false as the daemon's `inTurn` says, observed only for a
-	// claim that carries one, so a daemon before the claim-words entry writes none.
+	ClaimFieldPrefix  = "claim."
 	InTurnFieldPrefix = "in_turn."
 )
 
@@ -228,7 +224,7 @@ const (
 // so the two never spell one of them differently. A daemon below API contract 86 serves
 // `awaiting_merge` and one at 86 or later never does (packages/daemon/internal/api/version.go, 86),
 // so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such an
-// earlier daemon. PhaseStep is the phase of a step whose role the deployment defines, of any type
+// earlier daemon. PhaseStep is the phase of a step whose role the issue's plan defines, of any type
 // its settings name, whose role the daemon reports as the issue's `stepRole`. PhaseAwaitingChildren
 // is a parent that an open Dispatch child of it holds (dispatch://INFRA-3320, R11): no worker of it
 // works, and it keeps no slot. PhaseVerifying is a merged issue whose close waits for the checks of
@@ -264,18 +260,11 @@ func JSONString(raw []byte) string {
 	return value
 }
 
-// InTurnObserved is whether one `in_turn.<role>` observation says its role is in a turn: the JSON
-// true the daemon's `inTurn` serves from its claim-words entry on. False, `null` and a value of
-// another shape say it is in none.
 func InTurnObserved(value []byte) bool {
 	var inTurn bool
 	return json.Unmarshal(value, &inTurn) == nil && inTurn
 }
 
-// WorkingObserved is whether one `claim.<role>` observation is `working`, the state a daemon of a
-// release before the claim-words entry serves, with no inTurn, for a claim in a turn. A role is in
-// a turn where either of its two observations says so: from the entry on its claim is a word and
-// never `working`, and before it the daemon serves no inTurn, so the two never both speak.
 func WorkingObserved(value []byte) bool { return JSONString(value) == claimWorking }
 
 // AdmissionKey is the issue key every project-level observation is written under — the admission
@@ -298,9 +287,8 @@ type Observation struct {
 //
 // Phase, the step role, slot and the wait are observed on every issue, `null` where the issue
 // carries none, so a slot released, a wait answered or a step's role left is a change like any
-// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the
-// read names — the architect and each worker — and whether it is in a turn for each claim that
-// says (Claim.InTurn), and a tree only for an issue the daemon named one for. A field this list does not
+// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the read names — the architect and each
+// worker — and a tree only for an issue the daemon named one for. A field this list does not
 // carry is one the read no longer holds — an issue gone from the daemon's state, a role's claim
 // gone from an issue, a tree the daemon stopped naming — and the store writes it `null` where its
 // newest row holds a value (recordObservations), so the newest rows are this read's and nothing
@@ -325,6 +313,9 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldPhase, phaseValue(issue.Phase))
 		add(FieldStepRole, stepRoleValue(issue.StepRole))
+		if issue.Generation > 0 {
+			add(FieldGeneration, generationValue(issue.Generation))
+		}
 		if issue.Tree != nil {
 			add(FieldTree, treeValue(issue.Tree))
 		}
@@ -353,6 +344,14 @@ func (s State) Observations() []Observation {
 
 // phaseValue is an issue's phase.
 func phaseValue(phase string) json.RawMessage { return encodeValue(phase) }
+
+// generationValue is the issue's generation, or null when the daemon records none.
+func generationValue(generation int64) json.RawMessage {
+	if generation <= 0 {
+		return encodeValue(nil)
+	}
+	return encodeValue(generation)
+}
 
 // stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.
 func stepRoleValue(role string) json.RawMessage { return encodeValue(optional(role)) }
@@ -383,7 +382,6 @@ func waitingOnValue(waitingOn json.RawMessage) json.RawMessage {
 // claimValue is one role's claim state, `null` for a claim that names none.
 func claimValue(state string) json.RawMessage { return encodeValue(optional(state)) }
 
-// inTurnValue is whether one role's claim is in a turn, `null` for a claim that says nothing of it.
 func inTurnValue(inTurn *bool) json.RawMessage { return encodeValue(inTurn) }
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for

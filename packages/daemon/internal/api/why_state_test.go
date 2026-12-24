@@ -7,11 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The one rendered answer an issue that is not working now carries reaches the wire under `why`,
-// as the two keys a reader parses it by and in that order: the state word and the sentence. An
-// issue carrying none — one at work, one the record does not hold in the workflow — carries no
-// `why` key at all, rather than an empty object a reader would have to tell from an answer.
 func TestWhyStateIsServedOnTheIssueThatCarriesOne(t *testing.T) {
+	t.Parallel()
 	state := State{Issues: map[string]Issue{
 		"LEGION-208": {Key: "LEGION-208", Phase: phase.Implementing, Status: "in_progress",
 			Why: &WhyView{State: WhyBlocked, Reason: "It waits on its open Dispatch children: LEGION-301."}},

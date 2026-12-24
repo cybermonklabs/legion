@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// TestTheRecordRouteAnswersAtTheObservedProjectSize uses the observed issue count, one synthetic
-// pull request per added issue, and the three-second readOwnerAccepting deadline.
-//
 //nolint:paralleltest // the record read has a three-second deadline that load from other tests could use up.
 func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	r := newObservedRig(t)
@@ -98,31 +95,17 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	}
 }
 
-// The record route's production reader (source.Record) builds each issue's entry from the live
-// claims, its issue's claims and its live tree's members' claims, and no read of every claim of
-// the project: over the observed rig's issues in every phase, done children with retired claims
-// and a role with two claims among them, beside the fixture's history of 10,000 retired claims of
-// other issues and trees, each issue's record equals its entry in the whole state the same source
-// answers (source.State), its slot state and stall arms included; every claims read the trace sees
-// is of a kind in recordRouteKinds, and no claims statement names an issue of the history.
-// One issue holds an observation of a pod that no
-// path could read and a person's confirmation of it, which its record carries as its entry does.
-// It also checks scoped pull-request and hold reads, unrecorded and missing issues, and a control
-// that removes a related root.
 func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newObservedRig(t)
 	seedHistory(t, r.pool, false)
-	// The records of a pod of LEGION-174 that no path could read, keyed on the claim token's
-	// spelling of the project, as the idle rule writes them.
 	const withRecords = "LEGION-174"
 	if err := r.claims.RecordPodHold(ctx, store.PodHold{
 		Project: "legion", Issue: withRecords, Reason: "background_work", Detail: "record fixture", At: observedAt,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Older migrations could leave multiple standing reasons at the same timestamp.
 	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
 		values ('legion', $1, 'unpushed_work', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
 		t.Fatal(err)
@@ -173,7 +156,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "unpushed_work" {
 		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
-	unrecorded := []string{"LEGION-7", "LEGION-8"} // The rig's claims on issues with no record.
+	unrecorded := []string{"LEGION-7", "LEGION-8"}
 	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
 		inState, recorded := whole.Issues[key]
 		if !recorded {
@@ -287,20 +270,15 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
 
-// recordRouteKinds are the kinds of the claims statement inventory
-// (store/testdata/claims-statements.txt) whose reads the record route may send: a claim by its
-// token, one issue's or the named issues' claims, a session's, a tree's and the live claims. Every
-// other kind, shown among them (Store.ShownClaimsTx), reads claims across the project.
 var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
 
-// omitRecordIssue removes a related issue from the projection's input as a negative control.
 type omitRecordIssue struct {
 	record.Store
 	key string
 }
 
-func (s omitRecordIssue) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
-	issues, err := s.Store.Issues(ctx, tx)
+func (s omitRecordIssue) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
+	issues, err := s.Store.ProjectIssues(ctx, tx, project)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +303,6 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 		values ('legion', 'LEGION-99015', 1, 'operator')`); err != nil {
 		t.Fatal(err)
 	}
-	// Each claim is queued with its issue done, so the store marks it over (claims.over).
 	if _, err := r.pool.Exec(ctx, `insert into claims
 		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
@@ -377,8 +354,6 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 	}
 }
 
-// historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000
-// to LEGION-2999, or a token of one.
 func historyKey(arg string) bool {
 	for _, prefix := range []string{"LEGION-", "legion-legion-legion-"} {
 		rest, ok := strings.CutPrefix(arg, prefix)

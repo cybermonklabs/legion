@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// roleMessageOrderRig is an outbox whose implementer of the hook runner's issue is working, and
-// queue, which puts a role message of that issue in the outbox, due at once, and answers its row.
 func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *store.Pool, claim.Token, func(record.RoleMessage) record.OutboxRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -43,11 +42,6 @@ func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *st
 	return runner, pool, token, queue
 }
 
-// When a role message finishes, the oldest role message of its issue still in the outbox for the
-// same role is made due at once. Three CI messages held while the listener reports the role's
-// holder unresponsive each back off on their own; once the holder answers and the first one's
-// backoff comes due, the three arrive in order at that one instant, none waiting out the backoff
-// of its held try.
 func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -74,7 +68,6 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		return !nextAt.After(clock), true
 	}
 
-	// The holder is unresponsive: the first row waits for it, the others behind it, each backing off.
 	for _, row := range rows {
 		if err := runner.runRow(ctx, row); err != nil {
 			t.Fatalf("run row %d while the topic is unheld: %v", row.ID, err)
@@ -84,7 +77,6 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		}
 	}
 
-	// The holder answers again, and the first row's backoff comes due.
 	publisher.err = nil
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := runner.records.ExpediteOutbox(ctx, tx, rows[0], clock)
@@ -112,10 +104,6 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 	}
 }
 
-// A conflict notice is not ordered with the other role messages to its role: an older conflict
-// notice still in the outbox holds no newer CI message back, and an older CI message still in the
-// outbox holds no newer conflict notice back, which runs its own rules (conflictRoleMessage) and
-// here finishes as one the workflow no longer owes.
 func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -141,7 +129,7 @@ func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T
 		runner, _, token, queue := roleMessageOrderRig(t, publisher)
 		queue(record.RoleMessage{Role: string(token), Body: "CI settled at head: the list"})
 		conflict := queue(record.RoleMessage{Role: string(token), Body: "the conflict notice", Conflict: notice})
-		if err := runner.execute(ctx, conflict); err != nil || routineWait(err) {
+		if err := runner.execute(ctx, conflict); err != nil || wait.OnlyRoutine(err) {
 			t.Fatalf("the conflict notice's run behind an older CI message = %v, want it to run its own rules and finish", err)
 		}
 	})

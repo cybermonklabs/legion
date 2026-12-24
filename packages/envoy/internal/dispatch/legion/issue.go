@@ -23,9 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// claimWorking is the state a daemon of a release before the API's claim-words entry serves for a
-// claim in a turn (its supervise.ClaimState), beside no inTurn. From the entry on a claim's state is
-// one of the four claim words and never this, and `in_turn.<role>` says whether it is in a turn.
+// claimWorking is the claim state of a role in a turn (the daemon's supervise.ClaimState), the one
+// state the board's cards show a role for.
 const claimWorking = "working"
 
 // Label is the label that hands an issue's status to the Legion daemon. The daemon holds its own
@@ -42,12 +41,13 @@ const Label = "legion"
 const LabelSQL = `lower(label collate "C") = '` + Label + `'`
 
 // IssueState is one issue's newest observations, each taken through Observe: its phase and when
-// Dispatch stored it, its slot, what it waits on, and every claim of its roles. The zero value is
+// the issue entered it, its slot, what it waits on, and every claim of its roles. The zero value is
 // an issue nothing was observed of.
 type IssueState struct {
-	// Phase and PhaseSince are the newest phase observation and when it was recorded, which is
-	// when the issue entered that phase (a row is written only where the value moved). Phase is ""
-	// for a value that is not a string.
+	// Phase and PhaseSince are the newest phase observation and when the issue entered that phase,
+	// as far as Dispatch saw: the moment the intake saw the phase take its value, or first saw it
+	// (Newest.ChangedAt). Whether Dispatch saw the phase begin is IssueCurrent.PhaseStartSeen.
+	// Phase is "" for a value that is not a string.
 	Phase      string
 	PhaseSince time.Time
 	// Slot is the index of the admission slot the issue holds, nil while it holds none.
@@ -60,15 +60,11 @@ type IssueState struct {
 	// claims is the state of each role's claim, by role: every role the daemon names a claim of,
 	// whatever its state, a `retired` claim and a role Dispatch does not know included.
 	claims map[string]string
-	// inTurn is whether each role's claim is in a turn as its newest `in_turn.<role>` observation
-	// says, by role, for each role a daemon at or above the claim-words entry said it of.
 	inTurn map[string]bool
 }
 
-// RoleClaim is one role with a claim on an issue, where that claim is in its life (the daemon's
-// claim word, `queued`, `starting`, `running` or `failed to start`, or from a daemon before the
-// claim-words entry its stored state, `working`, `idle`, `retired`, or whatever a later daemon
-// names), and whether it is in a turn (IssueState's inTurnOf).
+// RoleClaim is one role with a claim on an issue, and where that claim is in its life (the
+// daemon's supervise.ClaimState: `working`, `idle`, or whatever a later daemon names).
 type RoleClaim struct {
 	Role   string `json:"role"`
 	State  string `json:"state"`
@@ -76,15 +72,15 @@ type RoleClaim struct {
 }
 
 // Observe takes one newest observation into the issue, as legion_current holds it: the field, its
-// value as JSON and when it was recorded. A value that is not the shape the field is read as
-// leaves the field as it stands: the daemon owns the wire shape, and a reader of one names what it
-// expects rather than trusting it. A `null` is the intake's word for a field the newest good read
-// no longer carries (recordObservations), so it clears the slot, the wait, a role's claim and
-// whether it is in a turn; a claim whose value is not a string names no state, and is no claim
+// value as JSON and when the field took that value (Newest.ChangedAt). A value that is not the
+// shape the field is read as leaves the field as it stands: the daemon owns the wire shape, and a
+// reader of one names what it expects rather than trusting it. A `null` is the intake's word for a
+// field the newest good read no longer carries (recordObservations), so it clears the slot, the
+// wait and a role's claim; a claim whose value is not a string names no state, and is no claim
 // either. A field this does not name, such as the issue's `tree`, is not part of its state. The
-// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts read
-// it by too. The wait keeps value's own bytes, so a caller hands value over and does not write to
-// it again.
+// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts
+// read it by too. The wait keeps value's own bytes, so a caller hands value over and does not
+// write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -127,15 +123,12 @@ func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	}
 }
 
-// inTurnOf is whether role, whose claim is in state, is in a turn: its newest in_turn observation
-// is true, or, from a daemon before the claim-words entry, which says nothing of a turn but by the
-// state, its claim is `working` (WorkingObserved).
 func (s *IssueState) inTurnOf(role, state string) bool {
 	return s.inTurn[role] || state == claimWorking
 }
 
-// Working is the roles of the issue in a turn (inTurnOf), sorted by name: the roles a board card
-// shows. It is never nil, so a card with no role in a turn carries an empty list.
+// Working is the roles of the issue in a turn, their claim `working`, sorted by name: the roles a
+// board card shows. It is never nil, so a card with no role in a turn carries an empty list.
 func (s *IssueState) Working() []string {
 	working := []string{}
 	for role, state := range s.claims {
@@ -147,10 +140,10 @@ func (s *IssueState) Working() []string {
 	return working
 }
 
-// Roles is every claim of the issue with its state and whether it is in a turn (inTurnOf): the
-// roles legionclaim.Roles names first, in that order, which is the order of the default steps and
-// the one an issue's agents are listed in, then every other role by name, so a role a later daemon
-// adds is shown after the ones Dispatch knows rather than dropped. It is never nil.
+// Roles is every claim of the issue with its state: the roles legionclaim.Roles names first, in
+// that order, which is the order of the default steps and the one an issue's agents are listed in,
+// then every other role by name, so a role a later daemon adds is shown after the ones Dispatch
+// knows rather than dropped. It is never nil.
 func (s *IssueState) Roles() []RoleClaim {
 	roles := make([]RoleClaim, 0, len(s.claims))
 	for _, role := range legionclaim.Roles {
@@ -278,7 +271,8 @@ type IssueCurrent struct {
 	// stored, so it is seen, and PhaseSince is when the issue came back (dispatch://INFRA-4869's
 	// plan, decision 5). The intake never writes two equal rows in a row (recordObservations and
 	// recordEvents), so "distinct" changes nothing for its rows; it keeps the answer right for rows
-	// another writer left that break that rule.
+	// another writer left that break that rule. legion_current.changed_at cannot answer it: a
+	// field's first row sets it as a change does, the moment Dispatch first saw the value.
 	PhaseStartSeen bool
 	// Admission is the project's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, for a daemon that sends none, and for a
@@ -290,16 +284,19 @@ type IssueCurrent struct {
 // rows and the project's `admission` row, and nothing else of the project (not its `settings`
 // row, and no other issue's rows). It takes ReadCurrent's null rule: a row whose newest value is
 // `null` is a field the newest good read no longer carries, so it is observed as absent, and an
-// issue whose newest `phase` row is `null` is not recorded (IssueCurrent.Recorded). The `phase`
-// row's answer of IssueCurrent.PhaseStartSeen is a probe of the issue's own `phase` rows in
-// legion_observations before the newest, through the index legion_observations_point (project,
-// issue_key, field, observed_at), so it reads none of the history of any other field or issue.
+// issue whose newest `phase` row is `null` is not recorded (IssueCurrent.Recorded). Each field is
+// observed at the moment it took its value (coalesce(changed_at, observed_at), as ReadCurrent
+// reads it). The `phase` row's answer of IssueCurrent.PhaseStartSeen is a probe of the issue's own
+// `phase` rows in legion_observations before the newest, through the index
+// legion_observations_point (project, issue_key, field, observed_at), so it reads none of the
+// history of any other field or issue.
 //
 // A caller that reads it beside another table of the intake does so in one repeatable-read
 // transaction (Queryer), as the board reads ReadCurrent, so the answer is one moment's.
 func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurrent, error) {
 	rows, err := db.Query(ctx, `
-		select newest.issue_key, newest.field, newest.value, newest.observed_at,
+		select newest.issue_key, newest.field, newest.value,
+			coalesce(newest.changed_at, newest.observed_at),
 			case when newest.field = $3 then exists (
 				select 1
 				from legion_observations older
@@ -319,9 +316,9 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 	for rows.Next() {
 		var issueKey, field string
 		var value []byte
-		var observedAt time.Time
+		var changedAt time.Time
 		var startSeen bool
-		if err := rows.Scan(&issueKey, &field, &value, &observedAt, &startSeen); err != nil {
+		if err := rows.Scan(&issueKey, &field, &value, &changedAt, &startSeen); err != nil {
 			return IssueCurrent{}, fmt.Errorf("scan a Legion observation of %s: %w", key, err)
 		}
 		if issueKey == AdmissionKey && field == FieldAdmission {
@@ -331,7 +328,7 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 		if field == FieldPhase {
 			current.Recorded, current.PhaseStartSeen = true, startSeen
 		}
-		current.State.Observe(field, value, observedAt)
+		current.State.Observe(field, value, changedAt)
 	}
 	if err := rows.Err(); err != nil {
 		return IssueCurrent{}, fmt.Errorf("read the Legion state of %s: %w", key, err)

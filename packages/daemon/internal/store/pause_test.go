@@ -15,14 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// pausedAt is the moment the pause tests begin their pause.
 var pausedAt = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 
-// seedPauseClaims is project legion as a pause finds it: an idle implementer of LEGION-208 and a
-// working tester of LEGION-209, which the pause stops; the architect of LEGION-208, whose session
-// an earlier end left queued, a failed reviewer and a retired merger, which run nothing to stop; the project's
-// idle controller, which an operator's pause stops and the controller's own pause does not; and an
-// idle implementer of another project on the same database, which is no claim of this one.
 func seedPauseClaims(t *testing.T, st *Store) {
 	t.Helper()
 	for _, c := range []supervise.Claim{
@@ -46,11 +40,6 @@ func seedPauseClaims(t *testing.T, st *Store) {
 	}
 }
 
-// pauseStopRow is the pause service's stop row, keyed as the daemon's pause.StopRow and
-// pause.StopKey do (which this package's tests cannot import): by the claim's issue, or by the
-// pause's project naming the claim's issue for a claim of another project's issue. It names no
-// claim, where the daemon's StopRow names one for a claim that is not its role's own
-// (record.SuperviseClaimNamed).
 func pauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role,
 		Generation: stop.Generation, Pause: pause.ID}
@@ -65,7 +54,6 @@ func pauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
 }
 
-// pauseNoticeRow is the controller's notice of a pause or a resume, encoded as the daemon encodes it.
 func pauseNoticeRow(kind record.NoticeKind) func(Pause) (PauseRow, error) {
 	return func(p Pause) (PauseRow, error) {
 		account := &record.ProjectPause{ID: p.ID, By: record.PauseActor{Kind: string(p.By.Kind), Session: p.By.Session}, At: p.Since, Reason: p.Reason}
@@ -80,14 +68,11 @@ func pauseNoticeRow(kind record.NoticeKind) func(Pause) (PauseRow, error) {
 	}
 }
 
-// pauseLegion pauses project LEGION as the operator, through the store's own transaction.
 func pauseLegion(t *testing.T, st *Store, at time.Time) (Pause, []PauseStopClaim) {
 	t.Helper()
 	return pauseProject(t, st, "LEGION", at)
 }
 
-// pauseProject pauses project, a Dispatch key, as the operator, through the store's own
-// transaction.
 func pauseProject(t *testing.T, st *Store, project string, at time.Time) (Pause, []PauseStopClaim) {
 	t.Helper()
 	pause, stops, err := st.Pause(context.Background(), PauseRequest{Project: project, By: PauseActor{Kind: PauseByOperator},
@@ -98,7 +83,6 @@ func pauseProject(t *testing.T, st *Store, project string, at time.Time) (Pause,
 	return pause, stops
 }
 
-// pauseCount is the one number sql counts.
 func pauseCount(t *testing.T, st *Store, sql string, args ...any) int {
 	t.Helper()
 	var n int
@@ -108,7 +92,6 @@ func pauseCount(t *testing.T, st *Store, sql string, args ...any) int {
 	return n
 }
 
-// openPauseStops is pause's open stops, read in a transaction of its own (OpenPauseStopsTx).
 func openPauseStops(t *testing.T, st *Store, pause int64) []PauseStop {
 	t.Helper()
 	var open []PauseStop
@@ -122,12 +105,6 @@ func openPauseStops(t *testing.T, st *Store, pause int64) []PauseStop {
 	return open
 }
 
-// The pause's transaction writes one stop row and one pause_stop outbox row for each live claim
-// of the project, and for none of the rest: not a claim already released, failed or retired, and
-// not another project's on the same database. An operator's pause stops the controller as well
-// (design row 32: a person stops the controller by pausing its project). The operator's pause
-// queues the controller's notice under the project's key. A second pause is refused with the
-// pause that stands and writes nothing.
 func TestAPauseStopsEveryLiveRoleAndRefusesASecond(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -176,8 +153,6 @@ func TestAPauseStopsEveryLiveRoleAndRefusesASecond(t *testing.T) {
 			t.Fatalf("decode the stop row of %s: %v", row.Issue, err)
 		}
 		request := payload.(record.SuperviseRequest)
-		// A claim of no issue of this project, the controller's, is keyed by the project
-		// (pauseStopRow, as the daemon's pause.StopKey keys it).
 		key := stops[i].Issue
 		if project, _, _ := strings.Cut(key, "-"); project != "LEGION" {
 			key = "LEGION"
@@ -220,10 +195,6 @@ func TestAPauseStopsEveryLiveRoleAndRefusesASecond(t *testing.T) {
 	}
 }
 
-// Who made the pause decides whether it stops the controller (design row 32): an operator's pause
-// is a person stopping the project, the controller with it, so its transaction asks the
-// controller's live claim to stop as it asks every other; the controller's own pause leaves the
-// controller running, so that it can resume the project, and asks every other live claim alone.
 func TestAnOperatorsPauseStopsTheControllerAndTheControllersOwnPauseDoesNot(t *testing.T) {
 	t.Parallel()
 	controller := claim.ControllerToken("legion")
@@ -259,10 +230,6 @@ func TestAnOperatorsPauseStopsTheControllerAndTheControllersOwnPauseDoesNot(t *t
 	}
 }
 
-// The resume ends the pause with who ended it, deletes the pause_stop rows no lane is running,
-// cancels the stops still open, hands the rows the pause held to its reader before the pause
-// ends, and tells the controller. A resume of a project that is not paused is refused. A stop that
-// ends after the resume is still recorded as stopped.
 func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -280,12 +247,10 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 
 	pause, stops := pauseLegion(t, st, pausedAt)
 	implementer, tester := stops[0], stops[1]
-	// The tester's stop row is running when the resume commits; the implementer's has not run.
 	if _, err := st.Pool().Exec(ctx, `update outbox set lease_token = 'lane', lease_until = $2
 		where kind = 'supervise' and issue = $1`, tester.Issue, pausedAt.Add(time.Hour)); err != nil {
 		t.Fatalf("lease the tester's stop row: %v", err)
 	}
-	// A notice for the architect is held by the pause; a controller notice is not.
 	held, err := record.NewOutboxRow("LEGION-208", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-210 is done"}, pausedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -353,12 +318,6 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	}
 }
 
-// The last pause is the newest a resume ended (LastEndedPause), and the state's one read answers
-// the open pause while one stands and that newest ended pause otherwise (OpenOrLastPauseTx). Two
-// pauses end here before a third begins, so a read of the oldest ended pause names the first.
-//
-// The negative control is either read taking the ended pauses oldest first: each answers the first
-// pause where the second is the newest.
 func TestTheLastPauseIsTheNewestTheResumeEnded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

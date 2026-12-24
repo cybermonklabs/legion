@@ -6,21 +6,8 @@ import (
 	"testing"
 )
 
-// projectPauseRelease names the release whose way back the header of projectPauseVersion carries,
-// as a failure to read that block names it.
 const projectPauseRelease = "the release that pauses a project"
 
-// The way back of the release that pauses a project is the last paragraph of its migration's header
-// (migrations.WayBack). The release before decodes an outbox payload strictly
-// (record.DecodeOutboxPayload, DisallowUnknownFields), and then checks its kind and its op. So the
-// block deletes the controller's notices of a pause and of a resume, and each pause's stop of a
-// role. It takes the pause and the wake's kind off each start. This test checks which rows the block
-// deletes, which it strips and which it keeps as they were. Three rows it keeps carry what a
-// statement matches under another kind, so a statement that lost its kind would take one. The
-// migration's tables, its columns and its version row stay too. The release before reads none of
-// them, and the roll forward reads them again. The negative control is the header from before its
-// three statements were one paragraph. Its way back was the last statement alone, which leaves the
-// notices and the stops.
 func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -41,14 +28,10 @@ func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	queue("supervise", `{"op": "start", "claim": "`+role+`", "wakeKind": "rule", "generation": 4}`)
 	queue("supervise", `{"op": "start", "claim": "`+role+`", "generation": 5}`)
 	queue("supervise", `{"op": "stop", "claim": "`+role+`"}`)
-	// What a statement matches, under another kind than the statement's.
 	queue("notice", `{"kind": "project-paused"}`)
 	queue("dispatch_message", `{"op": "pause_stop", "claim": "`+role+`"}`)
 	queue("dispatch_message", `{"op": "start", "pause": 1}`)
 
-	// A rollback runs the ways back newest first: this release's migrations' go first, and that of
-	// 20261222043457 among them makes again the pause's pod holds and the resume columns this asks
-	// after.
 	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, projectPauseVersion, projectPauseRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)

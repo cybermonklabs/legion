@@ -6,17 +6,10 @@ import (
 	"time"
 )
 
-// The pod pass releases no pod while the project is paused (workflow.IdleHoldPaused). The rig's
-// pod has no live claim, its implementer and its architect suspended by the daemon half an hour
-// ago, so the pass would release it; with a pause open it queues nothing, and once the pause has
-// ended the same pass queues the release, which is the control: the pause is what kept the pod.
 func TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	rig.queuedArchitect(t)
-	// The rig's idle implementer, suspended in the store by the daemon half an hour ago: the pod
-	// now has no live claim. It is not restored again (its machine is the rig's), so the supervisor
-	// feeds one goroutine for the token, not two.
 	if _, err := rig.pool.Exec(context.Background(), `update claims
 		set state = 'queued', locator = null,
 			updated_at = now() - interval '30 minutes' where token = $1`, string(rig.token)); err != nil {

@@ -1,9 +1,5 @@
 package supervise
 
-// The tree's root claim — the architect of the issue its tree is named for: its exit and a stop
-// release it as a worker's are released, with its session kept for its next start, and its
-// registration deadline relaunches it without a release.
-
 import (
 	"errors"
 	"testing"
@@ -11,11 +7,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The registration deadline relaunches the claim, so it suspends the unregistered process and never
-// releases it: under a sandbox a release deletes the claim's objects, and the root issue's volume
-// with them.
 func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -32,11 +26,6 @@ func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testin
 	h.wantState(StateLaunching)
 }
 
-// A stop of a tree's root architect, asked by the controller or an operator, is accepted and
-// releases the claim as a worker's stop does: the runtime releases its process and what it holds
-// for it, and the claim is queued with its session kept for its next start. Its tree does not
-// have to close first: the owner asked that a controller can stop the architect of a root parked
-// in backlog, or of a done root (dispatch://INFRA-3570/comment/9310eb63-4609-47d9-ab73-acd5b9722a14).
 func TestAStopOfARootsArchitectReleasesItAsAWorkersStopDoes(t *testing.T) {
 	for _, by := range []Asker{AskedByController, AskedByOperator} {
 		t.Run(string(by), func(t *testing.T) {
@@ -46,7 +35,7 @@ func TestAStopOfARootsArchitectReleasesItAsAWorkersStopDoes(t *testing.T) {
 
 			h.must(RequestStop{Claim: rootToken, By: by})
 
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if got := len(h.calls("Release")); got != releases+1 {
 				t.Fatalf("the root after a stop by the %s was released %d times, want once", by, got-releases)
 			}
@@ -58,8 +47,6 @@ func TestAStopOfARootsArchitectReleasesItAsAWorkersStopDoes(t *testing.T) {
 	}
 }
 
-// The tree root's exit releases its claim as a worker's exit does, and the claim keeps its session
-// and stays resumable: the next start resumes the same session after the released process.
 func TestARootClaimsExitReleasesItAndKeepsItsSession(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle} {
@@ -89,9 +76,6 @@ func TestARootClaimsExitReleasesItAndKeepsItsSession(t *testing.T) {
 	}
 }
 
-// An exit is the agent's own end, so a runtime that cannot release its process does not keep a
-// finished root live, as it keeps no worker live: the error is logged and the claim ends anyway,
-// its secret revoked, with the process remembered for the resume to wait out.
 func TestARootExitWhoseReleaseFailsStillEndsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -115,9 +99,6 @@ func TestARootExitWhoseReleaseFailsStillEndsIt(t *testing.T) {
 	}
 }
 
-// A root's exit ends its phase, so a task still pending unconfirmed — sent and acknowledged, no
-// turn started — is retired with it: the next resume starts with its new phase's task, never the
-// finished one's. That holds whether or not the runtime could release the process.
 func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	t.Parallel()
 	for _, failRelease := range []bool{false, true} {
@@ -128,8 +109,6 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
 			h.reach(StateReady)
-			// A phase's task, which is what the exit retires: a task of no phase is nobody's to
-			// end here (TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume).
 			h.must(RequestDeliver{Claim: rootToken, Task: "the task", Phase: phase.Implementing})
 			h.wantPrompts(1)
 			if stored, ok := h.store.delivery(rootToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
@@ -152,12 +131,6 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	}
 }
 
-// The compound failure: a root's exit whose Release fails leaves a process that may still run, the
-// resumes that follow are refused while it does, and the claim fails. The retry the workflow sends
-// next resumes the same session after that exited process — never with nothing to wait out, which
-// on tmux would start a second agent on the session beside the first. The workflow's retry leaves
-// the hour of the claim's failed launches (Claim.LaunchFailureTimes), which the refused resumes
-// filled, so it comes after that hour.
 func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -186,8 +159,6 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 	h.wantCalls("Spawn", 1)
 }
 
-// The tree's close releases its root once more, with no locator, as it releases each queued claim
-// of the tree: the root's exit released its process already, so the close has none to name.
 func TestTreeCloseReleasesAnExitedRootWithNoLocator(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -204,7 +175,6 @@ func TestTreeCloseReleasesAnExitedRootWithNoLocator(t *testing.T) {
 	h.wantState(StateQueued)
 }
 
-// Its close releases the root from any state: whatever runs is stopped, and the claim retires.
 func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 	t.Parallel()
 	for _, state := range liveStates {
@@ -223,10 +193,6 @@ func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 	}
 }
 
-// An end of its session is what stops the root's process short of its tree's close, so it is accepted as soon as
-// the agent has registered: a registered agent holds a capability that mints grants and no timer
-// runs on it, so a claim that could be neither stopped nor suspended there would keep that
-// capability until its process died. The suspension revokes it and keeps the session to resume.
 func TestARegisteredRootCanBeSuspendedAndResumed(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())

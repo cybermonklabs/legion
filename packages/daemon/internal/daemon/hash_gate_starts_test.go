@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -29,35 +30,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The tree of TestHashGateStartsConfirmWithDispatch: a root gated on its spec, which the record
-// holds approved at its latest version 4, and a child of it.
 const (
 	startsRoot  = "LEGION-720"
 	startsChild = "LEGION-721"
 	startsDoc   = "artifact-720"
 )
 
-// startsStanding is Dispatch's approval of the root's spec standing for its latest version with a
-// Dispatch that sends the hash gate's fields: a person's approval of version 3, current for
-// version 4.
 func startsStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 4, DigestOwed: new(false),
 		CurrentSHA256: new(fixtureDigest), By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
-// startsNotStanding is that approval once a version 5 is written whose digest Dispatch still owes:
-// Dispatch shows the approval, but it does not stand for the latest version (Stands).
 func startsNotStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true),
 		By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
-// standingDispatch is a Dispatch that shows every document's approval standing for its latest
-// version (dispatch.Approval.Stands), serves no stored Dispatch event, so a read-back through it
-// fails t (IssueEvent), which a rig that hands the fake to a consumer sets, and reaches the nil
-// Client it embeds for every other call: the read before each start the design gate holds
-// (designGateStandsInDispatch), for a test whose gate is the record's alone. It is no gate seed's
-// answer: it names no version.
 type standingDispatch struct {
 	dispatch.Client
 	t testing.TB
@@ -71,10 +59,6 @@ func (d standingDispatch) IssueEvent(_ context.Context, key string, id int64) (j
 	return dispatchtest.NoStoredEvents(d.t, "standingDispatch", key, id)
 }
 
-// startsDispatch is a Dispatch that answers each document's approval with answer and counts the
-// reads. It serves no stored Dispatch event, so a read-back through it fails t (IssueEvent), which a
-// rig that hands the fake to a consumer sets. Every other call reaches the nil Client it embeds: a
-// start reads nothing else of it.
 type startsDispatch struct {
 	dispatch.Client
 	mu     sync.Mutex
@@ -95,7 +79,6 @@ func (d *startsDispatch) IssueEvent(_ context.Context, key string, id int64) (js
 	return dispatchtest.NoStoredEvents(d.t, "startsDispatch", key, id)
 }
 
-// reads is how many approval reads the fake has answered.
 func (d *startsDispatch) reads() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -150,7 +133,6 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	if gate != nil {
 		putOutboxGate(t, pool, records, *gate)
 	}
-	// The holders took version 4, so a merger's start is owed no news.
 	putOutboxTold(t, pool, records, startsRoot, map[record.DesignStep]int{record.DesignStepSpec: 4})
 	return r
 }
@@ -212,9 +194,6 @@ func (r *startsRig) seeds() []record.GateSeed {
 	return gateSeedsOf(r.t, r.pool, startsRoot)
 }
 
-// queuedMerger creates the merger's claim on the rig's root queued, its session ended and kept,
-// with its row in trees too, the store the runner reads, as a daemon's supervisor writes the row
-// of every claim it holds (supervisor.Create, store.Store.AdmitClaim).
 func (r *startsRig) queuedMerger() *supervise.Machine {
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, claim.RoleMerger),
@@ -230,26 +209,12 @@ func (r *startsRig) queuedMerger() *supervise.Machine {
 	return machine
 }
 
-// Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
-// gated on: a member's first phase, the root's or a child's, and a
-// merger's start. The record is read first: a gate it holds closed holds the start with no read,
-// and a read never opens it. Where the record shows the gate open, the start acts only once
-// Dispatch shows each approval standing (dispatch.Approval.Stands); otherwise it waits and queues
-// one gate seed of the step, which a second try does not queue again. A read that fails holds the
-// start on its backoff, logged with the reason. A step on an ancestor's basis and a carried copy
-// are not read, and a copy an older daemon carried unmarked is passed over on Dispatch naming its
-// document on another issue. A merger already at work, whose start carries news alone, reads the
-// record alone, and no other start reads Dispatch: a later phase, a held retry, a re-admitted
-// mid-phase member, a return from awaiting_children. A tree with no gate row, and a deployment
-// that gates no step, read nothing. Each case counts the fake's reads.
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()
 	type kind struct {
-		name string
-		// run makes the start of the kind ready on r and runs it once.
-		run func(r *startsRig) error
-		// acted says whether the start acted once it was let through.
+		name  string
+		run   func(r *startsRig) error
 		acted func(r *startsRig) bool
 	}
 	spawned := func(r *startsRig) bool { return r.spawns() == 1 }
@@ -337,7 +302,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				t.Cleanup(server.Close)
 				baseURL = server.URL
 			}
-			client := dispatch.New(baseURL, dispatch.BearerTransport("dispatch-token", nil))
+			client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))
 			r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 				if tc.bound > 0 {
 					bounded, cancel := context.WithTimeout(ctx, tc.bound)
@@ -408,8 +373,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 	}
 
-	// A copy a daemon from before the carried column carried (Departure D3): Dispatch names its
-	// document on the old root, so the step is logged and passed over, neither held nor seeded.
 	t.Run("an unflagged carried copy is passed over", func(t *testing.T) {
 		t.Parallel()
 		r := newStartsRig(t, steps, startsGate())
@@ -487,8 +450,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			}
 		})
 	}
-	// A tree with no gate row, and a deployment that gates no step (whose registration writes its
-	// row approved), read nothing.
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep

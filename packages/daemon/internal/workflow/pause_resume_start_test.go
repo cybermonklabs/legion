@@ -8,14 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A project's resume starts each queued claim that owns its issue's phase through a start row
-// carrying the phase's work, as the boot starts a queued owner: the pause's end of the claim's
-// session retires the phase task the claim held, so a bare relaunch would bring the agent back
-// with nothing to do. A claim behind its run's entry is sent that entry's work, one level with it
-// the phase's resume task. Whether the pause recorded a stop of the claim decides nothing: the
-// desired state does. A claim of an issue in backlog is started by nothing.
 func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -67,7 +62,7 @@ func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 			seedGivenEntry(t, pool, token, tc.given)
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "pause", "project-resumed:LEGION:1", intake.ProjectResumed{Pause: pauseID}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "pause", "project-resumed:LEGION:1", intake.ProjectResumed{Pause: pauseID}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the resume: %v", err)
 			}
 

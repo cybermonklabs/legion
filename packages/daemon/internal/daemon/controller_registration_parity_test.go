@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// endedControllerRegistrationOutcome stores the project's controller claim queued, its session
-// ses-fixed kept from its last launch at generation 1 on a boot token, builds its machine from the
-// row as a lookup does, with over machines kept where keep holds and evicted otherwise, and
-// registers on that boot token as session, to a daemon that launches its own controller where
-// launched holds and leaves it to its operator otherwise. The controller's claim names no issue,
-// so it is never over, and the supervisor holds its machine before and after the registration
-// either way.
 func endedControllerRegistrationOutcome(t *testing.T, keep, launched bool, session string) (int, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -63,13 +56,6 @@ func endedControllerRegistrationOutcome(t *testing.T, keep, launched bool, sessi
 	return response.Code, response.Body.String()
 }
 
-// The controller's claim names no issue, so it is never over (claims_over): its session ended
-// (queued, the session kept), the supervisor keeps its machine whether or not it keeps over
-// machines, and that machine answers a registration on its last launch's boot token. A daemon that
-// leaves the controller to its operator refuses the launch as the operator's, and one that
-// launches its own refuses, as every claim's machine does, another session by the same-agent
-// rule and the recorded session by the transition table's refusal of a queued claim's
-// registration. The control fails if a claim of no issue is ever marked over or evicted.
 func TestAnEndedControllerIsNeverOverSoItsKeptMachineAnswersItsRegistration(t *testing.T) {
 	t.Parallel()
 	operatorMessage := fmt.Sprintf("%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", claim.ControllerToken("legion"))

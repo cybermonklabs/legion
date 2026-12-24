@@ -64,7 +64,19 @@ notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run wit
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
+notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
 ```
+
+An agent session receives `ci` and `stream` topics only when its subscription names that kind.
+For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those two
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….stream.>`. A wildcard
+in the owner or repository position does not replace the kind name. The Legion daemon names
+`stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
+
+With `ENVOY_GITHUB_BODIES=on`, each event of a non-CI kind also carries GitHub's own body
+(`github_event`, `github_body`), or, for a body too large for one message, a marker
+(`github_body_omitted`) that names the delivery's object and keeps the capped `payload`. Unset, the
+events are as before; a reader of the body falls back to `payload` for an event without one.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
 subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
@@ -76,6 +88,10 @@ copies. A session following `notifications.github.<owner>.<repo>.>` does not rec
 `notifications.github.<owner>.<repo>.ci.>` to follow them.
 The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
 `github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
+
+The GitHub push payload's optional `forced` field carries the strings `"true"` or `"false"`,
+from GitHub's Boolean flag.
+A push from an older listener can omit it.
 
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
@@ -353,6 +369,11 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
+Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
+Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
+Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
+
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
 arrives there once, as the mention, when the mention reached it; when the mention's send fails,
 the session still gets the comment on its own inbox topic, as the route, a follower, an author or
@@ -442,18 +463,24 @@ well as its comments and checks.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
-session shows a message under either as Dispatch's delivery or as GitHub's event. The publish
-route refuses a body whose `source` is `dispatch` or `github` with `400` naming `source`, on every
-topic. Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`,
-`connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a
-post (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
-(`keep_for`), each of which it takes from Dispatch's own verified principal (below). It
-still refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
-`topic`, under any other source. The send route refuses source `github` with `400` naming
-`source`, and takes source `dispatch` only from a request whose identity token proves Dispatch's
-principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and every caller of a listener that
-names no principal, is refused `403` naming `source`, before the target is read. The request line
-of a refused send (`listener send`) records its status and its source. A refused message is not
+session shows a message under either as Dispatch's delivery or as GitHub's event, and the source
+`legion-daemon` from no caller: a Legion daemon publishes its GitHub API use, the `github_rate`
+messages on `notifications.envoy.github_rate.<account>._`,
+`notifications.envoy.github_rate._app.<app id>` and
+`notifications.envoy.github_rate._none.legion-daemon`, straight to NATS on its own connection, and
+a reader takes each as that daemon's. The publish route refuses a body whose `source` is
+`dispatch`, `github` or `legion-daemon` with `400` naming `source`, on every topic. Of the refusals
+of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`,
+`dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
+(`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
+(`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
+refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.` or
+`notifications.envoy.github_rate.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
+`legion-daemon` with `400` naming `source`, and takes source `dispatch` only from a request whose
+identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
+every caller of a listener that names no principal, is refused `403` naming `source`, before the
+target is read. The request line of a refused send (`listener send`) records its status and its
+source. A refused message is not
 stored and reports no wake, and every other source (`agent`, `human`, `envoy`, `slack`,
 `whatsapp`, `ghostwispr`) is taken as before. An edge listener answers first by its own rule:
 `403` `sender_not_session` for every source but `agent`. The listener's start log names whom its
@@ -736,10 +763,38 @@ its messages from a NATS subscription of its own, so a message published while t
 running, was restarting or had lost its connection, or while its listener restarted, reaches the
 session once when it is back, up to 72 hours later.
 The one exception is a message so close to the NATS payload limit (1 MiB by default) that its
-delivery, the message with the listener's headers, is past that limit. The listener marks such a
-message delivered without sending it, logs a warning that names the session and the event, and
-goes on to the session's next message: the session does not receive that message, and it does not
-hold back the messages after it.
+delivery, the message with the listener's headers, is past that limit. The listener accepts no such
+message from a sender that waits for its answer: a send, a publish on a topic the stream keeps and
+a role send's forward to a live holder are answered `413` when the message, with the most bytes
+those headers can take (264 bytes beside the subject the message is stored on), is past the limit,
+and the answer names the message's size, its delivery's size and the limit. A message past the
+limit itself is answered `413` naming its size with its headers and the limit, whoever holds the
+role it names and with or without a keep, and a GitHub or Slack delivery past either bound is
+refused `422`. A message stored another way can still be in that band, such as a message Dispatch's
+outbox sends, a role message kept for the role's next holder, or one stored under a larger limit.
+The session gets a notice in its place: a message from Envoy (`source` `envoy`) on the message's
+own topic, under the same headers and reply subject, whose summary begins
+`a message too large to deliver:` and whose payload names the message's stream sequence, its size,
+its delivery's size and the limit, and its event id, topic, source, sender session, summary and
+GitHub repository where they fit. The topic is kept whole up to the longest subject NATS takes,
+and one that is empty or longer gives way to the subject the message was stored on. The event id,
+source, sender session and summary are each cut to one line of 160 characters. A repository
+longer than GitHub allows and a role the notice would have to cut are left out, and each is kept
+whole otherwise. A notice that is still too large is sent bare: with none of the message's texts,
+and the subject the message was stored on as its topic. The payload's `cut` names each text the
+notice does not carry as the message held it. The session answers the notice as it would the
+message: its `done` marks the message delivered, and a `nak` has the message sent again, and so
+the notice again. The listener marks nothing delivered on its own, and logs one warning for each
+notice it sends, naming the session, the stream sequence, the event and the topic, so a `nak`, or
+a restart of the session's delivery before the session answered, sends the notice and its warning
+again. The messages after it still arrive.
+The one message no notice stands for is one on a NATS server whose payload limit cannot hold even
+the bare notice with the listener's headers: the listener sends nothing, starts the session's
+delivery again at the first message it has not marked delivered, as after any send that fails,
+and leaves that message undelivered, so it holds back the messages after it. Through an edge
+listener's relay socket a notice reaches the session only when the message it stands for is one
+the session's own token may receive, and only as the notice the listener builds of the message the
+stream holds; a notice the socket cannot check that way is answered `nak`, so it comes again later.
 A session registers no port of its own, and the listener opens no connection to a session: a
 registration naming a port above 0 is refused `400` naming the `port` field, and the answer's
 `port` is always 0.
@@ -1061,8 +1116,12 @@ delete.
 | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
+| `notifications.envoy.github_rate.>` | |
 
-The last row is the subject a consumer acknowledges a message on. Replies to the API requests come
+The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `github_rate` row is the
+daemon's publish of its GitHub API use, each minute ([Running
+Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
+stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
 back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
 consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
 its Dispatch consumer has nothing waiting before admission releases the roots it held for that
@@ -1511,34 +1570,32 @@ It waits out a refused credential at the connect, or a grant that refuses the re
 A read that times out or fails for another reason ends its start at once.
 If NATS confirms the stream is absent, it exits with `edge mode: the server holds no ENVOY_NOTIFICATIONS stream, and an edge listener may not create it: a shared listener creates it`.
 
-`GET /readyz` needs no credential either. It answers whether /v1 can serve, and a load balancer's
-health check reads it: `503 {"status":"starting"}` until the /v1 gate opens; after that
-`503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer, the check
-that turns `/healthz` `503`, and `200 {"status":"serving"}` otherwise, again as soon as the bus
-answers. It reads no store. It is the path for a balancer that sends requests to `/v1`, such as
-the edge listener's, since `/healthz` answers `200` `starting` from the listener's first answer
+`GET /readyz` needs no credential.
+It answers `503 {"status":"starting"}` until `/v1` opens.
+A listener with a GitHub webhook also answers `503` with `error: "ci cache refilling"` until it has a usable copy of the CI record bucket.
+Readiness then answers `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer, and `200 {"status":"serving"}` otherwise.
+Use `/readyz` for a probe that decides whether to send traffic.
+Unlike readiness, `/healthz` can answer `200` `starting` from the listener's first answer
 while `/v1` still answers `503`: with `ENVOY_CONSUMER_NAMES` `fixed`, and with `fresh` once its
 bucket admits consumer calls; a start waiting for a required copied bucket answers `503` `waiting`
 naming it in `missing_buckets` instead, and a fresh start that the bucket refuses answers `503`
-`not_ready` (the listener's `healthzHandler`). It also takes a listener whose bus is cut out of the
-balancer's backends, which the pod's readiness does not: GKE's standalone network endpoint groups
-keep an endpoint whose readiness fails.
+`not_ready` (the listener's `healthzHandler`).
+For a load balancer that uses a GKE standalone network endpoint group, configure its health check to use `/readyz`: the group can keep an endpoint whose pod readiness probe fails.
 
 After a NATS reconnect the listener rebuilds the key-value watches its caches read through. A
 rebuild that fails is tried again within seconds, so one that fails and then succeeds inside that
 minute leaves the listener `healthy` and logs a warning rather than an error; only a rebuild that
 has not succeeded for a minute is logged as an error and makes `/healthz` answer `200` `degraded`,
-naming the rebuild and how long it has gone without succeeding. Page on that error line, not on
-the health check: the health check and the readiness probe act on `/healthz` themselves, so a
-listener taken out for a stalled rebuild is replaced by one that rebuilds into the same failure
-with caches that warm up empty and drop the messages the running one still delivers.
+naming the rebuild and how long it has gone without succeeding.
+Page on that error line rather than using liveness to restart a listener that cannot reach the bus.
 
 `/v1` opens before `/healthz` leaves `starting`: as soon as NATS is connected, every key-value
 bucket the listener copies exists, and the session and subscription caches are loaded. Until then
 `/v1` answers `503` `service starting`, and while the start waits for a missing bucket `/healthz`
-answers `503` `waiting`. During a rolling deploy the new listener therefore serves `/v1` while the
-old one still holds the durable consumer, and takes the consumer within two seconds of the old one
-exiting.
+answers `503` `waiting`.
+During a rolling deploy, the new listener can serve `/v1` while the old one still holds the durable consumer.
+The new listener tries to bind every two seconds.
+If a GitHub webhook's CI cache is still filling, the 135-second bind deadline starts when that cache can serve or its watch fails.
 
 The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer `503` with
 `Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind its session or
@@ -1583,8 +1640,8 @@ set may name an older one, so `up` builds its image from the checkout, on the pi
 move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
 wherever a command or the `envoy.json` below names the default.
 
-The file pins nats-server 2.15.4 by digest: the release Envoy's own tests run their embedded server
-on and the clustered hub runs, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
+The file pins nats-server 2.15.4 by digest: the upstream release of the version Envoy's go.mod
+requires, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
 because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
 stream that sets no cap is capped by the server at its own default of 1000, where an older server
 leaves such a stream with no limit at all and the listener leaves it as it is. What an older server

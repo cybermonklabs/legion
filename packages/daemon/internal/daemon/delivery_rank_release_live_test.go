@@ -69,29 +69,20 @@ func (r *rankProject) legionSetting(base string) {
 	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/legion/daemon", map[string]string{"state_url": base}, nil, asPerson)
 }
 
-// stateOnlyOnce attributes later changes to state messages: after the whole read establishes
-// the state cursor, the proxy refuses any more whole reads, but leaves the daemon's API alone.
 func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
 	blocked, reads := &atomic.Bool{}, &atomic.Int64{}
 	r.legionSetting(r.stateProxy(blocked, reads))
 	return blocked, reads
 }
 
-// stateProxy starts a proxy of r's daemon for Dispatch's whole reads, and answers its URL, which
-// r's Legion setting names in place of the daemon's own. It refuses each state read while blocked
-// holds, counts each it forwards in reads, and lays on each the daemon's operator bearer: a daemon
-// serves its state only to a credential of its own (contract entry 20261130025255), and Dispatch
-// presents one only from DISPATCH_LEGION_STATE_TOKEN_DIR and DISPATCH_LEGION_STATE_TOKEN_URLS,
-// which bind a project's key to its daemon's URL when Dispatch starts, before a step has made
-// either. A base daemon, from before that entry, serves its state to any caller.
 func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) string {
 	endpoint, err := url.Parse(r.d.base)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	bearer, err := os.ReadFile(r.d.cfg.OperatorTokenFile)
+	bearer, err := os.ReadFile(r.d.cfg.StateTokenFile)
 	if err != nil {
-		r.t.Fatal(err)
+		r.t.Fatalf("read %s's state bearer: %v", r.cfg.Project, err)
 	}
 	authorization := "Bearer " + strings.TrimSpace(string(bearer))
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
@@ -110,8 +101,6 @@ func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) stri
 	return server.URL
 }
 
-// stateListener runs the real listener for the steps that need the daemon's state
-// outbox on JetStream. It inherits no credentials or endpoints from the caller.
 func (p *deliveryRankProof) stateListener() string {
 	for _, value := range os.Environ() {
 		name, _, _ := strings.Cut(value, "=")
@@ -150,10 +139,6 @@ func (p *deliveryRankProof) mixed() {
 	b.line()
 }
 
-// baseSaidReady is whether a claim the base daemon's state shows in state has an agent that said
-// it can be prompted. The base is by default a release from before the claim words, which serves
-// the stored state (supervise.SaidReady reads it); a base at or above them serves running from
-// the agent's ready on.
 func baseSaidReady(state string) bool {
 	return state == string(api.ClaimRunning) || supervise.SaidReady(supervise.ClaimState(state))
 }
@@ -182,8 +167,6 @@ func (p *deliveryRankProof) firstRead() {
 	}
 	b.stored("whole-state read before B's first decision", func(block rankStoredBlock) bool { return reads.Load() > 0 && isFirst(block) })
 	deny.Store(true)
-	// A new todo changes B's waiting line while the first answer is still held.
-	// The changed block also proves the state-message path kept the unread rank object.
 	first := b.file("First start", 2, nil)
 	second := b.file("Second start", 2, nil)
 	b.todo(first)
@@ -288,7 +271,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 func (p *deliveryRankProof) rankReaders(base, token string, since time.Time, wantCode int, verdict, counts string, keys ...string) {
 	p.t.Helper()
 	file := writeSecret(p.t, "release-token", token)
-	cmd := exec.CommandContext(p.t.Context(), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
+	cmd := exec.CommandContext(testwait.Context(p.t), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
 	out, err := cmd.CombinedOutput()
 	code := 0
 	var exit *exec.ExitError

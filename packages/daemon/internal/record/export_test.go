@@ -1,17 +1,7 @@
 package record
 
-// JudgedTables is judgedTables for the external test package, which runs an admission judgement
-// (internal/blockers imports this package, so only record_test can call one) and holds its reads to
-// the list (TestAnAdmissionJudgementReadsOnlyTheJudgedTables).
 var JudgedTables = judgedTables
 
-// The scaffold and the fixtures this package's tests share, for the tests of the external test
-// package (record_test), which seed through recordtest.SeedAt and take the one body of each of
-// these rather than a copy (record_test's external_test.go names each under its own name again):
-// the scaffold of scaffold_test.go, putRoot (root_ask_test.go), claimRow and claimHeldBy
-// (outbox_waiting_test.go), podWaitIssue, podWaitText, podWaitStart, awaitsPodSince and
-// queueWaitingChecker (outbox_awaits_pod_test.go), taskOf (plan_branch_test.go), and the fixtures
-// of shared_fixtures_test.go.
 var (
 	EmptyStore          = emptyStore
 	MigratedStore       = migratedStore
@@ -56,7 +46,6 @@ const (
 	Unrecorded   = unrecorded
 )
 
-// WithoutReadBy removes only the read provenance, preserving every other pull request field.
 func WithoutReadBy(pr PullRequest) PullRequest {
 	pr.readBy = ""
 	return pr

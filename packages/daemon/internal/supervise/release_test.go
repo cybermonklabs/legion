@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// cancelAtCheckLaunch is the store whose launch recheck (CheckLaunch) is where the daemon's stop
-// lands: once the relaunch's admission has committed, it cancels the decision's context, as the stop
-// does.
 type cancelAtCheckLaunch struct {
 	*memStore
 	cancel context.CancelFunc
@@ -21,11 +18,6 @@ func (s cancelAtCheckLaunch) CheckLaunch(ctx context.Context, _ Claim) error {
 	return ctx.Err()
 }
 
-// A released uncertain launch is written queued at the generation it had — by the release, then
-// by its relaunch's admission and, before that, by the retirement of a task whose turn is over —
-// and launching at its next generation only by the launch itself. A stop between the two leaves the
-// claim stored queued at that generation with no process, never launching at a generation no
-// process was started for (LEGION-650).
 func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,11 +64,6 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 	}
 }
 
-// A boot relaunch whose admission is refused — its tree's cleanup reserved — leaves the store and
-// the machine agreeing: both hold the claim queued at the generation it had, the release written
-// before the admission is asked. A release kept in memory alone would leave the store saying
-// launching with no process, which its readers take for a claim that may still have a process, after the
-// boot's reconciliation had shown it has none (LEGION-650).
 func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t *testing.T) {
 	t.Parallel()
 	uncertain := queuedClaim()
@@ -102,11 +89,6 @@ func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t 
 	h.wantCalls("Spawn", 0)
 }
 
-// A release whose write the rule owes stands, as a decision whose write is owed stands: the claim
-// is queued in memory, the write is owed, and the release answers true with no error, so its caller
-// launches, and the launch's decision makes the owed write first (repair). A release the rule
-// refuses is undone: the claim stays launching with no process in memory as it is in the store, so nothing
-// launches on a release no restart would find.
 func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range claimWriteFailures() {

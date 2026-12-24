@@ -14,32 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownersStop is the stop_task of task of issue by the architect of LEGION-208, the tree's root, as
-// the route hands it to the workflow (api's stopTask): at the generation of issue, the record the
-// route read.
 func ownersStop(t *testing.T, issue record.Issue, task string) intake.TaskStopped {
 	t.Helper()
 	return intake.TaskStopped{Issue: issue.Key, Task: task, By: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), Generation: issue.Generation}
 }
 
-// stopsBy is the reason a task stopped by its owner keeps, and the reason its step's process is
-// stopped with.
 const stopsBy = "task a of LEGION-208 was stopped by its owner"
 
-// The owner's stop_task of a task that is not done, on an issue of no experiment's group (in the
-// group default every stop is refused, plan_experiment_test.go), stops it where it stands, in one
-// transaction: the task is stopped with its reason and keeps its place, its issue is held from the
-// phase of that place for the stopped task, keeping the slot of that phase and writing no Dispatch
-// status, the record of the running step ends stopped, and the process of the step's role is
-// stopped with its session kept (step_stop, whose source is the daemon's). The caller
-// is answered by its own call, and the architect the issue's notices reach is told in a
-// task-stopped notice that names who stopped the task (the daemon's notice executor publishes it
-// only to an architect that is not the one that stopped it). A merge GitHub still lands on a task
-// stopped at its merge puts the issue in `verifying`, where its close waits for its checks, as it
-// does an upgraded default task held from merging. A stopped task whose issue then leaves the
-// workflow is left, and keeps why it was stopped. An upgraded issue whose owner gave no plan has
-// only the default task, so a stop of another task changes nothing. A stop of a member of a
-// lingering tree, whose phase and running task the linger keeps, also changes nothing.
 func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("at testing", func(t *testing.T) {
@@ -88,8 +69,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the task-stopped notices = %+v, want the one %+v", notices, want)
 		}
 
-		// A stop of a task already stopped changes nothing, and is no refusal (on an issue of no
-		// group; in the group default every stop is refused first).
 		before := standingOf(t, pool, engine, root.Key, true)
 		if result := applyFacts(t, pool, engine)("stop-again", stop); result.Refusal != nil {
 			t.Fatalf("the owner's second stop was refused: %+v", result.Refusal)
@@ -124,10 +103,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	// A stop before the task's first step, while its issue stands at admitted, which its tree's
-	// architect works: no step runs, so no process is stopped, and the architect's claim is never
-	// suspended; the notice names the architect and admitted, as a stop at accepting names the
-	// owner's own step.
 	t.Run("at admitted no step runs and no claim is stopped", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -185,7 +160,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskDone {
 			t.Fatalf("task a is %s after its issue's merge, want done", task.State)
 		}
-		// The stop ended the merger's run; the merge ends it no second time.
 		var ends []string
 		for _, write := range stepWrites(t, pool, root.Key) {
 			if isEnd(write) && write.Role == "merger" {
@@ -196,9 +170,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("the merger's step record ends %v, want the one end of the stop, stopped", ends)
 		}
 
-		// The twin: an older issue held from merging by a failed merger receives the default
-		// plan at the upgrade. Its merge takes it into verifying too: a hold from merging awaits
-		// that merge (awaitsMerge), so the architect is told no "not merging".
 		unplanned := migratedPool(t)
 		held := stepRoot(t, unplanned, phase.Held)
 		held.Hold = &record.Hold{From: phase.Merging}
@@ -262,8 +233,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 		seedStepsPlan(t, pool, member.Key, member.Generation, "implementer", "tester")
 		firstStep(t, pool, engine, member.Key)
-		// The root's leave as done begins the tree's linger (beginLinger), which writes the root
-		// done and keeps the member's phase and its running task.
 		leaveAs(t, pool, engine, root.Key, "done")
 		before := standingOf(t, pool, engine, member.Key, true)
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, member, "a"))
@@ -302,8 +271,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			t.Fatalf("task a after its issue left = %s (%q) at %+v, want left at step 1 with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
 		}
 
-		// The twin: an older issue receives the default plan at the upgrade, and its task leaves
-		// the workflow with it.
 		unplanned := migratedPool(t)
 		bare := stepRoot(t, unplanned, phase.Implementing)
 		seedAt(t, unplanned, bare, phase.Implementing)
@@ -322,11 +289,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	// A task that is done, or that left the workflow with its issue before it was done, has
-	// nothing left to stop: each stop is refused with its own text before the store's stop, which
-	// refuses both states itself and would fail the whole fact, and changes nothing. A child's
-	// leave lingers no tree, so its stop would reach the store's stop; a root's leave lingers its
-	// tree, and the task's own state is still what the refusal says, not the linger.
 	t.Run("a task that is done and a task that left are refused and change nothing", func(t *testing.T) {
 		leave := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status string) {
 			t.Helper()

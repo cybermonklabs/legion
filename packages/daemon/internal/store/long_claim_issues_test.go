@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// LongClaimIssues reads the issue keys of the shown claims alone, as recordedNames does: a live
-// claim's key, and an over claim's key (claims.over: queued, of an issue that left the workflow for
-// good) while its tree is open, lingers, or is an open operator tree. An over claim of a tree whose
-// linger ended gives no key, nor does a key shorter than the bound, and each key comes once, in
-// byte order. The history fixture's 10,000 over claims of other trees give none either.
 func TestLongClaimIssuesReadsTheShownClaimsAlone(t *testing.T) {
 	t.Parallel()
 	long := func(name string) string { return name + strings.Repeat("LONG", 16) }

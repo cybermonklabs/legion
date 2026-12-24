@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A pause's stop of a ready role ends the role's session and keeps it: its process goes, the claim
-// is queued with its recorded session and no process, and the pause's stop row ends `stopped`. No
-// stored state of the claim keeps it down: the resume starts what the desired state wants.
 func TestAPauseStopEndsTheSessionOfAReadyRoleAndLeavesItQueued(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleArchitect)

@@ -10,29 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A message for the architect of a tree root whose session has ended — its own exit, a stop, or
-// the daemon's end, each of which leaves the claim queued with its session kept — starts it again
-// while its issue is in the workflow and its tree does not linger: a listener's report of a message
-// to its role topic, to its session, or on a topic it follows queues one start of the architect, of
-// the report's kind, naming no phase, whose task says the session ended and names what the message
-// was sent to (SessionWakeTask). A second message while that start is queued queues no second one.
-// The controls start nothing: the root moved to backlog, which takes it out of the workflow; its
-// tree lingering after its close; an architect that never launched, which records no session; and
-// one that runs.
 func TestAMessageStartsARootArchitectWhoseSessionEnded(t *testing.T) {
 	t.Parallel()
 	const session = "session-architect"
 	token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 	role := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token}
 	for _, tc := range []struct {
-		name   string
-		report intake.ListenerWake
-		// rootTo is the status a person moves the root to first, "" for none.
-		rootTo string
-		state  string
-		// session is the session the architect's claim records.
-		session string
-		// starts is the wake the report queues: "" for none, else its kind and what it names.
+		name         string
+		report       intake.ListenerWake
+		rootTo       string
+		state        string
+		session      string
 		kind, detail string
 	}{
 		{name: "a role message", report: role, state: "queued", session: session, kind: pods.WakeRoleMessage, detail: token},

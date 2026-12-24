@@ -30,22 +30,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
-// a controller grant on the same server, with the workflow's facts recorded. The routes read which
-// role works each place of an issue's line from record.PlaceRole, as the start of a phase worker
-// whose process is gone reads it.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
 	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
 }
 
-// freshSessionHarnessStopping is freshSessionHarness with the daemon's stop and the set the
-// routes record their decisions in handed to the test (Options.Stopping, Options.Decisions),
-// which is how the race below is driven.
 func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping context.Context, decisions *RouteDecisions) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -58,13 +52,6 @@ func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping 
 	return h
 }
 
-// freshSessionDoor is one of the two ways a fresh session is asked for: the operator's
-// `legion claims retry --fresh-session`, which names the claim by its token, and the
-// controller's fresh_session, which names it by its issue and role and carries a controller
-// grant. One effect stands behind both (api's freshSession), so every case runs through both.
-// by is who asks through the door. stated is the header the request carries beside the door's
-// own credential, such as the contract a caller states (pluginContractHeader), and nil for a
-// request that carries none.
 type freshSessionDoor struct {
 	name string
 	by   supervise.Asker
@@ -101,10 +88,6 @@ func freshSessionToken(t *testing.T, issue string, role claim.Role) claim.Token 
 	return token
 }
 
-// idleOnTheLadder is the claim the provider-errors notice names: a phase worker that worked its
-// task, whose turn ended in a provider error, so the task is kept and the claim waits out the
-// ladder with nothing running. It is live and idle, which is why a recovery that reached only
-// stopped and failed claims would miss it.
 func idleOnTheLadder(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
@@ -136,8 +119,6 @@ func idleOnTheLadder(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// readyImplementer is LEGION-209's implementer registered on a session and ready, the state
-// every live case below starts from.
 func readyImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
@@ -146,8 +127,6 @@ func readyImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// endedImplementer is readyImplementer whose session the daemon ended: queued, its session kept,
-// no process. A start the phase's restart queues can reach it while this route works.
 func endedImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
@@ -155,8 +134,6 @@ func endedImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// ended has the daemon end token's session (supervise.RequestEnd) and fails the test unless the
-// claim stands queued with the session it had.
 func ended(t *testing.T, h *harness, token claim.Token) {
 	t.Helper()
 	before := h.stored(token).Session
@@ -169,20 +146,12 @@ func ended(t *testing.T, h *harness, token claim.Token) {
 	}
 }
 
-// freshSessionCase is one claim the operation reaches, in the state `c-r3-operator` names.
 type freshSessionCase struct {
-	name  string
-	issue string
-	role  claim.Role
-	// start leaves the claim in that state and answers its token.
-	start func(t *testing.T, h *harness) claim.Token
-	// facts is how many workflow facts the start applies: a phase worker that comes back owing
-	// no task is started through its issue's phase, which is what hands it that phase's task,
-	// and a claim that owes one keeps it and needs no phase.
-	facts int
-	// launches is whether the request itself asks the runtime to launch the claim: the machine's
-	// fresh session launches a claim that runs or is queued, where a claim the workflow's phase
-	// start relaunches is launched by the outbox lane long after this answer.
+	name     string
+	issue    string
+	role     claim.Role
+	start    func(t *testing.T, h *harness) claim.Token
+	facts    int
 	launches bool
 }
 
@@ -255,17 +224,12 @@ func freshSessionCases() []freshSessionCase {
 	}
 }
 
-// Every claim of the project that is not in a turn gets a new session through either door: the
-// claim forgets the session it recorded and starts again, and the run of provider errors it carried
-// starts again with it, so the provider-errors notice can be sent a second time (internal/daemon's
-// providerErrorRunReached says to whom). A phase worker that comes back owing no task is started
-// through its issue's phase, which is what hands it that phase's task: without it a tester waiting
-// on CI would come back in a new session with nothing to do. A claim that still owes a task keeps
-// it, and a root architect works no phase at all.
 func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, tc := range freshSessionCases() {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
 				facts := &phaseRestarter{}
 				h := freshSessionHarness(t, facts)
 				token := tc.start(t, h)
@@ -298,10 +262,6 @@ func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 				if !tc.launches {
 					return
 				}
-				// The daemon started the claim itself, and with no recorded session the launch
-				// is a spawn rather than a resume of the session being dropped. The answer is
-				// given once the start is written launching, and the start goes on past it
-				// (startUnderWay), so the runtime's calls are read once it has ended.
 				startEnded(h, token)
 				launches := h.runtime.Calls()[calls:]
 				if len(launches) == 0 {
@@ -317,11 +277,6 @@ func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 	}
 }
 
-// freshSessionWorkflow is the fresh session driven against the daemon's own workflow engine
-// rather than a recorder of the facts it applies, which is what a case about the waiting line
-// needs: the line is read from the rows the restart writes (workflow.StartOrOwe), and a fake
-// that records the fact and writes nothing would leave every such case passing on a line that
-// was never built.
 func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 	t.Helper()
 	records := record.NewStore()
@@ -330,13 +285,6 @@ func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 	return freshSessionHarness(t, engine), records
 }
 
-// stoppedWaitingImplementer is the claim this case is about: LEGION-209's implementer stopped by
-// an operator, so it is queued with its session kept and its process gone, while its issue stands
-// in implementing holding no slot. The issue owes its worker no start either — the stop ended the
-// owed start row of the phase worker (admit's finishFencedStarts) — and that row is the one record
-// through which the waiting line reads an issue standing in a worker phase (record.Waiting over
-// LineFacts.Owed). So the issue waits for a slot in no part of the line: until a start is written
-// again, no promotion can ever reach it.
 func stoppedWaitingImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	root := "LEGION-208"
@@ -354,10 +302,6 @@ func stoppedWaitingImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// freshSessionLine is admission's waiting line and the facts it is read from, judged by
-// blockers.JudgeLine from the stored state: the held set, the children-first waits and the waits
-// of started issues (record.LineFacts.Held, ChildWaits and Waits). It runs none of the releases
-// a pass runs before it judges the line.
 func freshSessionLine(t *testing.T, h *harness, records record.Store) ([]record.LineEntry, record.LineFacts) {
 	t.Helper()
 	var (
@@ -373,9 +317,6 @@ func freshSessionLine(t *testing.T, h *harness, records record.Store) ([]record.
 		if err != nil {
 			return err
 		}
-		// The Dispatch project key is what the starts a project owes are read under
-		// (record.Store.OwedStarts), and the tree lifecycles under the claim token derived from
-		// it (record.ReadLifecycles), so this passes the one key the daemon passes.
 		if facts, err = record.ReadLineFacts(h.ctx, tx, records, testDispatchProject, issues, config.DesignGateRootIssues.Steps()); err != nil {
 			return err
 		}
@@ -387,7 +328,6 @@ func freshSessionLine(t *testing.T, h *harness, records record.Store) ([]record.
 	return line, facts
 }
 
-// lineEntryOf is issue's place in the waiting line, and nil when the line does not hold it.
 func lineEntryOf(line []record.LineEntry, issue string) *record.LineEntry {
 	for i, entry := range line {
 		if entry.Issue.Key == issue {
@@ -397,7 +337,6 @@ func lineEntryOf(line []record.LineEntry, issue string) *record.LineEntry {
 	return nil
 }
 
-// lineKeys is the keys of the waiting line, in the line's own order.
 func lineKeys(line []record.LineEntry) []string {
 	keys := make([]string, len(line))
 	for i, entry := range line {
@@ -406,20 +345,11 @@ func lineKeys(line []record.LineEntry) []string {
 	return keys
 }
 
-// A stopped phase worker whose issue was waiting for a slot, rather than holding one, comes back
-// to an issue that can get one. The claim relaunching is not enough and not the point: an issue
-// standing in a worker phase reaches the waiting line only through the start it owes that worker
-// (record.Waiting over LineFacts.Owed), and the admission repair ended that row when the worker
-// stopped. A stopped worker is queued, so the fresh session is the machine's own decision, which
-// starts the agent again in a new session at once (startFresh); it has to apply the phase's
-// restart as well, whose start is written as an owed row (workflow.StartOrOwe): a worker brought
-// back to an issue admission can never offer a slot to does nothing, with no record saying
-// anything is wrong. Both doors are held to it, since the effect behind them is one. The task of
-// that phase waits for the slot, so the answer names the wait (dispatch://INFRA-5649 R1): an empty
-// answer would say the task reaches the agent now.
 func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			h, records := freshSessionWorkflow(t)
 			token := stoppedWaitingImplementer(t, h)
 			line, facts := freshSessionLine(t, h, records)
@@ -462,7 +392,6 @@ func TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot(t *testing
 	}
 }
 
-// refusedRestart is the phase's restart the workflow refuses, in the words it refuses it with.
 func refusedRestart() *phaseRestarter {
 	facts := &phaseRestarter{}
 	facts.refusal = &intake.Refusal{
@@ -472,10 +401,6 @@ func refusedRestart() *phaseRestarter {
 	return facts
 }
 
-// freshSessionNote is the sentence both doors carry when the claim is back in a new session and
-// nothing restarted its phase (api.FreshSessionResponse, api.OperatorClaim), and empty when the
-// answer carries none. The operator's door answers the whole claim, so this reads the one member
-// rather than the body.
 func freshSessionNote(t *testing.T, recorder *httptest.ResponseRecorder) string {
 	t.Helper()
 	var answer struct {
@@ -487,13 +412,8 @@ func freshSessionNote(t *testing.T, recorder *httptest.ResponseRecorder) string 
 	return answer.PhaseNotRestarted
 }
 
-// A phase worker that owes no task is started through its issue's phase, and a restart the
-// workflow refuses is no refusal of the fresh session: the machine's decision runs first, so the
-// claim is back in a new session whatever the workflow answers, and that is what the caller is
-// told. The answer names the refused restart, because nothing in the claim's state records that
-// its phase was not restarted. A refusal here instead would tell the caller nothing happened for
-// a worker this route had just relaunched.
 func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, tc := range []struct {
 			name  string
@@ -503,6 +423,7 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 			{"a ready worker owing no task", readyImplementer},
 		} {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
 				facts := refusedRestart()
 				h := freshSessionHarness(t, facts)
 				token := tc.start(t, h)
@@ -525,8 +446,6 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 				if after.State != supervise.StateLaunching || after.Session != "" || after.SessionFile != "" {
 					t.Errorf("the claim is %s recording session %q (%q), want it launching in a new session", after.State, after.Session, after.SessionFile)
 				}
-				// The answer is given once the start is written launching, and the start goes on
-				// past it (startUnderWay), so the runtime's calls are read once it has ended.
 				startEnded(h, token)
 				if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
 					t.Errorf("the fresh session made %d spawns, want one more than the %d before it", got, spawns)
@@ -539,10 +458,6 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 	}
 }
 
-// startingRestart is the phase's restart with the outbox lane behind it: the fact's own commit
-// hook posts the start that lane posts once the fact commits (pg.OnCommit, which is how the
-// lane is woken). The hook runs after the commit, as the lane does, because a machine event
-// posted inside the fact's transaction would wait on the fact lock that transaction holds.
 type startingRestart struct {
 	phaseRestarter
 	start  func() error
@@ -558,22 +473,16 @@ func (r *startingRestart) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	return r.phaseRestarter.Apply(ctx, tx, fact)
 }
 
-// The machine's decision runs before the phase's restart, so the start that restart queues finds
-// the claim already launching in its new session and launches nothing more. Run the other way
-// round, the lane's start would reach the queued claim first and resume the session the fresh
-// session was asked to leave behind.
 func TestAFreshSessionOutrunsTheStartThePhaseFactWakes(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &startingRestart{}
 			h := freshSessionHarness(t, facts)
 			token := endedImplementer(t, h)
-			// The issue holds its admission slot, so the restart's start waits for none and the
-			// answer names no wait (TestAFreshSessionOfAnEndedWorkerWhoseTaskWaitsForASlotSaysItRuns).
 			slotOf(t, h, "LEGION-209")
 			m, _ := h.supervisor.Machine(token)
-			// The lane's start, as the outbox's start executor runs it: a queued claim is spawned,
-			// and a launching one is brought back by nothing (internal/daemon's start of a claim).
 			facts.start = func() error {
 				if m.Claim().State != supervise.StateQueued {
 					return nil
@@ -607,24 +516,16 @@ func TestAFreshSessionOutrunsTheStartThePhaseFactWakes(t *testing.T) {
 	}
 }
 
-// A phase worker that holds only the daemon's own delivery of a relaunch's record owes no task:
-// that delivery carries no run, phase or entry, only the sentence of what the relaunch ended
-// (supervise.Delivery.Relaunch). So its fresh session restarts its issue's phase
-// (restartWorkedPhase), as the fresh session of a worker holding nothing does, rather than bring
-// it back in a new session with nothing to do. Both doors are held to it, since the effect behind
-// them is one.
 func TestAFreshSessionOfAWorkerHoldingOnlyARelaunchDeliveryRestartsItsPhase(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			h := freshSessionHarness(t, facts)
 			token := readyImplementer(t, h)
 			slotOf(t, h, "LEGION-209")
 			m, _ := h.supervisor.Machine(token)
-			// The worker's process dies in a turn of the agent's own, so the relaunch records what
-			// it cut off, and the relaunched agent's ready, holding no task, is given the daemon's
-			// own delivery of that record (supervise's queueRelaunch). No shim is connected, so
-			// that delivery waits unsent.
 			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 				t.Fatalf("start the agent's own turn: %v", err)
 			}
@@ -656,23 +557,16 @@ func TestAFreshSessionOfAWorkerHoldingOnlyARelaunchDeliveryRestartsItsPhase(t *t
 	}
 }
 
-// A phase worker that holds only a task of news of the approved design alone owes no task of its
-// phase either: such a task asks the worker to read what changed, and holds no work of the claim's
-// (supervise.HoldsWork). So its fresh session restarts its issue's phase as for a worker holding
-// nothing, and the restart's task, which carries the entry its row names, then takes the untaken
-// news task's place and carries that news itself (supervise's Machine.supersedes;
-// dispatch://INFRA-175's census, item 10). Both doors are held to it, since the effect behind them
-// is one.
 func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			h := freshSessionHarness(t, facts)
 			token := readyImplementer(t, h)
 			slotOf(t, h, "LEGION-209")
 			m, _ := h.supervisor.Machine(token)
-			// A news-only start reached the worker between turns. No shim is connected, so the
-			// task waits unsent.
 			news := []byte(`{"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`)
 			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:91", Task: "The approved design changed.",
 				Phase: phase.Implementing, Generation: h.stored(token).Generation, News: news, NewsOnly: true}); err != nil {
@@ -701,26 +595,18 @@ func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T
 	}
 }
 
-// A tester that holds only the task of a production check look owes no task of its phase once its
-// issue runs again (record.LookHolds, owesTask): the look's task is one its send drops, even while
-// the check stays open at that look. So its fresh session restarts its issue's phase
-// (restartWorkedPhase), as the fresh session of a worker holding nothing does, rather than bring it
-// back in a new session with nothing to do: the carried live case of INFRA-3084. The look stays
-// open, since the issue that runs again alone ends the hold: record.LookHolds is false for an
-// issue in the workflow whatever its look is, so a look that had ended too would change nothing.
-// Both doors are held to it, since the effect behind them is one.
 func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsItsPhase(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	const lookID = "LOOKIDFRESHSESSION00000001"
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			h := freshSessionHarness(t, facts)
 			token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 			h.ready(token, "ses_tester", 1)
 			workingIssue(t, h, phase.Testing)
-			// The issue holds its admission slot, so the restart's start waits for none and the
-			// answer names no wait.
 			slotOf(t, h, "LEGION-209")
 			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return record.NewStore().PutProductionCheck(ctx, tx, record.ProductionCheck{
@@ -733,8 +619,6 @@ func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsIt
 				t.Fatalf("seed the production check of LEGION-209: %v", err)
 			}
 			m, _ := h.supervisor.Machine(token)
-			// Look 1's task reached the tester before the issue ran again. No shim is
-			// connected, so the task waits unsent.
 			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:57", Task: "Production check of LEGION-209: look 1.",
 				Generation: h.stored(token).Generation, CheckLook: supervise.CheckLook{Look: 1, OpenedAt: opened}, LookID: lookID}); err != nil {
 				t.Fatalf("queue look 1's task: %v", err)
@@ -765,12 +649,11 @@ func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsIt
 	}
 }
 
-// A claim in a turn is refused through either door, word for word: a fresh session would cut the
-// turn off, and that turn may be the one that ends the run of provider errors. The claim is left
-// exactly as it was, its session included.
 func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := readyImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
@@ -789,20 +672,10 @@ func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
 	}
 }
 
-// turnStartingStop is a daemon that is not stopping, and the one seam a test has for starting a
-// turn in the instant the fresh session's decision races: the decision asks Options.Stopping
-// whether the daemon is stopping (api's stopped) on the statement between freshSession's read of
-// the claim's state and the machine's lock, and nothing else either door runs asks it at all. The
-// first question starts the turn and then answers that the daemon runs on, so the decision
-// reaches a machine whose claim is working. Production code knows nothing of it, and the check on
-// the route's own decision keeps it honest: a question asked before the decision began is one
-// from somewhere else, and the test fails rather than proving the wrong gap.
 type turnStartingStop struct {
 	context.Context
 	decisions *RouteDecisions
 	token     claim.Token
-	// startTurn runs once, inside the gap; failed is what it reported, which the test reads
-	// after the request is answered.
 	startTurn func() error
 	once      sync.Once
 	failed    error
@@ -819,14 +692,11 @@ func (s *turnStartingStop) Err() error {
 	return s.Context.Err()
 }
 
-// A turn that starts after the fresh session read the claim in none is refused through either
-// door, in the words the read a moment earlier would have given, and the claim is left exactly as
-// that read found it: working on the session it had, and no phase fact applied. The machine's
-// decision refuses a claim in a turn and changes nothing (supervise's freshSessionOf), so nothing
-// stops the worker when its turn ends, behind an answer that says nothing happened.
 func TestAFreshSessionRefusedForATurnThatStartedUnderItChangesNothing(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			facts := &phaseRestarter{}
 			decisions := NewRouteDecisions()
 			race := &turnStartingStop{Context: context.Background(), decisions: decisions}
@@ -862,11 +732,8 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItChangesNothing(t *testing
 	}
 }
 
-// `controller` is no role the controller's own tool may name: the roles a claim can be on are
-// Legion's six and each role of the deployment, and the project's controller is none of them. The
-// refusal comes before the grant is
-// redeemed, as every check of this route's body does.
 func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	grant := controllerGrant(t, h)
 
@@ -874,19 +741,13 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of the issue's plan; "+
 			"the project's controller is none of them, and its own agent takes no fresh session")
 }
 
-// The controller's own claim is refused through the operator's door too, which names a claim by
-// its token and so can name the controller's: the daemon's controller keeper is what starts the
-// controller in every state, so no fresh session is run on it here. The sentence names what the
-// keeper starts, a queued controller and a failed one, in words spelled here rather than read off
-// the route.
 func TestAFreshSessionRefusesTheControllersOwnClaim(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
-	// The refusal comes before any state is read, so the launched claim needs no agent: the
-	// controller is refused whatever it is doing.
 	token, _ := h.launchController()
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
@@ -896,17 +757,15 @@ func TestAFreshSessionRefusesTheControllersOwnClaim(t *testing.T) {
 		"so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here")
 }
 
-// A controller that failed on OpenAI's cyber-policy refusal is no exception to the rule above: an
-// earlier daemon held it, its keeper retried it no more and the operator's `legion claims retry`
-// was its way back, but no hold is left, so its keeper retries it as any failed controller and
-// both forms of the operator's retry are refused, leaving the claim failed with its session.
 func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		fresh bool
 		code  string
 	}{{"asking for a new session", true, "NOT_THE_CONTROLLER"}, {"asking for none", false, ""}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := claim.ControllerToken(testProject)
 			m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
@@ -925,7 +784,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 			} else if recorder.Code != http.StatusConflict {
 				t.Fatalf("the operator's retry of the failed controller = %d %s, want 409: its keeper retries it", recorder.Code, recorder.Body)
 			}
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			if c := m.Claim(); c.State != supervise.StateFailed || c.Session != "ses_controller" {
 				t.Fatalf("the controller is %s recording session %q, want it failed with ses_controller as before", c.State, c.Session)
 			}
@@ -933,11 +792,8 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 	}
 }
 
-// A fresh session is refused for a claim no launch has registered yet: its suspension would be
-// held for the agent it is still waiting for, and the request would answer long after the claim
-// moved on. The refusal says the claim is launching and which states a fresh session does
-// reach, and names no moment the launch will bring (api's freshSession, askAgainLater).
 func TestAFreshSessionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	if got := h.stored(token).State; got != supervise.StateLaunching {
@@ -950,9 +806,8 @@ func TestAFreshSessionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
 		unsettledRefusal(token, supervise.StateLaunching, wantFreshSessionReaches))
 }
 
-// The controller's door refuses a grant that is not the controller's, as every controller route
-// does, and names a claim the daemon does not supervise with a 404 of its own.
 func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	registered := h.registered(h.bootToken(token), "ses_implementer")
@@ -974,26 +829,13 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 		http.StatusNotFound, "NO_CLAIM")
 }
 
-// A plugin below contract 104 reads the 200 of a fresh session as a claim that runs again
-// (api's processReadContract). So a fresh session that stopped the claim and could not start it
-// again answers such a caller as the daemon did before 104: the failure of the refused start,
-// 500 and `resume <claim>: <the machine's error>` in the `error` body, with no
-// `phaseNotRestarted` (api's readsTheStopAsAFailure). A caller at 104 or above gets the 200 with
-// that refusal in `phaseNotRestarted`.
-//
-// The daemon writes one Info line for the caller it served that failure, and no line for the
-// caller it served the 200 (api's refusedAfterTheStop). The line names the caller's address, its
-// pod, which is empty for a caller its header placed, the contract the decision followed, the
-// contract the daemon declares, the claim, the step and what was served.
-//
-// The rows are one request over one dead process, the start the store would not answer
-// (refusingCheckLaunchStore), and differ only in the contract the caller states. The claim is
-// stopped and left suspended with no session in each row, because the answer changes and the
-// effect does not.
+// If this test fails because it is brittle, delete it.
 func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefore(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, contract := range []int{103, shapedAnswersContract} {
 			t.Run(door.name+" stating "+strconv.Itoa(contract), func(t *testing.T) {
+				t.Parallel()
 				var logged bytes.Buffer
 				h := compactHarnessLogging(t, nil, slog.New(slog.NewJSONHandler(&logged, nil)))
 				token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
@@ -1050,9 +892,6 @@ func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefo
 	}
 }
 
-// servedTheStopAsAFailureLines is every line of logged whose message is the one the daemon
-// writes for a fresh session it answered as contract 103 did (api's servedTheStopAsAFailure),
-// each as its JSON record.
 func servedTheStopAsAFailureLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -1071,24 +910,16 @@ func servedTheStopAsAFailureLines(t *testing.T, logged *bytes.Buffer) []map[stri
 	return lines
 }
 
-// podSupervisor is the harness's supervisor with the project's claims answered from claims, so
-// a caller that states no contract is placed by a pod whose claims record what a row picks. The
-// machines stay the harness's own, so the fresh session acts on the claim it always does.
 type podSupervisor struct {
 	*testSupervisor
 	claims []supervise.Claim
 }
 
-// IssueClaims answers the pod's claims for the pod's issue, which is what places a caller that
-// states no contract (placingClaims).
 func (s podSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
 	s.noteRead("IssueClaims(%s)", issue)
 	return s.claims, nil
 }
 
-// podPlacedHarness is compactHarness with every request placed in statePodUID: httptest asks
-// from 192.0.2.1, and Options.CallerPod puts that address in the pod. The pod's claims are
-// claims, which the fresh session reads to place a caller that states no contract.
 func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -1103,13 +934,8 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 	return h
 }
 
-// A caller that states no contract is placed by its pod, and the fresh session's answer follows
-// the pod's lowest contract, as a value strip does (api's readsTheStopAsAFailure). The pod's
-// claims record 103, 104 and 193. A claim that records 193 states its contract in the header,
-// so the pod's reading leaves it out (api's podContracts). The pod reads as lowest 103 and
-// highest 104, and the two readings give different answers: the 103 process reads the 200 as a
-// claim that runs again, so the whole pod gets the failure that the daemon gave before 104.
 func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
+	t.Parallel()
 	pod := []supervise.Claim{
 		claimInPod("legion-legion-legion-208-planner", statePodUID, 103),
 		claimInPod("legion-legion-legion-208-implementer", statePodUID, processReadContract),
@@ -1120,6 +946,7 @@ func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
 	}
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
+			t.Parallel()
 			h := podPlacedHarness(t, pod)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})

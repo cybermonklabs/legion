@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// A retry a person or the controller asks in a new session leaves the claim's recorded session
-// behind before the workflow's restart is written (PrepareAskedRetry), so no start the restart
-// raises, nor any other start of the claim, can find that session still recorded and resume it: the
-// session goes to the claim's abandoned record, naming who asked, the decision is persisted, and
-// the call answers the session it left. A retry in the claim's own session (fresh false) keeps the
-// session. The claim must run nothing when the decision is made: a claim that started between the
-// caller's read and the lock is refused, with nothing changed.
 func TestAnAskedRetryInANewSessionLeavesTheSessionBehindFirst(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,8 +51,6 @@ func TestAnAskedRetryInANewSessionLeavesTheSessionBehindFirst(t *testing.T) {
 	}
 }
 
-// The decision is made under the claim's lock against the claim as it stands then: a claim that
-// runs a process is refused, its session kept.
 func TestAnAskedRetryInANewSessionOfARunningClaimIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

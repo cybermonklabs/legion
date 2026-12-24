@@ -6,12 +6,16 @@
   "type": "module",
   "exports": {
     "./checks": "./checks/index.ts",
+    "./compositions": "./src/compositions/index.ts",
+    "./forms": "./src/forms/index.ts",
     "./theme.css": "./src/theme.css",
-    "./ui": "./src/ui/index.ts"
+    "./ui": "./src/ui/index.ts",
+    "./checks/built-css-tokens": "./checks/built-css-tokens.ts",
+    "./checks/contrast": "./checks/contrast.ts"
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 60000",
+    "test": "bun scripts/instrument-builds.ts dist && bun test --timeout 60000",
     "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {

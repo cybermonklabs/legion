@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskPullRequestRows keeps every queued row field that these upgrade and rollback consumers
-// compare: a surviving row must not lose its payload, attempt count, due time or error.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
-// idleReleaseRemovedVersion is 20261222043457_idle_release_removed.up.sql, which drops the
-// pod_resumes the declared waits' way back rewrites; its own way back makes that table again.
-// idleReleaseRemovedRelease names the release whose way back its header carries.
 const (
-	idleReleaseRemovedVersion = 20261222043457
+	idleReleaseRemovedVersion = 20261223203741
 	idleReleaseRemovedRelease = "the release with no idle pod release"
 )
 
@@ -57,10 +52,6 @@ func queueAndDecodeTaskAndWaitKinds(t *testing.T, st *Store) {
 	}
 }
 
-// Main at 8d2eb382 holds the SQL-catalog drop but none of the feature migrations below. The
-// baseline applies exactly main's set through that drop, not all versions below its stamp.
-// The retired registration id stays excluded so restoring that INSERT is a negative control:
-// Migrate must then fail because main already dropped outbox_kinds.
 func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -104,9 +95,6 @@ func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {
 	queueAndDecodeTaskAndWaitKinds(t, st)
 }
 
-// The kinds need no registration migration. Their authoritative rollback consumers still purge
-// rows an older decoder cannot run, with or without the historical SQL table, preserve every
-// other row whole, run twice, and permit the full schema and real queue consumers to reapply.
 func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows(t *testing.T) {
 	t.Parallel()
 	for _, historicalCatalog := range []bool{false, true} {
@@ -122,7 +110,6 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 			shape := schemaShape(t, st)
 			if historicalCatalog {
 				execAll(t, st, wayBackOf(t, dropOutboxKindsVersion, dropOutboxKindsRelease))
-				// This is the table an earlier feature build held, not a compatibility writer.
 				execAll(t, st, `insert into outbox_kinds (kind) values
 					('task_pull_requests_close'), ('task_copy_remove'), ('wait_due')`)
 			}
@@ -130,9 +117,6 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 				values ('issue_branch', 'LEGION-208', '{"generation":1}', 3, now(), 'a retained failure')`)
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueAndDecodeTaskAndWaitKinds(t, st)
-			// A rollback runs the way back of each migration above the declared waits' first, newest
-			// first: that of 20261222043457 makes again the pod_resumes the declared waits' way back
-			// rewrites, and that of 20261222043458 first gives back the check 20261222043457 left.
 			runTheWaysBack(t, openWayBackConn(t, st), 20261208231848, 0, "LEGION")
 			for run := 1; run <= 2; run++ {
 				execAll(t, st, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),

@@ -9,20 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// While the project is paused, the agent door's retry is refused PROJECT_PAUSED for the
-// controller, with the pause that stands and a sentence that names the controller's resume
-// operation as what lifts the pause, and nothing of the claim changes: no agent action undoes the
-// pause (retryAgent). The door's stop starts nothing and still runs. The controller's pod update
-// is refused PROJECT_PAUSED as well, before the daemon is asked anything (issuePodUpdate,
-// refusedForPause).
-//
-// The negative control is the pause check undone (retryAgent's refusedWhilePaused call, and
-// issuePodUpdate's refusedForPause): the retry reaches the agent, and the pod update is answered
-// 404 NO_POD by this daemon, which runs no pod update rounds.
 func TestWhilePausedTheAgentDoorRefusesRetryAndStillStops(t *testing.T) {
+	t.Parallel()
 	h := newPauseHarness(t)
 	grant := h.controllerSession()
-	// The tester its stop left queued, which its retry would start.
 	tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 	h.ready(tester, "ses_tester", 1)
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RoleTester),

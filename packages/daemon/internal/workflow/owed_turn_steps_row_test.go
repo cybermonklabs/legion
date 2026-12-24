@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The silence repairs weigh whether a worker is owed a turn on the row of its standing step
-// (record.StepRowOf), not another place of the same role. Task a's tester stands at planned step
-// 2, whose row holds no completion, beside completed rows of steps 1 and 3. Those completions do
-// not clear the standing step's owed turn. The planned reviewer step has no row, so its empty
-// step row still owes a turn. A worker with no open run uses its role's own claim (StepWorker).
-// Making StepRowOf return the first row of the role instead of matching the step is the control.
 func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -35,8 +29,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 		at       phase.Phase
 		role     claim.Role
 		position int
-		// want is the row the worker is weighed on, given the step it works.
-		want func(step record.RunningStep) record.PhaseRow
+		want     func(step record.RunningStep) record.PhaseRow
 	}{
 		{phase.Testing, claim.RoleTester, 2, func(record.RunningStep) record.PhaseRow { return rows[1] }},
 		{phase.Reviewing, claim.RoleReviewer, 4, func(step record.RunningStep) record.PhaseRow {
@@ -65,9 +58,6 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 	}
 }
 
-// A merger's terminating fact is read at its task's merging phase, even while another task keeps
-// the aggregate issue at implementing. Another task's merged pull request finishes no merge, and
-// the merging task's own merged pull request finishes no implementing step.
 func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	m := mergingTasks(t)
@@ -123,10 +113,6 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 	}
 }
 
-// The silence reader matches the swept claim to its stored open run, then reads that task's
-// scope and step row. Both tasks run implementer steps, under distinct numbered claims rather
-// than their plan keys. For each sweep the other task's row is completed: picking its run or row
-// loses the owed turn, while picking the role's own claim finds neither swept worker.
 func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -189,12 +175,6 @@ func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
 	}
 }
 
-// seedTwoImplementerTasks seeds on root a plan of two running tasks, each at a step of the
-// implementer's role: a, `implementer:impl-a tester`, at its step 1, and b,
-// `tester implementer:impl-b`, at its step 2, beside z, needing both and never started, the plan's
-// one task that no task needs, as intake requires (record.HoldPlanSinks). It seeds an open run of
-// each of those steps, under implA and implB, whose entries name the tasks entryA and entryB, b's
-// started a minute after a's, and answers the two runs, a's first.
 func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
 	t.Helper()
 	seedKeyed(t, pool, root.Key, root.Generation,

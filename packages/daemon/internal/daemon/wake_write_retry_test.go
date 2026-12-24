@@ -13,26 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// These tests make a write that keeps the daemon's record of a paced wake true fail at the real
-// database, on the daemon's own asynchronous path, and read what its retry (writeAgainUntilMade)
-// leaves behind: the let-out of a held catch-up (catchUpPacing.letOut).
-
-// testWriteRetry is the wait these tests give the retry of a failed wake write in place of the
-// daemon's wakeWriteRetry (catchUpPacing.retry), so a retry a test waits for comes within
-// milliseconds rather than fifteen seconds.
 const testWriteRetry = 20 * time.Millisecond
 
-// A held catch-up's place is let out by the pacer, and the write that makes its row due at the
-// let-out (catchUpPacing.release) is refused by the database. The place is spent, and nothing else
-// gives the row a due moment before the next boot, so the let-out is made again until it lands
-// (catchUpPacing.again). While the database refuses it the row stays held and its place is kept;
-// once the database takes it, the row is due at the let-out's own moment with the turns its place
-// waited recorded for its wake's line (record.ReleaseHeldCatchUp), its lane is woken once, and
-// its place is forgotten.
-//
-// The negative control is the let-out with no retry (letOut's again replaced by its one try, whose
-// failure is logged and nothing more): the row stays held at record.CatchUpHeldAt with its place
-// kept, and the test fails waiting for the row to come due.
 func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,7 +34,6 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 		defer wokenMu.Unlock()
 		woken = append(woken, issue+" "+string(kind))
 	}
-	// The fresh pacer's first turn is spent, so the held row waits for the next one.
 	pacing.pacer.Join(wakepace.Second)
 	id := pacedCatchUp(t, pool, records, root, 1, wakeOrigin, record.CatchUpHeldAt)
 	open := refuseWrites(t, pool, "outbox", "old.next_at is distinct from new.next_at")
@@ -82,8 +63,6 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	if at := pacing.estimate(id); !at.Equal(turn) {
 		t.Fatalf("the held catch-up's place estimates %s; want the pacer's next turn, %s", at, turn)
 	}
-	// The let-out runs on the pacer's turn, here the test's own goroutine, and its first write is
-	// refused there.
 	letOutCatchUps(t, clock, 1)
 	const releaseFailed = "wake: could not let out a held catch-up; trying again"
 	if count(logs, releaseFailed) == 0 {
