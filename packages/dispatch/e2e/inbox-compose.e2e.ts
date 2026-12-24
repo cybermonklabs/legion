@@ -1022,20 +1022,19 @@ test("New Message that could not load offline reloads through Reload to retry", 
   await page.goto("/");
   await expect(newMessage(page)).toBeVisible();
   const warm = await held.promise;
+  const panel = page.getByRole("region", { name: "New message" });
   await context.setOffline(true);
   try {
     await warm.abort("internetdisconnected");
     await newMessage(page).click();
-    await expect(composeDialog(page).getByRole("alert")).toContainText(
-      "Could not load New Message"
-    );
+    await expect(panel.getByRole("alert")).toContainText("Could not load New Message");
   } finally {
     await context.setOffline(false);
   }
   await page.unroute(compose);
   await Promise.all([
     page.waitForEvent("load"),
-    composeDialog(page).getByRole("button", { name: "Reload to retry", exact: true }).click(),
+    panel.getByRole("button", { name: "Reload to retry", exact: true }).click(),
   ]);
   await newMessage(page).click();
   await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();

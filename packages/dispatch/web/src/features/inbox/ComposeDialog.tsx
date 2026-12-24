@@ -1,8 +1,9 @@
-import { Button, Dialog, DialogPopup } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { lastReadEnd, readsInFlight } from "../../lib/read-observation";
-import { dangerText } from "../../theme/shell-classes";
+import { borderDefault, card, dangerText } from "../../theme/shell-classes";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
+import { useDialog } from "../shell/useDialog";
 import type { ComposeDialogBody } from "./ComposeDialogBody";
 
 const NETWORK_QUIET_MS = 3_000;
@@ -75,6 +76,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   );
   const Body = view.body;
   const reload = usePersonReload();
+  const panel = useDialog<HTMLElement>({ onClose, open: Body === undefined });
   useEffect(() => {
     if (Body !== undefined) return;
     let watching = true;
@@ -92,28 +94,25 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   }, [Body]);
   if (Body !== undefined) return <Body onClose={onClose} />;
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
+    <section
+      aria-label="New message"
+      className={`fixed left-1/2 top-1/2 z-(--layer-modal) -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border p-4 shadow-lg ${card} ${borderDefault}`}
+      ref={panel.containerRef}
     >
-      <DialogPopup aria-label="New message" className="space-y-3">
-        {view.failed ? (
-          <p role="alert">
-            Could not load New Message. Check your connection, then reload the page and try again.
-          </p>
-        ) : (
-          <p role="status">Loading New Message…</p>
-        )}
-        {reload.held ? (
-          <p className={`text-sm ${dangerText}`} role="status">
-            {UNSAVED_HOLD_WORDS}
-          </p>
-        ) : null}
-        <Button onClick={onClose}>Close</Button>
-        {view.failed ? <Button onClick={reload.press}>Reload to retry</Button> : null}
-      </DialogPopup>
-    </Dialog>
+      {view.failed ? (
+        <p role="alert">
+          Could not load New Message. Check your connection, then reload the page and try again.
+        </p>
+      ) : (
+        <p role="status">Loading New Message…</p>
+      )}
+      {reload.held ? (
+        <p className={`text-sm ${dangerText}`} role="status">
+          {UNSAVED_HOLD_WORDS}
+        </p>
+      ) : null}
+      <Button onClick={onClose}>Close</Button>
+      {view.failed ? <Button onClick={reload.press}>Reload to retry</Button> : null}
+    </section>
   );
 }
