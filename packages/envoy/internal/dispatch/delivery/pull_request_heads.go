@@ -524,18 +524,24 @@ func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int)
 	return repo, nil
 }
 
-func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, number int) (string, error) {
-	var readVia string
-	err := db.QueryRow(ctx, `
-		select coalesce(read_via, '') from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
-	`, repoFull, number).Scan(&readVia)
+// pullRequestReadVia reads, in one query, the repository the row was learned through (read_via)
+// and the repository its url names where that is another one than the row's key, with the row's
+// own number, and the row has no read_via: a parent's pull request a fork's commit read keyed
+// under the fork, where the App is installed on the parent (readThroughRowKey), by the rule the
+// parent pull requests move reads such a row by (pull_request_heads_moves_to). Each is "" where
+// the row has none, or no row is stored.
+func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, number int) (readVia, own string, err error) {
+	err = db.QueryRow(ctx, `
+		select coalesce(read_via, ''), coalesce(pull_request_heads_moves_to(repo, number, url, read_via), '')
+		from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
+	`, repoFull, number).Scan(&readVia, &own)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return "", "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the repository %s#%d was learned through: %w", repoFull, number, err)
+		return "", "", fmt.Errorf("read the repository %s#%d was learned through: %w", repoFull, number, err)
 	}
-	return readVia, nil
+	return readVia, own, nil
 }
 
 func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
@@ -2363,7 +2369,7 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 	held := err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource
 	if held && read.readVia != "" {
 		var readVia string
-		readVia, err = pullRequestReadVia(ctx, pool, read.head.Repo, read.head.Number)
+		readVia, _, err = pullRequestReadVia(ctx, pool, read.head.Repo, read.head.Number)
 		held = err == nil && readVia == read.readVia
 	}
 	if held {
@@ -2671,47 +2677,55 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 	return base
 }
 
-// readThroughRowKey's reads, of repoFull's parent and of the parent's installation, end at the
-// GitHub deadline ctx carries (GitHubCall): the client bounds the installation lookup only by its
-// own limit of one call, so a lookup a results read makes near its deadline would otherwise run
+// readThroughRowKey answers the key of payload's row in a read of repoFull's commit, the repository
+// it is read via, and, for a parent's pull request of a repository the App is installed on (keyed
+// under repoFull), that repository and its installation token: the pull request's own, from which
+// its commits are paged. Its reads, of repoFull's parent and of the parent's installation, end at
+// the GitHub deadline ctx carries (GitHubCall): the client bounds the installation lookup only by
+// its own limit of one call, so a lookup a results read makes near its deadline would otherwise run
 // past it.
-func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, skip bool, err error) {
+func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia, ownRepo, ownToken string, skip bool, err error) {
 	base := crossRepositoryBase(payload, repoFull)
 	if base == "" {
-		return repoFull, "", false, nil
+		return repoFull, "", "", "", false, nil
 	}
 	ctx, keyed := GitHubCall(ctx)
 	defer func() { err = keyed(err) }()
 	parentOfFork, err := forkParent(ctx)
 	if err != nil {
 		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
-			return "", "", true, nil
+			return "", "", "", "", true, nil
 		}
 		_, limited := githubapp.AsRateLimit(err)
-		return "", "", !limited, fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
+		return "", "", "", "", !limited, fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
 	}
 	parent := parentRepositoryOf(payload, repoFull, parentOfFork)
 	if parent == "" {
 		slog.Info("dispatch delivery: a commit's pull request is of a repository neither its own nor its parent",
 			"repo", repoFull, "number", payload.Number, "base_repo", base, "parent", parentOfFork)
-		return "", "", true, nil
+		return "", "", "", "", true, nil
 	}
 	parentOwner, parentName, splitErr := refs.SplitGitHubRepo(parent)
 	if splitErr != nil {
-		return repoFull, "", false, nil
+		return repoFull, "", "", "", false, nil
 	}
 	installed, err := installedForEvents(ctx, client, parentOwner, parentName)
 	if err != nil {
 		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
-			return "", "", true, nil
+			return "", "", "", "", true, nil
 		}
 		_, limited := githubapp.AsRateLimit(err)
-		return "", "", !limited, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
+		return "", "", "", "", !limited, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
 	}
-	if installed {
-		return repoFull, "", false, nil
+	if !installed {
+		return parent, repoFull, "", "", false, nil
 	}
-	return parent, repoFull, false, nil
+	token, err := client.RepositoryToken(ctx, parentOwner, parentName)
+	if err != nil {
+		_, limited := githubapp.AsRateLimit(err)
+		return "", "", "", "", !limited, fmt.Errorf("mint the installation token of %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
+	}
+	return repoFull, "", parent, token, false, nil
 }
 
 func mergeCommitOf(payload pullRequestPayload) string {
@@ -2725,24 +2739,39 @@ func mergeCommitOf(payload pullRequestPayload) string {
 // read its count, base and head; a payload of the list of a commit's pull requests carries no
 // count, and the history read reads the pull request where it needs them.
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, heldTo, pullRepo string, payload pullRequestPayload, stored *commitKeys) (headAttributionResult, error) {
+	return a.attributePayloadFrom(ctx, waits, logger, pool, client, messages, writer, tokenFor(ctx, client, heldTo), heldTo, pullRepo, pullRepo, payload, stored)
+}
+
+// attributePayloadFrom is attributePayload, the pull request keyed under pullRepo, held to heldTo,
+// with its history paged from commitsRepo's `/pulls/{n}/commits` with token: the pull request's
+// own repository, which is pullRepo but for a parent's pull request keyed under the fork
+// (readThroughRowKey, readOwnRepository).
+func (a *Attributor) attributePayloadFrom(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, token func() (string, error), heldTo, pullRepo, commitsRepo string, payload pullRequestPayload, stored *commitKeys) (headAttributionResult, error) {
 	read := payloadRead(heldTo, pullRepo, payload, stored, messages == nil, writer, logger)
-	attributed, err := a.attributeHead(ctx, waits, logger, pool, client, tokenFor(ctx, client, heldTo), messages, read.facts, read.headRepo, pullRepo, payload.Number, read.history)
+	read.commitsRepo, read.token = commitsRepo, token
+	attributed, err := a.attributeHead(ctx, waits, logger, pool, client, read.token, messages, read.facts, read.headRepo, read.commitsRepo, payload.Number, read.history)
 	return read.finished(attributed, err)
 }
 
+// payloadAttribution's commitsRepo is the repository the pull request's history is paged from,
+// with token: pullRepo but for a parent's pull request keyed under the fork, whose history is the
+// parent's (readThroughRowKey).
 type payloadAttribution struct {
-	facts    attributionFacts
-	headRepo string
-	pullRepo string
-	history  historyOptions
+	facts       attributionFacts
+	headRepo    string
+	pullRepo    string
+	commitsRepo string
+	token       func() (string, error)
+	history     historyOptions
 }
 
 // payloadRead is payload's attribution's inputs (payloadAttribution) for a pull request of pullRepo
 // held to heldTo (attributePayload): delivery, a read with no request's memo, writes its line of
-// calls to logger, and writer is its history read's fills option (historyOptions.fills).
+// calls to logger, and writer is its history read's fills option (historyOptions.fills). Its
+// history is paged from pullRepo with heldTo's token until the caller says otherwise.
 func payloadRead(heldTo, pullRepo string, payload pullRequestPayload, stored *commitKeys, delivery, writer bool, logger *slog.Logger) payloadAttribution {
 	read := payloadAttribution{
-		facts: heldFacts(heldTo, pullRepo, payload), headRepo: heldHeadRepository(payload, heldTo, pullRepo), pullRepo: pullRepo,
+		facts: heldFacts(heldTo, pullRepo, payload), headRepo: heldHeadRepository(payload, heldTo, pullRepo), pullRepo: pullRepo, commitsRepo: pullRepo,
 	}
 	read.facts.historyKeys = stored
 	read.history = historyOptions{head: payload.Head.SHA, base: payload.Base.SHA, fills: writer}
@@ -2870,7 +2899,7 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	read, err := a.freshPullRequestHead(ctx, waits, logger, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead})
+	read, err := a.freshPullRequestHead(ctx, waits, logger, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead, ownPullRequest: owedRead})
 	return read.answered && read.head.AttributionComplete, err
 }
 
@@ -2880,9 +2909,15 @@ type headRefresh struct {
 	refusal  error
 }
 
+// headReadMode is how a caller reads a row. ownPullRequest marks a caller that names the
+// repository's own pull request of the number (the merge window's list of the repository, a link
+// to it, the close step): its read never follows the row's url to a parent's pull request keyed
+// under the fork (readOwnRepository), which would answer another pull request than the one the
+// caller acts on. forClose implies it, since the close step closes repoFull's own pull request.
 type headReadMode struct {
-	owedRead bool
-	forClose bool
+	owedRead       bool
+	forClose       bool
+	ownPullRequest bool
 }
 
 // freshPullRequestHead drops the pull request's stored row from the read ctx carries (ReadScope)
@@ -2893,7 +2928,7 @@ func (a *Attributor) freshPullRequestHead(
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRefresh, error) {
 	defer readScopeOf(ctx).forgetStoredHistory(repoFull, number)
-	read, stamp, err := a.readPullRequestHead(ctx, waits, logger, pool, client, messages, HeadAnswers{}, repoFull, number, now, mode.forClose)
+	read, stamp, err := a.readPullRequestHead(ctx, waits, logger, pool, client, messages, HeadAnswers{}, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
 	if stamp {
 		refused := errors.Join(read.refusal, err)
 		if !mode.owedRead && a.servesWindow(repoFull) {
@@ -2942,13 +2977,13 @@ type headRead struct {
 
 func (a *Attributor) readPullRequestHead(
 	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client,
-	messages *CommitMessageReads, answers HeadAnswers, repoFull string, number int, now time.Time, forClose bool,
+	messages *CommitMessageReads, answers HeadAnswers, repoFull string, number int, now time.Time, forClose, ownPullRequest bool,
 ) (headRead, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return headRead{}, true, err
 	}
-	readVia, err := pullRequestReadVia(ctx, pool, repoFull, number)
+	readVia, ownRepo, err := pullRequestReadVia(ctx, pool, repoFull, number)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -2966,14 +3001,30 @@ func (a *Attributor) readPullRequestHead(
 		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	token := func() (string, error) { return mintToken(ctx, client, tokenOwner, tokenRepo) }
-	payload, _, err := messages.pullRequest(ctx, waits, client, token, owner, repo, number)
-	if err != nil {
-		if PullRequestRefused(err) {
-			return headRead{refusal: err}, true, nil
+	commitsRepo, commitsToken := repoFull, token
+	var payload pullRequestPayload
+	// A caller that acts on repoFull's own pull request of the number (the close step closes it,
+	// the merge window repairs it: headReadMode.ownPullRequest) must read that pull request, never
+	// the parent's the row's url may name.
+	if ownRepo != "" && readVia == "" && !ownPullRequest {
+		own, ownPayload, ownToken, err := a.readOwnRepository(ctx, waits, client, repoFull, ownRepo, number)
+		if err != nil {
+			return headRead{}, false, err
 		}
-		return headRead{}, false, err
+		if own != "" {
+			payload, commitsRepo = ownPayload, own
+			commitsToken = func() (string, error) { return ownToken, nil }
+		}
 	}
-	attributed, err := a.attributePayload(ctx, waits, logger, pool, client, messages, messages == nil, heldTo, repoFull, payload, nil)
+	if commitsRepo == repoFull {
+		if payload, _, err = messages.pullRequest(ctx, waits, client, token, owner, repo, number); err != nil {
+			if PullRequestRefused(err) {
+				return headRead{refusal: err}, true, nil
+			}
+			return headRead{}, false, err
+		}
+	}
+	attributed, err := a.attributePayloadFrom(ctx, waits, logger, pool, client, messages, messages == nil, commitsToken, heldTo, repoFull, commitsRepo, payload, nil)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -3042,6 +3093,40 @@ func (a *Attributor) readPullRequestHead(
 	}, false, nil
 }
 
+// readOwnRepository reads a parent's pull request a fork's commit read keyed under the fork
+// (repoFull), where the App is installed on the parent (readThroughRowKey), from own, the
+// repository the row's url names (pullRequestReadVia), with that repository's installation token:
+// the fork's pull request of the same number is another pull request. It answers own, the pull
+// request and the token, or "" where the App cannot read own, or own's pull request of the number
+// is not one of another repository whose head lives in repoFull (crossRepositoryBase: a fork's
+// rename or a transfer names another head repository; a parent's rename keeps the head in
+// repoFull and is read). The refresh then reads repoFull as for any other row. A rate limit, or a
+// read that failed, is answered as the error.
+func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, client *githubapp.Client, repoFull, own string, number int) (string, pullRequestPayload, string, error) {
+	owner, repo, err := refs.SplitGitHubRepo(own)
+	if err != nil {
+		return "", pullRequestPayload{}, "", nil
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		if RepositoryUnreadable(err) || errors.Is(err, githubapp.ErrInstallationSuspended) {
+			return "", pullRequestPayload{}, "", nil
+		}
+		return "", pullRequestPayload{}, "", fmt.Errorf("mint installation token for %s PR #%d, the pull request %s#%d is: %w", own, number, repoFull, number, err)
+	}
+	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
+	if err != nil {
+		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
+			return "", pullRequestPayload{}, "", nil
+		}
+		return "", pullRequestPayload{}, "", err
+	}
+	if crossRepositoryBase(payload, repoFull) == "" {
+		return "", pullRequestPayload{}, "", nil
+	}
+	return own, payload, token, nil
+}
+
 // ReadPullRequestHead makes the GitHub reads RefreshPullRequestHead makes, but writes no head row.
 // Its caller adds the answer to its request's HeadAnswers, and a failed history read's stand-in
 // reads the stored rows as those answers lay them (headStandIn.judge). Where readPullRequestHead
@@ -3053,7 +3138,7 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, messages.logger(), pool, client, messages, answers, repoFull, number, now, false)
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, messages.logger(), pool, client, messages, answers, repoFull, number, now, false, false)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err
@@ -3189,10 +3274,12 @@ type CommitPulls struct {
 // pull request's is, by its branch and commits alone (heldFacts); its history is read from its own
 // repository (attributePayload), and its stored keys from its own row. Where the App is installed
 // on the parent, the parent's own `pull_request` events keep its row, under the parent and
-// attributed against it, and the read keys the answer under repoFull. Each such answer costs one
-// installation lookup (installedForEvents), which nothing caches. A rate limit on that lookup, or on
-// the read of repoFull's parent, answers the rows of the pull requests before it with the limit, as
-// a failed attribution does. Other lookup errors leave that pull request unstored and make the
+// attributed against it, and the read keys the answer under repoFull, but pages the pull request's
+// commits from the parent with the parent's installation token (readThroughRowKey): the fork's pull
+// request of the same number is another one. Each such answer costs one installation lookup
+// (installedForEvents), which nothing caches. A rate limit on that lookup, on the parent's token, or
+// on the read of repoFull's parent, answers the rows of the pull requests before it with the limit,
+// as a failed attribution does. Other lookup errors leave that pull request unstored and make the
 // discovery incomplete, while the read goes on. A pull request of that shape whose base is any
 // other repository is another fork's: it is stored nowhere (readThroughRowKey). The read keys every
 // pull request before it attributes any. Its reads wait between their tries on the Attributor's page
@@ -3263,7 +3350,7 @@ func (a *Attributor) readCommitPulls(
 		if base := payload.Base.Repo.FullName; base == "" || !strings.EqualFold(base, repoFull) {
 			pulls.OtherBase = true
 		}
-		key, readVia, skip, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
+		key, readVia, ownRepo, ownToken, skip, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
 		if err != nil && !skip {
 			stopErr = err
 			break
@@ -3272,7 +3359,7 @@ func (a *Attributor) readCommitPulls(
 			lookupErr = err
 		}
 		if !skip {
-			kept, keys = append(kept, payload), append(keys, readThroughKey{repo: key, readVia: readVia})
+			kept, keys = append(kept, payload), append(keys, readThroughKey{repo: key, readVia: readVia, ownRepo: ownRepo, ownToken: ownToken})
 		}
 	}
 	repos, numbers := storedHistoryNumbers(kept, keys)
@@ -3288,11 +3375,16 @@ func (a *Attributor) readCommitPulls(
 	for index, payload := range kept {
 		reads[index] = payloadRead(repoFull, keys[index].repo, payload, stored[keys[index].repo][payload.Number].keysFor(payload),
 			messages == nil, writer, messages.logger())
+		reads[index].token = tokenFor(ctx, client, repoFull)
+		if own := keys[index]; own.ownRepo != "" {
+			ownToken := own.ownToken
+			reads[index].commitsRepo, reads[index].token = own.ownRepo, func() (string, error) { return ownToken, nil }
+		}
 	}
 	attribute := func(index int) (headAttributionResult, error) {
 		read := reads[index]
-		attributed, err := a.attributeHead(ctx, a.waits, messages.logger(), pool, client, tokenFor(ctx, client, repoFull), messages,
-			read.facts, read.headRepo, read.pullRepo, kept[index].Number, read.history)
+		attributed, err := a.attributeHead(ctx, a.waits, messages.logger(), pool, client, read.token, messages,
+			read.facts, read.headRepo, read.commitsRepo, kept[index].Number, read.history)
 		return read.finished(attributed, err)
 	}
 	if messages != nil && hasCallSlots(ctx) {
@@ -3323,8 +3415,11 @@ func (a *Attributor) readCommitPulls(
 	return pulls, lookupErr
 }
 
+// readThroughKey is the key and read_via a commit read stores a pull request under, and ownRepo
+// and ownToken the repository and token its history is paged from where that is not the key
+// (readThroughRowKey).
 type readThroughKey struct {
-	repo, readVia string
+	repo, readVia, ownRepo, ownToken string
 }
 
 func storedHistoryNumbers(payloads []pullRequestPayload, keys []readThroughKey) (repos []string, numbers map[string][]int32) {
@@ -3386,7 +3481,7 @@ func (a *Attributor) startHistories(ctx context.Context, pool *store.Pool, clien
 		if !s.first[index].commitMessagesCanDecide() || read.facts.historyKeys != nil {
 			continue
 		}
-		owner, repo, err := refs.SplitGitHubRepo(read.pullRepo)
+		owner, repo, err := refs.SplitGitHubRepo(read.commitsRepo)
 		if err != nil {
 			s.first[index], s.errs[index] = headAttributionResult{source: string(sourceNone)}, err
 			break
@@ -3402,7 +3497,11 @@ func (a *Attributor) startHistories(ctx context.Context, pool *store.Pool, clien
 				history.err = err
 				return
 			}
-			history.messages, history.err = a.readHistory(readCtx, a.waits, client, tokenFor(readCtx, client, read.facts.Repo), messages,
+			token := tokenFor(readCtx, client, read.facts.Repo)
+			if !strings.EqualFold(read.commitsRepo, read.pullRepo) {
+				token = read.token
+			}
+			history.messages, history.err = a.readHistory(readCtx, a.waits, client, token, messages,
 				owner, repo, payloads[index].Number, read.history)
 		}()
 	}

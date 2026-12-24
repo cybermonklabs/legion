@@ -701,7 +701,7 @@ func foldWriterStamp(t *testing.T, ctx context.Context, pool *store.Pool, tx pgx
 	ctx = WithReadID(ctx, foldStampRead)
 	now := *head.CheckedAt
 	read, stamp, err := NewAttributor().readPullRequestHead(ctx, noPageWaits{}, silentLog, pool, foldRefusingGitHub(t), nil, HeadAnswers{},
-		head.Repo, head.Number, now, false)
+		head.Repo, head.Number, now, false, false)
 	if !stamp || !errors.Is(read.refusal, ErrPullRequestNotFound) {
 		t.Fatalf("the writer's refresh of %s#%d read %+v, %t, %v; want GitHub's refusal to stamp", head.Repo, head.Number, read, stamp, err)
 	}
