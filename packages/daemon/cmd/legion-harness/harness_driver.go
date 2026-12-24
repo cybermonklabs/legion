@@ -429,8 +429,12 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		return err
 	}
 	defer stopTracing()
+	build, err := driverBuildRevision()
+	if err != nil {
+		return err
+	}
 	log, err := dialHarnessLog(ctx, hf, sessionlog.Config{
-		Lease: df.lease, Operators: hf.operators, MaxActiveDescendants: df.maxActiveDescendants,
+		Lease: df.lease, Operators: hf.operators, MaxActiveDescendants: df.maxActiveDescendants, DriverRevision: build,
 	})
 	if err != nil {
 		return err
@@ -574,8 +578,12 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolU
 		return err
 	}
 	defer stopTracing()
+	build, err := driverBuildRevision()
+	if err != nil {
+		return err
+	}
 	log, err := openHarnessLog(ctx, harnessFlags{dsnFile: dsnFile}, sessionlog.Config{
-		Lease: df.lease, MaxActiveDescendants: df.maxActiveDescendants,
+		Lease: df.lease, MaxActiveDescendants: df.maxActiveDescendants, DriverRevision: build,
 	})
 	if err != nil {
 		return err

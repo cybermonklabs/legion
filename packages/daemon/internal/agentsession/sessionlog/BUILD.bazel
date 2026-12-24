@@ -7,6 +7,7 @@ go_library(
         "append.go",
         "log.go",
         "pg.go",
+        "quarantine.go",
         "read.go",
         "registry.go",
         "stops.go",
@@ -40,6 +41,7 @@ go_test(
         "contract_test.go",
         "fence_test.go",
         "log_test.go",
+        "quarantine_test.go",
     ],
     args = [
         "-test.skip",

@@ -285,7 +285,7 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 // legionacp.MethodTurnEnded; to others, which may answer an unknown notification with an error,
 // none is sent.
 func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ acp.InitializeResponse, err error) {
-	defer asRefusal(&err)
+	defer c.asRefusal(&err)
 	_, optedIn := params.ClientCapabilities.Meta[legionacp.KeyExtensions]
 	c.mu.Lock()
 	c.legion = optedIn
@@ -317,7 +317,7 @@ func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ ac
 }
 
 func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (_ acp.AuthenticateResponse, err error) {
-	defer asRefusal(&err)
+	defer c.asRefusal(&err)
 	if len(c.callers) == 0 || params.MethodId != legionacp.AuthMethodToken {
 		return acp.AuthenticateResponse{}, invalidParams("this connection offers no authentication method %q", params.MethodId)
 	}
@@ -353,7 +353,7 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
 // executor, else none); the tools; and a delivery id, the session's key, under which a repeated
 // session/new answers the first session.
 func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
-	defer asRefusal(&err)
+	defer c.asRefusal(&err)
 	actor, err := c.actorOf(params.Meta)
 	if err != nil {
 		return acp.NewSessionResponse{}, actorError("", actor, err)
@@ -404,7 +404,7 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		return acp.NewSessionResponse{}, logError(sid, err)
 	}
 	snap, err := c.g.log.Load(ctx, sid)
-	if err != nil {
+	if err != nil && snap.Head.QuarantineReason == "" {
 		return acp.NewSessionResponse{}, logError(sid, err)
 	}
 	c.stream(sid, snap.Head.HeadSeq+1)
@@ -416,7 +416,7 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 // after them. With legionacp.KeyAfterSeq at or past what the checkpoint covers, it replays only
 // the events after that seq, for a client that saw the rest.
 func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (_ acp.LoadSessionResponse, err error) {
-	defer asRefusal(&err)
+	defer c.asRefusal(&err)
 	actor, err := c.actorOf(params.Meta)
 	if err != nil {
 		return acp.LoadSessionResponse{}, actorError(string(params.SessionId), actor, err)
@@ -433,6 +433,34 @@ func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (
 		return acp.LoadSessionResponse{}, logError(sid, err)
 	}
 	snap, err := c.g.log.Load(ctx, sid)
+	if stop := snap.Head.UnreadableAt; stop > 0 {
+		r := c.newReplay(sid)
+		next := int64(1)
+		if afterSeq != nil && *afterSeq >= 0 && *afterSeq < stop {
+			next = *afterSeq + 1
+		}
+		for next < stop {
+			events, err := c.g.log.Range(ctx, sid, next, min(next+pageSize, stop)-1)
+			if err != nil {
+				return acp.LoadSessionResponse{}, logError(sid, err)
+			}
+			if len(events) == 0 {
+				break
+			}
+			for _, ev := range events {
+				if err := r.event(ctx, ev); err != nil {
+					return acp.LoadSessionResponse{}, err
+				}
+				next = ev.Seq + 1
+			}
+		}
+		c.stream(sid, snap.Head.HeadSeq+1)
+		resp := acp.LoadSessionResponse{}
+		if err := resp.Meta.Set(legionacp.KeyLoad, legionacp.LoadResult{HeadSeq: snap.Head.HeadSeq, ReplayStoppedAt: stop}); err != nil {
+			return acp.LoadSessionResponse{}, err
+		}
+		return resp, nil
+	}
 	if err != nil {
 		return acp.LoadSessionResponse{}, logError(sid, err)
 	}
@@ -496,7 +524,7 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
 // through legionacp.MethodSubmit, which answers at once. A prompt that names no delivery id has
 // one from deliveryReader, so the client's retry of one JSON-RPC request is one input.
 func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
-	defer asRefusal(&err)
+	defer c.asRefusal(&err)
 	arrival := arrivalOf(params.Meta)
 	defer c.committed(string(params.SessionId), arrival)
 	actor, err := c.actorOf(params.Meta)
@@ -521,8 +549,20 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
 		return acp.PromptResponse{}, logError(sid, err)
 	}
+	c.mu.Lock()
+	s := c.streams[sid]
+	c.mu.Unlock()
+	if s != nil {
+		select {
+		case <-s.failed:
+			if s.failure != nil {
+				return acp.PromptResponse{}, s.failure
+			}
+		default:
+		}
+	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendPrompt(c.ctx, sid, actor, in, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendPrompt(c.ctx, sid, actor, in, sessionlog.AppendOpts{RequireRunnable: true})
 	c.committed(string(params.SessionId), arrival)
 	if err != nil {
 		return acp.PromptResponse{}, err
@@ -622,7 +662,8 @@ func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, actor event.Act
 // it reads it. It commits after the inputs of the prompts this connection read before it, so it
 // cancels the turn they start. session/cancel is a notification, with no JSON-RPC id to derive a
 // delivery id from, so each gets a new one.
-func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) error {
+func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) (err error) {
+	defer c.asRefusal(&err)
 	actor, err := c.actorOf(params.Meta)
 	if err == nil {
 		err = c.cancelRequest(ctx, params, actor)
@@ -648,7 +689,7 @@ func (c *conn) cancelRequest(ctx context.Context, params acp.CancelNotification,
 
 // CloseSession asks the session's driver to end it, as legionacp.MethodClose does.
 func (c *conn) CloseSession(ctx context.Context, params acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
-	defer asRefusal(&err)
+	defer c.asRefusal(&err)
 	actor, err := c.actorOf(params.Meta)
 	if err != nil {
 		return acp.CloseSessionResponse{}, actorError(string(params.SessionId), actor, err)
@@ -657,8 +698,12 @@ func (c *conn) CloseSession(ctx context.Context, params acp.CloseSessionRequest)
 	if err := metaValue(params.Meta, legionacp.KeyDeliveryID, &deliveryID); err != nil {
 		return acp.CloseSessionResponse{}, err
 	}
-	_, err = c.closeSession(ctx, actor, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
-	return acp.CloseSessionResponse{}, err
+	committed, err := c.closeSession(ctx, actor, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
+	var resp acp.CloseSessionResponse
+	if err == nil && committed.QuarantineReason != "" {
+		err = resp.Meta.Set(legionacp.KeyQuarantineReason, committed.QuarantineReason)
+	}
+	return resp, err
 }
 
 func (c *conn) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {

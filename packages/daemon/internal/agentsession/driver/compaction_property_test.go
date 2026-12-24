@@ -139,7 +139,8 @@ func TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing(t *testing.T) {
 	var wrote, none int
 	for seed := uint64(1); seed <= 400; seed++ {
 		g := generateWindow(t, rand.New(rand.NewPCG(seed, 0x34)))
-		s := &session{d: &Driver{cfg: g.cfg}, window: g.window, routes: []modelcall.Route{g.route}}
+		// A summary's request marks the session's lease (summarizer); a bare lease of no driver takes it.
+		s := &session{d: &Driver{cfg: g.cfg}, window: g.window, routes: []modelcall.Route{g.route}, lease: &lease{r: &renewer{}}}
 		sizing := s.imageEstimate()
 		before := windowHeadTokens(&g.head) + sizing.itemTokens(g.window.Checkpoint.WindowItems)
 		kept := windowHeadTokens(&g.head)

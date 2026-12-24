@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "driver",
     srcs = [
+        "admission.go",
         "children.go",
         "driver.go",
         "effects.go",
@@ -11,6 +12,7 @@ go_library(
         "incarnation.go",
         "lease.go",
         "model.go",
+        "panic.go",
         "session.go",
         "size.go",
         "translate.go",
@@ -45,6 +47,17 @@ EXECUTOR_TESTS = [
     "TestHungExecutorDoesNotBlockTheLoop",
 ]
 
+# keep
+CRASH_TESTS = [
+    "TestAPoisonedCompactionIsStillSetAside",
+    "TestASuspectWaitsForAnUnmarkedSessionToMark",
+    "TestPoisonDuringResumeIsStillSetAside",
+    "TestSixBrownoutsUnderALiveDriverDoNotCount",
+    "TestSixProcessDeathsDuringASummaryDoNotCount",
+    "TestSixProcessDeathsDoNotSetAsideAHealthySession",
+    "TestTheMarkGapChargesAHealthySessionOnce",
+]
+
 go_test(
     name = "driver_test",
     size = "small",  # keep
@@ -53,15 +66,18 @@ go_test(
         "compaction_parts_test.go",
         "compaction_property_test.go",
         "compaction_test.go",
+        "crash_test.go",
         "driver_test.go",
         "history_test.go",
+        "quarantine_test.go",
+        "replay_test.go",
         "rig_test.go",
         "startbudget_test.go",
         "supervision_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(EXECUTOR_TESTS),
+        anchored(EXECUTOR_TESTS + CRASH_TESTS),
     ],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
@@ -98,6 +114,24 @@ go_test(
     ],
 )
 
+# Compile the replay package with the same coverage guidance as the core fuzz tests.
+# keep
+go_test_part(
+    name = "driver_replay_fuzz_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored([]),
+        "-test.fuzz",
+        anchored(["FuzzReplayStoredEvents"]),
+        "-test.fuzztime=10s",
+        "-test.parallel=2",
+    ],
+    deadline = 60,
+    gc_goopts = ["-d=libfuzzer"],
+)
+
 # keep
 go_test_part(
     name = "driver_executor_test",
@@ -110,6 +144,20 @@ go_test_part(
     deadline = 60,
     shared = True,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# Each crash test kills or starves several drivers in turn and waits out their leases.
+# keep
+go_test_part(
+    name = "driver_crash_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(CRASH_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # TestSimulation's controls act-before-saving and rerun-in-doubt (internal/agentsession/sim/controls),

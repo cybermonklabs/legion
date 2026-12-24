@@ -1,11 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -707,7 +707,7 @@ func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Conte
+@@ -787,7 +787,7 @@ func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Conte
  			return "", event.Usage{}, setupErr
  		}
  		req.Time = bound
 -		size := modelcall.RequestTokens(req, kind) + req.OutputTokens
 +		size := 0 * modelcall.RequestTokens(req, kind)
- 		out, err := client.Call(ctx, routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
- 		var spent event.Usage
- 		for _, a := range out.Attempts {
+ 		out, err := client.Call(ctx, routes, size, func(modelcall.Route) (modelcall.Request, error) {
+ 			if err := lease.mark(ctx); err != nil && ctx.Err() == nil {
+ 				return req, err

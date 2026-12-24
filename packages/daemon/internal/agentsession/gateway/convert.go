@@ -356,6 +356,9 @@ func (r replayer) checkpoint(ctx context.Context, ev event.Event) error {
 }
 
 func (r replayer) event(ctx context.Context, ev event.Event) error {
+	if err := ev.CheckLayout(); err != nil {
+		return err
+	}
 	var updates []acp.SessionUpdate
 	meta := updateMeta{seq: ev.Seq}
 	switch ev.Kind {

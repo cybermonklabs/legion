@@ -123,10 +123,17 @@ func (s *session) callModel(e core.CallModel) error {
 	s.model = run
 	client := s.client()
 	// A route whose known context window cannot hold the request is skipped with no call.
-	routes, done, size := s.routes, s.modelDone, s.requestTokens()
+	routes, done, size, lease := s.routes, s.modelDone, s.requestTokens(), s.lease
 	go func() {
+		var result modelResult
+		result.run = run
+		defer func() { done <- result }()
+		defer catchSessionPanic(&result.err)
 		request := func(route modelcall.Route) (modelcall.Request, error) {
 			if route.Route == firstRoute.Route {
+				if err := lease.mark(ctx); err != nil && ctx.Err() == nil {
+					return firstReq, err
+				}
 				return firstReq, nil
 			}
 			req, err := window.Build(current, reqctx.RouteTarget(route))
@@ -164,7 +171,7 @@ func (s *session) callModel(e core.CallModel) error {
 			}
 			return nil
 		})
-		done <- modelResult{run: run, seqs: written, pending: pending, out: out, err: err}
+		result.seqs, result.pending, result.out, result.err = written, pending, out, err
 	}()
 	return nil
 }
@@ -233,10 +240,21 @@ func (s *session) modelFinished(r modelResult) error {
 		return s.compactFinished(r)
 	}
 	s.model = nil
+	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
+	var p *sessionPanic
+	if errors.As(r.err, &p) {
+		s.d.cfg.Logger.Error("driver: recovered a model worker panic", "session", s.id, "error", p, "stack", string(p.stack))
+		if err := s.catchUp(); err != nil {
+			return err
+		}
+		if r.run.cancelled.Load() || !s.stillCalling(e) {
+			return nil
+		}
+		return s.failReply(e, event.CodeProviderError, fmt.Errorf("internal error in the model call (%w)", p))
+	}
 	if r.err != nil {
 		return r.err
 	}
-	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
 	if r.pending.Kind != "" {
 		if err := s.commitReplyPlan(e, r.pending); err != nil {
 			return err
@@ -521,8 +539,12 @@ func (s *session) compact(e core.Compact) error {
 	return s.compactWithOptions(e, compactionOptions{})
 }
 
-// compactWithOptions is compact with what the caller asks beyond the core's Compact.
+// compactWithOptions is compact with what the caller asks beyond the core's Compact. It first
+// takes the lease's mark back: a compaction rebuilds from the stored window.
 func (s *session) compactWithOptions(e core.Compact, options compactionOptions) error {
+	if err := s.lease.unmark(s.ctx()); err != nil {
+		return err
+	}
 	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(),
 		attempts: []event.Attempt{}}
 	at := s.compactionSize()
@@ -753,9 +775,10 @@ func (s *session) keepTokens(at int) int {
 
 // summarizer answers what asks the session's models for a soft compaction's summary, and answers
 // what the attempts spent, with the routes and the client as they stand now: summaryRoutes where
-// not nil, an empty list leaving no route, so the summary fails at once.
+// not nil, an empty list leaving no route, so the summary fails at once. The summary's request is
+// built when a route asks for it, so the lease is marked resumed then, before the call.
 func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Context, modelcall.Request) (string, event.Usage, error) {
-	setupErr, routes, client, kind, bound := s.setupErr, s.summaryRoutesOf(summaryRoutes), s.client(), s.apiKind(), s.d.cfg.ModelTime
+	setupErr, routes, client, kind, bound, lease := s.setupErr, s.summaryRoutesOf(summaryRoutes), s.client(), s.apiKind(), s.d.cfg.ModelTime, s.lease
 	if summaryRoutes != nil && len(routes) == 0 {
 		setupErr = errors.New("no summary route")
 	}
@@ -765,7 +788,12 @@ func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Conte
 		}
 		req.Time = bound
 		size := modelcall.RequestTokens(req, kind) + req.OutputTokens
-		out, err := client.Call(ctx, routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+		out, err := client.Call(ctx, routes, size, func(modelcall.Route) (modelcall.Request, error) {
+			if err := lease.mark(ctx); err != nil && ctx.Err() == nil {
+				return req, err
+			}
+			return req, nil
+		}, nil)
 		var spent event.Usage
 		for _, a := range out.Attempts {
 			spent = addUsage(spent, modelcall.Usage(a.Result.AttemptUsage()))

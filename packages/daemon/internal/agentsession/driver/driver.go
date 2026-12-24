@@ -213,6 +213,7 @@ type Driver struct {
 	left    map[uuid.UUID]int64
 	wg      sync.WaitGroup
 	renewer renewer
+	admit   admission
 }
 
 // entry's wake fields are protected by Driver.mu. The loop compares them with the events it

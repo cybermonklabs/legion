@@ -299,8 +299,9 @@ func TestToolStartLogCallExchanges(t *testing.T) {
 			// The first read also carries its statement's description, which the cache then keeps.
 			continue
 		}
-		if len(trace.queries) != 4 || rangeBytes != 570 || wireBytes != 62 {
-			t.Fatalf("warm tool start: %d exchanges, %d PostgreSQL response bytes for the reply and plan, and %d for the start after BEGIN; want 4, 570 and 62; SQL: %q",
+		// 586: each of the two rows carries its body_version, a 4-byte int4 and its 4-byte length.
+		if len(trace.queries) != 4 || rangeBytes != 586 || wireBytes != 62 {
+			t.Fatalf("warm tool start: %d exchanges, %d PostgreSQL response bytes for the reply and plan, and %d for the start after BEGIN; want 4, 586 and 62; SQL: %q",
 				len(trace.queries), rangeBytes, wireBytes, trace.queries)
 		}
 	}

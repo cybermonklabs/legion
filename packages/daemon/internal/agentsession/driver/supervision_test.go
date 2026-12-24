@@ -34,11 +34,11 @@ type acquireLog struct {
 	tried     map[uuid.UUID]int
 }
 
-func (l *acquireLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
+func (l *acquireLog) AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (sessionlog.Taken, error) {
 	l.mu.Lock()
 	l.tried[sid]++
 	l.mu.Unlock()
-	return l.Log.Acquire(ctx, sid, owner)
+	return l.Log.AcquireLease(ctx, sid, owner, alone)
 }
 
 func (l *acquireLog) Wake(ctx context.Context) (<-chan sessionlog.Notice, error) {
@@ -250,7 +250,7 @@ func TestADriverRenewsEveryLeaseInOneCall(t *testing.T) {
 	for epoch := range int64(3) {
 		sid := uuid.New()
 		want[sid] = epoch + 1
-		defer d.hold(t.Context(), sid, epoch+1, clk.Now()).end()
+		defer d.hold(t.Context(), sid, sessionlog.Taken{Epoch: epoch + 1}, clk.Now(), noSlot).end()
 	}
 	for round := range 2 {
 		awaitWake(t, clk, start.Add(time.Duration(round+1)*5*time.Second))
@@ -283,7 +283,7 @@ func TestALeaseIsLostAtItsStopBetweenRenewals(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := clk.Now()
-	l := d.hold(t.Context(), uuid.New(), 1, clk.Now())
+	l := d.hold(t.Context(), uuid.New(), sessionlog.Taken{Epoch: 1}, clk.Now(), noSlot)
 	defer l.end()
 	for round := range 4 {
 		awaitWake(t, clk, start.Add(time.Duration(round+1)*5*time.Second))
@@ -332,7 +332,7 @@ func TestARenewalCountsFromItsSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := clk.Now()
-	l := d.hold(t.Context(), uuid.New(), 1, start)
+	l := d.hold(t.Context(), uuid.New(), sessionlog.Taken{Epoch: 1}, start, noSlot)
 	defer l.end()
 	awaitWake(t, clk, start.Add(5*time.Second))
 	clk.Advance(5 * time.Second)
@@ -346,17 +346,17 @@ func TestARenewalCountsFromItsSend(t *testing.T) {
 	}
 }
 
-// slowAcquireLog is a renewLog whose Acquire answers only after the clock moved took, whose Load
-// waits for its context, and whose Release does nothing.
+// slowAcquireLog is a renewLog whose AcquireLease answers only after the clock moved took, whose
+// Load waits for its context, and whose Release does nothing.
 type slowAcquireLog struct {
 	renewLog
 	clk  *clocktest.Fake
 	took time.Duration
 }
 
-func (l slowAcquireLog) Acquire(context.Context, uuid.UUID, string) (int64, error) {
+func (l slowAcquireLog) AcquireLease(context.Context, uuid.UUID, string, bool) (sessionlog.Taken, error) {
 	l.clk.Advance(l.took)
-	return 1, nil
+	return sessionlog.Taken{Epoch: 1}, nil
 }
 
 func (l slowAcquireLog) Load(ctx context.Context, _ uuid.UUID) (sessionlog.Snapshot, error) {
@@ -419,7 +419,7 @@ func TestEndingTheLastLeaseEndsItsRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := clk.Now()
-	l := d.hold(t.Context(), uuid.New(), 1, start)
+	l := d.hold(t.Context(), uuid.New(), sessionlog.Taken{Epoch: 1}, start, noSlot)
 	awaitWake(t, clk, start.Add(5*time.Second))
 	clk.Advance(5 * time.Second)
 	testwait.Receive(t, "the renewal", log.calls)

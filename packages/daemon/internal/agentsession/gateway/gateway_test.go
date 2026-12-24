@@ -560,7 +560,7 @@ func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := &outsideBubbleLog{Log: r.log, ctx: r.ctx, calls: make(chan func()), done: make(chan struct{})}
+	log := &outsideBubbleLog{inner: r.log, ctx: r.ctx, calls: make(chan func()), done: make(chan struct{})}
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)

@@ -1,15 +1,117 @@
 package executor
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// panickingResult plants failures after a tool has run, in its watcher rather than in the tool or
+// in the caller's request goroutine: the first panics appends that carry a result, which may
+// follow the call's last output chunks, panic.
+type panickingResult struct {
+	Log
+	session uuid.UUID
+	panics  atomic.Int32
+}
+
+func (l *panickingResult) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	if sid == l.session && slices.ContainsFunc(evs, func(ev event.Event) bool { return ev.Kind == event.KindToolResult }) &&
+		l.panics.Add(-1) >= 0 {
+		panic("injected executor watch panic")
+	}
+	return l.Log.AppendResult(ctx, sid, evs...)
+}
+
+// panicOnResults replaces the rig's executor with one whose first panics result appends for the
+// rig's session panic.
+func (r *rig) panicOnResults(panics int32) {
+	r.t.Helper()
+	_ = r.e.Close()
+	r.logs = make(chan string, 256)
+	cfg := r.e.cfg
+	log := &panickingResult{Log: r.log, session: r.sid}
+	log.panics.Store(panics)
+	cfg.Log = log
+	e, err := New(cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = e.Close() })
+	inc, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	e.BindRegistration(inc)
+	r.e = e
+}
+
+func TestAFollowerPanicDoesNotStopAnotherSessionsTool(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.panicOnResults(1)
+	r.run("poison", "printf original")
+	r.awaitLog("after panic")
+	other := *r
+	other.work = t.TempDir()
+	other.sid = r.log.session(t, other.work)
+	other.run("healthy", "printf healthy")
+	if got := text(other.result("healthy")); got != "healthy" {
+		t.Fatalf("other session's result: %q", got)
+	}
+	if got := text(r.result("poison")); got != "original" {
+		t.Fatalf("retried watcher output: %q", got)
+	}
+}
+
+// A follower that panicked three times records the call's result from its exit alone, as an error
+// whose output it did not read; a fourth panic, while doing that, loses the executor, whose restart
+// has the driver reconcile the call.
+func TestAFollowerThatKeepsPanickingEndsTheCallThenLosesTheExecutor(t *testing.T) {
+	t.Parallel()
+	t.Run("three panics", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.panicOnResults(3)
+		r.run("poison", "printf original")
+		res := r.result("poison")
+		if res.Status != event.StatusError || text(res) != "" || len(res.Result.Content) == 0 ||
+			!strings.Contains(res.Result.Content[len(res.Result.Content)-1].Text, errFollowerPanic.Error()) {
+			t.Fatalf("result %+v, want an error that says the output reader panicked", res)
+		}
+		if err := r.e.Err(); err != nil {
+			t.Fatalf("three follower panics lost the executor: %v", err)
+		}
+	})
+	t.Run("four panics", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.panicOnResults(4)
+		r.run("poison", "printf original")
+		select {
+		case <-r.e.Lost():
+		case <-time.After(10 * time.Second):
+			t.Fatal("the executor is not lost 10 s after its follower's fourth panic")
+		}
+		if err := r.e.Err(); err == nil || !strings.Contains(err.Error(), "panicked again") {
+			t.Fatalf("Err() = %v, want the follower's repeated panic", err)
+		}
+	})
+}
 
 // reopenLogging closes the rig's executor and opens another whose log lines reach r.logs and whose
 // followers give up after giveUp (0 for the default).

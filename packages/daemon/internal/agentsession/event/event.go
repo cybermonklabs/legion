@@ -5,6 +5,7 @@ package event
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ type Event struct {
 	Session uuid.UUID
 	Seq     int64
 	Kind    Kind
+	// Version is the layout of this kind's body. Zero is the original layout,
+	// including the events written before the version column existed.
+	Version int
 	At      time.Time
 	Author  Author
 	Actor   Actor
@@ -32,6 +36,23 @@ type Event struct {
 	Body    json.RawMessage
 	Raw     []byte
 	RawSize int
+}
+
+// ErrUnsupportedLayout means the reader does not support this event kind or version.
+var ErrUnsupportedLayout = errors.New("event layout unsupported by this reader")
+
+// CheckLayout refuses an event whose meaning this binary cannot interpret.
+func (e Event) CheckLayout() error {
+	if !e.Kind.Valid() {
+		return fmt.Errorf("%w: seq %d has unknown log kind %q", ErrUnsupportedLayout, e.Seq, e.Kind)
+	}
+	if e.Kind == KindOutputChunk {
+		return fmt.Errorf("event seq %d: an output chunk is not an ordered event", e.Seq)
+	}
+	if e.Version != 0 {
+		return fmt.Errorf("%w: seq %d (%s) has unsupported version %d", ErrUnsupportedLayout, e.Seq, e.Kind, e.Version)
+	}
+	return nil
 }
 
 // Kind names what an event records; the log's events.kind column holds it.

@@ -9,7 +9,7 @@
  // session is one session this driver holds the lease of: the core's State and what the driver
  // needs to carry out its effects, rebuilt from the log on each acquire and dropped on release.
  type session struct {
-@@ -155,6 +157,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error
+@@ -246,6 +248,7 @@ func (s *session) runHeld() (err error) {
  		}
  		if s.idle() {
  			if d.leave(e, s.fed) {

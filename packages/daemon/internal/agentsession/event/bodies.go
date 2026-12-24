@@ -20,10 +20,11 @@ type Input struct {
 type Source string
 
 const (
-	SourceACP      Source = "acp"
-	SourceEnvoy    Source = "envoy"
-	SourceDispatch Source = "dispatch"
-	SourceChildEnd Source = "child_end"
+	SourceACP              Source = "acp"
+	SourceEnvoy            Source = "envoy"
+	SourceDispatch         Source = "dispatch"
+	SourceChildEnd         Source = "child_end"
+	SourceChildQuarantined Source = "child_quarantined"
 	// SourceParent is the task a parent's driver gives its child.
 	SourceParent Source = "parent"
 )

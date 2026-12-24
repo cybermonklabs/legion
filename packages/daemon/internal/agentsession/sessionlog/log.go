@@ -1,7 +1,7 @@
 // Package sessionlog is the harness log: a Postgres database of the harness's own, where each
 // session is an ordered sequence of events. Postgres keeps the order, refuses a fenced write whose
 // lease epoch is not the live one, and wakes listeners with NOTIFY agentsession on every commit
-// that adds an event.
+// that adds an event. The log needs PostgreSQL 18 or later; its migration refuses an older server.
 package sessionlog
 
 import (
@@ -47,9 +47,11 @@ type Log interface {
 	// by epoch as Write is. A chunk already stored under (call, n) stays; a call this session
 	// never planned is refused with ErrNotPlanned.
 	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
-	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
-	// live.
-	Acquire(ctx context.Context, sid uuid.UUID, owner string) (epoch int64, err error)
+	// AcquireLease takes the session's lease for owner under a new epoch. ErrHeld while another
+	// lease is live. A driver with another lease not yet marked resumed passes alone false: a
+	// suspect session (Taken.Suspect) is then refused with ErrSuspect, and nothing changes, so a
+	// death of the process it may cause charges no other session.
+	AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (Taken, error)
 	// Lease is how long a lease lasts from its acquire or renewal, by the database's clock.
 	Lease() time.Duration
 	// Renew extends each of held's leases that is still live, in one transaction, and answers the
@@ -58,6 +60,17 @@ type Log interface {
 	// Release ends a lease of epoch, so another driver can take it at once; ErrFenced once it
 	// expired or was taken.
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// ReleaseUnreadable ends a lease of epoch as Release does, for a driver that found an event
+	// or checkpoint layout of a later release: its build takes the session again only after a
+	// driver decision or an operator's release. Nothing is counted against the session.
+	ReleaseUnreadable(ctx context.Context, sid uuid.UUID, epoch int64, reason string) error
+	// ForgetLostLease takes back what a live driver's lost lease of epoch would charge, the lease
+	// lost before its holder marked the session resumed: no driver died. It changes nothing when
+	// the charge already moved on.
+	ForgetLostLease(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// RecordSessionFault records one repeatable failure on the current history under the
+	// live lease. A stale observation changes nothing. At the limit it sets the session aside.
+	RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head, failedAt int64, unreadable bool, reason string) error
 	// Permit checks an actor's action against the session's owner and ancestry without reading its events.
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
@@ -105,6 +118,10 @@ type AppendOpts struct {
 	IfIdle        bool
 	IfBusy        bool
 	WakeWhenAllOf []string
+	// RequireRunnable refuses a new input while the session is set aside.
+	RequireRunnable bool
+	// ObservedQuarantine receives the reason, if any, at an admitted append's row lock.
+	ObservedQuarantine *string
 	// ValidateInput may refuse a new KindInput after permission, duplicate and state checks.
 	// It must do no I/O: it runs under the session row lock.
 	ValidateInput func() error
@@ -170,7 +187,13 @@ type Head struct {
 	ChildEndPublished bool
 	CompactPending    bool
 	ClosePending      bool
-	CreatedAt         time.Time
+	// QuarantineReason is nonempty while scheduling is suspended. State still describes
+	// the transcript (open or ended); the suspension does not invent a turn or session end.
+	QuarantineReason string
+	// UnreadableAt is the first event the quarantining driver could not decode, or zero.
+	UnreadableAt int64
+	FaultCount   int
+	CreatedAt    time.Time
 }
 
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
@@ -189,13 +212,30 @@ type Snapshot struct {
 	MinSeq     int64
 }
 
+// Quarantined refuses a new input to a session that a driver set aside.
+type Quarantined struct{ Reason string }
+
+func (e *Quarantined) Error() string { return "session set aside: " + e.Reason }
+
+// Taken is a lease AcquireLease took. Suspect says a death of the holder's process before it
+// marks the session resumed may be the session's doing: the lease before ended unmarked and was
+// charged, or the holder's build already holds a death on this history.
+type Taken struct {
+	Epoch   int64
+	Suspect bool
+}
+
 var (
+	// ErrHistory marks deterministic corruption found while decoding stored history, not I/O.
+	ErrHistory = errors.New("sessionlog: invalid stored history")
 	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
 	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
 	// ErrHeadMoved refuses a reply-and-plan batch after another event advanced the session.
 	ErrHeadMoved = errors.New("sessionlog: the session head moved after the model request")
 	// ErrHeld is an Acquire while another owner's lease is live.
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
+	// ErrSuspect is an AcquireLease, not alone, of a suspect session: nothing changed.
+	ErrSuspect = errors.New("sessionlog: the session is a suspect and the driver holds another unmarked lease")
 	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.
 	ErrBusy = errors.New("sessionlog: the session is busy")
 	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.

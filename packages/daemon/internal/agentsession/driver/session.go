@@ -33,6 +33,10 @@ type session struct {
 	id    uuid.UUID
 	lease *lease
 	head  sessionlog.Head
+	// historySeq is the last observed history revision, or -1 before any read.
+	historySeq int64
+	// faultSeq locates the replay operation that was in progress on failure.
+	faultSeq int64
 
 	// The window's durable definition. setupErr is recorded if a model cannot be called.
 	// bound is the session row's authority limit; base is the authority of this window.
@@ -101,63 +105,144 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 
 // runSession takes sid's lease, rebuilds the session and drives it until it has no work left, then
 // releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
-// error the lease is released too, so another driver can take the session at once (one of a later
-// release, say, for a checkpoint this one cannot read). The release notifies no driver, so a failed
-// session does not loop: a new notice, or Wake's next sweep at most a lease later, yields it again.
-func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
-	// The database runs the lease from when Acquire's statement ran, at or after this.
-	taken := d.cfg.Clock.Now()
-	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
-	switch {
-	case errors.Is(err, sessionlog.ErrHeld), errors.Is(err, sessionlog.ErrNoSession):
-		return nil
-	case err != nil:
+// error the lease is released too, once any session fault is recorded, so another driver can take
+// the session at once (one of a later release, say, for a checkpoint this one cannot read). The
+// release notifies no driver, so a failed session does not loop: a new notice, or Wake's next
+// sweep at most a lease later, yields it again. A panic in the session's work stays its own.
+func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err error) {
+	defer catchSessionPanic(&err)
+	taken, at, held, err := d.take(ctx, sid)
+	if err != nil {
+		if errors.Is(err, sessionlog.ErrHeld) || errors.Is(err, sessionlog.ErrNoSession) || ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("acquire: %w", err)
 	}
-	l := d.hold(ctx, sid, epoch, taken)
+	epoch := taken.Epoch
+	l := d.hold(ctx, sid, taken, at, held)
 	defer l.end()
 	s := &session{
-		d: d, entry: e, id: sid, lease: l,
+		d: d, entry: e, id: sid, lease: l, historySeq: -1,
 		planned:    map[core.CallID]event.ToolPlanned{},
 		replyCalls: map[core.CallID]event.Item{},
 		startedOn:  map[core.CallID]string{},
 		terminal:   map[int64]core.Fault{},
 		modelDone:  make(chan modelResult, 1),
 	}
-	release := true
-	defer func() {
+	err = s.runHeld()
+	// Cancel any model work before recording a fault or releasing the lease.
+	l.stop()
+	switch {
+	case errors.Is(err, errLeaseLost), s.isLost(err):
+		if !l.markStored() {
+			d.forget(ctx, sid, epoch)
+		}
+		return nil
+	case ctx.Err() != nil:
+		err = nil // An orderly shutdown releases the lease without charging a fault.
+	}
+	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
+	defer cancel()
+	if errors.Is(err, event.ErrUnsupportedLayout) {
+		d.cfg.Logger.Warn("driver: session needs a driver that reads its event layout", "session", sid, "error", err)
+		if rel := d.cfg.Log.ReleaseUnreadable(bound, sid, epoch, err.Error()); rel != nil && !errors.Is(rel, sessionlog.ErrFenced) {
+			return fmt.Errorf("release to a reader of a later layout: %w", rel)
+		}
+		return nil
+	}
+	if err != nil {
+		var p *sessionPanic
+		isPanic := errors.As(err, &p)
+		if isPanic {
+			d.cfg.Logger.Error("driver: recovered a session panic", "session", sid, "error", p, "stack", string(p.stack))
+		}
+		if !l.isLost() && s.historySeq >= 0 && (isPanic || errors.Is(err, sessionlog.ErrHistory)) {
+			if fault := d.cfg.Log.RecordSessionFault(bound, sid, epoch, s.historySeq, s.faultSeq, !isPanic, err.Error()); fault != nil {
+				return errors.Join(err, fmt.Errorf("record session fault: %w", fault))
+			}
+		}
+	}
+	if !l.isLost() {
+		if rel := d.cfg.Log.Release(bound, sid, epoch); rel != nil && !errors.Is(rel, sessionlog.ErrFenced) {
+			return errors.Join(err, fmt.Errorf("release: %w", rel))
+		}
+	}
+	return err
+}
+
+// take acquires sid's lease within the driver's admission. It takes the exclusive slot when the
+// driver holds no other unmarked lease, so the session may be a suspect; otherwise it takes a
+// shared slot and, if the log refuses the session as a suspect, waits for the exclusive slot and
+// tries again. A suspect waiting so holds no lease, so a death of this process cannot charge it.
+// at is when the Acquire that took the lease was sent: the database runs the lease from when its
+// statement ran, at or after then.
+func (d *Driver) take(ctx context.Context, sid uuid.UUID) (taken sessionlog.Taken, at time.Time, held slot, err error) {
+	if held, err = d.admit.enterAlone(ctx); err != nil {
+		return taken, at, noSlot, err
+	}
+	at = d.cfg.Clock.Now()
+	taken, err = d.cfg.Log.AcquireLease(ctx, sid, d.cfg.Owner, held == exclusive)
+	if errors.Is(err, sessionlog.ErrSuspect) {
+		d.admit.leave(held)
+		if held, err = exclusive, d.admit.enter(ctx, exclusive); err != nil {
+			return taken, at, noSlot, err
+		}
+		at = d.cfg.Clock.Now()
+		taken, err = d.cfg.Log.AcquireLease(ctx, sid, d.cfg.Owner, true)
+	}
+	switch {
+	case err != nil:
+		d.admit.leave(held)
+		return taken, at, noSlot, err
+	case held == exclusive && !taken.Suspect:
+		d.admit.share()
+		held = shared
+	}
+	return taken, at, held, nil
+}
+
+// forget tells the log that this live driver lost the lease of epoch before the log stored its
+// mark, every Renew until the log answers, or once more after ctx ends: no process died, so the
+// lease charges nobody.
+func (d *Driver) forget(ctx context.Context, sid uuid.UUID, epoch int64) {
+	for {
 		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
-		defer cancel()
-		// Before the session is let go, every event this lease wrote reaches the live sink, also
-		// one whose read-back a shutdown, a failed read or a lost lease cut short.
-		s.flushLive(bound)
-		if !release || l.isLost() {
+		err := d.cfg.Log.ForgetLostLease(bound, sid, epoch)
+		cancel()
+		if err == nil || errors.Is(err, sessionlog.ErrNoSession) || ctx.Err() != nil {
 			return
 		}
-		if err := d.cfg.Log.Release(bound, sid, epoch); err != nil && !errors.Is(err, sessionlog.ErrFenced) {
-			d.cfg.Logger.Warn("driver: release", "session", sid, "epoch", epoch, "error", err)
+		d.cfg.Logger.Warn("driver: could not tell the log a lost lease was no death; trying again", "session", sid, "epoch", epoch, "error", err)
+		timer := d.cfg.Clock.NewTimer(d.cfg.Renew)
+		select {
+		case <-timer.C():
+		case <-ctx.Done():
+			timer.Stop()
+			return
 		}
-	}()
-	stop := func(err error) error {
-		switch {
-		case errors.Is(err, errLeaseLost), s.isLost(err):
+	}
+}
+
+func (s *session) runHeld() (err error) {
+	defer catchSessionPanic(&err)
+	defer func() {
+		bound, cancel := context.WithTimeout(context.WithoutCancel(s.ctx()), releaseBound)
+		defer cancel()
+		if errors.Is(err, errLeaseLost) || s.isLost(err) {
 			s.loseLease()
-			release = false
-			return nil
-		case ctx.Err() != nil:
-			return nil
 		}
+		s.flushLive(bound)
+	}()
+	if err := s.resume(); err != nil {
 		return err
 	}
-	if err := s.resume(); err != nil {
-		return stop(err)
-	}
+	d, e, l := s.d, s.entry, s.lease
 	for {
 		if err := s.drain(); err != nil {
-			return stop(err)
+			return err
 		}
 		if s.state.Lost {
-			return stop(errLeaseLost)
+			return errLeaseLost
 		}
 		if s.idle() {
 			if d.leave(e, s.fed) {
@@ -165,29 +250,37 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 			}
 			// A notice names work this loop has not read, or asks for a recovery read.
 			if err := s.catchUp(); err != nil {
-				return stop(err)
+				return err
 			}
 			continue
 		}
+		if s.model == nil {
+			if err := l.mark(s.ctx()); err != nil {
+				return err
+			}
+		}
 		select {
-		case <-ctx.Done():
+		case <-s.ctx().Done():
+			if l.isLost() {
+				return errLeaseLost
+			}
 			return nil
 		case <-l.lost:
-			return stop(errLeaseLost)
+			return errLeaseLost
 		case <-l.renewed:
 			if err := s.checkIncarnations(); err != nil {
-				return stop(err)
+				return err
 			}
 		case <-s.entry.kick:
 			if !d.wants(s.entry, s.fed) {
 				continue
 			}
 			if err := s.catchUp(); err != nil {
-				return stop(err)
+				return err
 			}
 		case r := <-s.modelDone:
 			if err := s.modelFinished(r); err != nil {
-				return stop(err)
+				return err
 			}
 		}
 	}
@@ -218,17 +311,69 @@ func (s *session) loseLease() {
 // the answer as Recovered, whose effects are what is owed.
 func (s *session) resume() error {
 	loaded, err := s.log().Load(s.ctx(), s.id)
+	if loaded.Head.ID == s.id {
+		s.historySeq = loaded.Head.HeadSeq
+		s.faultSeq = loaded.Head.CheckpointSeq
+	}
 	if err != nil {
 		return fmt.Errorf("load: %w", err)
 	}
 	s.head = loaded.Head
 	s.workspace = loaded.Head.Spec.Workspace
+	if err := s.restoreReplay(loaded); err != nil {
+		return historyFault(err)
+	}
+	s.setup()
+	if err := s.replay(loaded); err != nil {
+		return historyFault(err)
+	}
+	rec, err := s.reconcile()
+	if err != nil {
+		return err
+	}
+	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+	if loaded.Checkpoint == nil {
+		// This is the first decision: the checkpoint that opens the first window.
+		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.origin.state))
+		if err != nil {
+			return err
+		}
+		if err := s.writeEvent(open); err != nil {
+			return err
+		}
+	}
+	s.stopAtCostLimit()
+	if s.head.State == sessionlog.StateEnded {
+		// A holder may have died before sending the children's close requests.
+		return s.closeChildren()
+	}
+	return nil
+}
+
+// restoreReplay decodes the committed window before setup reads its policy.
+func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
+	for _, group := range [...][]event.Event{loaded.Tail, loaded.Inputs, loaded.Calls} {
+		for _, ev := range group {
+			if err := ev.CheckLayout(); err != nil {
+				return err
+			}
+		}
+	}
+	var err error
 	var floor int64
 	var baseFacts facts
 	if loaded.Checkpoint != nil {
+		s.faultSeq = loaded.Checkpoint.Seq
+		if err := loaded.Checkpoint.CheckLayout(); err != nil {
+			return err
+		}
 		cp, err := event.Decode[event.Checkpoint](loaded.Checkpoint.Body)
 		if err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
+		}
+		if cp.CoreStateVersion > core.StateVersion {
+			return fmt.Errorf("%w: checkpoint seq %d holds core_state layout %d, newer than this release reads (%d)",
+				event.ErrUnsupportedLayout, loaded.Checkpoint.Seq, cp.CoreStateVersion, core.StateVersion)
 		}
 		if s.state, err = core.Init(cp.CoreStateVersion, cp.CoreState); err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
@@ -246,12 +391,16 @@ func (s *session) resume() error {
 	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
 	}
-	s.setup()
 	baseFacts.child = s.head.Spec.Parent != nil
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
 	// The live state reuses its call array; the window's replay base keeps its own.
 	s.state.Calls = slices.Clone(s.state.Calls)
+	return nil
+}
+
+// replay feeds the tail in order without running any of its effects.
+func (s *session) replay(loaded sessionlog.Snapshot) error {
 	// Every plan of the tail is read first, so a reply fed before its calls' plans takes the
 	// placement they were planned with.
 	for _, ev := range slices.Concat(loaded.Calls, loaded.Tail) {
@@ -263,29 +412,6 @@ func (s *session) resume() error {
 		if err := s.feed(ev, false, true); err != nil {
 			return err
 		}
-	}
-	rec, err := s.reconcile()
-	if err != nil {
-		return err
-	}
-	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
-	if loaded.Checkpoint == nil {
-		// The session's first decision: the checkpoint that opens its first window with the head
-		// every request of the window keeps.
-		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.origin.state))
-		if err != nil {
-			return err
-		}
-		if err := s.writeEvent(open); err != nil {
-			return err
-		}
-	}
-	// A holder that lost its lease before recording the cancellation left only its spend.
-	s.stopAtCostLimit()
-	if s.head.State == sessionlog.StateEnded {
-		// A holder that died between session_ended and the children's close requests left them
-		// running; the requests are kept once each.
-		return s.closeChildren()
 	}
 	return nil
 }
@@ -535,6 +661,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if ev.Seq <= s.fed {
 		return nil
 	}
+	s.faultSeq = ev.Seq
 	s.fed = ev.Seq
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
@@ -686,8 +813,14 @@ func (s *session) catchUp() error {
 	if err != nil {
 		return fmt.Errorf("read the log after seq %d: %w", from, err)
 	}
+	if len(evs) != 0 {
+		s.historySeq = evs[len(evs)-1].Seq
+	}
 	if s.model != nil {
 		for _, ev := range evs {
+			if err := ev.CheckLayout(); err != nil {
+				return historyFault(err)
+			}
 			s.scanned = ev.Seq
 			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
 				s.model.stop()
@@ -697,10 +830,17 @@ func (s *session) catchUp() error {
 	}
 	for _, ev := range evs {
 		if err := s.feed(ev, true, false); err != nil {
-			return err
+			return historyFault(err)
 		}
 	}
 	return nil
+}
+
+func historyFault(err error) error {
+	if errors.Is(err, event.ErrUnsupportedLayout) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
 }
 
 // drain carries out the queued effects in order, stopping at the first that fails. A model call

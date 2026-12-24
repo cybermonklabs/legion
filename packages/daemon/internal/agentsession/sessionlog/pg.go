@@ -42,6 +42,9 @@ type Config struct {
 	Lease     time.Duration
 	Log       *slog.Logger
 	Operators []string
+	// DriverRevision is the running driver's build revision. Unstamped
+	// drivers share one revision so restarting them cannot reset the budget.
+	DriverRevision string
 	// MaxActiveDescendants includes every depth and detached descendants. A zero Go Config
 	// uses DefaultMaxActiveDescendants; deployment settings must give a positive integer.
 	MaxActiveDescendants int
@@ -53,6 +56,7 @@ type PG struct {
 	pool                 *pg.Pool
 	lease                time.Duration
 	operators            []string
+	revision             string
 	maxActiveDescendants int
 	// sweepPage is how many ids a sweep reads at a time; 0 is sweepPage.
 	sweepPage int
@@ -79,7 +83,11 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
-	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators),
+	revision := cfg.DriverRevision
+	if revision == "" {
+		revision = "unversioned"
+	}
+	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators), revision: revision,
 		maxActiveDescendants: cfg.MaxActiveDescendants}, nil
 }
 
@@ -411,30 +419,87 @@ func fence(epoch, now string) string {
 	return "lease_epoch = " + epoch + " and lease_expires_at > " + now
 }
 
-// Acquire takes the lease when none is live, under the next epoch, for the configured lease.
+// Acquire takes the lease for a tool or fixture that writes one session's log directly. It reads
+// no history through a driver, so a build that could not read the history does not keep it out;
+// a build that used up its tries does.
 func (l *PG) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
-	var epoch int64
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Write(`
-			update sessions set lease_owner = $2, lease_epoch = lease_epoch + 1,
-				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
-			where id = $1 and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
-			returning lease_epoch`, sid, owner, l.lease.Microseconds())).Scan(&epoch)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return missingOr(ctx, tx, sid, ErrHeld)
-		}
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("sessionlog: acquire %s: %w", sid, err)
-	}
-	return epoch, nil
+	taken, err := l.acquire(ctx, sid, owner, true, false)
+	return taken.Epoch, err
 }
 
-// Held is a lease a driver holds: its session and its epoch.
+// AcquireLease takes the lease when none is live, under the next epoch, for the configured lease.
+// It judges the session on the locked row, before it changes it: whether the last lease ended
+// unmarked (charged here to the build that held it), and whether the session is a suspect.
+func (l *PG) AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (Taken, error) {
+	return l.acquire(ctx, sid, owner, alone, true)
+}
+
+func (l *PG) acquire(ctx context.Context, sid uuid.UUID, owner string, alone, reader bool) (Taken, error) {
+	var taken Taken
+	var setAside bool
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		var free, suspect, unclean, wasQuarantined bool
+		var previousBuild *string
+		var previousEpoch, driverSeq int64
+		var epoch *int64
+		err := tx.QueryRow(ctx, pg.Write(`with prior as materialized (
+				select id, lease_epoch, lease_build, quarantined, h.driver_head,
+					(lease_expires_at is null or lease_expires_at <= clock_timestamp()) and `+eligibleBuild("$4", "$5", "$6", reader)+` as free,
+					`+uncleanLease+` as unclean,
+					`+uncleanLease+` or (fault_head = h.driver_head
+						and coalesce((fault_builds -> $4::text ->> 'crashes')::int, 0) > 0) as suspect
+				from sessions, lateral (select `+driverHead+` as driver_head) h
+				where id = $1 for no key update of sessions
+			), taken as (
+				update sessions set lease_owner = $2, lease_epoch = sessions.lease_epoch + 1,
+					lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond', lease_resumed = false,
+					quarantined = false, quarantined_at = null, unreadable_at = null,
+					lease_build = $4, lease_driver_head = prior.driver_head
+				from prior where sessions.id = prior.id and prior.free and ($7 or not prior.suspect)
+				returning sessions.lease_epoch
+			)
+			select prior.free, prior.suspect, prior.unclean, prior.quarantined, prior.lease_build, prior.lease_epoch,
+				prior.driver_head, taken.lease_epoch
+			from prior left join taken on true`,
+			sid, owner, l.lease.Microseconds(), l.revision, sessionFaultLimit, sessionCrashLimit, alone)).
+			Scan(&free, &suspect, &unclean, &wasQuarantined, &previousBuild, &previousEpoch, &driverSeq, &epoch)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrNoSession
+		case err != nil:
+			return err
+		case epoch == nil && free && suspect:
+			return ErrSuspect
+		case epoch == nil:
+			return ErrHeld
+		}
+		taken = Taken{Epoch: *epoch, Suspect: suspect}
+		if unclean {
+			setAside, err = l.recordUncleanLease(ctx, tx, sid, *epoch, previousEpoch, driverSeq, *previousBuild)
+			if setAside || err != nil {
+				return err
+			}
+		}
+		if wasQuarantined {
+			return notifySessionState(ctx, tx, sid)
+		}
+		return nil
+	})
+	if err != nil {
+		return Taken{}, fmt.Errorf("sessionlog: acquire %s: %w", sid, err)
+	}
+	if setAside {
+		return Taken{}, ErrHeld // Commit the quarantine but do not start a new worker.
+	}
+	return taken, nil
+}
+
+// Held is a lease a driver holds: its session and its epoch, and whether its holder marked the
+// session resumed, past the point where a death of its process counts against the session.
 type Held struct {
 	Session uuid.UUID
 	Epoch   int64
+	Resumed bool
 }
 
 // Lease is how long a lease lasts from its acquire or renewal, by the database's clock.
@@ -452,9 +517,9 @@ func (l *PG) Renew(ctx context.Context, held ...Held) ([]uuid.UUID, error) {
 	}
 	held = slices.Clone(held)
 	slices.SortFunc(held, func(a, b Held) int { return bytes.Compare(a.Session[:], b.Session[:]) })
-	ids, epochs := make([]uuid.UUID, len(held)), make([]int64, len(held))
+	ids, epochs, resumed := make([]uuid.UUID, len(held)), make([]int64, len(held)), make([]bool, len(held))
 	for i, h := range held {
-		ids[i], epochs[i] = h.Session, h.Epoch
+		ids[i], epochs[i], resumed[i] = h.Session, h.Epoch, h.Resumed
 	}
 	renewed := make(map[uuid.UUID]bool, len(held))
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
@@ -462,10 +527,11 @@ func (l *PG) Renew(ctx context.Context, held ...Held) ([]uuid.UUID, error) {
 		if _, err := tx.Exec(ctx, pg.Write(`select from sessions where id = any($1) order by id for no key update`, ids)); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
-			from unnest($1::uuid[], $2::bigint[]) as held(id, epoch)
+		rows, err := tx.Query(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond',
+				lease_resumed = held.resumed
+			from unnest($1::uuid[], $2::bigint[], $4::boolean[]) as held(id, epoch, resumed)
 			where sessions.id = held.id and `+fence("held.epoch", "clock_timestamp()")+` returning sessions.id`,
-			ids, epochs, l.lease.Microseconds()))
+			ids, epochs, l.lease.Microseconds(), resumed))
 		if err != nil {
 			return err
 		}
@@ -493,7 +559,11 @@ func (l *PG) Renew(ctx context.Context, held ...Held) ([]uuid.UUID, error) {
 
 // Release ends the live lease of epoch now. The epoch stays, so the next Acquire takes a higher one.
 func (l *PG) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	return l.fencedUpdate(ctx, "release", sid, epoch, `lease_owner = null, lease_expires_at = clock_timestamp()`)
+	return l.fencedUpdate(ctx, "release", sid, epoch, `lease_owner = null, lease_build = null, lease_expires_at = clock_timestamp(),
+		fault_builds = case when fault_epoch is distinct from lease_epoch and lease_build is not null
+			then fault_builds - lease_build else fault_builds end,
+		fault_count = case when fault_epoch is distinct from lease_epoch and lease_build is not null
+			then 0 else fault_count end`)
 }
 
 // fencedUpdate sets set on session sid's row while epoch's lease is live. It locks the row first

@@ -82,7 +82,8 @@ func partsSession(cfg Config, w reqctx.Window, routes ...modelcall.Route) *sessi
 	if cfg.ModelTime == 0 {
 		cfg.ModelTime = DefaultModelTime
 	}
-	return &session{d: &Driver{cfg: cfg}, window: w, routes: routes}
+	// A summary's request marks the session's lease (summarizer); a bare lease of no driver takes it.
+	return &session{d: &Driver{cfg: cfg}, window: w, routes: routes, lease: &lease{r: &renewer{}}}
 }
 
 func requestChars(req agentloop.CallRequest) int {

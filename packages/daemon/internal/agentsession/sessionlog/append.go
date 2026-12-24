@@ -28,6 +28,8 @@ type Notice struct {
 	Seq     int64     `json:"seq"`
 	Owner   string    `json:"owner,omitempty"`
 	Ended   bool      `json:"ended,omitempty"`
+	// StateChanged marks an out-of-band session row change, not a new event.
+	StateChanged bool `json:"state_changed,omitempty"`
 }
 
 // door is the call an event comes through, which decides the kinds and authors it takes.
@@ -269,6 +271,9 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 			return nil, nil, fmt.Errorf("event %d (%s): %w", i, ev.Kind, err)
 		}
 	}
+	if opts.ObservedQuarantine != nil {
+		*opts.ObservedQuarantine = h.quarantineReason
+	}
 	if !h.changed {
 		return seqs, dups, nil
 	}
@@ -306,7 +311,7 @@ func kindAction(kind event.Kind) (access.Action, bool) {
 // the executor's results and chunks, and the lease holder's every other kind, tool_started by
 // the executor (fenced by its Run's epoch) and the rest by the driver.
 func admit(through door, ev event.Event) error {
-	if !ev.Kind.Valid() || !ev.Author.Valid() {
+	if ev.Version != 0 || !ev.Kind.Valid() || !ev.Author.Valid() {
 		return ErrWriter
 	}
 	_, gateway := kindAction(ev.Kind)
@@ -357,7 +362,8 @@ type lockedHead struct {
 	changed           bool
 	// holder is the owner of the session's lease while it was live when the row was locked, else
 	// empty; the commit's Notice carries it.
-	holder string
+	holder           string
+	quarantineReason string
 }
 
 // lockHead locks session sid's row and then, with epoch, judges the fence on the version the lock
@@ -372,15 +378,16 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	err := tx.QueryRow(ctx, pg.Write(`with locked as materialized (
 			select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
 				child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
-				lease_epoch, lease_owner, lease_expires_at
+				lease_epoch, lease_owner, lease_expires_at, quarantined, fault_reason
 			from sessions where id = $1 for no key update
 		)
 		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
 			child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
-			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end
+			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end,
+			case when quarantined then fault_reason else '' end
 		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`, sid, epoch)).Scan(
 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
-		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root, &h.holder)
+		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root, &h.holder, &h.quarantineReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -551,6 +558,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		}
 		return first, true, nil
 	}
+	if opts.RequireRunnable && h.quarantineReason != "" {
+		return 0, false, &Quarantined{Reason: h.quarantineReason}
+	}
 	if h.state == StateEnded {
 		return 0, false, ErrEnded
 	}
@@ -558,7 +568,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if opts.IfIdle && busy {
 		return 0, false, ErrBusy
 	}
-	if opts.IfBusy && !busy {
+	if opts.IfBusy && !busy && h.quarantineReason == "" {
 		return 0, false, ErrIdle
 	}
 	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {

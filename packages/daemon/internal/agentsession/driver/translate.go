@@ -17,6 +17,9 @@ import (
 // translate is a log event as the core event Step takes, or nil for one the core does not read (a
 // document revision, a failed model attempt that ends no turn).
 func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.Event, error) {
+	if err := ev.CheckLayout(); err != nil {
+		return nil, err
+	}
 	switch ev.Kind {
 	case event.KindInput:
 		in, err := event.Decode[event.Input](ev.Body)
