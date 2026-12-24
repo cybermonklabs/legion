@@ -71,10 +71,8 @@ func roomGrantProblem(name string, grant natsgrant.Permissions, dispatch bool) e
 		{"subscribe", grant.Subscribe, grant.SubscribeDeny},
 	} {
 		if !dispatch {
-			for _, entry := range direction.allow {
-				if natsserver.SubjectsCollide(strings.Fields(entry)[0], "dispatch.rooms.>") {
-					return fmt.Errorf("%s: %s allow entry %q overlaps dispatch.rooms.>", name, direction.name, entry)
-				}
+			if reach := reachingEntries(grant, "dispatch.rooms.>")[direction.name]; len(reach) > 0 {
+				return fmt.Errorf("%s: %s allow entry %q overlaps dispatch.rooms.>", name, direction.name, reach[0])
 			}
 			continue
 		}

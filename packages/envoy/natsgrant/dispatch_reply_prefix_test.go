@@ -1,7 +1,6 @@
 package natsgrant_test
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,32 +8,43 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Dispatch's outbox connection is to take its inbox under Dispatch's reply prefix, and orbit.go's
-// fast publisher takes whatever arrives under its batch's inbox as the stream's answer. So for each
-// machine id of the table, no grant holds an allow entry, in either direction, that reaches a
-// subject under that machine's outbox inbox, but that machine's Dispatch subscribe, which admits
-// each subscription such a connection makes there: a request mux's (prefix.nuid.*), a plain inbox
-// (prefix.nuid) and a fast batch's (prefix.nuid.>). A dotted machine id is one token of the prefix,
-// as the listener spells it. The controls are entries that reach the prefix, which are named,
-// entries that do not, among them a session reply row under Dispatch's prefix, and a Dispatch
-// grant of another machine id, which admits none of those subscriptions.
+// orbit.go's fast publisher takes whatever arrives under its batch's inbox as the stream's answer,
+// so the outbox token of Dispatch's reply prefix must be reachable by no grant but that machine's
+// Dispatch subscribe. For each machine id of the table, the allow entries of each grant that reach
+// <prefix>.outbox.> are exactly that one entry for that machine's Dispatch grant and none for any
+// other, and that Dispatch grant admits each plain subscription a connection makes there: a request
+// mux's (prefix.nuid.*), a plain inbox (prefix.nuid) and a fast batch's (prefix.nuid.>). A dotted
+// machine id is one token of the prefix. The controls are entries that reach the outbox token and
+// entries that do not, among them a session reply family under Dispatch's prefix, and a Dispatch
+// grant of another machine id and one whose row carries a queue group, which admit none of those
+// subscriptions.
 func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
-	machines := []string{"example-host-a", "example-dispatch", "example-hub"}
-	for name, grant := range grantTable(t) {
+	t.Parallel()
+	require.Equal(t, natsgrant.ReplyRoot+".dispatch.host%2Eexample", natsgrant.DispatchReplyPrefix("host.example"))
+	machines := []string{"example-host-a", "example-dispatch", "example-hub", "host.example"}
+	grants := grantTable(t)
+	grants["Dispatch(host.example)"] = natsgrant.Dispatch("host.example")
+	for name, grant := range grants {
 		for _, machine := range machines {
 			t.Run(name+"/"+machine, func(t *testing.T) {
-				require.NoError(t, outboxInboxProblem(t, name, grant, machine, name == "Dispatch("+machine+")"))
+				t.Parallel()
+				outbox := natsgrant.DispatchReplyPrefix(machine) + ".outbox"
+				want := map[string][]string{}
+				if name == "Dispatch("+machine+")" {
+					want["subscribe"] = []string{natsgrant.DispatchReplyPrefix(machine) + ".>"}
+					for _, subscription := range plainInboxSubscriptions(outbox) {
+						require.True(t, admitsPlain(grant, subscription), "%s does not admit %q", name, subscription)
+					}
+				}
+				require.Equal(t, want, reachingEntries(grant, outbox+".>"))
 			})
 		}
 	}
-	t.Run("Dispatch(host.example)", func(t *testing.T) {
-		require.NoError(t, outboxInboxProblem(t, "Dispatch(host.example)", natsgrant.Dispatch("host.example"), "host.example", true))
-	})
 
+	outbox := natsgrant.DispatchReplyPrefix("m") + ".outbox"
 	for _, row := range []struct {
 		entry   string
 		reaches bool
@@ -42,15 +52,16 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 		{">", true},
 		{natsgrant.ReplyRoot + ".>", true},
 		{natsgrant.ReplyRoot + ".dispatch.*.>", true},
-		{natsgrant.ReplyRoot + ".dispatch.m.>", true},
-		{outboxInbox("m") + ".*", true},
+		{natsgrant.DispatchReplyPrefix("m") + ".>", true},
+		{outbox + ".*", true},
 		{"_INBOX.>", false},
 		{"_INBOX.*.ses_a.>", false},
 		{natsgrant.MeasureInbox + ".>", false},
-		{natsgrant.ReplyRoot + ".dispatch.n.>", false},
+		{natsgrant.DispatchReplyPrefix("n") + ".>", false},
 		{natsgrant.ReplyRoot + ".dispatch.*.session.ses_a.>", false},
 	} {
 		t.Run("control/"+row.entry, func(t *testing.T) {
+			t.Parallel()
 			for _, direction := range []string{"publish", "subscribe"} {
 				grant := natsgrant.Permissions{Publish: []string{"notifications.x"}, Subscribe: []string{"notifications.x"}}
 				if direction == "publish" {
@@ -58,56 +69,60 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 				} else {
 					grant.Subscribe = []string{row.entry}
 				}
-				err := outboxInboxProblem(t, row.entry, grant, "m", false)
+				want := map[string][]string{}
 				if row.reaches {
-					require.ErrorContains(t, err, fmt.Sprintf("%s allow entry %q reaches %s", direction, row.entry, outboxInbox("m")))
-				} else {
-					require.NoError(t, err)
+					want[direction] = []string{row.entry}
 				}
+				require.Equal(t, want, reachingEntries(grant, outbox+".>"), "%s entry %q", direction, row.entry)
 			}
 		})
 	}
 
-	t.Run("control: another machine's Dispatch grant", func(t *testing.T) {
-		require.ErrorContains(t, outboxInboxProblem(t, "Dispatch(n)", natsgrant.Dispatch("n"), "m", true), "does not admit")
+	t.Run("control: a grant that admits none of the outbox's subscriptions", func(t *testing.T) {
+		t.Parallel()
+		queued := natsgrant.Dispatch("m")
+		queued.Subscribe = slices.Clone(queued.Subscribe)
+		for i, entry := range queued.Subscribe {
+			if entry == natsgrant.DispatchReplyPrefix("m")+".>" {
+				queued.Subscribe[i] = entry + " dispatch-outbox"
+			}
+		}
+		for name, grant := range map[string]natsgrant.Permissions{"Dispatch(n)": natsgrant.Dispatch("n"), "a queue group on the row": queued} {
+			for _, subscription := range plainInboxSubscriptions(outbox) {
+				require.False(t, admitsPlain(grant, subscription), "%s admits %q", name, subscription)
+			}
+		}
 	})
 }
 
-func outboxInbox(machine string) string {
-	return natsgrant.ReplyRoot + ".dispatch." + bus.ListenerSpelling(machine) + ".outbox"
+func plainInboxSubscriptions(inbox string) []string {
+	return []string{inbox + ".Fq3kZ.*", inbox + ".Fq3kZ", inbox + ".Fq3kZ.>"}
 }
 
-func outboxInboxProblem(t *testing.T, name string, grant natsgrant.Permissions, machine string, dispatch bool) error {
-	t.Helper()
-	inbox := outboxInbox(machine)
-	for _, direction := range []struct {
-		name  string
-		allow []string
-	}{
-		{"publish", grant.Publish},
-		{"subscribe", grant.Subscribe},
-	} {
-		for _, entry := range direction.allow {
-			subject := strings.Fields(entry)[0]
-			if dispatch && direction.name == "subscribe" && strings.HasPrefix(subject, natsgrant.ReplyRoot+".dispatch.") {
-				continue
-			}
-			if natsserver.SubjectsCollide(subject, inbox+".>") {
-				return fmt.Errorf("%s: %s allow entry %q reaches %s", name, direction.name, entry, inbox)
+// reachingEntries is each allow entry of grant, by direction, whose subject overlaps the subject
+// family family.
+func reachingEntries(grant natsgrant.Permissions, family string) map[string][]string {
+	reach := map[string][]string{}
+	for direction, allow := range map[string][]string{"publish": grant.Publish, "subscribe": grant.Subscribe} {
+		for _, entry := range allow {
+			if fields := strings.Fields(entry); len(fields) > 0 && natsserver.SubjectsCollide(fields[0], family) {
+				reach[direction] = append(reach[direction], entry)
 			}
 		}
 	}
-	if !dispatch {
-		return nil
+	return reach
+}
+
+// admitsPlain reports whether grant lets a connection make a subscription of subject with no queue
+// group: nats-server admits one only through an allow entry that carries no queue group and covers
+// it, and refuses it on a deny entry with no queue group that overlaps it.
+func admitsPlain(grant natsgrant.Permissions, subject string) bool {
+	plain := func(entry string, matches func(string, string) bool) bool {
+		fields := strings.Fields(entry)
+		return len(fields) == 1 && matches(subject, fields[0])
 	}
-	plain := natsgrant.Permissions{Subscribe: slices.Clone(grant.Subscribe), SubscribeDeny: grant.SubscribeDeny}
-	for i, entry := range plain.Subscribe {
-		plain.Subscribe[i] = strings.Fields(entry)[0]
+	if slices.ContainsFunc(grant.SubscribeDeny, func(entry string) bool { return plain(entry, natsserver.SubjectsCollide) }) {
+		return false
 	}
-	for _, subscription := range []string{inbox + ".Fq3kZ.*", inbox + ".Fq3kZ", inbox + ".Fq3kZ.>"} {
-		if !subscribes(t, plain, subscription) {
-			return fmt.Errorf("%s: subscribe does not admit %q", name, subscription)
-		}
-	}
-	return nil
+	return slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return plain(entry, natsserver.SubjectMatchesFilter) })
 }

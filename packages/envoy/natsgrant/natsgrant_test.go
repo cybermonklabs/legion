@@ -650,12 +650,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 				"%s's prefix %q is not under the reply root %q", row.name, row.prefix, natsgrant.ReplyRoot)
 			require.True(t, natsserver.SubjectMatchesFilter(reply, export),
 				"the reply root's export %s does not reach %s's reply %q", export, row.name, reply)
-			plain := row.grant
-			plain.Subscribe = nil
-			for _, entry := range row.grant.Subscribe {
-				plain.Subscribe = append(plain.Subscribe, strings.Fields(entry)[0])
-			}
-			require.True(t, subscribes(t, plain, subscription),
+			require.True(t, admitsPlain(row.grant, subscription),
 				"%s's grant does not admit its own inbox's subscription %q", row.name, subscription)
 		})
 	}
