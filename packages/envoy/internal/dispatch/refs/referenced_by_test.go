@@ -78,8 +78,9 @@ func referencedByQueryFor(issue string, surface ReferencedBySurface, reader refe
 // from one ask's two parts, two sources whose links interleave in time, a document whose links
 // stand on both sides of the first page's end, the issue's own comment, ask and message, a
 // document attached to the issue that also cites it from a block, a comment reserved for alice,
-// blocks of a document and of a comment reserved for her, and readable rows whose parent or issue
-// is reserved for her, which every other reader's pages hold with no parent and no such issue. A
+// blocks of a document and of a comment, an ask and a message reserved for her, a lens, a lens
+// finding, a constraint and a risk reserved for her, and readable rows whose parent or issue is
+// reserved for her, which every other reader's pages hold with no parent and no such issue. A
 // read that draws fewer edge kinds lists only the edges of those kinds. Each page holds the
 // issue's node as the seed wrote it.
 func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
@@ -166,6 +167,11 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 					}
 					if reply.issue != "" && (node.IssueKey != nil) != author {
 						t.Errorf("the pages answer %s with an issue key %t; want one %t", reply.what, node.IssueKey != nil, author)
+					}
+				}
+				for _, row := range fixture.reservedRows {
+					if held := slices.ContainsFunc(joined, func(edge Edge) bool { return edge.Node.Kind == row.kind && edge.Node.ID == row.id }); held != author {
+						t.Errorf("the pages hold %s %t; want %t", row.what, held, author)
 					}
 				}
 				for _, edge := range joined {
@@ -534,16 +540,16 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 	}
 }
 
-// On the main seed with links from the private project PRIV beside it - a child issue of PRIV, a
-// document of PRIV, an ask, a comment and a message of PRIV in their own text, and a block of each,
-// each the only link of its source - the reader who reads PRIV gets the whole read's list, those
-// rows among it, and the reader who does not gets the same list without them and a count as many
-// lower, on each surface, for a person and for a proven session; a comment of ACME-2 anchored to
-// the document of PRIV is a row for both, and names that document only to the reader who reads
-// PRIV. A reader whose viewer reads every row gets PRIV's rows and names, and is still held to what
-// the seed reserves for alice. The child issue of PRIV is itself no issue to the reader who does
-// not read PRIV: its page holds no node and no row, as an issue that does not exist, and reads none
-// of its candidates; the reader who reads PRIV gets its node and reads them.
+// On the main seed with a link from the private project PRIV of each source kind the list draws -
+// a child issue and a block of a comment, both on the first page, a document, an ask, a comment and
+// a message in their own text, a block of an ask and of a message, a component, a lens, a
+// constraint and a risk, a conversation file of a session tied to alice alone and a comment's block
+// on it, and an issue whose link is the list's last - the reader who reads PRIV gets the whole
+// read's list, and the reader who does not gets it without those rows and a count as many lower,
+// whose last page ends a full page and says no row follows; a comment of ACME-2 anchored to the
+// document of PRIV names it only to the reader who reads PRIV. A reader whose viewer reads every
+// row gets PRIV's rows and names, held still to what the seed reserves for alice. The child issue
+// of PRIV is no issue to the reader who does not read PRIV.
 func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, true)
@@ -578,6 +584,30 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 					if slices.ContainsFunc(notReadsJoined, func(edge Edge) bool { return rowOf(edge) == row }) {
 						t.Errorf("the pages %s joins hold the %s from %s %s of PRIV", notReads.name, row.kind, row.nodeKind, row.nodeID)
 					}
+				}
+				for _, row := range private[:2] {
+					if at := slices.IndexFunc(readsJoined, func(edge Edge) bool { return rowOf(edge) == row }); at < 0 || at >= 20 {
+						t.Errorf("the pages %s joins hold the %s from %s %s at %d; want it on the first page of 20", reads.name, row.kind, row.nodeKind, row.nodeID, at)
+					}
+				}
+				if len(readsJoined) == 0 || len(notReadsJoined) == 0 {
+					t.Fatalf("the pages %s joins hold %d rows and those %s joins %d; want rows for both", reads.name, len(readsJoined), notReads.name, len(notReadsJoined))
+				}
+				if end := readsJoined[len(readsJoined)-1]; rowOf(end) != fixture.privateEnd {
+					t.Errorf("the pages %s joins end at %s; want the %s from %s %s", reads.name, edgeNames([]Edge{end}), fixture.privateEnd.kind,
+						fixture.privateEnd.nodeKind, fixture.privateEnd.nodeID)
+				}
+				size := 20
+				for len(notReadsJoined)%size != 0 {
+					size--
+				}
+				last, err := ReferencedByRows(ctx, fixture.database.Pool, privateAuthor, notReadsQuery, len(notReadsJoined)-size, size)
+				if err != nil {
+					t.Fatalf("read the last page of %s: %v", notReads.name, err)
+				}
+				if len(last.Edges) != size || last.More {
+					t.Errorf("the page of %d rows at %d of the %d rows %s reads holds %d rows and says more %t; want a full page and no row to follow",
+						size, len(notReadsJoined)-size, len(notReadsJoined), notReads.name, len(last.Edges), last.More)
 				}
 				notReadsWant := referencedByOracleWithout(t, fixture.database.Pool, privateAuthor, notReadsQuery, fixture.withheld(privateAuthor, notReads.viewer))
 				if !reflect.DeepEqual(notReadsWant.unaddressed(notReadsJoined), notReadsWant.unaddressed(notReadsWant.edges)) {
