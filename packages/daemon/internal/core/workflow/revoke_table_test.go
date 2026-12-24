@@ -131,11 +131,14 @@ func revokeWithD(aPull string) State {
 func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
 	start := revokeWithD(PullRequestMerged)
 	got, effects := Step(start, NewReport(200, failsAC()))
-	if k, want := effectKinds(effects), []EffectKind{EffectOweTask, EffectOpen, EffectEndStep}; !slices.Equal(k, want) {
-		t.Errorf("effects %v, want %v", k, want)
+	if k, want := effectKinds(effects), []EffectKind{EffectRecordDefect, EffectOweTask, EffectOpen, EffectEndStep}; !slices.Equal(k, want) {
+		t.Fatalf("effects %v, want %v", k, want)
 	}
-	if effects[0].Owe.Task != "c" {
-		t.Errorf("the failure owes task %s, want c", effects[0].Owe.Task)
+	if effects[0].Defect.Task != "a" {
+		t.Errorf("the failure records a defect of task %s, want a", effects[0].Defect.Task)
+	}
+	if effects[1].Owe.Task != "c" {
+		t.Errorf("the failure owes task %s, want c", effects[1].Owe.Task)
 	}
 	if !reflect.DeepEqual(got.Tasks[0], start.Tasks[0]) {
 		t.Errorf("input a is %+v, want it as it was: its work is on main", got.Tasks[0])

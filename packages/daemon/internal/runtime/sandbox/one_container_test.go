@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -251,6 +252,74 @@ func TestTheRolesContainerEnvironmentNamesNoRole(t *testing.T) {
 			first = c.Env
 		} else if !slices.EqualFunc(first, c.Env, func(a, b corev1.EnvVar) bool { return a.String() == b.String() }) {
 			t.Errorf("%s's launch gives the roles container %v, another role's launch %v; the environment is the pod's, not a role's", spec.Role, c.Env, first)
+		}
+	}
+}
+
+func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+	opts.Pod.Env = map[string]string{
+		"LEGION_METADATA_PROJECT_NUMBER": "123456789",
+		"LEGION_METADATA_INSTANCE_ID":    "987654321",
+		"LEGION_METADATA_INSTANCE_ZONE":  "projects/123456789/zones/us-central1-b",
+		"OPERATOR_SETTING":               "role-only",
+	}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := containerNamed(t, r.podTemplate(launchOf(t, r, rootSpec(t))).Spec, runtime.IssuePodContainer)
+	got := map[string]string{}
+	for _, entry := range c.Env {
+		if entry.ValueFrom == nil {
+			got[entry.Name] = entry.Value
+		}
+	}
+	delete(opts.Pod.Env, "OPERATOR_SETTING")
+	if !maps.Equal(got, opts.Pod.Env) {
+		t.Errorf("launcher plain environment = %v, want only %v", got, opts.Pod.Env)
+	}
+}
+
+func TestMicroVMLauncherDoesNotGiveASeparateControllerTheWorkerGoogleAccount(t *testing.T) {
+	const account = "guest-worker@example-project.iam.gserviceaccount.com"
+	for _, separate := range []bool{true, false} {
+		opts := goldenOptions()
+		vm := testMicroVM()
+		vm.Metadata = &MetadataEndpoint{
+			WorkloadPool: "example-project.svc.id.goog", IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/region/clusters/example",
+			ServiceAccount: account,
+		}
+		opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		if separate {
+			opts.Pod.ControllerServiceAccount = "separate-controller"
+		}
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			spec      runtime.SpawnSpec
+			container string
+			mints     bool
+		}{
+			{rootSpec(t), runtime.IssuePodContainer, true},
+			{controllerSpec(t), string(claim.RoleController), !separate},
+		} {
+			c := containerNamed(t, r.podTemplate(launchOf(t, r, tc.spec)).Spec, tc.container)
+			command := slices.Concat(c.Command, c.Args)
+			if !slices.Contains(command, "--metadata-workload-pool") {
+				t.Errorf("%s: legacy metadata route is missing", tc.container)
+			}
+			at := slices.Index(command, "--metadata-service-account")
+			if tc.mints && (at < 0 || at == len(command)-1 || command[at+1] != account) {
+				t.Errorf("%s: no configured Google account in launcher arguments %v", tc.container, command)
+			}
+			if !tc.mints && at >= 0 {
+				t.Errorf("%s: separate controller can mint the worker's Google account", tc.container)
+			}
 		}
 	}
 }

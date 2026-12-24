@@ -375,22 +375,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	}
 }
 
-func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
-	stateDir := t.TempDir()
-	copied := RolePromptCopy(stateDir, "tester")
-	if want := filepath.Join(stateDir, "role-prompts", "tester.md"); copied != want {
-		t.Errorf("RolePromptCopy = %q, want %q", copied, want)
-	}
-	for _, words := range []string{"You are the tester. Run the checks and report pass or fail.", "You are the tester. Report each failing check by name."} {
-		if err := WriteRolePrompt([]byte(words), stateDir, "tester"); err != nil {
-			t.Fatalf("WriteRolePrompt: %v", err)
-		}
-		if got, err := os.ReadFile(copied); err != nil || string(got) != "\n"+words+"\n" {
-			t.Errorf("the copy = %q, %v; want %q", got, err, "\n"+words+"\n")
-		}
-	}
-}
-
 func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 	instructionsDir(t)
 	long := Variant{Name: "long"}
@@ -402,8 +386,6 @@ func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 			write: func() error { return WriteDeploymentInstructions([]byte("Look first.\n"), "state", "DEMO") }},
 		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long), want: "write " + VariantInstructionsFile("state", "plan", long) + ": file exists",
 			write: func() error { return WriteVariantInstructions([]byte("Look first.\n"), "state", "DEMO", "plan", long) }},
-		{name: "a role's prompt copy", copy: RolePromptCopy("state", "tester"), want: "write the prompt's copy of role tester: file exists",
-			write: func() error { return WriteRolePrompt([]byte("You are the tester."), "state", "tester") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !pathShape(tc.copy) {

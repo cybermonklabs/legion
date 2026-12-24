@@ -69,6 +69,39 @@ test("the Plan tab names a current block and a pinned version in one read", asyn
   expect((await names).ok()).toBeTruthy();
 });
 
+test("the Spec names a block without fetching the block's backlinks", async ({ page }) => {
+  const target = await createIssue({
+    project: "CORE",
+    spec: "The staging run is required.\n",
+    title: "Target specification",
+  });
+  const paragraph = await blockId(target.primary_artifact_id, "The staging run is required.");
+  const ref = `dispatch://${target.key}/spec#b-${paragraph}`;
+  const linking = await createIssue({
+    project: "CORE",
+    spec: `The release follows ${ref}.\n`,
+    title: "Release specification",
+  });
+  const requested: (string | null)[] = [];
+  page.on("request", (request) => {
+    const outer = new URL(request.url());
+    const members =
+      outer.pathname === "/api/v1/reference-reads"
+        ? outer.searchParams.getAll("read").map((read) => new URL(read, outer))
+        : [outer];
+    for (const member of members) {
+      if (member.pathname === "/api/v1/references" && member.searchParams.get("to") === ref) {
+        requested.push(member.searchParams.get("view"));
+      }
+    }
+  });
+  await page.goto(`/issues/${linking.key}/spec`);
+  const citation = page.getByRole("link", { name: "The staging run is required." });
+  await expect(citation).toHaveAttribute("data-dispatch-href", ref);
+  expect(requested.length, "the browser must actually request this block").toBeGreaterThan(0);
+  expect([...new Set(requested)]).toEqual(["node"]);
+});
+
 test("a pinned link keeps the text of the version it pins, says how the block stands since, and opens that version", async ({
   page,
 }) => {

@@ -142,7 +142,6 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 		var deleted *artifactDeletedRefusal
 		var refusal *apiError
 		if errors.As(err, &deleted) || (errors.As(err, &refusal) && refusal.code == apicode.NotFound) {
-			// The usual missing-block path verifies the version before attaching a deletion mark.
 			return nil
 		}
 		return err

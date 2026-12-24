@@ -166,6 +166,7 @@ type shotCorpus struct {
 func shotReadPaths(c shotCorpus) map[string]string {
 	return map[string]string{
 		"/api/v1/agents":                              "/api/v1/agents",
+		"/api/v1/agents/pods":                         "/api/v1/agents/pods?id=planner",
 		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
@@ -221,6 +222,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
+		"/api/v2/me":                                  "/api/v2/me",
 	}
 }
 
