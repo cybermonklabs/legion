@@ -207,7 +207,7 @@ else
 fi
 t=$(date +%s)
 say "suite starts"
-timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/.github/scripts/dispatch-browser-shard-suite.sh" "${suite[@]}" > "$W/suite.log" 2>&1
+timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh" "${suite[@]}" > "$W/suite.log" 2>&1
 suite_exit=$?
 suite_seconds=$(( $(date +%s) - t ))
 say "suite exit $suite_exit after $suite_seconds s"

@@ -697,12 +697,12 @@ filegroup(
         "e2e/tools/module-timing-preload.cjs",
         ":e2e_data",
         "//:dispatch_browser_runtime_inputs",
-        "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
-        "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-shard-suite.sh",
         "//packages/contracts:dispatch_openapi_document",
         "//packages/contracts:dist",
+        "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-record.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-suite.sh",
         "//scripts/e2e/lib:process-tree.sh",
     ],
 )
@@ -711,7 +711,7 @@ _REAL_BROWSER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/run-server.sh",
-    "//.github/scripts:dispatch-browser-wait-for-store.sh",
+    "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/tests3:one-collection.sh",
     "//scripts/e2e/lib:held-port.py",
@@ -727,7 +727,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             _RUN_IDENTITY,
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
-            "../../.github/scripts/dispatch-browser-shard-suite.sh",
+            "e2e/tools/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
             group["mode"],
@@ -775,7 +775,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
         ],
-        tools = ["node"] + (["postgresql"] if group["mode"] == "real" else []),
+        tools = ["node"] + (["postgresql_server"] if group["mode"] == "real" else []),
     )
     for group in _BROWSER_GROUPS_RUN
 ]
@@ -1531,6 +1531,7 @@ exports_files(
 exports_files(
     [
         "e2e/playwright.merge.config.cjs",
+        "e2e/tools/dispatch-browser-samples.sh",
         "e2e/visual-run.sh",
     ],
     visibility = ["//.github/scripts:__pkg__"],

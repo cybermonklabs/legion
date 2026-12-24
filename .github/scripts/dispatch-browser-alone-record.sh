@@ -14,7 +14,7 @@
 # its own in /tmp instead, and runs this script itself at its end with that directory as its one
 # argument (dispatch-browser-alone-suite.sh), so the record holds the same files.
 #
-# The shard job's step of this name is .github/scripts/dispatch-browser-shard-record.sh, a
+# The shard job's step of this name is packages/dispatch/e2e/tools/dispatch-browser-shard-record.sh, a
 # script of its own: that job runs a file store beside its stacks, and collects its log too,
 # while no store runs on the alone or layout job's machine.
 #

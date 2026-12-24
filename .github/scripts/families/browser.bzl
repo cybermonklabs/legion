@@ -80,5 +80,6 @@ def browser_targets():
         data = [
             "dispatch-browser-samples.sh",
             "test-lib.sh",
+            "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
         ],
     )

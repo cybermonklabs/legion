@@ -2033,7 +2033,7 @@ For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFi
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
 however wide the run is: `workers: 1` in `e2e/playwright.config.ts` is that config's default, which a command
-line replaces, and CI names its own (.github/scripts/dispatch-browser-shard-suite.sh and
+line replaces, and CI names its own (e2e/tools/dispatch-browser-shard-suite.sh and
 dispatch-browser-alone-suite.sh). Playwright 1.64.1 takes that cap per project -
 `testProject.workers`, "The maximum number of concurrent worker processes to use for
 parallelizing tests from this project"
@@ -2215,7 +2215,7 @@ learns how this run's rows ended, which is what decides whether its stack logs a
 (e2e/run-outcome.ts says why no other way reaches it). It is in every run that takes this
 list - and a `--reporter` on the command line REPLACES this list rather than adding to it,
 which is why a run given one keeps its logs whatever it did, and why
-.github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
+e2e/tools/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
 this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
 with it places the rows on the legs by measured row time in place of Playwright's split by
 count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
@@ -2233,7 +2233,7 @@ test.xml with each case's project in its name and each failed try before the las
 (tools/bazelci/results) reads a browser target's cases from it. With PLAYWRIGHT_BLOB_OUTPUT_NAME
 set, as e2e/sealed-browser-run.sh sets it for the alone and bus targets, the list also holds
 Playwright's `blob` reporter. CI's browser targets run
-Playwright with a `--reporter` list of their own (.github/scripts/dispatch-browser-shard-suite.sh
+Playwright with a `--reporter` list of their own (e2e/tools/dispatch-browser-shard-suite.sh
 and dispatch-browser-alone-suite.sh), so each names `junit` there too, with the same file and
 options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
 

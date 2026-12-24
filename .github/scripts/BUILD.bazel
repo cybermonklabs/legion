@@ -97,11 +97,9 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # The full-lane and shard-split tests read the shard runner's project selection.
     # browser-job.test.ts copies the shared runtime script to its fixture checkout.
     srcs = [
         "dispatch-browser-runtime-inputs.sh",
-        "dispatch-browser-shard-suite.sh",
         "repo-paths.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
@@ -135,10 +133,7 @@ exports_files(
         "dispatch-browser-run-identity.sh",
         "dispatch-browser-samples.sh",
         "dispatch-browser-shard-by-name.sh",
-        "dispatch-browser-shard-record.sh",
-        "dispatch-browser-shard-suite.sh",
         "dispatch-browser-visual-suite.sh",
-        "dispatch-browser-wait-for-store.sh",
         "edited-migrations-base.sh",
         "fetch-ci-tool.sh",
         "fetch-main-history.sh",

@@ -9,7 +9,7 @@ It defines the store's eight ports (`dgv_s3_port` 15092 to `dgv_volume_grpc_port
 
 - `file_store_start` starts `weed server` with the `shard` job's command on the eight ports and with `-filer.collection`, its log at `$dgv_store_dir/weed.log`, and keeps its pid;
 
-- `file_store_ready` runs the driver's own `.github/scripts/dispatch-browser-wait-for-store.sh` as the `shard` job calls it: under `bash`, the store's pid and its collections as its two arguments (the filer's own, then the bucket, which the ordinary profile's one stack writes into), the checkout as `GITHUB_WORKSPACE`, the endpoint and bucket, and the master and filer ports as `SEAWEED_*_PORT`.
+- `file_store_ready` runs the driver's own `packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh` as the `shard` job calls it: under `bash`, the store's pid and its collections as its two arguments (the filer's own, then the bucket, which the ordinary profile's one stack writes into), the checkout as `GITHUB_WORKSPACE`, the endpoint and bucket, and the master and filer ports as `SEAWEED_*_PORT`.
 
 `weed server` can neither serve on a socket the run holds nor report a port 0 bind, so its ports are fixed, held by no other proof, and below a gVisor pod's ephemeral range (16000–65535).
 The driver checks them with `given_ports_problem` ([`lib/port-range.sh`](port-range.md)).
