@@ -103,6 +103,31 @@ func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
 	t.Logf("MEASURE open both in %s", time.Since(opened).Round(time.Millisecond))
 	runs := seedAtOnce(t, pairScale, first, second)
+	defer func() {
+		ctx := context.Background()
+		if _, err := first.Pool.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
+			t.Logf("MEASURE pg_stat_statements: %v", err)
+			return
+		}
+		rows, err := first.Pool.Query(ctx, `select calls, total_exec_time, rows, toplevel, left(regexp_replace(query, '\s+', ' ', 'g'), 220)
+			from pg_stat_statements order by total_exec_time desc limit 45`)
+		if err != nil {
+			t.Logf("MEASURE pg_stat_statements: %v", err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var calls, returned int64
+			var total float64
+			var top bool
+			var query string
+			if err := rows.Scan(&calls, &total, &returned, &top, &query); err != nil {
+				t.Logf("MEASURE pg_stat_statements: %v", err)
+				return
+			}
+			t.Logf("MEASURE stmt %8.0fms calls=%d rows=%d top=%v %s", total, calls, returned, top, query)
+		}
+	}()
 	firstRun := runs[0]
 
 	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
