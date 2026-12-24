@@ -481,8 +481,8 @@ What run.sh does that the plan leaves to the Job
   kept-settle.sh. The template waits before its swap (kept_settle_dispatch base-template, bound
   TEMPLATE_READINESS_SECONDS), since the seed, the backfill and the writes ran with #10660's
   triggers in place; every later reset_on waits after its server starts (bound KEPT_SETTLE_SECONDS,
-  600 s: a clone of the settled template reads settled at once). The template's first two boots
-  skip it (KEPT_SETTLE_AT_RESET=0). Each wait prints KEPT-SETTLED with the counts,
+  600 s: a clone of the settled template reads settled at once). The writes phase's first boot, on
+  the seeded template, skips it (KEPT_SETTLE_AT_RESET=0). Each wait prints KEPT-SETTLED with the counts,
   count(distinct definition) and the seconds waited, KEPT-SETTLE each 60 s while it waits, and
   fails the run at its bound; each window prints KEPT-WINDOW as its clock starts.
 - Main's drain tables past 5b70d2ad, read through to_regclass (a table a database lacks is named
@@ -534,10 +534,13 @@ What run.sh does that the plan leaves to the Job
     <phase>/kept-<label>.before, .after, .xacts). A reading that fails prints KEPT-WORK-FAILED or
     BUFFERS-FAILED and the run goes on.
 - stack.sh seed is not run: it writes the stack's own LG* projects, and no request of this run goes
-  to them (P4). The template is the census's shapes alone: an empty dispatch_seed cloned by stack.sh
-  reset and migrated by the BASE server's boot, the shapes seeded into it through the base's newest
-  migration, then the API writes on a clone of that, settled by loadgen seed-finish (the stack seed's
-  own last step), which becomes dispatch_seed for every later reset.
+  to them (P4). The template is the census's shapes alone: an empty database dispatch migrated by
+  the BASE binary's own migrate command (migrate_on: the stack's environment, the database's URL and
+  the Job's Dispatch environment, as stack.sh runs migrate before a start; MIGRATED line), not by a
+  stack.sh reset, whose clone of an empty template refuses the commit-time trigger it installs since
+  main's 723e5a6f; then the shapes seeded into it through the base's newest migration, then the API
+  writes on a clone of that, settled by loadgen seed-finish (the stack seed's own last step), which
+  becomes dispatch_seed for every later reset.
 - Every Dispatch boot of the run may take LOADTEST_DISPATCH_HEALTHZ_SECONDS (run.sh sets 10800): the
   first boot of a freshly seeded copy ran past stack.sh's default 120 s in run 1. Each RESET line gives
   its boot's seconds, and HEAD-BOOT the HEAD server's first boot (its migrations and the version

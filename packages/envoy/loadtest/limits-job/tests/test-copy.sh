@@ -514,9 +514,34 @@ case_filestore_damaged() {
     want "$out" "FAILED load the copy's file store objects" || { echo "$out"; return 1; }
 }
 
+# The template's first migration (run.sh, from the drop of dispatch to the schema check): an empty
+# database dispatch, migrated by the base binary's own migrate command with the stack's environment,
+# the database's URL and $DISPATCH_ENV_BASE's lines, and no stack.sh reset, whose clone of an empty
+# template refuses the commit-time trigger. The base binary is a stub that records its words and
+# environment; the base's binary then serves the stack, as after a reset.
+case_template_migrate() {
+  local out s e
+  job_env template-migrate
+  eval "$(functions_of "$JOB/lib.sh" migrate_on use_binary server_line)"
+  DISPATCH_ENV_BASE=$ROOT/dispatch-base.env PHASE_DIR=$ROOT/out/02-template
+  printf 'AWS_REGION=us-east-1\nDISPATCH_TEST_HOOKS=1\n' > "$DISPATCH_ENV_BASE"
+  printf '#!/bin/sh\n{ echo "args $*"; env | sort; } > "%s"\n' "$ROOT/migrate.out" > "$BIN/dispatch-base" && chmod +x "$BIN/dispatch-base"
+  echo '{"dispatch_commit": "c565fefa", "dispatch_binary_sha256": "b", "newest_migration": "20261201000000"}' > "$BIN/dispatch-base.json"
+  s=$(grep -n -F "q postgres 'drop database if exists dispatch' > /dev/null" "$JOB/run.sh" | head -n 1 | cut -d: -f1)
+  e=$(grep -n -F "= \"\$BASE_NEWEST\" ] || fail" "$JOB/run.sh" | head -n 1 | cut -d: -f1)
+  [ -n "$s" ] && [ -n "$e" ] || { echo "run.sh holds no template migration lines"; return 1; }
+  out=$(eval "$(sed -n "${s},${e}p" "$JOB/run.sh")" 2>&1) || { echo "$out"; return 1; }
+  want "$(cat "$ROOT/calls")" "q postgres create database dispatch" && want_not "$(cat "$ROOT/calls")" "stack reset" &&
+    want "$(cat "$ROOT/migrate.out" 2> /dev/null)" "args migrate" &&
+    want "$(cat "$ROOT/migrate.out")" "DATABASE_URL=postgres://postgres@127.0.0.1:5432/dispatch?sslmode=disable" &&
+    want "$(cat "$ROOT/migrate.out")" "DISPATCH_TEST_HOOKS=1" && want "$(cat "$ROOT/migrate.out")" "HOME=$ROOT/lt/home" &&
+    cmp -s "$BIN/dispatch-base" "$BIN/envoy-dispatch" && want "$out" "IR-MIGRATED base database=dispatch" ||
+    { echo "$out"; cat "$ROOT/calls"; return 1; }
+}
+
 CASES=(mode_check lineage tools_replaces key_check_pass key_check_binary key_check_input postgres_same postgres_setting_differs upload_stream
   restore_ok restore_damaged_byte restore_other_bytes restore_wrong_generation copy_gate_differs copy_gate_fails
-  copy_gate_unsettled readings_absent filestore_roundtrip filestore_damaged)
+  copy_gate_unsettled readings_absent filestore_roundtrip filestore_damaged template_migrate)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do

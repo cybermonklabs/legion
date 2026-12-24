@@ -1382,6 +1382,28 @@ reset_on() {
   [ "${KEPT_SETTLE_AT_RESET:-1}" = 0 ] || kept_settle_dispatch "$name-$listener" "$KEPT_SETTLE_SECONDS"
 }
 
+# migrate_on NAME LOG: database dispatch, empty, migrated by build NAME's binary through its own
+# migrate command, as stack.sh's launch_dispatch runs it before a start: the stack's base
+# environment, the database's URL and the lines of $DISPATCH_ENV_BASE, which reset_on passes to
+# every server. No server starts. stack.sh reset cannot do it: since main's 723e5a6f (#11021) it
+# installs the commit-time trigger on its clone before Dispatch migrates it, and an empty clone has
+# no events table to take it. NAME's binary becomes the stack's (use_binary), as after reset_on.
+migrate_on() {
+  local name=$1 log=$2 started=$SECONDS line home=$LOADTEST_ROOT/home
+  local -a env=("PATH=/usr/local/bin:/usr/bin:/bin" "HOME=$home" "XDG_CONFIG_HOME=$home/.config"
+    "XDG_DATA_HOME=$home/.local/share" "XDG_CACHE_HOME=$home/.cache" "XDG_STATE_HOME=$home/.local/state"
+    "TMPDIR=$LOADTEST_ROOT/tmp" "DATABASE_URL=$(pg_url dispatch)")
+  use_binary "$name"
+  while IFS= read -r line; do
+    case $line in '' | '#'*) continue ;; esac
+    env+=("$line")
+  done < "$DISPATCH_ENV_BASE"
+  mkdir -p "$home" "$LOADTEST_ROOT/tmp" "$(dirname "$log")"
+  env -i "${env[@]}" "$BIN/envoy-dispatch" migrate > "$log" 2>&1 < /dev/null ||
+    { tail -n 60 "$log"; fail "dispatch-$name migrate on dispatch after $((SECONDS - started)) s"; }
+  say "MIGRATED $name database=dispatch seconds=$((SECONDS - started)) log=$log $(server_line)"
+}
+
 # kept_settle_dispatch SERVER BOUND: kept_settle (kept-settle.sh) on the running stack's database
 # dispatch, with the psql of the stack's Postgres; an unsettled count at the bound fails the run.
 kept_settle_dispatch() {

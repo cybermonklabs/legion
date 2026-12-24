@@ -116,6 +116,9 @@ control one-source-bound $V lib.sh 's/ -lt "\$bound" \] ||$/ -lt "$((bound * 2))
 control one-source-bound-owed-only $V lib.sh 's/^    \[ "\$n" = 0 \] || \[ \$((SECONDS/    [ $((SECONDS/' one_source_restored_copy
 control drain-reasons $V lib.sh 's/\${DRAIN_UNWAITED\[\$t\]:-waited on}/waited on/' one_source_waits
 control restore-reads-one-source $T copy.sh '/^  one_source_settle base-template restored 0 dispatch_seed$/d' restore_ok
+control template-migrates-without-reset $T run.sh 's/^migrate_on base "\$PHASE_DIR\/dispatch-migrate.log"$/KEPT_SETTLE_AT_RESET=0 reset_on base real "$PHASE_DIR\/dispatch-migrate.log"/' template_migrate
+control migrate-env-file $T lib.sh '/^    env+=("\$line")$/d' template_migrate
+control migrate-serves-base $T lib.sh 's/^  use_binary "\$name"$/  SERVING=$name/' template_migrate
 control template-waits-for-drains $V run.sh '/^one_source_settle base-template template "\$TEMPLATE_READINESS_SECONDS"$/d' template_waits_for_drains
 control one-source-file-text $V lib.sh '/^  \[ -z "\$(q "\$db" "select to_regclass(.public\.file_text.)")" \] ||$/,+1d' one_source_waits template_waits_for_drains
 control file-text-untried $V lib.sh "s/^FILE_TEXT_UNTRIED=\"state = 'pending' and failures = 0\"$/FILE_TEXT_UNTRIED=\"state = 'pending'\"/" one_source_waits template_waits_for_drains

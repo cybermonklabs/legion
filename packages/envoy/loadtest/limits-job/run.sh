@@ -1956,13 +1956,11 @@ start_file_store
 write_credentials
 # stack.sh seed is not run: it writes the LG* projects through Dispatch for the stack's own steps,
 # and no request of this run goes to them (P4). The template holds the census's shapes alone.
-# An empty dispatch_seed makes stack.sh reset start the BASE server on an empty clone, which it
-# migrates before it listens: the migration by the BASE binary.
+# The BASE binary migrates the empty database (migrate_on), as stack.sh does before a start.
 q postgres 'drop database if exists dispatch' > /dev/null
 q postgres 'drop database if exists dispatch_seed' > /dev/null
-q postgres 'create database dispatch_seed' > /dev/null || fail "create dispatch_seed"
-KEPT_SETTLE_AT_RESET=0 reset_on base real "$PHASE_DIR/dispatch-migrate.log"
-stack stop dispatch
+q postgres 'create database dispatch' > /dev/null || fail "create dispatch"
+migrate_on base "$PHASE_DIR/dispatch-migrate.log"
 BASE_NEWEST=$(jq -r .newest_migration "$BIN/dispatch-base.json")
 [ "$(q dispatch 'select max(version) from schema_migrations')" = "$BASE_NEWEST" ] || fail "the base's boot left the schema at $(q dispatch 'select max(version) from schema_migrations'), not $BASE_NEWEST"
 mapfile -t store_env < <(file_store_env)
