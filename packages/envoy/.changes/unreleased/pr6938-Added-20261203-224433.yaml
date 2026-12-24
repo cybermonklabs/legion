@@ -38,8 +38,9 @@ body: |-
   `roots=true` reads its matches from `issues_list_order`, which holds each issue's parent, and
   takes each parent's project from the parent's key (a project's key, a hyphen and a number), so
   it reads no parent's row; `claim=` leaves out the claimed issues its filter refuses, read through the new
-  index `issues_claimed`, and `unread=true` the issues its reader's read marks say are read, so
-  none of them reads every issue's row. `q=` reads each issue's key and title, folded as before,
+  index `issues_claimed`, and `unread=true` the issues its reader's read marks say are read and
+  the issues at `last_seq` 0, which the new table `issues_never_appended` holds, kept by triggers
+  on `issues`, so none of them reads every issue's row. `q=` reads each issue's key and title, folded as before,
   from the new table `issue_folds`, which triggers on `issues` keep for every write that changes a
   key, a title or a project, and walks the list-order indexes probing the keys it matched; a
   `q=` or `roots=true` page counts its matches on that one walk. After an upgrade of the database

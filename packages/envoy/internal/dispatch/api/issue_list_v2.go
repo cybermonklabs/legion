@@ -557,10 +557,10 @@ func issueBoardRootsArmV2(roots, viewer string) string {
 
 // issueBoardIndexArmsV2 answers roots=, claim=, unread=true and q= as issueBoardFilterArmsV2 does,
 // reading from the issue's own row only columns issues_list_order holds. roots= reads the parent's
-// project from parent_key; claim= and unread=true leave out a set read beside the walk: the claimed
+// project from parent_key; claim= and unread=true leave out sets read beside the walk: the claimed
 // issues the filter refuses, through issues_claimed, and the issues the reader's marks say are
-// read. An issue with no mark is unread as the plain text has it only while its last_seq is above
-// 0, which every create's issue.created event leaves it (TestACreatedIssueHoldsItsCreatedEvent).
+// read with the issues at last_seq 0 (issues_never_appended), which the plain text answers unread
+// to no reader, marked or not.
 var issueBoardIndexArmsV2 = `
 	  and ` + issueBoardRootsArmV2("$4", "$3") + `
 	  and ($5::text[] is null or i.key not in (
@@ -573,7 +573,7 @@ var issueBoardIndexArmsV2 = `
 	    select read_mark.issue_key from user_issue_state read_mark
 	    where read_mark.login = $7
 	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
-	  ))
+	  ) and i.key not in (select never.key from issues_never_appended never))
 	  and ` + issueQArmV2("$8", "$3", true)
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {

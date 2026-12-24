@@ -27,6 +27,7 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 		{"20261204124951, the issue_sessions functions and triggers", "20261204124951_events_issue_sessions.up.sql", []string{"events"}},
 		{"20261204124952, the issue_sessions fill's progress row", "20261204124952_issue_sessions_fill.up.sql", []string{"issue_sessions_fill"}},
 		{"20261224090108, the issue_folds table, its triggers and its fill", "20261224090108_issue_folds.up.sql", []string{"issue_folds", "issues"}},
+		{"20261224163837, the issues_never_appended table, its triggers and its fill", "20261224163837_issues_never_appended.up.sql", []string{"issues", "issues_never_appended"}},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			sql, err := migrationFiles.ReadFile("migrations/" + migration.files)

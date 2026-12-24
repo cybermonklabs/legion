@@ -215,11 +215,12 @@ func keysOnlyIn(a, b map[string]bool) []string {
 	return out
 }
 
-// TestACreatedIssueHoldsItsCreatedEvent holds what unread=true's read through its reader's marks
-// rests on. An issue the reader has not marked is unread only when its last_seq is above 0, and
-// that read counts every unmarked issue as unread, so no issue may stay at last_seq 0. Each create
-// route appends issue.created in the create's own transaction, and the append sets last_seq to the
-// event's seq; no migration inserts an issue, and only the append writes last_seq.
+// TestACreatedIssueHoldsItsCreatedEvent: each create route inserts the issue at last_seq 0 and
+// appends issue.created in the create's own transaction, and the append sets last_seq to the
+// event's seq, so a created issue commits at last_seq 1 or more, equal to its newest event's seq,
+// and outside issues_never_appended, whose row the insert's trigger writes and the append's
+// trigger deletes before the commit. unread=true leaves that table's keys out (issueBoardIndexArmsV2),
+// so an issue a create left there would read as unread to no one.
 func TestACreatedIssueHoldsItsCreatedEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -253,6 +254,15 @@ func TestACreatedIssueHoldsItsCreatedEvent(t *testing.T) {
 	}
 	if seen != 3 {
 		t.Fatalf("BOARD holds %d issues, want the 3 the test created", seen)
+	}
+	var held []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(n.key order by n.key), '{}') from issues_never_appended n
+		join issues i on i.key = n.key where i.project_key = 'BOARD'`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 0 {
+		t.Errorf("issues_never_appended holds %v after their creates committed, want none", held)
 	}
 }
 
