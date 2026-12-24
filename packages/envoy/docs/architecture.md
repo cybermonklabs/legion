@@ -1256,7 +1256,7 @@ The listener writes no mark before that warm-up returns, so a loss among its lin
 | --- | --- | --- |
 | `envoy.delivery`, one message | listener | `stream_seq`, `subject_family`, `recipient_kind` (`session` or `role`), `recipient` (the session id or the role's name), `outcome` (`sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter` or `gap`), `delivery_count`; `reason` (`kept_hour`, `stream_removed` or `session_gone`) only where `outcome` is `expired` |
 | `envoy.delivery`, many messages | listener | `messages` in place of `stream_seq`; `recipient_kind` `session`, `recipient` the session id, `outcome`, and `reason` where `expired`; no `subject_family` and no `delivery_count` |
-| `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq`, `subject_family`, `outcome` (`ack`, `nak`, `term` or `give_up`), `delivery_count` |
+| `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq` (the sequence in the durable's own stream), `subject_family`, `outcome` (`ack`, `nak`, `term` or `give_up`), `delivery_count` |
 | `envoy.mark` | all four | `last_line`; the listener's also `roles_held` |
 | `envoy.webhook` | listener, intake receiver | `route` (`github` or `slack`), `webhook_event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused` or `ignored`), `body_bytes`; `observation` (`new`, `change` or `redelivery`) only for a check run the listener records |
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
@@ -1292,6 +1292,7 @@ What the outcome counter does not count writes no line: a relay's move, the pres
 ### Answers on service durables
 
 Each program that answers a message on a service durable writes one `envoy.durable_ack` line for each acknowledgement, nak, term and give-up that it sends, naming the durable by its logical name, whatever name the consumer naming mode gives it on the server.
+Its `stream_seq` is the message's sequence in the durable's own stream: `ENVOY_NOTIFICATIONS` for every durable but Dispatch's CI lanes `dispatch-ci` and `dispatch-ci-receipts`, which read the CI copies and receipts streams.
 A give-up writes one `give_up` line and no `ack` or `term` line, whether the program acknowledges the message to the server, as Dispatch does, or terms it, as the daemon does.
 Each builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
 
@@ -1646,7 +1647,7 @@ So a new reader that asks by subject passes that count, a get whose `next_by_sub
 
 ### Eligible recipients
 
-`recipients.sql` takes a message's recipients as the distinct recipients of its lines: the session or role of each `envoy.delivery` line, and the durable of each `envoy.durable_ack` line, by its logical name.
+`recipients.sql` takes a message's recipients as the distinct recipients of its lines: the session or role of each `envoy.delivery` line, and the durable of each `envoy.durable_ack` line, by its logical name, leaving out `dispatch-ci` and `dispatch-ci-receipts`, whose sequences are another stream's.
 To these it adds each consumer whose filters match the message's full subject, in the consumer-list read of the message's minute, and that has no line for that sequence.
 A consumer matches only where its creation time (`created`) is at or before the message's time, so a consumer made later in the minute does not count for it.
 This covers a session whose owed messages expired in bulk, whose line names no sequence, and each durable that writes no line.

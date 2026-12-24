@@ -159,6 +159,18 @@ func recipientsCases() []queryCase {
 			},
 		},
 		{
+			name: "the CI lanes of the copies and receipts streams name no stored message, and the notification lane does",
+			in: with(window(
+				dispatchA.durableAck(1, "10:10:05", "dispatch-ci", 10, "issue", "ack"),
+				dispatchA.durableAck(2, "10:10:06", "dispatch-ci-receipts", 10, "issue", "ack"),
+				dispatchA.durableAck(3, "10:10:07", "dispatch-ci-notifications", 10, "issue", "ack"),
+			), []linequery.StoredMessage{issue10}),
+			want: []string{recipientsRow("issue", "durable", 1, 1)},
+			controls: []control{
+				{"count the lines of every CI lane", []edit{{"AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts')", "AND false"}}},
+			},
+		},
+		{
 			name: "a consumer whose filters match the message's subject and that has no line for it is a recipient",
 			in: with(window(
 				listenerA.delivery(1, "10:10:02", 10, "issue", "session", "session-a", "received"),
