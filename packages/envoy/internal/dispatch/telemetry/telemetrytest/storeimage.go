@@ -50,6 +50,10 @@ var imageHelper struct {
 
 func startContainers(t testing.TB, args helper.StartArgs, what string) helper.StartReply {
 	t.Helper()
+	if os.Getenv("LEGION_TEST_IMAGE_HELPER_ABSENT") == "not-run" && os.Getenv(imageHelperEnv) == "" {
+		t.Attr("legion.not_run", "image-helper-absent")
+		t.Skip("needs the event-store image helper")
+	}
 	client, err := imageHelperClient()
 	if err != nil {
 		t.Fatalf("start %s: %v", what, err)

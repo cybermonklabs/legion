@@ -15,16 +15,29 @@ import (
 )
 
 const (
-	aroundLimit      = 8000
-	decisionsLimit   = 12000
+	// aroundLimit is how much of a document the call reads on each side of the place the text
+	// stands at, and from the start of a document the text does not stand in.
+	aroundLimit = 8000
+	// decisionsLimit is how much of the issue's decisions document the call reads, from its
+	// start.
+	decisionsLimit = 12000
+	// entryLimit is how much of one text of a thread the call reads, and writerEntryLimit of
+	// one text of the writer's.
 	entryLimit       = 4000
 	writerEntryLimit = 2000
 )
 
 type extra struct {
-	readerWords      bool
+	// readerWords shows the reader's words but the function words (readerStopWord): the
+	// reader_words rule set is on.
+	readerWords bool
+	// question is the side question Dispatch put to the writer session, and answer its answer;
+	// shown where answer is not empty.
 	question, answer string
-	words            []string
+	// words are the words a person asked to define.
+	words []string
+	// instructions are the reader's own instructions for a rewrite; shown where not empty.
+	instructions string
 }
 
 func (r Record) input(x extra) (message string, cut int) {
@@ -72,6 +85,9 @@ func (r Record) input(x extra) (message string, cut int) {
 		}
 		b.WriteString("</reader_words>\n")
 	}
+	if x.instructions != "" {
+		fmt.Fprintf(&b, "\n<reader_instructions>\n%s\n</reader_instructions>\n", embedded(x.instructions))
+	}
 	if x.answer != "" {
 		fmt.Fprintf(&b, "\n<question_to_writer>\n%s\n</question_to_writer>\n\n<writer_answer>\n%s\n</writer_answer>\n", embedded(x.question), embedded(x.answer))
 	}
@@ -117,7 +133,7 @@ func textPart(text Text) string {
 		var options strings.Builder
 		encoder := json.NewEncoder(&options)
 		encoder.SetEscapeHTML(false)
-		_ = encoder.Encode(OptionWords(text.Options))
+		_ = encoder.Encode(OptionWords(text.Options)) // Encode ends the JSON with a newline.
 		b.WriteString(embedded(options.String()))
 		b.WriteString("</options>\n")
 	case text.Kind == KindIssue:

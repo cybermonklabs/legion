@@ -202,11 +202,23 @@ type nodeWrite struct {
 	makes           bool
 	actor           model.Actor
 	at              time.Time
-	ownOnly         bool
-	check           func(held map[string]json.RawMessage) error
-	replaces        func(held map[string]json.RawMessage) ([]string, error)
-	sets            func(held map[string]json.RawMessage, name string) bool
-	relations       func(setting map[string]string) []tuple
+	// ownOnly refuses the write, errOtherMaker, where the node holds a maker that is not actor
+	// (sameMaker).
+	ownOnly bool
+	// check judges the write against the attributes the node holds before it ({} for the node
+	// this write makes); a refusal is answered as it is. Nil takes every write.
+	check func(held map[string]json.RawMessage) error
+	// replaces judges the write against the attributes the node holds before it and answers the
+	// attributes of its own it sets whether the node holds them or not, one fact the write
+	// replaces whole; an error is answered as it is. Nil, or an answer of none, replaces nothing.
+	replaces func(held map[string]json.RawMessage) ([]string, error)
+	// sets says whether the write sets the attribute called name, which the node does not hold
+	// yet or the write replaces, given the attributes the node holds before it. Nil sets each.
+	sets func(held map[string]json.RawMessage, name string) bool
+	// relations are the relation tuples the write states beside its attributes and its
+	// `part_of`, from the attributes it sets: each one's text, as its value tuple holds it, by its
+	// name. Nil states none.
+	relations func(setting map[string]string) []tuple
 }
 
 var errNoNode = errors.New("no node, and the write does not name its identity")
@@ -489,11 +501,10 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	pulled, err := write.pullRequest()
-	if err != nil {
+	if err := write.PullRequest.validate(ErrStepInput); err != nil {
 		return "", nil, err
 	}
-	return id, slices.Concat(stated, rated, drawn, pulled), nil
+	return id, slices.Concat(stated, rated, drawn, write.PullRequest.attributes()), nil
 }
 
 func answersAttribute(answers []StepAnswer) (attribute, error) {
@@ -568,24 +579,30 @@ func (write StepWrite) experiment() ([]attribute, error) {
 	}, nil
 }
 
-func (write StepWrite) pullRequest() ([]attribute, error) {
-	if write.PullRequest == nil {
-		return nil, nil
+func (pull *StepPullRequest) validate(sentinel error) error {
+	if pull == nil {
+		return nil
 	}
-	repo, number := write.PullRequest.Repo, write.PullRequest.Number
-	if number < 0 {
-		return nil, refusal(ErrStepInput, "pull_request %d is no pull request: a pull request's number counts from 1", number)
+	if pull.Number < 0 {
+		return refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
 	}
-	if repo == "" || number == 0 {
-		return nil, refusal(ErrStepInput, "repo and pull_request are stated together or not at all: a run names the repository of the pull request it worked on with its number")
+	if pull.Repo == "" || pull.Number == 0 {
+		return refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
 	}
-	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
-		return nil, refusal(ErrStepInput, "repo %q is no repository of the pull request: %v", repo, err)
+	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
+		return refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
+	}
+	return nil
+}
+
+func (pull *StepPullRequest) attributes() []attribute {
+	if pull == nil {
+		return nil
 	}
 	return []attribute{
-		{AttributeRepo, repo, repo},
-		{AttributePullRequest, int64(number), strconv.Itoa(number)},
-	}, nil
+		{AttributeRepo, pull.Repo, pull.Repo},
+		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
+	}
 }
 
 func (write StepWrite) missingIdentity() []string {

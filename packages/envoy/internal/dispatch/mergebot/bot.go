@@ -64,15 +64,38 @@ type BotStore interface {
 }
 
 const (
-	ActiveFor           = time.Hour
+	// ActiveFor is how long after its last lease-held window pass a process's bot
+	// keeps rechecking results and ended heads. OnPass refreshes it even when the
+	// window has no new judgement.
+	ActiveFor = time.Hour
+	// The print-only day is compared the next day and OutcomeReach is 24 hours,
+	// so minutes of latency change no outcome. Eight reads per seven-minute
+	// claim permit about 70 reads/hour/repository: above the measured six runs
+	// per hour at about five reads per failed run (N=4), far below 15,000/hour.
+	// Each read gets 45 seconds; even eight timeouts use six minutes, leaving
+	// margin before another claim. This rate claim is not a correctness lease.
 	OutcomeInterval     = 7 * time.Minute
 	OutcomeReadTimeout  = 45 * time.Second
 	OutcomeReadsPerStep = 8
-	PendingLimit        = 64
+	// PendingLimit bounds the judgements retained while records fail. A pass
+	// drops the oldest queued judgement beyond it, with one aggregate log.
+	PendingLimit = 64
 )
 
 const GitHubCaller = "merge_bot"
 
+// Bot is the merge bot. Each pass of the merge window that judges a repository hands it the
+// snapshot it judged and the evaluation it gave (OnEvaluation, the window's
+// mergewindow.Evaluator.OnEvaluation), which it only keeps; its own loop (Run, Step) then records
+// the group that evaluation builds, where it differs from the last one recorded, and the outcome
+// of each pull-request head that left the merge queue. A repository whose mode is ModeOff gets
+// nothing kept and nothing recorded.
+//
+// Results reads the issue's acceptance:owner steps and before_merge checks for pull request
+// number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
+// request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
+// clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when
+// nil.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -81,7 +104,7 @@ type Bot struct {
 	GitHub        GitHubReads
 	Stagings      StagingStore
 	StagingGitHub StagingReads
-	Results       func(ctx context.Context, issueKey, head, repo, base string, number int, checks SnapshotChecks) (IssueResults, error)
+	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder
@@ -102,13 +125,12 @@ type Bot struct {
 	dropped        map[string]int
 	nextEvaluation uint64
 
-	step         sync.Mutex
-	lastSeen     map[string]time.Time
-	latest       map[string]evaluated
-	outcomes     map[string]*outcomeState
-	resultsReads stepResultsReads
-	swept        map[string]bool
-	sweep        map[string]map[string]headSweep
+	step     sync.Mutex
+	lastSeen map[string]time.Time
+	latest   map[string]evaluated
+	outcomes map[string]*outcomeState
+	swept    map[string]bool
+	sweep    map[string]map[string]headSweep
 }
 
 type StagingBuilder interface {
@@ -219,11 +241,6 @@ func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
-	b.resultsReads = stepResultsReads{}
-	defer func() {
-		b.resultsReads.log(b.log())
-		b.resultsReads = nil
-	}()
 	b.mu.Lock()
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
@@ -382,9 +399,6 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])
-		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {
-			b.resultsReads.add(repo, pr.Rank.IssueKey, read, err)
-		}
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

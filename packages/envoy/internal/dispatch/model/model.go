@@ -12,15 +12,37 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
 const (
-	ScopePerson      = "person"
-	ScopeApprove     = "approve"
-	ScopeP0          = "p0"
-	ScopeSettings    = oauthwire.ScopeSettings
+	ScopePerson  = "person"
+	ScopeApprove = "approve"
+	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
+	// that priority is already 0. A move under another parent or a clear of the issue's own
+	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
+	// (api's decidePatchP0). A detach never makes an issue P0.
+	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
+	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// A broker credential that proves the controller session of the written issue's project can
+	// make these P0 writes without the scope, subject to the credential's project restriction.
+	// A person's own sign-in holds it. A personal token holds it only where its maker
+	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
+	ScopeP0 = "p0"
+	// ScopeSettings permits writing Dispatch settings. A personal token holds it only where its
+	// maker named it, as ScopeP0. Readers retain it on a Dispatch sign-in's token before the
+	// sign-in can grant it.
+	ScopeSettings = oauthwire.ScopeSettings
+	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
+	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
+	// credential that holds it and not ScopePerson and names one project creates in that project
+	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
+	// approved it, and the personal token APIs mint or edit a token to hold it only where the
+	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
+	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
+	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -307,6 +329,8 @@ type ProjectAccess struct {
 	NotSignedIn            []string   `json:"not_signed_in"`
 }
 
+// AccessGroup is a named list of full members that an access list can name: its one owner, the
+// full member who made it or was given it, and its members, sorted and never null.
 type AccessGroup struct {
 	Name        string   `json:"name"`
 	Owner       string   `json:"owner"`
@@ -314,6 +338,8 @@ type AccessGroup struct {
 	NotSignedIn []string `json:"not_signed_in"`
 }
 
+// MaxGroupsPerOwner is how many groups one owner holds at most: a write that would make, or give
+// them, one more is refused (access.PutGroup).
 const MaxGroupsPerOwner = 100
 
 type AccessGroupPage struct {
@@ -367,12 +393,13 @@ func (p ProjectAccessEventPayload) WithRankRevision(revision *int64) any {
 }
 
 const (
-	AccessOwnerChanged         = "owner"
-	AccessVisibilityChanged    = "visibility"
-	AccessPersonAdded          = "person_added"
-	AccessPersonRemoved        = "person_removed"
-	AccessGroupAdded           = "group_added"
-	AccessGroupRemoved         = "group_removed"
+	AccessOwnerChanged      = "owner"
+	AccessVisibilityChanged = "visibility"
+	AccessPersonAdded       = "person_added"
+	AccessPersonRemoved     = "person_removed"
+	AccessGroupAdded        = "group_added"
+	AccessGroupRemoved      = "group_removed"
+	// AccessSlackChannelsChanged is a write of the project's Slack channels.
 	AccessSlackChannelsChanged = "slack_channels"
 )
 
@@ -532,14 +559,28 @@ type Issue struct {
 }
 
 const (
-	RouteLive               = "live"
+	// RouteLive is a role whose holder is live, or a routed session that is live.
+	RouteLive = "live"
+	// RouteHolderUnresponsive is a role whose holder, or a routed session that, is past the
+	// listener's live window and inside its gone horizon: it has missed heartbeats, it has not
+	// ended, and it still holds its role and its claims. The route reaches it - a message is
+	// stored for it and waits - so it is told apart from RouteLive, never folded into
+	// RouteNoHolder (dispatch://INFRA-392).
 	RouteHolderUnresponsive = "holder_unresponsive"
-	RouteNoHolder           = "no_holder"
-	RouteUnknown            = "unknown"
+	// RouteNoHolder is a role nobody holds (unclaimed, or its holder gone), or a session the
+	// registry holds no live or unresponsive record of.
+	RouteNoHolder = "no_holder"
+	// RouteUnknown is a route read while the listener gave no list to judge it by; it is never
+	// read as live, nor as no_holder.
+	RouteUnknown = "unknown"
 )
 
 const (
-	RouteReasonRefilling   = "refilling"
+	// RouteReasonRefilling is a listener that answered its refilling 503: its copy of the agent
+	// list cannot be served yet, so a missing row there says nothing about the route.
+	RouteReasonRefilling = "refilling"
+	// RouteReasonUnreachable is a listener that is not configured, did not answer in time, or
+	// failed in any other way.
 	RouteReasonUnreachable = "unreachable"
 )
 
@@ -951,11 +992,18 @@ const (
 	BasisLearnedUpdatedAt = "updated_at"
 )
 
+// ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed and ReasonNotMerged
+// are why a check names nothing to compare its results with (displaymodel.CheckBlock.ComparedNothing), and the
+// middle two why a result's commit cannot be placed (ResultCommitStands.Reason). They are kept
+// apart because each is a different thing for a reader to do: there is no pull request and no
+// branch to compare with, the App cannot read the repository, a read Dispatch makes did not
+// answer, or no merge of the issue's work into a repository's default branch is known.
 const (
-	ReasonNoPullRequestOrBranch   = "no_pull_request_or_branch"
-	ReasonRepositoryUnreadable    = "repository_unreadable"
-	ReasonReadFailed              = "read_failed"
-	ReasonNotMerged               = "not_merged"
+	ReasonNoPullRequestOrBranch = "no_pull_request_or_branch"
+	ReasonRepositoryUnreadable  = "repository_unreadable"
+	ReasonReadFailed            = "read_failed"
+	ReasonNotMerged             = "not_merged"
+	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
@@ -976,6 +1024,26 @@ const (
 	PassStandsUnknown = "unknown"
 )
 
+// CheckBasis is one commit or branch a check's results are compared with. Commit is set for a
+// `named` and a `pull_request` basis, Branch for a `branch` one, and PullRequest is the number
+// of the pull request whose head the commit is. Merged is set on a `pull_request` basis whose
+// pull request merged, whose commit is its final head: a reader tells it from an open pull
+// request's head, and counts it apart. Repo is the `owner/repo` of a basis in a linked
+// repository, one the check's issue links a pull request in and does not resolve to: the head
+// of a pull request the issue links there, and a branch of it where the issue has a merged
+// linked pull request. It is empty for every other basis, which is of the repository the
+// check's issue resolves to or is the commit a reader named, so a reader can tell pull request
+// #7 or branch main of the linked repository from those of the issue's own. A `pull_request` basis
+// of a pull request of a fork's parent names the parent in Repo, and its head's commit is the
+// fork's (HeadRepo).
+//
+// MergeCommit names the merge that brought the issue's work to the default branch, whether
+// directly or by landing another branch. A result stands only at a branch commit that contains
+// the required merge. A branch basis names none where no merge
+// is asked of its commits (the default branch of a `default_branch` check of an issue with no
+// merged pull request anywhere), where no commit of it can count (a branch of the issue's own
+// repository where its only merges are linked), and where Dispatch cannot learn or order the
+// merge now.
 type CheckBasis struct {
 	Kind        string          `json:"kind" enum:"named,pull_request,branch"`
 	Repo        string          `json:"repo,omitempty"`
@@ -1187,7 +1255,7 @@ type CheckStateChangedEventPayload struct {
 	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
-	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
+	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 }
@@ -1215,7 +1283,11 @@ type SystemMessage struct {
 }
 
 const (
-	RoleUndeliveredExpired  = "expired"
+	// RoleUndeliveredExpired: each of the copy's keeps ended its hour with no session taking it.
+	RoleUndeliveredExpired = "expired"
+	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired - its retention
+	// passed it, or a stream created again since holds another message at its sequence - so the
+	// outbox had nothing to keep again.
 	RoleUndeliveredCopyGone = "copy_gone"
 )
 
@@ -1242,17 +1314,17 @@ type ArtifactHumanEditedEventPayload struct {
 }
 
 type ArtifactBlock struct {
-	ID            string                `json:"id"`
-	BlockID       string                `json:"block_id,omitempty"`
-	Type          string                `json:"type"`
-	From          int                   `json:"from"`
-	To            int                   `json:"to"`
-	Token         string                `json:"token"`
-	References    BlockReferences       `json:"references"`
-	Attributes    []BlockAttributeValue `json:"attributes,omitempty"`
-	Table         *BlockTable           `json:"table,omitempty"`
-	Embedding     string                `json:"embedding,omitempty"`
-	DescendantIDs []string              `json:"-"`
+	ID            string                          `json:"id"`
+	BlockID       string                          `json:"block_id,omitempty"`
+	Type          string                          `json:"type"`
+	From          int                             `json:"from"`
+	To            int                             `json:"to"`
+	Token         string                          `json:"token"`
+	References    BlockReferences                 `json:"references"`
+	Attributes    []blockwire.BlockAttributeValue `json:"attributes,omitempty"`
+	Table         *BlockTable                     `json:"table,omitempty"`
+	Embedding     string                          `json:"embedding,omitempty"`
+	DescendantIDs []string                        `json:"-"`
 }
 
 type TextAsk struct {
@@ -1264,64 +1336,6 @@ type TextAsk struct {
 	Answer             *string   `json:"answer,omitempty"`
 	CopiedFrom         string    `json:"copied_from,omitempty"`
 	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
-}
-
-type BlockAttributeValue struct {
-	Name    string `json:"name"`
-	Value   string `json:"value"`
-	Kind    string `json:"kind"`
-	Minutes string `json:"-"`
-}
-
-type blockAttributeWire struct {
-	Name  string          `json:"name"`
-	Value json.RawMessage `json:"value"`
-	Kind  string          `json:"kind"`
-}
-
-func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
-	if v.Minutes == "" {
-		type fields BlockAttributeValue
-		return json.Marshal(fields(v))
-	}
-	return json.Marshal(blockAttributeWire{Name: v.Name, Value: json.RawMessage(v.Minutes), Kind: v.Kind})
-}
-
-func (v *BlockAttributeValue) UnmarshalJSON(data []byte) error {
-	var wire blockAttributeWire
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	var text string
-	if len(wire.Value) > 0 {
-		if err := json.Unmarshal(wire.Value, &text); err != nil {
-			var number json.Number
-			if json.Unmarshal(wire.Value, &number) != nil {
-				return fmt.Errorf("attribute %q holds %s, which is neither a JSON string nor a JSON number", wire.Name, wire.Value)
-			}
-			text = number.String()
-		}
-	}
-	*v = BlockAttributeValue{Name: wire.Name, Value: text, Kind: wire.Kind}
-	return nil
-}
-
-func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
-	return json.Marshal(map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name": map[string]any{"type": "string"},
-			"value": map[string]any{
-				"type": []any{"string", "integer"},
-				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
-					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
-					"as a JSON number",
-			},
-			"kind": map[string]any{"type": "string"},
-		},
-		"required":             []any{"name", "value", "kind"},
-		"additionalProperties": false,
-	})
 }
 
 type BlockTable struct {
@@ -1635,10 +1649,21 @@ type AskEditEventPayload struct {
 
 const RewriteByPerson = "person"
 
+// AskRewriteEdit is the record of a rewrite an ask.edited carries: By is RewriteByPerson,
+// AskedBy who asked for it, and Reason why: the instructions the person gave the Rewrite, which
+// its first rewrite and its refine both followed, "" where they gave none. Kept names the rules of
+// what a rewrite keeps (reviewer.Keep) that the instructions asked this rewrite to change and it
+// kept, absent for none. AgentAnswer is whether the rewrite read the asking session's answer to
+// Dispatch's side question, and QuestionMessage the message that keeps that question and its
+// answer, on the asking session's own conversation, absent where no side question was sent.
+// Original is set on a refine alone, the edit that writes a rewrite that read the answer over the
+// run's first rewrite: the wording before that first rewrite, the agent's own, since the refine's
+// previous wording is the first rewrite.
 type AskRewriteEdit struct {
 	By              string       `json:"by"`
 	AskedBy         Actor        `json:"asked_by"`
 	Reason          string       `json:"reason"`
+	Kept            []string     `json:"kept,omitempty"`
 	AgentAnswer     bool         `json:"agent_answer"`
 	QuestionMessage string       `json:"question_message,omitempty"`
 	Original        *TextWording `json:"original,omitempty"`
@@ -1647,17 +1672,29 @@ type AskRewriteEdit struct {
 const (
 	RewriteRewriting = "rewriting"
 	RewriteRewritten = "rewritten"
-	RewriteFailed    = "failed"
+	// RewriteFailed is a person's Rewrite that failed or was not applied; the text is as it was.
+	RewriteFailed = "failed"
 )
 
 var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
 
+// TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
+// written or failed: its state (RewriteRewriting, RewriteRewritten,
+// RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
+// failed, the wording before it (Original, in the kind's fields), and the instructions the person
+// gave the run, "" for none. Reason is why a failed one failed, and, on a written one, the
+// sentence of each rule of what a rewrite keeps that the instructions asked it to change and it
+// kept (AskRewriteEdit.Kept), "" for none. A rewritten ask's comes from its ask.edited, whose
+// reason holds the instructions, and a run that goes on or failed from its ask_rewrites row. Set
+// on reads, and on the payloads of ask.rewriting and ask.rewrite_failed, never on an ask.edited;
+// absent where no rewrite touched the text.
 type TextRewrite struct {
-	State    string      `json:"state"`
-	By       string      `json:"by"`
-	At       time.Time   `json:"at"`
-	Original TextWording `json:"original"`
-	Reason   string      `json:"reason,omitempty"`
+	State        string      `json:"state"`
+	By           string      `json:"by"`
+	At           time.Time   `json:"at"`
+	Original     TextWording `json:"original"`
+	Reason       string      `json:"reason,omitempty"`
+	Instructions string      `json:"instructions,omitempty"`
 }
 
 type TextWording struct {
@@ -1952,6 +1989,9 @@ const MentionSweepWindow = contracts.DeliveryDuplicateWindow
 
 var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(MentionSweepWindow/time.Second))
 
+// DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
+// more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
+// so, a comment mention's and a targeted message's alike.
 var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
 
 func DeliveryClaimSinceSQL(param string) string {
@@ -2212,6 +2252,8 @@ func EventBody(body string) (string, bool) {
 
 type CommentEventPayload struct {
 	Comment
+	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
+
 	BodyTruncated            bool     `json:"body_truncated,omitempty"`
 	ArtifactName             string   `json:"artifact_name"`
 	ProjectKey               string   `json:"project_key,omitempty"`
@@ -2441,6 +2483,9 @@ type StepPlanDocument struct {
 	Version    int    `json:"version"`
 }
 
+// AttestationRecord keeps the task block identities and source pull request, even when another
+// source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
+// an unnamed record. Report is null when the run named no handoff.
 type AttestationRecord struct {
 	Issue           string    `json:"issue"`
 	Generation      int64     `json:"generation"`
@@ -2449,6 +2494,8 @@ type AttestationRecord struct {
 	TaskBlockID     string    `json:"task_block_id,omitempty"`
 	AttesterBlockID string    `json:"attester_block_id,omitempty"`
 	Place           int       `json:"place"`
+	Repo            *string   `json:"repo"`
+	PullRequest     *int      `json:"pull_request"`
 	Step            string    `json:"step"`
 	Entry           int64     `json:"entry"`
 	Attempt         int64     `json:"attempt"`
@@ -2460,6 +2507,9 @@ type AttestationRecord struct {
 	WrittenAt       time.Time `json:"written_at"`
 }
 
+// IssueAttestations orders visible verdicts by generation, attested task, attesting task,
+// place, repository and pull request number, unnamed first. The latest plan of each generation
+// selects which task block identities are visible.
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
@@ -2644,9 +2694,6 @@ type GraphExcerpt struct {
 	BlockID string `json:"block_id,omitempty"`
 	Text    string `json:"text"`
 }
-
-var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",
-	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by"}
 
 type GraphEdge struct {
 	Kind      string        `json:"kind"`

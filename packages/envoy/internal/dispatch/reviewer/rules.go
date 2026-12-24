@@ -16,10 +16,18 @@ import (
 type RuleSet string
 
 const (
-	RuleNoslop      RuleSet = "noslop"
-	RulePhrases     RuleSet = "phrases"
+	// RuleNoslop is ce-noslop's tests, its pattern catalog and its terminology: skills/plain-words
+	// without the six phrases (plainwords).
+	RuleNoslop RuleSet = "noslop"
+	// RulePhrases is the six phrase shapes skills/plain-words tells agents to stop: the last
+	// section of that skill.
+	RulePhrases RuleSet = "phrases"
+	// RuleReaderWords is each use of a word the reader asked about before, unless the text
+	// defines it (Record.ReaderWords).
 	RuleReaderWords RuleSet = "reader_words"
-	RuleAskParts    RuleSet = "ask_parts"
+	// RuleAskParts is an ask's five parts: the decision, why it is needed now, the facts, a
+	// recommendation, and what each option causes. It applies to an ask and a decision block.
+	RuleAskParts RuleSet = "ask_parts"
 )
 
 var AllRuleSets = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskParts}
@@ -57,11 +65,26 @@ func render(name string, data any) (string, error) {
 }
 
 type promptData struct {
-	Kind                       string
-	On                         map[string]bool
+	// Kind is the text's kind as a reader says it.
+	Kind string
+	// On holds each rule set the call applies, by name.
+	On map[string]bool
+	// Ask, Block, Comment and Issue say what the text is, for the rules a rewrite keeps:
+	// an ask or a decision block, a decision block, a comment, an issue.
 	Ask, Block, Comment, Issue bool
-	Answer, Define             bool
-	Noslop, Phrases            string
+	// Answer says the call reads the writer's answer, and Define that it defines words.
+	Answer, Define bool
+	// Instructions says the call reads the reader's own instructions for a rewrite, and Keeps
+	// are then the rules of a text of its kind that its reply names where it kept one against
+	// them (keptRules).
+	Instructions bool
+	Keeps        []keepLine
+	// Noslop and Phrases are the texts of those two rule sets.
+	Noslop, Phrases string
+}
+
+type keepLine struct {
+	Name, Sentence string
 }
 
 var kindNames = map[Kind]string{KindDecisionBlock: "decision block"}
@@ -99,6 +122,11 @@ func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
 
 func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, error) {
 	data := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
+	if data.Instructions = x.instructions != ""; data.Instructions {
+		for _, keep := range keptRules(record.Text.Kind) {
+			data.Keeps = append(data.Keeps, keepLine{Name: string(keep), Sentence: keep.Sentence()})
+		}
+	}
 	x.readerWords = data.On[string(RuleReaderWords)]
 	system, err := render(prompt, data)
 	if err != nil {

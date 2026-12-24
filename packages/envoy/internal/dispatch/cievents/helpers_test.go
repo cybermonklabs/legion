@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,24 @@ var (
 
 func testPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
+	pool, ctx := bareTestPool(t)
+	activatedLongAgo(t, pool)
+	return pool, ctx
+}
+
+func bareTestPool(t *testing.T) (*store.Pool, context.Context) {
+	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
+}
+
+var laneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func activatedLongAgo(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+		values (1, 'activate', 'test-long-ago', 'test', $1, $2, 0, 'lane-control:1:test-long-ago', '{}')`, laneActivatedAt, testEpoch); err != nil {
+		t.Fatalf("record the lane's activation: %v", err)
+	}
 }
 
 type testRun struct {
@@ -99,20 +117,25 @@ func at(seq uint64) time.Time { return testStart.Add(time.Duration(seq) * time.S
 
 func delivery(t *testing.T, body []byte, seq uint64) Message {
 	t.Helper()
+	return deliveryOf(t, contracts.GithubCheckRun, body, seq)
+}
+
+func deliveryOf(t *testing.T, event string, body []byte, seq uint64) Message {
+	t.Helper()
 	decoded := map[string]any{}
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatal(err)
 	}
 	guid := fmt.Sprintf("delivery-%d", seq)
-	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded}, body)
-	envelope.Topic = copyTopic(t, decoded, body)
+	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: guid, Body: decoded}, body)
+	envelope.Topic = copyTopic(t, event, decoded, body)
 	return Message{
-		Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
+		Subject: envelope.Topic, Kind: event, StreamEpoch: testEpoch, StreamSeq: seq,
 		PublishedAt: at(seq), ID: guid, Envelope: envelope,
 	}
 }
 
-func copyTopic(t *testing.T, decoded map[string]any, body []byte) string {
+func copyTopic(t *testing.T, event string, decoded map[string]any, body []byte) string {
 	t.Helper()
 	repository, _ := decoded["repository"].(map[string]any)
 	fullName, _ := repository["full_name"].(string)
@@ -120,7 +143,7 @@ func copyTopic(t *testing.T, decoded map[string]any, body []byte) string {
 	if !ok {
 		t.Fatalf("the delivery names no repository: %s", body)
 	}
-	return contracts.GithubCICopySubject(owner, repo, contracts.GithubCheckRun, copyToken(contracts.GithubCheckRun, body))
+	return contracts.GithubCICopySubject(owner, repo, event, copyToken(event, body))
 }
 
 func repairOf(t *testing.T, in contracts.RepairInput, seq uint64) Message {
@@ -166,15 +189,14 @@ type storedRun struct {
 	ReadBoundaryAt                      *time.Time
 	StreamSeq, StreamEpoch              int64
 	Delivery                            string
+	Stub                                bool
+	ListedAttempt                       *int16
+	SuiteCreatedAt                      *time.Time
 }
 
 func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
-		check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
-		unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
-		last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
-		stream_seq, stream_epoch, delivery from ci_check_runs where check_run_id = $1`, id)
+	rows, err := pool.Query(t.Context(), `select `+runSelect+` from ci_check_runs where check_run_id = $1`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +212,8 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 		&r.CheckSuiteID, &r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle,
 		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
-		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery); err != nil {
+		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery,
+		&r.Stub, &r.ListedAttempt, &r.SuiteCreatedAt); err != nil {
 		t.Fatal(err)
 	}
 	return r, true
@@ -198,15 +221,20 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 
 func markerOf(t *testing.T, body []byte, seq uint64) Message {
 	t.Helper()
+	return markerOfKind(t, contracts.GithubCheckRun, body, seq)
+}
+
+func markerOfKind(t *testing.T, event string, body []byte, seq uint64) Message {
+	t.Helper()
 	decoded := map[string]any{}
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatal(err)
 	}
 	guid := fmt.Sprintf("delivery-%d", seq)
-	envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded},
+	envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: guid, Body: decoded},
 		2_000_000, "past the hub's max payload of 1048576 bytes")
-	envelope.Topic = copyTopic(t, decoded, body)
-	return Message{Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
+	envelope.Topic = copyTopic(t, event, decoded, body)
+	return Message{Subject: envelope.Topic, Kind: event, StreamEpoch: testEpoch, StreamSeq: seq,
 		PublishedAt: at(seq), ID: guid, Envelope: envelope}
 }
 
@@ -239,4 +267,11 @@ func deref[T any](p *T) any {
 		return "null"
 	}
 	return *p
+}
+
+var laneReasons = []string{GapLaneNotActive, GapLaneSuspended, GapBeforeActivation, GapHeadBeforeActivation}
+
+func ownRecord(head Head) Head {
+	head.Missing = slices.DeleteFunc(slices.Clone(head.Missing), func(gap Gap) bool { return slices.Contains(laneReasons, gap.Reason) })
+	return head
 }

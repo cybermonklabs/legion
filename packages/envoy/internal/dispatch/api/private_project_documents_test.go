@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -590,9 +591,88 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 		if asked := len(stand.Requests()) - before; asked != 0 {
 			t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
 		}
-		if owned := define(path, rig.private.document, brokerTestPerson); owned.Code == missing.Code && owned.Body.String() == rig.private.missingAs(missingComment).Replace(missing.Body.String()) {
-			t.Errorf("POST %s: the owner's Define of the private project's document is answered as for a missing one: %d %s", path, owned.Code, owned.Body.String())
+		owned := wantStatus(t, "the owner's Define of the private document",
+			define(path, rig.private.document, brokerTestPerson), http.StatusCreated)
+		id := decodeBody[definitionRead](t, owned).ID
+		pollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+			read := dispatchRequest(t, rig.handler, http.MethodGet, path+"/"+id, nil, brokerTestPerson)
+			return read.Code == http.StatusOK && decodeBody[definitionRead](t, read).State != definitionDefining
+		})
+	}
+}
+
+type definitionStreamRecorder struct {
+	*httptest.ResponseRecorder
+	onFirstFrame func()
+}
+
+func (w *definitionStreamRecorder) Flush() {
+	w.ResponseRecorder.Flush()
+	if w.onFirstFrame != nil {
+		after := w.onFirstFrame
+		w.onFirstFrame = nil
+		after()
+	}
+}
+
+func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t)
+	rig := newPrivateDocumentRig(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	const path = "/api/v1/definitions"
+	const key = "define-before-project-revocation"
+	input := map[string]any{"document": rig.private.document, "words": []string{"handbook"}}
+	posted := wantStatus(t, "the listed person's Define",
+		keyedRequest(t, rig.handler, http.MethodPost, path, input, listedPerson, key), http.StatusCreated)
+	id := decodeBody[definitionRead](t, posted).ID
+	target := path + "/" + id
+	wantStatus(t, "the listed person subscribes", dispatchRequest(t, rig.handler, http.MethodGet, target+"/stream", nil, listedPerson), http.StatusOK)
+	writeDraft := func(meaning string) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(t.Context(), `update definitions set finished_at = null, heartbeat_at = now(),
+			draft = jsonb_build_object('definitions', jsonb_build_array(jsonb_build_object('words', 'handbook', 'meaning', $2::text)))
+			where id = $1`, id, meaning); err != nil {
+			t.Fatal(err)
 		}
+	}
+	writeDraft("first visible draft")
+	stream := &definitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), onFirstFrame: func() {
+		accessWrite(t, rig.database, "revoke the reader's project access", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson,
+				model.Actor{Kind: "user", ID: brokerTestPerson})
+			return err
+		})
+		writeDraft("draft after revocation")
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target+"/stream", nil)
+	request.Header.Set("X-Dispatch-User", listedPerson)
+	rig.handler.ServeHTTP(stream, request)
+	body := stream.Body.String()
+	if !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after revocation") {
+		t.Errorf("the open stream must stop showing drafts at revocation, got %q", body)
+	}
+	wantStatus(t, "the removed person cannot read the document",
+		dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+rig.private.document, nil, listedPerson), http.StatusNotFound)
+	for _, url := range []string{target + "/stream", target} {
+		wantStatus(t, "the removed person cannot read "+url,
+			dispatchRequest(t, rig.handler, http.MethodGet, url, nil, listedPerson), http.StatusNotFound)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update definitions set heartbeat_at = now() - interval '20 seconds' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, "the removed person cannot resume the old Define",
+		keyedRequest(t, rig.handler, http.MethodPost, path, input, listedPerson, key), http.StatusNotFound)
+	if attempts := countRows(t, rig.database, `select attempts from definitions where id = $1`, id); attempts != 1 {
+		t.Errorf("denied resumption changed the attempt count from 1 to %d", attempts)
+	}
+	listed := wantStatus(t, "read the removed person's definition list",
+		dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/me/definitions", nil, listedPerson), http.StatusOK)
+	if strings.Contains(listed.Body.String(), id) {
+		t.Errorf("the list includes the removed person's private definition")
 	}
 }
 

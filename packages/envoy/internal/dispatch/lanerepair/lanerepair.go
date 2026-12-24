@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +41,13 @@ type Answer struct {
 	Body     json.RawMessage
 }
 
+// Reader reads o from GitHub once with token, an installation token of o's repository, through
+// client. A short suite's runs listing answers one Answer for each listed run, and where GitHub
+// answers a page of it with another status than 200, the runs listed before that page and one
+// Answer of the suite with that status and no body; every other reader answers one. A read GitHub
+// answers with another status than 200 answers one Answer with that status and no body. An error is
+// a read that got no answer from GitHub (a transport failure, or a rate limit the client holds),
+// which publishes nothing.
 type Reader func(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error)
 
 type Read struct {
@@ -57,23 +63,46 @@ type Fields struct {
 	Cut                                   []contracts.Cut
 }
 
+// ReadCheckRun is the Reader of a check run: GET /repos/{owner}/{repo}/check-runs/{id}
+// (githubapp's CheckRunJSON), its answer AnswerOf's.
 func ReadCheckRun(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error) {
+	owner, repo, err := o.OwnerRepo()
+	if err != nil {
+		return nil, err
+	}
+	body, status, err := client.CheckRunJSON(ctx, token, owner, repo, o.ID)
+	answer, err := AnswerOf(contracts.GithubCheckRun, o.ID, body, status, err)
+	if err != nil {
+		return nil, fmt.Errorf("lanerepair: read check run %d of %s: %w", o.ID, o.Repo, err)
+	}
+	return []Answer{answer}, nil
+}
+
+// OwnerRepo is o's repository's owner and name.
+func (o Object) OwnerRepo() (owner, repo string, err error) {
 	owner, repo, ok := strings.Cut(o.Repo, "/")
 	if !ok {
-		return nil, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
+		return "", "", fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
 	}
-	body, status, _, err := client.Read(ctx, token, githubapp.RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(o.ID, 10))
-	answer := Answer{Kind: contracts.GithubCheckRun, ID: o.ID, Status: status, Phase: contracts.RepairPhaseObject}
+	return owner, repo, nil
+}
+
+// AnswerOf is the Answer of kind and id that one of githubapp's raw CI reads made (CheckRunJSON
+// and its kin answer body, status and err): GitHub's body where it answered 200; a 200 with
+// TooLarge and no body where the body was past the client's limit; GitHub's status with no body
+// where it answered another. Any other err is a read GitHub gave no answer to, returned as it came.
+func AnswerOf(kind string, id int64, body []byte, status int, err error) (Answer, error) {
+	answer := Answer{Kind: kind, ID: id, Status: status, Phase: contracts.RepairPhaseObject}
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
 		answer.Status, answer.TooLarge = http.StatusOK, true
 	case err != nil:
-		return nil, fmt.Errorf("lanerepair: read check run %d of %s: %w", o.ID, o.Repo, err)
+		return Answer{}, err
 	case status == http.StatusOK:
 		answer.Body = body
 	}
-	return []Answer{answer}, nil
+	return answer, nil
 }
 
 func withoutOutputText(body json.RawMessage) (json.RawMessage, error) {

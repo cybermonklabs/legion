@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -19,13 +18,7 @@ const testModelName = "candidate-x"
 
 func testModelRequest(t *testing.T, handler http.Handler, method, target string, body any, login, model string) *httptest.ResponseRecorder {
 	t.Helper()
-	data, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := httptest.NewRequest(method, target, bytes.NewReader(data))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", login)
+	request := newDispatchRequest(t, method, target, body, login)
 	request.Header.Set(TestModelHeader, model)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -109,6 +102,11 @@ func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest
 	response := send()
 	if response.Code != status {
 		t.Fatalf("status %d %s, want %d", response.Code, response.Body.String(), status)
+	}
+	if len(want) != 0 {
+		pollUntil(t, 10*time.Second, "the model receives the request", func() bool {
+			return len(rig.modelsSince(from)) >= len(want)
+		})
 	}
 	got := rig.modelsSince(from)
 	if len(got) != len(want) {

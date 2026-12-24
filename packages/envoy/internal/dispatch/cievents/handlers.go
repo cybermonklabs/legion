@@ -26,15 +26,26 @@ type Message struct {
 	ID          string
 	Envelope    contracts.Envelope
 	Repair      *contracts.CIRepair
+	LaneControl *contracts.CILaneControl
+	Receipt     *contracts.GitHubCIReceipt
 	Replayed    bool
 	CanHold     func() bool
 	AfterCommit func(func(h HeldMessage))
 }
 
+// Applied is what one handler's apply changed: the head (lower(repo) as the payload names it, and the
+// commit) whose record it wrote, and whether any stored fact changed. Lane says the apply changed
+// the CI lane itself, an activation or a suspension (LaneControlHandler), which decides whether any
+// head reads whole, so every head's answer may change though no fact of it did.
 type Applied struct {
-	Repo, SHA string
-	Changed   bool
+	Repo, SHA       string
+	Changed         bool
+	Lane            bool
+	evidenceChanged bool
 }
+
+// EvidenceChanged includes record writes that can change window coverage without changing a check's state.
+func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
 
 type Handler struct {
 	Kind, Effect string
@@ -214,6 +225,10 @@ type parkedRow struct {
 	attempts  int
 }
 
+// Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
+// it the check states of the issues at each head the rows changed (MarkOwed). An error other than a
+// row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch
+// back, leaving every row as it was.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
 	kinds := r.registry.Kinds()
@@ -230,10 +245,14 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
+	var applied []Applied
 	for _, row := range parked {
-		if _, err := r.replayRow(ctx, tx, row, now, &outcome); err != nil {
+		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied); err != nil {
 			return outcome, err
 		}
+	}
+	if err := MarkOwed(ctx, tx, applied); err != nil {
+		return outcome, err
 	}
 	return outcome, tx.Commit(ctx)
 }
@@ -262,7 +281,7 @@ func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]p
 	return parked, rows.Err()
 }
 
-func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome) (waiting bool, err error) {
+func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
 	msg, err := Decode(Raw{
 		Subject: row.subject, Data: []byte(row.payload), StreamEpoch: row.key.epoch, StreamSeq: row.key.seq,
 		PublishedAt: row.published,
@@ -275,11 +294,15 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	if err != nil {
 		return false, err
 	}
-	_, _, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg, nil)
+	changed, _, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg, nil)
 	if applyErr == nil {
+		if err := finishReceipt(ctx, savepoint, msg, changed); err != nil {
+			return false, err
+		}
 		if err := savepoint.Commit(ctx); err != nil {
 			return false, err
 		}
+		*applied = append(*applied, changed...)
 		outcome.Applied[row.kind]++
 		return false, deleteParked(ctx, tx, row.key)
 	}

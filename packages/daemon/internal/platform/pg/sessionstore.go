@@ -23,7 +23,7 @@ func DialSessionStore(ctx context.Context, config *pgx.ConnConfig, counts *Count
 }
 
 func (c *SessionStoreConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	return c.conn.BeginTx(ctx, options)
+	return c.conn.conn.BeginTx(ctx, options)
 }
 
 func (c *SessionStoreConn) TxStatus() byte { return c.conn.TxStatus() }

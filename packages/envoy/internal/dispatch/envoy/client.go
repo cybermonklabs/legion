@@ -172,6 +172,7 @@ type SendInput struct {
 	Urgency        string
 	ExpectsReply   contracts.ExpectsReply
 	ConnectedOnly  bool
+	DirectSend     *listenerwire.DirectSend
 	Role           string
 }
 
@@ -784,6 +785,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		MessageBody:   body,
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
+		DirectSend:    input.DirectSend,
 		Role:          input.Role,
 	})
 	if err != nil {

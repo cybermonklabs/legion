@@ -41,6 +41,7 @@ func TestAnOlderReadNeverSettlesARunAgainstAnEqualDeliveryPublishedAfterIt(t *te
 	if !sameTime(got.UnresolvedAt, at(13)) {
 		t.Errorf("(1): unresolved at %s, want %s", timeText(got.UnresolvedAt), at(13).Format(time.RFC3339))
 	}
+	holdSuite(t, pool, one)
 	head := readHead(t, pool, testRepo, one.sha)
 	if want := (Gap{SuiteID: one.suite, Name: got.Name, Reason: GapUnresolved}); len(head.Missing) != 1 || head.Missing[0] != want {
 		t.Errorf("(1): the head's gaps are %+v, want [%+v]: need 4's repair starts from it", head.Missing, want)

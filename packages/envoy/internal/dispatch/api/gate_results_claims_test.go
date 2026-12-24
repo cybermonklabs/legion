@@ -136,7 +136,7 @@ func TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest(t *testing
 			}
 			requireGateFailures(t, r, newHeadCommit, 71, nil)
 			requireGateFailures(t, r, headCommit, 70, []string{"p1"})
-			got, err := r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 70, mergebot.SnapshotChecks{})
+			got, err := r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 70)
 			if err != nil || !slices.Equal(got.Failing, []string{"p1"}) || got.StaleHead == nil ||
 				*got.StaleHead != (mergebot.StaleHead{Stored: headCommit, Asked: ciEachHeadH3}) {
 				t.Fatalf("#70 asked at a commit that is not its stored head: got %+v (%v), want p1 failing with the stale head %s", got, err, headCommit)
@@ -177,7 +177,7 @@ func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.
 	pulls.set(70, "feat: change the widget", partBranch, headCommit, r.repo, "Make the part.\n\nDispatch: "+other.Key, time.Now().Add(time.Hour))
 	r.readClaim(t, 70)
 	requireGateFailures(t, r, newHeadCommit, 71, nil)
-	if got, err := r.gate.ResultsAt(ctx, r.issue, headCommit, r.repo, r.base, 70, mergebot.SnapshotChecks{}); err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
+	if got, err := r.gate.ResultsAt(ctx, r.issue, headCommit, r.repo, r.base, 70); err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
 		t.Fatalf("a read of #70 that claims another issue must leave %s no head of #70: got %+v, %v", r.issue, got, err)
 	}
 }

@@ -110,6 +110,7 @@ func TestACheckRunDeliveryIsStoredWhole(t *testing.T) {
 		}
 	}
 
+	holdSuite(t, pool, run)
 	head := readHead(t, pool, testRepo, run.sha)
 	want := cievidence.CheckRun{
 		ID: run.id, AppID: testApp, AppSlug: testAppSlug, Name: sent.CheckRun.Name, Status: cievidence.RunCompleted,
@@ -191,6 +192,7 @@ func TestTwoDifferentCompletedDeliveriesOfOneRunLeaveItUnresolved(t *testing.T) 
 			t.Errorf("%s then %s: unresolved %t at %s, want true at %s", conclusions[0], conclusions[1], got.Unresolved,
 				timeText(got.UnresolvedAt), at(11).Format(time.RFC3339))
 		}
+		holdSuite(t, pool, run)
 		head := readHead(t, pool, testRepo, run.sha)
 		want := Gap{SuiteID: run.suite, Name: got.Name, Reason: GapUnresolved}
 		if len(head.Missing) != 1 || head.Missing[0] != want || head.Whole() {
@@ -427,6 +429,7 @@ func TestAMarkerEnvelopeStoresTheRunBodyOmitted(t *testing.T) {
 	if !got.BodyOmitted || got.Status != "queued" {
 		t.Errorf("a marker of a held run leaves it body_omitted %t, %s: want true, queued", got.BodyOmitted, got.Status)
 	}
+	holdSuite(t, pool, held)
 	head = readHead(t, pool, testRepo, held.sha)
 	if want := (Gap{SuiteID: held.suite, Name: got.Name, Reason: GapBodyOmitted}); len(head.Missing) != 1 || head.Missing[0] != want || len(head.Runs) != 1 {
 		t.Errorf("the held run's head reads gaps %+v and %d runs, want [%+v] and 1", head.Missing, len(head.Runs), want)
@@ -546,26 +549,34 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 	}
 }
 
-func TestTheBuildRegistersTheCheckRunAndWorkflowJobHandlers(t *testing.T) {
+// The build registers the check_run and check_suite handlers (effects ci_check_run and
+// ci_check_suite, version 2), the workflow_run handler (ci_workflow_run, version 1), the status
+// handler (ci_status, version 1) and the workflow_job handler (ci_workflow_job, version 1), each the
+// only handler of its kind in this package. Mutant: the status handler not registered (parked
+// statuses are never replayed; fails).
+func TestTheBuildRegistersEachCIHandler(t *testing.T) {
 	t.Parallel()
-	for _, want := range []Handler{CheckRunHandler(), WorkflowJobAckHandler()} {
+	for _, want := range []Handler{CheckRunHandler(), CheckSuiteHandler(), WorkflowRunHandler(), StatusHandler(), WorkflowJobHandler()} {
 		handlers := Default().Handlers(want.Kind)
-		found := false
-		for _, h := range handlers {
-			found = found || h.Effect == want.Effect && h.Version == want.Version
-		}
-		if !found {
-			t.Errorf("the build's registry holds no %s handler of effect %s, version %d: %+v", want.Kind, want.Effect, want.Version, handlers)
+		if len(handlers) != 1 || handlers[0].Effect != want.Effect || handlers[0].Version != want.Version {
+			t.Errorf("the build's registry holds %+v for %s, want the one handler of effect %s, version %d",
+				handlers, want.Kind, want.Effect, want.Version)
 		}
 	}
-	if h := CheckRunHandler(); h.Kind != contracts.GithubCheckRun || h.Effect != "ci_check_run" || h.Version != 1 {
-		t.Errorf("the check_run handler is kind %q, effect %q, version %d: want check_run, ci_check_run, 1", h.Kind, h.Effect, h.Version)
+	if h := CheckRunHandler(); h.Kind != contracts.GithubCheckRun || h.Effect != "ci_check_run" || h.Version != 2 {
+		t.Errorf("the check_run handler is kind %q, effect %q, version %d: want check_run, ci_check_run, 2", h.Kind, h.Effect, h.Version)
 	}
-	ack := WorkflowJobAckHandler()
-	if ack.Kind != contracts.GithubWorkflowJob || ack.Effect != "ci_job_ack" {
-		t.Errorf("the workflow_job handler is kind %q, effect %q: want workflow_job, ci_job_ack", ack.Kind, ack.Effect)
+	if h := CheckSuiteHandler(); h.Kind != contracts.GithubCheckSuite || h.Effect != "ci_check_suite" || h.Version != 2 {
+		t.Errorf("the check_suite handler is kind %q, effect %q, version %d: want check_suite, ci_check_suite, 2", h.Kind, h.Effect, h.Version)
 	}
-	if applied, err := ack.Apply(t.Context(), nil, Message{Kind: contracts.GithubWorkflowJob}); err != nil || applied != (Applied{}) {
-		t.Errorf("the workflow_job acknowledgement applies %+v, %v: want nothing, no error", applied, err)
+	if h := WorkflowRunHandler(); h.Kind != contracts.GithubWorkflowRun || h.Effect != "ci_workflow_run" || h.Version != 1 {
+		t.Errorf("the workflow_run handler is kind %q, effect %q, version %d: want workflow_run, ci_workflow_run, 1", h.Kind, h.Effect, h.Version)
+	}
+	if h := StatusHandler(); h.Kind != contracts.GithubStatusKind || h.Effect != "ci_status" || h.Version != 1 {
+		t.Errorf("the status handler is kind %q, effect %q, version %d: want status, ci_status, 1", h.Kind, h.Effect, h.Version)
+	}
+	if h := WorkflowJobHandler(); h.Kind != contracts.GithubWorkflowJob || h.Effect != "ci_workflow_job" || h.Version != 1 {
+		t.Errorf("the workflow_job handler is kind %q, effect %q, version %d: want workflow_job, ci_workflow_job, 1",
+			h.Kind, h.Effect, h.Version)
 	}
 }

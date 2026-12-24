@@ -28,7 +28,8 @@ func recordParked(t *testing.T, pool *store.Pool, answer contracts.CIRepair, pub
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := RecordParkedRead(ctx, tx, &answer, publishedAt); err != nil {
+	msg := Message{Repair: &answer, PublishedAt: publishedAt, StreamEpoch: testEpoch, StreamSeq: 99, ID: "repair-parked"}
+	if err := RecordParkedRead(ctx, tx, msg); err != nil {
 		t.Fatalf("RecordParkedRead: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -36,6 +37,12 @@ func recordParked(t *testing.T, pool *store.Pool, answer contracts.CIRepair, pub
 	}
 }
 
+// A repair answer the intake parked still counts as a read of the run it names, so the repair waits
+// as it does after any read (plan D6, D7): RecordParkedRead writes the run's read_at with the
+// answer's read time, read_status 0 and the answer's phase, and changes nothing else of the run. A
+// newer read already recorded stays; a replay reads nothing; a kind whose table this build lacks
+// writes nothing; a run the record does not hold gets a stub of that read, at the parked message's
+// position. Mutant: no stub for a lacking run (the run is read every pass; fails).
 func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -84,7 +91,30 @@ func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
 	lacking := answer
 	lacking.ObjectID, lacking.ReadAt = 7199, at(50)
 	recordParked(t, pool, lacking, at(51))
-	if _, ok := stored(t, pool, 7199); ok {
-		t.Error("a parked answer of a run the record lacks stored a row of it")
+	stub, ok := stored(t, pool, 7199)
+	if !ok || !stub.Stub || !sameTime(stub.ReadAt, at(50)) || deref(stub.ReadStatus) != int32(0) || stub.Status != "" ||
+		stub.StreamSeq != 99 || stub.StreamEpoch != testEpoch || stub.Delivery != "repair-parked" || !stub.FirstStoredAt.Equal(at(51)) {
+		t.Errorf("a parked answer of a run the record lacks left %+v (held %t), want a stub read at %s with status 0 at (%d, 99)",
+			stub, ok, at(50).Format(time.RFC3339), testEpoch)
+	}
+	if head := readHead(t, pool, run.repo, run.sha); head.Known != true || len(head.Runs) != 1 {
+		t.Errorf("with a stub at the head the record reads %d runs (known %t), want the one held run", len(head.Runs), head.Known)
+	}
+}
+
+// The reader the routes and the settler are given (StoreReader) answers a head's record as Read does
+// over its database, and a head the record holds no row of as not known.
+func TestTheStoreReaderAnswersAHeadsRecord(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	run := newTestRun(7201)
+	insertRun(t, pool, run, 10)
+	var reader Reader = StoreReader{Queryer: pool}
+	got, err := reader.Read(ctx, run.repo, run.sha)
+	if err != nil || !got.Known || len(got.Runs) != 1 || got.Runs[0].ID != run.id {
+		t.Fatalf("the reader answers %+v (%v); want the head known with run %d", got, err, run.id)
+	}
+	if none, err := reader.Read(ctx, run.repo, newTestRun(7202).sha); err != nil || none.Known {
+		t.Errorf("the reader answers %+v (%v) for a head with no row; want it not known", none, err)
 	}
 }

@@ -6,6 +6,7 @@ ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
 go_library(
     name = "architecture",
     srcs = [
+        "ci_checks_map.go",
         "flight.go",
         "importer.go",
         "push.go",
@@ -18,6 +19,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -37,6 +39,7 @@ go_library(
 go_test(
     name = "architecture_test",
     srcs = [
+        "ci_checks_map_test.go",
         "importer_line_endings_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
@@ -51,7 +54,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
@@ -64,6 +67,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",

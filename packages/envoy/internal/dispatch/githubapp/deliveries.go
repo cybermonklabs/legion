@@ -367,6 +367,15 @@ func (e *shownError) Temporary() bool {
 	return errors.As(e.err, &temporary) && temporary.Temporary()
 }
 
+// StatusText is the text of an answer GitHub gave with status and body that its reader takes as
+// a failure: `status <n>: <body>`, or `status <n>` alone for an answer with no body (withBody)
+// and for every answer at a 2xx status, whatever its body. A 2xx body is the data the request
+// asked for, not GitHub's refusal of it -- the token mint expects 201, so a 200 there would carry
+// an installation token -- and a loop notes such a text as its cause, which GET /healthz serves
+// with no credential. The status alone says what went wrong, an answer other than the one its
+// reader expected, so no marker stands in for the body, and every text that carries no body has
+// the one shape. Every error of this package that words such an answer words it so, and so does
+// any other package's (cmd/dispatch's merge-state query, mergebotgithub's land writes).
 func StatusText[Body string | []byte](status int, body Body) string {
 	head := "status " + strconv.Itoa(status)
 	if status/100 == 2 {

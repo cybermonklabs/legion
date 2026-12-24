@@ -51,10 +51,33 @@ type CheckResult struct {
 	Currency        string                      `json:"currency,omitempty" enum:"current,older" description:"A compatibility field answered only by GET /api/v1/issues/{key}/results with no ?at=, for dispatch clients older than pi-envoy 17.1.0, which print it beside each result and read none of commit_stands, check_words_moved and retracted; read those instead. current: commit_stands is at_basis, check_words_moved is false and no retraction stands. older: commit_stands is other_commit, or it is at_basis and check_words_moved is true. Left out otherwise (commit_stands unknown, a retracted result at its basis under the check's words now). It is removed once no client older than pi-envoy 17.1.0 is in use."`
 }
 
+// CheckBlock is one `check` block of a Verification document as a result read shows it: where it
+// lives, its attributes, the version its words last changed in and their digest, and every
+// result recorded against it from any issue, newest first. CICheck is the block's `ci_check` as
+// stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
+// where the block stores no `ci_check` or an empty one. CIRepo is the block's `ci_repo` as
+// written: the repository, owner/repo, whose heads and branches the check applies to, and ""
+// where the block names none. CI is what Dispatch read of the run that `ci_check` names, set only for a
+// check CI proves, and CI.Run is that run's name. Such a check's one result is the one derived
+// from that run. Text is the block's words with each link's text
+// and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
+// address stays as written; TextTree is the block's own
+// content whole, links and references kept, as the reader is shown it, present only for a
+// caller that sent `Dispatch-Trees: 1`. Subject is what the check reads, its `subject` as stored:
+// code, production or graph, and "" where the block names none, which reads as code. Program is
+// the deployed program it reads, its `program` as stored, "" where it names none. Serves is the
+// references the block's `serves` attribute names, each as the block writes it, in the block's
+// order, and absent on a block that names none. Repo is the repository of the issue that owns the
+// check, IssueKey, as the results read resolves it (refs.IssueRepository): that issue's own
+// repository, the nearest one above it, or its project's default, the repository a basis of
+// ComparedWith names no repo for. A result recorded from another issue does not change it. It is
+// absent where no repository resolves for the issue, where the resolve did not answer, and in a
+// read at a cut.
 type CheckBlock struct {
 	BlockID         string             `json:"block_id"`
 	Ref             string             `json:"ref"`
 	IssueKey        string             `json:"issue_key"`
+	Repo            string             `json:"repo,omitempty"`
 	ArtifactID      string             `json:"artifact_id"`
 	Text            string             `json:"text"`
 	TextTree        DisplayTree        `json:"text_tree,omitempty"`

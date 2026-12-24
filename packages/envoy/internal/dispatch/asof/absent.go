@@ -30,6 +30,8 @@ const (
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	reasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
+	reasonCheckRepository = "A migration filled each project's default repository with no event. " +
+		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	reasonAnchorOrphaned = "No record gives the time at which the mark of this anchor went out of the document. " +
 		"Only an anchor refresh event gives that time."
 	reasonAnchorBlockID = "The backfill of anchor blocks writes this field with no event. " +
@@ -53,6 +55,35 @@ const (
 	reasonPriorityRank  = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
+// AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
+// past-time answer of the route can leave out. It holds the plan's list "Absent fields, by
+// route", and beside it the members that the list does not name for a field the records at the
+// cut do not give (decision 5): the delivery mode and the session of a delivery attempt and the
+// text of the block that a reply names (commentFields, messageFields), whether the mark of a
+// comment's anchor was gone (commentFields), the block id of an anchor that the backfill of anchor
+// blocks wrote with no event (commentFields, askFields), the wording of an ask that a restore
+// changed with no event, in each answer that gives it (an ask's, askWordingFields; the question of
+// the ask of an agent's answer, and its tree in an answer with display trees; the snippet of an
+// ask hit, searchFields), the route's status reason of an ask's reach (routeReachFields), each
+// reply of an ask's thread (commentFields), the documents of an approval request in the inbox
+// (askFields), the content hash of a document's latest review and its source where the fill at
+// boot pinned the review with no event (documentFields), the place of an anchored block, and of
+// the blocks that the text route gives, the anchored counts and the ids of a table's rows and
+// cells, which the block routes leave out too (blockFields), whether a result of a check that
+// reads the program's current deploy counts (not_counted, reasonCurrentDeploy), the repository
+// that a check's issue resolves to (repo, reasonCheckRepository), and the rewrite of each ask
+// (askFields, reasonRewrite). The list's snippet tree of a search result is here for an ask hit
+// alone, whose wording at the cut no record may give (searchFields): a past-time search draws
+// every other snippet tree from the headline of the text at the cut. A route that the plan lists
+// with no field has an empty list. A past-time answer names a member in the
+// Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
+// this table holds for its route (WriteHeaders, which tests check with ValidAbsent).
+//
+// The members beside the plan's list include /pull_request for an issue read.
+// pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
+//
+// The comment beside a route whose entry names no member of an ask's wording says why the route
+// gives none that can be unknown at the cut.
 var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/issues/{key}": slices.Concat([]AbsentField{
 		{"/route_status", reasonLiveness},
@@ -146,6 +177,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/checks/*/version", reasonUndatedBlockIndex},
 		{"/checks/*/sha256", reasonUndatedBlockIndex},
 		{"/checks/*/results/*/check_words_moved", reasonUndatedBlockIndex},
+		{"/checks/*/repo", reasonCheckRepository},
 	},
 
 	"GET /api/v1/search":         searchFields(),
@@ -157,6 +189,7 @@ func issueListingFields(prefix string) []AbsentField {
 		{prefix + "/route_status", reasonLiveness},
 		{prefix + "/route_holder", reasonLiveness},
 		{prefix + "/route_status_reason", reasonLiveness},
+		{prefix + "/claim_liveness", reasonLiveness},
 		{prefix + "/components/ids", reasonComponents},
 		{prefix + "/components/unknown", reasonComponents},
 	}

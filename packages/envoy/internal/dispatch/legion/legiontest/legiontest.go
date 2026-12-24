@@ -49,18 +49,79 @@ type Spec struct {
 	Trees   int
 	Now     time.Time
 
-	Spacing           time.Duration
-	Unobserved        int
-	Queued            bool
-	IssueOffset       int
+	// Spacing is how long before the tree after it each tree opens: one hour where zero. A wider
+	// spacing spreads the same trees over more days.
+	Spacing time.Duration
+	// Unobserved is how many of the oldest trees the daemon's sampler never saw: their events
+	// and handoffs are written and no observation of them is, so the project's first
+	// observation falls partway through the history and the issues before it carry the event
+	// log alone, as a project's issues did before Dispatch read its daemon. Each issue Legion
+	// works in them also carries the status write that handed it to Legion (handOver).
+	Unobserved int
+	// Queued has each observed root wait for a slot: the sampler records it admitted from its
+	// creation, an hour before it takes its slot, and the root of each odd tree gives its slot
+	// up for the fourth hour of its history and waits again. Without it no issue of the history
+	// ever waits for a slot.
+	Queued bool
+	// IssueOffset is how many of the project's issue numbers another history took already: the
+	// issues are numbered from IssueOffset+1, so this history can be written beside that one.
+	IssueOffset int
+	// InBacklogOrIcebox has one finished child of every tree spend part of its work in `icebox`
+	// or `backlog`, each move both a Dispatch status and what the daemon observes. In an even
+	// tree a person puts the implemented child in `icebox` for the two hours between its
+	// implementer's handoff and its tester. In an odd tree the root's architect moves the reviewed
+	// child to `backlog` for three hours of its implementing, then back. The sampler records phase
+	// `held` over each, then the phase the child goes to next: testing for the implemented child,
+	// implementing again for the reviewed one.
 	InBacklogOrIcebox bool
-	Merged            bool
-	Filings           bool
-	AwaitingChildren  bool
-	PlannedTree       bool
-	DeploymentStep    bool
-	CheckedTree       bool
-	Coalesce          int
+	// Merged gives each issue the merger closes (each root and its implemented and reviewed
+	// children) a merged pull request naming it, merged an hour before its close, so the facts
+	// read its merge (metrics' Issue.MergedAt) and store it.
+	Merged bool
+	// Filings has each tree's Legion sessions file one issue of each class metric 4 counts besides
+	// the architect's own at design (metrics.ClassInTreeAtDesign): the implemented child's
+	// implementer one into the tree after its first implementer event (in_tree_later), the
+	// reviewed child's reviewer one with no parent (out_of_tree), and the project's controller one
+	// (by_the_controller). A person closes each an hour after it is filed, and no Legion role works
+	// it. They are numbered after every tree's issues, so the trees keep their numbers.
+	Filings bool
+	// AwaitingChildren has each observed root spend hours 40 to 48 of its history in
+	// `awaiting_children` before returning to `accepting` at hour 48. Its open child is still in
+	// `testing` from hour 40 to 44 (attributed to the working child) and sits `held` from hour 44
+	// on with every other child closed, so hours 44 to 48 stand as nonzero `awaiting_children`
+	// hours on the root. Off by default so the golden files keep their recorded rows.
+	AwaitingChildren bool
+	// PlannedTree adds one tree the sampler never saw, older than every other tree and numbered
+	// after every other issue of the history, whose issues ran a plan of the steps
+	// plannedSteps: each issue Legion works in it carries the plan of its one run, written as the
+	// daemon writes it (workflowstore.PutPlan) at the hour its work starts. Before observations
+	// the facts order an issue's phases by its plan, so the tree's events give hours that the
+	// default steps' order would put in another phase: the implemented child's `implement`
+	// handoff starts reviewing, not testing, and its tester's first event and `test` handoff
+	// start nothing, so its three hours from that handoff to the `test` handoff are reviewing
+	// rather than testing. Off by default so the golden files keep their recorded rows.
+	PlannedTree bool
+	// DeploymentStep has each tree's implemented child, after its second review, stand at a step
+	// of `checker` (deploymentRole), a role the issue's plan defines, from hour 22 to its close at
+	// hour 24. The checker's session writes on the child at hour 22, and in a tree the sampler saw
+	// the sampler records phase `step` and step_role `checker` at hour 22, the checker's claim
+	// working from hour 22 to hour 24, and step_role `null` at hour 24, so the child's last 2 h
+	// of reviewing become 2 h under the board's step column. Off by default so the golden files
+	// keep their recorded rows.
+	DeploymentStep bool
+	// CheckedTree adds one more tree the sampler never saw, older than every other tree and
+	// numbered after every other issue of the history, PlannedTree's included, whose issues ran a
+	// plan of the steps checkedSteps, which holds a step of `checker` (deploymentRole), a role the
+	// issue's plan defines: each issue Legion works in it carries the plan of its one run, as under
+	// PlannedTree. Its implemented child also carries a run of the checker's step, written as the
+	// daemon writes it (workflowstore.PutStep), from its `implement` handoff at hour 12 to hour 13,
+	// where the run fails and returns the task to the implementer's step. Before observations the
+	// facts read that run: the handoff starts nothing, since the checker's step comes next, the run
+	// stands the child at that step for an hour, on the checker's bar, and its return sends the
+	// child back to implementing, so its tester's first event and `test` handoff start nothing and
+	// it implements to its close at hour 24. Off by default so the golden files keep their
+	// recorded rows.
+	CheckedTree bool
 }
 
 func (s Spec) spacing() time.Duration {
@@ -71,18 +132,41 @@ func (s Spec) spacing() time.Duration {
 }
 
 type Fixture struct {
-	Project               string
-	Keys                  []string
-	Roots                 []string
-	PhaseWork             []string
-	Open                  []string
-	NoMeasuredWork        []string
-	NoPhaseWork           []string
-	Planned               []string
-	Checked               []string
-	SlotHours             map[string]float64
-	From, To              time.Time
-	Observations, Sampled int
+	// Project is the project every issue below belongs to.
+	Project string
+	// Keys is every issue of the history, in the order Write wrote them, tree by tree: each
+	// tree's root, then its five children, then, under Spec.Filings, the three issues Filings
+	// writes for that tree (its implementer's, its reviewer's and the controller's). Those three
+	// are numbered after every tree's issues, so under Filings the keys need not be in number order.
+	// Spec.PlannedTree's tree and then Spec.CheckedTree's come last, and are numbered after all of
+	// them, in that order.
+	Keys []string
+	// Roots is each tree's root, in the same order.
+	Roots []string
+	// PhaseWork is the keys that carry Legion phase work, which is the set
+	// metrics.ProjectFactsClosed answers an entry for.
+	PhaseWork []string
+	// Open is the keys of the issues that never closed, whose hours run to the moment of the
+	// computation.
+	Open []string
+	// NoMeasuredWork is the keys whose work took no measured time, whose facts therefore hold an
+	// entry with no phase hours at all.
+	NoMeasuredWork []string
+	// NoPhaseWork is the keys no Legion role ever worked, which get no facts entry: that is what
+	// makes "has an entry" mean "Legion worked it".
+	NoPhaseWork []string
+	// Planned is the keys of the issues of Spec.PlannedTree's tree that ran its plan, which are
+	// the ones of that tree that carry Legion phase work.
+	Planned []string
+	// Checked is the keys of the issues of Spec.CheckedTree's tree that ran its plan, which are
+	// the ones of that tree that carry Legion phase work.
+	Checked []string
+	// SlotHours is how long each issue that held an admission slot of its own held it, from the
+	// slot observations Write wrote as a history of taking one and giving it up.
+	SlotHours map[string]float64
+	// From and To are the two ends of the window the history falls in. To is the Spec's own Now.
+	From, To     time.Time
+	Observations int
 }
 
 func (f Fixture) Summary() string {
@@ -142,7 +226,7 @@ func build(spec Spec) *seeding {
 	if spec.CheckedTree {
 		run.tree(index, checkedPlan)
 	}
-	run.keepObservations()
+	run.readObservations()
 	return run
 }
 
@@ -191,7 +275,8 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 
 type OneTreeCases struct {
 	Child string
-	Keys  []string
+	// Keys is every issue a case wrote an event on, sorted.
+	Keys []string
 }
 
 func WriteOneTreeCases(t testing.TB, pool *store.Pool, fixture Fixture) OneTreeCases {
@@ -749,58 +834,13 @@ func (s *seeding) observe(issue, field, value string, at time.Time) {
 	s.rows.observeAt = append(s.rows.observeAt, at)
 }
 
-func (s *seeding) keepObservations() {
-	s.fixture.Sampled = len(s.rows.observeAt)
-	s.coalesce()
-	s.readObservations()
-}
-
-func (s *seeding) coalesce() {
-	size := s.spec.Coalesce
-	if size <= 0 {
-		return
-	}
-	r := &s.rows
-	order := make([]int, len(r.observeAt))
-	for row := range order {
-		order[row] = row
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return r.observeAt[a].Compare(r.observeAt[b]) })
-	type field struct{ issue, name string }
-	keep := make([]bool, len(order))
-	published := map[field]bool{}
-	for start := 0; start < len(order); start += size {
-		clear(published)
-		batch := order[start:min(start+size, len(order))]
-		for index := len(batch) - 1; index >= 0; index-- {
-			row := batch[index]
-			if key := (field{r.observeIssues[row], r.observeFields[row]}); !published[key] {
-				published[key] = true
-				keep[row] = true
-			}
-		}
-	}
-	kept := 0
-	for row, publish := range keep {
-		if !publish {
-			continue
-		}
-		r.observeIssues[kept], r.observeFields[kept] = r.observeIssues[row], r.observeFields[row]
-		r.observeValues[kept], r.observeAt[kept] = r.observeValues[row], r.observeAt[row]
-		kept++
-	}
-	r.observeIssues, r.observeFields = r.observeIssues[:kept], r.observeFields[:kept]
-	r.observeValues, r.observeAt = r.observeValues[:kept], r.observeAt[:kept]
-}
-
 func (s *seeding) readObservations() {
 	r := &s.rows
 	s.fixture.Observations = len(r.observeAt)
 	taken := map[string]time.Time{}
 	for row, at := range r.observeAt {
 		issue, value := r.observeIssues[row], r.observeValues[row]
-		switch r.observeFields[row] {
-		case legion.FieldSlot:
+		if r.observeFields[row] == legion.FieldSlot {
 			since, holds := taken[issue]
 			switch {
 			case value == "null" && holds:
