@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { until } from "@legion/test-fixtures/wait";
 import type { Cleanup } from "../../../../pi-shared/test/omp-harness";
 import {
+  bodyReadHold,
   currentAnswers,
   framesOf,
-  newInputText,
   shellStep,
   startOmpSession,
   startRecordingProxy,
@@ -17,6 +17,7 @@ import {
   createStackHarness,
   type Gate,
   LEGION_TEST_OMP,
+  longBody,
   running,
   STEP_18_ROW,
   STOPPED,
@@ -38,6 +39,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
     promptedTurn,
     rolloutDirectory,
     row,
+    requestsTrail,
     sessionStackAt,
     stand,
     startBaseFirst,
@@ -60,6 +62,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
     const local: Cleanup = [];
     const held = new Map<string, Gate<"forward" | "drop">>();
     const reached = new Set<string>();
+    const reads = bodyReadHold();
     try {
       const baseListener = await phase("S5 listener recording proxy", () =>
         startRecordingProxy(() => listener.envoyUrl, {
@@ -89,8 +92,10 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
         issueAt(release1, "ROLL", "Roll release 1 out beside the base")
       );
       const s5Proxy = await phase("S5 Dispatch recording proxy", () =>
-        startRecordingProxy(({ method, path: route }) =>
-          method === "GET" && ANSWERS_ROUTE.test(route) ? base.url : release1Process.url
+        startRecordingProxy(
+          ({ method, path: route }) =>
+            method === "GET" && ANSWERS_ROUTE.test(route) ? base.url : release1Process.url,
+          reads.holds
         )
       );
       local.push(() => s5Proxy.stop());
@@ -101,22 +106,33 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
       interface RolloutPost {
         readonly name: string;
         readonly id: string;
+        /** The text the checks look for: the whole body, or the head of a long one. */
         readonly body: string;
       }
-      const rolloutPosts = async (round: string): Promise<RolloutPost[]> => {
+      // With `held`, the release-1 issue post goes first, with a body longer than its frame
+      // carries, and S5's read of the rest waits at the proxy: every card S5 receives after it
+      // waits behind it, so S5 has received the three posts and shown none.
+      const rolloutPosts = async (round: string, held: boolean): Promise<RolloutPost[]> => {
+        const mentionBody = `A release-1 note on the rollout ${round} ${randomUUID()}`;
+        if (held) reads.arm();
+        const mention = CreatedPost.parse(
+          await release1("POST", `/api/v1/issues/${rolloutIssue}/comments`, {
+            body: held ? longBody(mentionBody) : mentionBody,
+            mentions: [{ target: `session:${s5.sid}` }],
+            delivery: "steer",
+          })
+        );
+        if (held) {
+          await deliveredTo(s5.sid, mention.id);
+          await until("S5's read of the release-1 issue post's whole body", () =>
+            reads.held.some((read) => read.endsWith(mention.id))
+          );
+        }
         const twinBody = `A base note on the rollout ${round} ${randomUUID()}`;
         const twin = CreatedPost.parse(
           await atBase("POST", `/api/v1/issues/${rolloutIssue}/messages`, {
             body: twinBody,
             target: `session:${s5.sid}`,
-            delivery: "steer",
-          })
-        );
-        const mentionBody = `A release-1 note on the rollout ${round} ${randomUUID()}`;
-        const mention = CreatedPost.parse(
-          await release1("POST", `/api/v1/issues/${rolloutIssue}/comments`, {
-            body: mentionBody,
-            mentions: [{ target: `session:${s5.sid}` }],
             delivery: "steer",
           })
         );
@@ -142,30 +158,40 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
       };
 
       await s5.settled();
-      const takeMark = stand().turns.length;
-      // The turn's first request takes a step once the posts reached S5, so S5 asks the model
-      // again while their deliveries wait for the turn to end.
-      const taken = await withHeldTurn(s5, [shellStep("omp", "true")], () => rolloutPosts("taken"));
-      for (const post of taken) await takingTurn("S5", takeMark, post.body);
-      const turns = turnsOf("S5", takeMark);
+      let cardMark = 0;
+      // S5's first request waits at the stand-in until the three posts reached S5, so the request
+      // after that first one's step is made while all three are received and untaken.
+      const taken = await withHeldTurn(s5, [shellStep("omp", "true")], async () => {
+        const posts = await rolloutPosts("taken", true);
+        cardMark = stand().turns.length;
+        return posts;
+      });
+      try {
+        await until("a request of S5 while the posts wait behind the held read", () =>
+          turnsOf("S5", cardMark).length > 0 ? true : undefined
+        );
+      } finally {
+        reads.release();
+      }
       for (const post of taken) {
-        const takes = turns.findIndex((turn) => newInputText(turn).includes(post.body));
+        const takes = await takingTurn("S5", cardMark, post.body);
+        const sinceCards = turnsOf("S5", cardMark);
+        const window = sinceCards.slice(0, sinceCards.indexOf(takes) + 1);
+        expect(
+          window.length,
+          `S5's requests from its receipt of ${post.name} through the one that takes it:\n${requestsTrail(window, Object.fromEntries(taken.map((each) => [each.name, each.body])))}`
+        ).toBeGreaterThan(1);
         expectNotListed(
-          turns.slice(0, takes + 1),
+          window,
           post.body,
-          `${post.name}, while its delivery is untaken and beside the turn that takes it`
+          `${post.name}, from S5's receipt of it through the request that takes it`
         );
       }
-      const issuePost = taken[1]?.body ?? "";
-      expect(
-        turns.findIndex((turn) => newInputText(turn).includes(issuePost)),
-        "S5's requests before the release-1 issue post's card, the first of which S5 sent before the posts"
-      ).toBeGreaterThan(1);
 
       await s5.settled();
       const stopMark = stand().turns.length;
       const withdrawn = await withHeldTurn(s5, STOPPED, async (turnId) => {
-        const posts = await rolloutPosts("withdrawn");
+        const posts = await rolloutPosts("withdrawn", false);
         const stopped = StopAnswer.parse(
           await release1("POST", `/api/v2/agents/${encodeURIComponent(s5.sid)}/interrupts`, {
             turn_id: turnId,
@@ -228,6 +254,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
       ).toBeGreaterThan(0);
     } finally {
       for (const gate of held.values()) gate.resolve("drop");
+      reads.release();
       for (const step of local.splice(0).reverse()) await step();
     }
   });

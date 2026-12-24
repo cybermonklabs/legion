@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import {
   answerOf,
   BROWSER_ROW,
@@ -22,7 +22,11 @@ const BROWSER_HOST_SETTING =
 
 /** The browser step's row takes the lane's time against the short row after it by this weight:
  *  Playwright, Chromium and the e2e harness start inside it. */
-const BROWSER_ROW_WEIGHT = 8;
+const BROWSER_ROW_WEIGHT = 30;
+
+/** What the browser row takes after Playwright's run: its exit, and the reads of S's take and
+ *  answer. */
+const BROWSER_STEP_END_MS = 2_500;
 
 interface ReportStep {
   readonly title: string;
@@ -123,7 +127,10 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
           grep,
           "--retries=0",
           "--workers=1",
-          "--reporter=json",
+          "--reporter=line,json",
+          // Playwright ends its own run before the row's waits do, so its report and its line
+          // reporter say which step of the browser row the time went to.
+          `--global-timeout=${Math.max(1_000, timeLeft() - BROWSER_STEP_END_MS)}`,
           "--output",
           output,
         ],
@@ -153,15 +160,14 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
           { cause: error }
         );
       });
-      expect(code, `the browser step exited ${code}:\n${await childOutput()}`).toBe(0);
-
-      const parsed = JSON.parse(await readFile(report, "utf8")) as Report;
+      const parsed = JSON.parse(await readFile(report, "utf8").catch(() => "{}")) as Report;
       const ran = parsed.suites?.flatMap(reportRows) ?? [];
       console.log(
         `release-one-stack browser: Playwright's run: ${parsed.stats?.duration ?? "unknown"} ms; ${ran
           .map((each) => `${each.title}: ${each.durations.join(", ")}`)
           .join("; ")}`
       );
+      expect(code, `the browser step exited ${code}:\n${await childOutput()}`).toBe(0);
       expect(
         ran.map(({ title, status }) => ({ title, status })),
         `the browser step's report, which must hold ${BROWSER_ROW} passed alone`

@@ -200,6 +200,7 @@ export interface ProxiedRequest {
   readonly method: string;
   readonly path: string;
   readonly body: string;
+  readonly userAgent: string;
 }
 
 /** Where a proxy keeps a request back. Each answers undefined to let the request pass. */
@@ -207,6 +208,55 @@ export interface ProxyHolds {
   /** Holds a request before it is forwarded until the promise settles: `drop` then answers 503
    *  and forwards nothing. */
   readonly before?: (request: ProxiedRequest) => Promise<"forward" | "drop"> | undefined;
+}
+
+/** A read of one post by id, at either version: a comment, a message, or a message of an issue. */
+const POST_READ = /^\/api\/v[12]\/(?:comments|messages|issues\/[^/]+\/messages)\/[0-9a-f-]{36}$/;
+
+/** The reads pi-envoy makes of a post's whole body, held at a recording proxy. */
+export interface BodyReadHold {
+  readonly holds: ProxyHolds;
+  /** The paths of the reads held so far, oldest first. */
+  readonly held: readonly string[];
+  /** Holds each such read from now on. */
+  arm(): void;
+  /** Lets each held read go on, and holds no later one. */
+  release(): void;
+}
+
+/**
+ * A hold on the reads of one post by id that a pi-envoy session sends, which it sends for a post
+ * whose frame carried only the head of its body before it shows the post (`renderWithWholeBody`,
+ * envoy-client/src/delivery.ts). While such a read waits, the session has received the post and
+ * shown it in no request: every card it receives after waits behind that one.
+ */
+export function bodyReadHold(): BodyReadHold {
+  const held: string[] = [];
+  let gate: { readonly promise: Promise<void>; resolve(): void } | undefined;
+  return {
+    holds: {
+      before: (request) => {
+        if (
+          gate === undefined ||
+          request.method !== "GET" ||
+          !request.userAgent.startsWith("pi-envoy/") ||
+          !POST_READ.test(request.path)
+        ) {
+          return undefined;
+        }
+        held.push(request.path);
+        return gate.promise.then(() => "forward" as const);
+      },
+    },
+    held,
+    arm: () => {
+      gate ??= Promise.withResolvers<void>();
+    },
+    release: () => {
+      gate?.resolve();
+      gate = undefined;
+    },
+  };
 }
 
 /**
@@ -230,7 +280,12 @@ export function startRecordingProxy(
       const url = new URL(request.url);
       const body =
         request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
-      const taken: ProxiedRequest = { method: request.method, path: url.pathname, body };
+      const taken: ProxiedRequest = {
+        method: request.method,
+        path: url.pathname,
+        body,
+        userAgent: request.headers.get("user-agent") ?? "",
+      };
       const record = (status: number): void => {
         requests.push({
           method: request.method,
@@ -830,8 +885,9 @@ export interface StoredFrame {
 }
 
 const Envelope = z.object({ payload: z.string() });
+const DispatchEvent = z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) });
 const DispatchFrame = z.object({
-  event: z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) }),
+  event: DispatchEvent,
   delivery: z.record(z.string(), z.unknown()).nullish(),
 });
 
@@ -843,7 +899,9 @@ export interface FrameCapture {
 
 /**
  * Subscribes `notifications.agent.>` on `natsUrl`, the subjects the listener stores each session's
- * frames on, and keeps every frame, with the Dispatch event and delivery its envelope carries.
+ * frames on, and keeps every frame, with the Dispatch event and delivery its envelope carries: a
+ * delivery's frame carries `{event, delivery}`, and a copy Dispatch's outbox publishes itself
+ * carries the event alone (`envelope`, internal/dispatch/outbox/publisher.go).
  */
 export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
   const connection: NatsConnection = await connect({
@@ -860,10 +918,14 @@ export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
       let delivery: StoredFrame["delivery"];
       try {
         const envelope = Envelope.parse(JSON.parse(codec.decode(message.data)));
-        const frame = DispatchFrame.safeParse(JSON.parse(envelope.payload));
+        const carried: unknown = JSON.parse(envelope.payload);
+        const frame = DispatchFrame.safeParse(carried);
+        const alone = DispatchEvent.safeParse(carried);
         if (frame.success) {
           event = frame.data.event;
           delivery = frame.data.delivery ?? undefined;
+        } else if (alone.success) {
+          event = alone.data;
         }
       } catch {
         // A frame that is no Dispatch envelope is kept with no event.

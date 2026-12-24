@@ -2,6 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts";
 import { restartRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -29,6 +30,7 @@ import {
 } from "../../../test/envoy-stack";
 import {
   answersListsIn,
+  bodyReadHold,
   builtPiEnvoy,
   type ClaudeSession,
   captureFrames,
@@ -41,7 +43,6 @@ import {
   type ListenerIdentity,
   listenerGet,
   type ModelTurn,
-  newestText,
   newInputText,
   type OmpSession,
   ownPluginCopy,
@@ -87,6 +88,15 @@ export const StopAnswer = z.object({
   withdrawn: z.array(z.string()).optional(),
 });
 export const stackEnabled = dispatchStackEnabled && envoyStackEnabled;
+
+/** A body that begins with `head` and is longer than an event carries whole
+ *  (`DISPATCH_EVENT_BODY_MAX`): the post's frame carries only its head, and a session reads the
+ *  rest before it shows the post. */
+export function longBody(head: string): string {
+  const line = "Read the canary's error rate and its latency before the next stage.";
+  const lines = Math.ceil(DISPATCH_EVENT_BODY_MAX / (line.length + 2)) + 1;
+  return [head, ...Array.from({ length: lines }, (_, at) => `Step ${at}: ${line}`)].join("\n\n");
+}
 
 export interface Gate<T> {
   readonly promise: Promise<T>;
@@ -247,6 +257,7 @@ export function createStackHarness(lane: Lane) {
   let issue = "";
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
+  const bodyReads = bodyReadHold();
   const omp = new Map<string, OmpSession>();
   const claude = new Map<string, ClaudeSession>();
   const rows: { readonly title: string; readonly weight: number }[] = [];
@@ -505,7 +516,7 @@ export function createStackHarness(lane: Lane) {
   async function claimRole(s: OmpSession, claimed: string): Promise<void> {
     const asked = `Claim role ${claimed}.`;
     stand().answer((turn) =>
-      turn.label === s.label && !turn.afterTool && newestText(turn).includes(asked)
+      turn.label === s.label && !turn.afterTool && newInputText(turn).includes(asked)
         ? [
             {
               type: "tool_use",
@@ -532,6 +543,24 @@ export function createStackHarness(lane: Lane) {
     ).catch((error: unknown) => {
       throw withTrail(error, label, mark);
     });
+  /** Each of `turns`, in order: whether its newest message is a tool's result, which of `posts`
+   *  (by name) it brings as new input, and which its lists of people's answers hold. */
+  function requestsTrail(
+    turns: readonly ModelTurn[],
+    posts: Readonly<Record<string, string>>
+  ): string {
+    return turns
+      .map((turn, at) => {
+        const named = (holds: (body: string) => boolean): string =>
+          Object.entries(posts)
+            .filter(([, body]) => holds(body))
+            .map(([name]) => name)
+            .join(", ") || "none";
+        const lists = answersListsIn(turn);
+        return `#${at} ${turn.afterTool ? "a tool's result" : "no tool's result"}: new input ${named((body) => newInputText(turn).includes(body))}; listed ${named((body) => lists.some((list) => list.includes(body)))}`;
+      })
+      .join("\n");
+  }
   function expectNotListed(turns: readonly ModelTurn[], body: string, what: string): void {
     const listing = turns.flatMap((turn, at) =>
       answersListsIn(turn).some((list) => list.includes(body)) ? [at] : []
@@ -547,7 +576,7 @@ export function createStackHarness(lane: Lane) {
     const mark = stand().turns.length;
     s.send({ type: "prompt", message: said });
     return until(`${s.label}'s turn on "${said}"`, () =>
-      turnsOf(s.label, mark).find((turn) => !turn.afterTool && newestText(turn).includes(said))
+      turnsOf(s.label, mark).find((turn) => !turn.afterTool && newInputText(turn).includes(said))
     );
   }
   async function withHeldTurn<T>(
@@ -558,7 +587,7 @@ export function createStackHarness(lane: Lane) {
     const prompt = `Hold this turn ${randomUUID()}`;
     const gate = Promise.withResolvers<void>();
     stand().answer(async (turn) => {
-      if (turn.label !== s.label || turn.afterTool || !newestText(turn).includes(prompt))
+      if (turn.label !== s.label || turn.afterTool || !newInputText(turn).includes(prompt))
         return undefined;
       await gate.promise;
       return release;
@@ -775,7 +804,9 @@ export function createStackHarness(lane: Lane) {
       })
     );
     const dispatch = stack;
-    proxy = await phase("Dispatch recording proxy", () => startRecordingProxy(() => dispatch.url));
+    proxy = await phase("Dispatch recording proxy", () =>
+      startRecordingProxy(() => dispatch.url, bodyReads.holds)
+    );
     const sessions = sessionStackAt(proxy.url, stack.token);
     sessionStack = sessions;
     if (setup.issue) {
@@ -834,6 +865,7 @@ export function createStackHarness(lane: Lane) {
   async function stop(): Promise<void> {
     await phase("stop", async () => {
       for (const gate of heldSends.values()) gate.resolve();
+      bodyReads.release();
       for (const step of cleanup.splice(0).reverse()) await step();
       await frames?.stop();
       await proxy?.stop();
@@ -874,6 +906,7 @@ export function createStackHarness(lane: Lane) {
     turnsOf,
     takingTurn,
     expectNotListed,
+    requestsTrail,
     promptedTurn,
     withHeldTurn,
     deliveredTo,
@@ -890,6 +923,7 @@ export function createStackHarness(lane: Lane) {
     scratch,
     cleanup,
     heldSends,
+    bodyReads,
     omp,
     claude,
     live,

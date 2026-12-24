@@ -2,12 +2,13 @@ import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { until } from "@legion/test-fixtures/wait";
 import { shellStep } from "../../../test/release-one-stack";
-import { createStackHarness, STOPPED, StopAnswer, stackEnabled } from "./stack-harness";
+import { createStackHarness, longBody, STOPPED, StopAnswer, stackEnabled } from "./stack-harness";
 
 const harness = createStackHarness("direct-holds");
 describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => {
   const {
     answered,
+    bodyReads,
     attemptsOf,
     deliveredTo,
     directPost,
@@ -18,6 +19,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     promptedTurn,
     recordedSince,
     row,
+    requestsTrail,
     session,
     stand,
     takingTurn,
@@ -43,32 +45,48 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       await s.settled();
       const takeMark = stand().turns.length;
       const takenBody = `Check the canary too ${randomUUID()}`;
-      const mentionBody = `The canary runbook moved ${randomUUID()}`;
-      // The turn's first request takes a step once both posts reached S, so S asks the model again
-      // while the issue post's card waits for the turn to end.
+      const cardHead = `The canary runbook moved ${randomUUID()}`;
+      let cardMark = 0;
+      // S's first request waits at the stand-in until the issue post reached S and S's read of its
+      // whole body waits at the proxy: S has received the post and shown it nowhere. The request
+      // after that first one's step is then made while the post is untaken, whatever the timing.
       await withHeldTurn(s, [shellStep("omp", "true")], async () => {
         const taken = await directPost(s.sid, { body: takenBody });
         await queuedTake(taken.id);
-        const mention = await mentionOf(`session:${s.sid}`, mentionBody);
+        bodyReads.arm();
+        const mention = await mentionOf(`session:${s.sid}`, longBody(cardHead));
         await deliveredTo(s.sid, mention.id);
+        await until("S's read of the issue post's whole body", () =>
+          bodyReads.held.some((read) => read.endsWith(mention.id))
+        );
+        cardMark = stand().turns.length;
       });
+      try {
+        await until("a request of S while the issue post waits at its read", () =>
+          turnsOf("S", cardMark).length > 0 ? true : undefined
+        );
+      } finally {
+        bodyReads.release();
+      }
       const takesPost = await takingTurn("S", takeMark, takenBody);
-      const takesCard = await takingTurn("S", takeMark, mentionBody);
+      const takesCard = await takingTurn("S", cardMark, cardHead);
       const turns = turnsOf("S", takeMark);
       expectNotListed(
         turns.slice(0, turns.indexOf(takesPost) + 1),
         takenBody,
         "the direct post that arrived while S ran a turn, before and beside the turn that takes it"
       );
-      expectNotListed(
-        turns.slice(0, turns.indexOf(takesCard) + 1),
-        mentionBody,
-        "the issue post whose attempt reached S, while its card waited and beside the turn the card starts"
-      );
+      const sinceCard = turnsOf("S", cardMark);
+      const window = sinceCard.slice(0, sinceCard.indexOf(takesCard) + 1);
       expect(
-        turns.indexOf(takesCard),
-        "S's requests before the issue post's card, the first of which S sent before the posts"
+        window.length,
+        `S's requests from its receipt of the issue post through the one that takes it:\n${requestsTrail(window, { "the direct post": takenBody, "the issue post": cardHead })}`
       ).toBeGreaterThan(1);
+      expectNotListed(
+        window,
+        cardHead,
+        "the issue post whose attempt reached S, from S's receipt of it through the request that takes it"
+      );
 
       await s.settled();
       const stopMark = stand().turns.length;

@@ -102,6 +102,9 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         await release.promise;
         return [{ type: "text", text: "Stopped." }];
       });
+      // S's turn on the row before may still run, and the live view would name that turn, whose
+      // Stop finds nothing to stop by the time it lands.
+      await s.settled();
       const view = await watchAgentStream(running(envoy, "the Envoy stack").natsUrl, s.sid);
       try {
         const held = await directPost(s.sid, { body: first });
