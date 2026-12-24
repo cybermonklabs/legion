@@ -28,9 +28,9 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -72,6 +72,7 @@ type AppContext struct {
 	SignIn                         *oidc.CodeFlow
 	SignInRule                     identity.SignInRule
 	GitHubLink                     GitHubLink
+	gitHubFacts                    githubapi.Facts
 	principals                     auth.PrincipalStore
 	InsecureCookie                 bool
 	apiDeps                        api.Deps
@@ -110,6 +111,7 @@ type AppContextOptions struct {
 	CIStamps                     api.CIStamps
 	Admins                       []string
 	AccessAccounts               []api.ServiceSubject
+	PrivacyStores                api.PrivacyStores
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
@@ -183,6 +185,10 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
+	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
+	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
+	// answer.
+	GitHubFacts githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -236,6 +242,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIStamps:                     opts.CIStamps,
 		Admins:                       opts.Admins,
 		AccessAccounts:               opts.AccessAccounts,
+		PrivacyStores:                opts.PrivacyStores,
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
 		SpecForm:                     opts.SpecForm,
@@ -344,6 +351,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
 		GitHubLink:        opts.GitHubLink,
+		gitHubFacts:       opts.GitHubFacts,
 		principals:        principals,
 		InsecureCookie:    opts.InsecureCookie,
 		devSignInHost:     devSignInHost,
@@ -690,7 +698,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
