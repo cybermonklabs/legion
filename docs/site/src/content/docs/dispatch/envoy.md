@@ -438,6 +438,17 @@ removal made ready no event is quiet, whichever carries its new set. No other st
 changes after that start is quiet. The stream keeps every one, so a reader that follows each
 issue's check states, such as the Legion daemon, reads them there.
 
+For test-declared checks, `ci_case` is `test_pass`, `test_fail`, `test_unknown`, `test_not_run`,
+or `test_stale`. Dispatch decides the current and former heads from their own reports.
+A declared check at a new head with no report has `no/no_result/test_not_run` and is quiet.
+A finished report that produces the same fields sends a nonquiet event.
+A late report recalculates the head without waiting for another webhook.
+
+`test_report.recorded` identifies the repository, commit, run, and attempt behind a change in
+declarations or deciding evidence. It can arrive even when the verdict is unchanged.
+The daemon uses it to ask Dispatch for the issue's checks again; it does not use the event
+as a verdict. An identical report retry adds no event.
+
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
 `ask.follower_removed`, `ask.rewriting` and `ask.rewrite_failed`) carries `scope_artifact_id`: the

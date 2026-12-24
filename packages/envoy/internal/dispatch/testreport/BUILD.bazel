@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testreport",
+    srcs = [
+        "decide.go",
+        "declarations.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/testreport",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
+
+go_test(
+    name = "testreport_test",
+    srcs = [
+        "main_test.go",
+        "report_test.go",
+    ],
+    embed = [":testreport"],
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

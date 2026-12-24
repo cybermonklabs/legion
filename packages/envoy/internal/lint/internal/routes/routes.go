@@ -114,6 +114,7 @@ var Unmodelled = map[string]map[string]string{
 		"IDs":                     "what the {id} of its pattern names",
 		"Read":                    "the read class of a GET route",
 		"CallerIntrospection":     "that every credential class reaches it",
+		"ResultsScope":            "that a results token may call it",
 		"CLI":                     "the commands that call it",
 		"NoCommand":               "why no command calls it",
 		"DataChecks":              "the checks its handler makes on the data, for clients",

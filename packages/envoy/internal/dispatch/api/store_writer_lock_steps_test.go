@@ -1320,6 +1320,11 @@ type storeWriterRig struct {
 
 func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	t.Helper()
+	return newStoreWriterRigOn(t, testServerOptions{})
+}
+
+func newStoreWriterRigOn(t *testing.T, options testServerOptions) *storeWriterRig {
+	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -1335,9 +1340,8 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	}))
 	testcleanup.Add(t, listener.Close)
 	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
-	})
+	options.envoyURL, options.settle, options.brokerTokens = listener.URL, time.Hour, stubBrokerTokens(t, broker)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{

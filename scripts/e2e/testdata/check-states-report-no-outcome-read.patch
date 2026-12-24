@@ -1,0 +1,39 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states.go b/packages/envoy/internal/dispatch/api/check_states.go
+--- a/packages/envoy/internal/dispatch/api/check_states.go
++++ b/packages/envoy/internal/dispatch/api/check_states.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+ 	"github.com/sjawhar/envoy/internal/dispatch/events"
++	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+@@ -152,6 +153,7 @@ type checkStatesSettler struct {
+ 	pool              *store.Pool
+ 	events            *events.Broker
+ 	docs              docs.API
++	github            *githubapp.Client
+ 	ciRecords         delivery.CIRecords
+ 	heads             *delivery.Attributor
+ 	currentHeadExpiry bool
+@@ -219,6 +221,7 @@ var _ = declareCheckStatesLoop()
+ // of the lease pool. It takes from deps what a settle reads and nothing else.
+ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
+ 	settler := &checkStatesSettler{
++		github: deps.GitHub,
+ 		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
+ 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
+ 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+@@ -829,6 +832,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
+ 				return computed, err
+ 			}
+ 			if len(evidence.declared) != 0 {
++				owner, repo, _ := strings.Cut(subject.repo, "/")
++				token, err := c.github.RepositoryToken(ctx, owner, repo)
++				if err == nil {
++					_, _, _, _ = c.github.Read(ctx, token, githubapp.RepoPath(owner, repo)+"/commits/"+subject.head+"/check-runs")
++				}
+ 				state, ciCase := evidence.state(model.CheckBasis{})
+ 				head.states = append(head.states, checkStateAt{
+ 					check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
