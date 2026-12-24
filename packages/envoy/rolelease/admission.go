@@ -198,11 +198,13 @@ type LegacyAction struct {
 }
 
 // SendRecord is the SEND arm of an admission record. Answer is set on a refused or ended record, on
-// a legacy action that a binding refused, and on a legacy action that a move converted to a
-// canonical record, whose selected answer no later write changes; a stored or settled record with
-// no Answer answers stored. Caller is absent exactly when Anchor is set, on an imported copy's
-// record. Notice is a daemon send's. Retired is the durable canonical copy that a stored or settled
-// legacy action's old transport retired to, after which its old transport and notice stop.
+// a legacy action that a binding refused, on a legacy action that a move converted to a canonical
+// record, whose selected answer no later write changes, and on a canonical stored or settled record
+// that a recovery rebuilt from a copy whose wrapper holds a positive selected answer; a stored or
+// settled record with no Answer answers stored. Caller is absent exactly when Anchor is set, on an
+// imported copy's record. Notice is a daemon send's. Retired is the durable canonical copy that a
+// stored or settled legacy action's old transport retired to, after which its old transport and
+// notice stop.
 type SendRecord struct {
 	State         SendState
 	PublicationID string
@@ -603,9 +605,6 @@ func checkSendState(c *recordCheck, r SendRecord) {
 	case SendStored, SendSettled:
 		if r.Copy == nil || r.Message != "" {
 			c.fail("a %s record holds its copy instead of its message", r.State)
-		}
-		if r.Path == PathCanonical && r.Answer != nil {
-			c.fail("a canonical %s record holds a selected answer", r.State)
 		}
 		checkPositive(c, r)
 	case SendUncertain:
