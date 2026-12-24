@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	ReadsProvenCheckTag    = "leak-check-v72"
-	ReadsProvenCheckSHA256 = "923d8192858be6db12e0f91ac5997fecf1ee4edb7411e3e87f5a63ea7ddbbc15"
+	ReadsProvenCheckTag    = "leak-check-v73"
+	ReadsProvenCheckSHA256 = "7cee711b4525c056cd6c636d0847f920416670634b04b2c0b097ba6dad536b14"
 )
 
 var readLeaves = map[string]map[string]bool{

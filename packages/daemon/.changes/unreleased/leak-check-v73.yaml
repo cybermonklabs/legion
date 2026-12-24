@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The worker image pins `leak-check-v73`. When the destination advances after a fetch, the pre-push check excludes history already published on the destination's default branch. A commit held only by a local tracking ref is still scanned.
+
+  Update `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) with the worker image. The five installed files now hash to `d1d6fe8cc732328033572be08abc6b8a6c46607724bca870ea8b2691e4c15940`.
+time: 2026-12-23T23:46:17Z
+custom:
+  Issue: INFRA-3355
