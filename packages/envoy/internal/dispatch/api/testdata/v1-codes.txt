@@ -329,8 +329,10 @@ DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can co
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
+DOCUMENT_DELETED_SINCE_READ 409 # #11021, a content write made at a count of deletes other than the document's writes nothing
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
 DOC_SOCKET_CREDENTIAL_REFUSED 401 # #5588, the document socket admits a sign-in or a broker-issued token and refuses every other credential
+EARLIER_PAGE_REFUSED 409 # #11021, an earlier page writes no text to a document deleted at least once
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/findings
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
@@ -417,6 +419,8 @@ SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row 
 TEST_MODEL_REFUSED 400 # a request names a test model only on a server with its test hooks
 TOKEN_EXPIRED 401 # #6834, a personal token is refused from its expires_at on
 TOKEN_PROJECTS_INPUT 400 # INFRA-7414, a personal agent token lists the projects it reads
+TRANSACTION_OUTCOME_UNKNOWN 503 # #11021, a write whose transaction bound ended while its COMMIT ran may stand
+TRANSACTION_TIMEOUT 503 # #11021, a write stopped at its transaction bound before its COMMIT wrote nothing
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does not admit it
 VISIBILITY_WIDER_THAN_PARENT 400 # #4193, a wider-visibility node under or on an author-only parent
