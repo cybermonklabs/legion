@@ -1420,3 +1420,67 @@ func requireBooting(t *testing.T, process *dispatchProcess) {
 	default:
 	}
 }
+
+func TestDiagControlWithoutTheTrigger(t *testing.T) { diagControl(t, false) }
+
+func TestDiagControlWithTheTrigger(t *testing.T) { diagControl(t, true) }
+
+func diagControl(t *testing.T, trigger bool) {
+	b := newTwoBuilds(t)
+	db := b.database
+	holdHeadUpkeepRecount(t, db)
+	recordUpkeepStores(t, db)
+	olderModel := heldUpkeepModel(t)
+	older := startTaggedPrevious(t, b, olderModel.env, releaseBeforeTag)
+	requireEarlierUpkeep(t, db)
+	headEnv, _ := upkeepModel(t, "")
+	head := startTaggedCurrent(t, b, headEnv, "head-1")
+	waitTwoBuildHealthy(t, head)
+	prepareUpkeepProjectWithoutGate(t, older)
+	x := createUpkeepIssue(t, older, "X, held by the release before's scanner, "+heldUpkeepWord)
+	olderModel.awaitHeld(t, "the release before's scanner to call the model for "+x.Key, x.Title)
+	if trigger {
+		upkeepExec(t, db, `create function test_skip_older_claims() returns trigger language plpgsql as $$
+			begin return null; end $$;
+			create trigger test_skip_older_claims before update on embeddings for each row
+			when (current_setting('`+upkeepProcessSetting+`', true) = `+store.QuoteLiteral(releaseBeforeTag)+` and new.id <> `+store.QuoteLiteral(x.Key)+`
+				and new.next_attempt_at > old.next_attempt_at + interval '1 minute')
+			execute function test_skip_older_claims()`)
+	}
+	var instance string
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from `+releaseBeforeProcesses).Scan(&instance))
+	upkeepExec(t, db, `create function test_refuse_older_heartbeat() returns trigger language plpgsql as $$
+		begin raise exception 'the test keeps this process of the release before out of the registry'; end $$;
+		create trigger test_refuse_older_heartbeat before insert or update on server_processes for each row
+		when (new.instance = `+store.QuoteLiteral(instance)+`::uuid) execute function test_refuse_older_heartbeat();
+		delete from server_processes where instance = `+store.QuoteLiteral(instance)+`::uuid`)
+	ageOutEarlierUpkeep(t, db)
+	waitForUpkeepGate(t, db, true)
+	upkeepExec(t, db, `create function test_refuse_head_holds() returns trigger language plpgsql as $$
+		begin raise exception 'the test keeps the head from holding'; end $$;
+		create trigger test_refuse_head_holds before insert or update or delete on duty_holds for each statement
+		when (current_setting('`+upkeepProcessSetting+`', true) = 'head-1') execute function test_refuse_head_holds();
+		update duty_holds set expires_at = clock_timestamp() where name = `+store.QuoteLiteral(embedqueue.HoldName))
+	y := createUpkeepIssue(t, head, "Y, written after the gate opened, "+heldUpkeepWord)
+	claimed := false
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && !claimed; time.Sleep(200 * time.Millisecond) {
+		claimed = upkeepSQLBool(t, db, `select exists (select from embeddings where id <> $1
+			and embedded_hash is distinct from content_hash and next_attempt_at > now() + interval '1 minute')`, x.Key)
+	}
+	upkeepExec(t, db, `drop trigger test_refuse_head_holds on duty_holds`)
+	upkeepWaitFor(t, db, "the head to store Y", `select exists (select from test_upkeep_stores where kind = 'issue' and id = $1)`, y.Key)
+	upkeepWaitFor(t, db, "the head's queue to drain its due rows", `select not exists (select from embedding_queue where not dead and next_attempt_at <= now())`)
+	olderModel.release(t, "the release before's answer")
+	upkeepWaitFor(t, db, "the release before to store X", `select exists (select from test_upkeep_stores where kind = 'issue' and id = $1 and stored_by = $2)`, x.Key, releaseBeforeTag)
+	upkeepWaitFor(t, db, "the release before's claims to end", `select not exists (select from embeddings
+		where embedded_hash is distinct from content_hash and next_attempt_at > now())`)
+	var doubles int
+	var olderStores string
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) filter (where n > 1),
+		coalesce(string_agg(kind || ' ' || id, ', ') filter (where by_older and kind <> 'issue'), '')
+		from (select kind, id, count(*) as n, bool_or(stored_by = $1) as by_older from test_upkeep_stores group by kind, id) s`, releaseBeforeTag).
+		Scan(&doubles, &olderStores))
+	t.Errorf("CONTROL RESULT trigger=%t: the release before claimed a row other than X after the gate opened: %t; items stored twice: %d; rows other than X the release before stored: [%s]",
+		trigger, claimed, doubles, olderStores)
+	_ = older
+}
