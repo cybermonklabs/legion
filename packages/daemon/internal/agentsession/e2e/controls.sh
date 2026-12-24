@@ -16,16 +16,18 @@ daemon=$(cd "$here/../../.." && pwd)
 root=$(cd "$daemon/../.." && pwd)
 
 # The tests each control must fail, and the messages their failure must hold, separated by |:
-# the log must hold each one.
+# the log must hold each one. Name only the tests that hold those messages: every test a
+# pattern matches runs in full against the mutant, and a prefix such as ^TestDriverMemory
+# matches each memory test.
 declare -A runs=(
 	[accept-ineffective-shake]='^TestAcceptedInputsStaySendable$/^(run|split)$/^shake_leaves_the_request_too_large$'
 	[accept-oversized-prompt]='^TestAcceptedInputsStaySendable$/^(run|split)$/^unshrinkable_text$'
 	[authenticate-first-caller]='^TestActorsAcceptance$'
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
-	[driver-keeps-history]='^TestDriverMemory'
+	[driver-keeps-history]='^TestDriverMemoryTurns(Run|Split)$'
 	[driver-loads-whole-history]='^TestDriverMemoryCheckpointHistory(Run|Split)$'
-	[driver-reads-whole-log]='^(TestDriverMemory.*|TestStepOverheadDeep(Run|Split))$'
+	[driver-reads-whole-log]='^(TestDriverMemoryA10|TestStepOverheadDeep(Run|Split))$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[fail-when-no-compaction-fits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^no_compaction_fits_the_first_route$'
 	[ignore-anthropic-many-image-limit]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_many-image_history$'
@@ -36,7 +38,7 @@ declare -A runs=(
 	[ignore-summary-size]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_fits_the_larger_fallback$'
 	[ignore-tool-tokens]='^TestAcceptedInputsStaySendable$/^(run|split)$/^tools_count_toward_(the_model_window|compaction)$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
-	[loader-reads-and-discards-older]='^TestDriverMemory'
+	[loader-reads-and-discards-older]='^TestDriverMemoryCheckpointHistory(Run|Split)$'
 	[measure-tail-by-index]='^TestMeteredSizeCountsInputCommittedDuringTheCall$'
 	[shallow-step-prefix]='^TestStepOverheadLong999Run$'
 	[treat-all-images-as-wide]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_small_images_past_twenty$'
