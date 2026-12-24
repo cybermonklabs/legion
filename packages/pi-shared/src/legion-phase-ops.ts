@@ -23,7 +23,6 @@ import {
   legionPlanReasonRules,
   legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,
@@ -67,10 +66,15 @@ export const A2_REPORT_DESCRIPTION =
   "fail or done, body what the next reader must act on, and evidence the start_commit, end_commit, link and " +
   "pull_requests ({repo, number, head}) it rests on. The answer says whether Dispatch credited it to your attempt. ";
 
+export interface WorkReportWriter {
+  writeWorkReport(issue: string, body: string, key: string): Promise<unknown>;
+}
+
 export async function reportA2Work(
-  connect: () => Promise<DispatchClient | undefined>,
+  connect: () => Promise<WorkReportWriter | undefined>,
   issue: string,
   role: string,
+  session: string,
   env: NodeJS.ProcessEnv,
   parameters: Record<string, unknown>
 ): Promise<unknown> {
@@ -83,12 +87,12 @@ export async function reportA2Work(
   }
   const dispatch = await connect();
   if (dispatch === undefined) throw new Error("This session has no Dispatch connection");
-  const answer = await dispatch.sendRoute(
-    "POST",
-    `/api/v2/issues/${encodeURIComponent(issue)}/handoffs`,
+  return dispatch.writeWorkReport(
+    issue,
     JSON.stringify({
       phase: role,
       body: JSON.stringify({ summary: report.body }),
+      actor: { kind: "session", id: session },
       session_request_id: request,
       attempt,
       outcome: report.outcome,
@@ -98,15 +102,9 @@ export async function reportA2Work(
         link: report.evidence.link ?? null,
         pull_requests: report.evidence.pull_requests ?? [],
       },
-    })
+    }),
+    crypto.randomUUID()
   );
-  const payload = "payload" in answer ? answer.payload : undefined;
-  if (answer.status >= 300) {
-    throw new Error(
-      `Dispatch refused the report (HTTP ${answer.status}): ${JSON.stringify(payload)}`
-    );
-  }
-  return payload;
 }
 
 export interface ClaimCapability {

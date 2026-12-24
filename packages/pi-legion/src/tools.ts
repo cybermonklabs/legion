@@ -817,7 +817,7 @@ function a2LegionTool(
         }
         if (operation === "report") {
           return jsonSuccess({
-            report: await reportA2Work(deps.dispatch, active.issue, active.role, env, parameters),
+            report: await reportA2Work(deps.dispatch, active.issue, active.role, active.sessionID, env, parameters),
           });
         }
         return jsonSuccess(

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
@@ -16,6 +15,7 @@ import {
   type PhaseOpRuntime,
   phaseOpParameters,
   reportA2Work,
+  type WorkReportWriter,
 } from "./legion-phase-ops";
 
 const CONTRACT = 60;
@@ -3078,20 +3078,21 @@ test("declare_wait sends an A2 wait's id and the event types that end it", async
   ]);
 });
 
-test("an A2 report posts one handoff with its request, attempt, outcome and evidence", async () => {
-  const sent: { method: string; path: string; body: unknown }[] = [];
-  const client = {
-    sendRoute: async (method: string, path: string, body?: string) => {
-      sent.push({ method, path, body: JSON.parse(body ?? "null") });
-      return { status: 201, payload: { credit: "credited" } };
+test("an A2 report writes one handoff with its session, request, attempt, outcome, evidence and a key of its own", async () => {
+  const sent: { issue: string; body: unknown; key: string }[] = [];
+  const client: WorkReportWriter = {
+    writeWorkReport: async (issue, body, key) => {
+      sent.push({ issue, body: JSON.parse(body), key });
+      return { credit: "credited" };
     },
-  } as unknown as DispatchClient;
+  };
   const head = "a".repeat(40);
-  await expect(
+  const report = () =>
     reportA2Work(
       async () => client,
       "LEGION-208",
       "implementer",
+      "ses-implementer",
       {
         LEGION_SESSION_REQUEST_ID: "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
         LEGION_SESSION_ATTEMPT: "legion-x:1",
@@ -3102,15 +3103,16 @@ test("an A2 report posts one handoff with its request, attempt, outcome and evid
         body: "opened the pull request",
         evidence: { end_commit: head, pull_requests: [{ repo: "acme/widgets", number: 12, head }] },
       }
-    )
-  ).resolves.toEqual({ credit: "credited" });
-  expect(sent).toEqual([
-    {
-      method: "POST",
-      path: "/api/v2/issues/LEGION-208/handoffs",
+    );
+  await expect(report()).resolves.toEqual({ credit: "credited" });
+  await report();
+  expect(sent.map(({ issue, body }) => ({ issue, body }))).toEqual(
+    Array(2).fill({
+      issue: "LEGION-208",
       body: {
         phase: "implementer",
         body: JSON.stringify({ summary: "opened the pull request" }),
+        actor: { kind: "session", id: "ses-implementer" },
         session_request_id: "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
         attempt: "legion-x:1",
         outcome: "pass",
@@ -3121,23 +3123,26 @@ test("an A2 report posts one handoff with its request, attempt, outcome and evid
           pull_requests: [{ repo: "acme/widgets", number: 12, head }],
         },
       },
-    },
-  ]);
+    })
+  );
+  expect(sent[0]?.key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(sent[1]?.key).not.toBe(sent[0]?.key);
 });
 
 test("an A2 report needs the request and attempt of its launch and sends nothing without them", async () => {
   let sent = 0;
-  const client = {
-    sendRoute: async () => {
+  const client: WorkReportWriter = {
+    writeWorkReport: async () => {
       sent += 1;
-      return { status: 201, payload: {} };
+      return {};
     },
-  } as unknown as DispatchClient;
+  };
   await expect(
     reportA2Work(
       async () => client,
       "LEGION-208",
       "implementer",
+      "ses-implementer",
       {},
       { op: "report", outcome: "done", body: "done", evidence: {} }
     )
