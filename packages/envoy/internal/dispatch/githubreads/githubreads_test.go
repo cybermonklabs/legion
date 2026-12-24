@@ -10,17 +10,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cutMarker is the marker Cause ends a cut text with, n being the storable text's length.
 func cutMarker(n int) string { return " … (cut from " + strconv.Itoa(n) + " bytes)" }
 
-// A cause is at most CauseLimit bytes of storable text. A text up to the limit is kept whole; a
-// longer one is cut on a rune boundary and ends with a marker naming the length it was cut from,
-// inside the limit. The text is made storable before it is measured, so U+0000 and invalid UTF-8
-// become U+FFFD and count at U+FFFD's three bytes.
 func TestCauseCutsAStorableTextToTheLimitOnARuneBoundary(t *testing.T) {
 	ascii := func(n int) string { return strings.Repeat("a", n) }
 	cases := []struct {
@@ -48,8 +44,6 @@ func TestCauseCutsAStorableTextToTheLimitOnARuneBoundary(t *testing.T) {
 		value: "status 503: a\xffb\xc3",
 		want:  "status 503: a\uFFFDb\uFFFD",
 	}, {
-		// 1,023 bytes and a U+0000 are 1,024 bytes as given and 1,026 once storable, so the
-		// storable text is what is measured and cut.
 		name:  "a U+0000 that makes the storable text pass the limit",
 		value: ascii(1023) + "\x00",
 		want:  ascii(CauseLimit-len(cutMarker(1026))) + cutMarker(1026),
@@ -67,8 +61,6 @@ func TestCauseCutsAStorableTextToTheLimitOnARuneBoundary(t *testing.T) {
 	}
 }
 
-// A multibyte character across the cut is left out whole: the cut falls before its first byte,
-// whichever of its bytes the limit lands on, so the cause is valid UTF-8 and a head of the text.
 func TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut(t *testing.T) {
 	const total = 4096
 	marker := cutMarker(total)
@@ -76,7 +68,6 @@ func TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut(t *testing.T) {
 	for _, character := range []string{"é", "€", "😀"} {
 		for into := 1; into < len(character); into++ {
 			t.Run(character+" cut after byte "+strconv.Itoa(into), func(t *testing.T) {
-				// The character starts into bytes before the cut, so the cut lands inside it.
 				head := strings.Repeat("a", at-into)
 				value := head + character + strings.Repeat("b", total-len(head)-len(character))
 				got := Cause(value)
@@ -91,11 +82,8 @@ func TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut(t *testing.T) {
 	}
 }
 
-// The cause is the first failure noted, however many follow, and a nil error is no failure. A
-// sent request is marked apart from the failures, and a context with no attempt takes every note
-// and changes nothing.
 func TestTheCauseIsTheFirstFailureNoted(t *testing.T) {
-	ctx, attempt := Begin(context.Background())
+	ctx, attempt := Begin(context.Background(), CIReconcile)
 	if sent, failed, cause := attempt.Outcome(); sent || failed || cause != "" {
 		t.Fatalf("a new attempt: sent %v, failed %v, cause %q; want nothing", sent, failed, cause)
 	}
@@ -111,7 +99,6 @@ func TestTheCauseIsTheFirstFailureNoted(t *testing.T) {
 		t.Fatalf("after two failures: sent %v, failed %v, cause %q; want the first", sent, failed, cause)
 	}
 
-	// No attempt: nothing to note on, and nothing panics.
 	plain := context.Background()
 	NoteSent(plain)
 	NoteFailure(plain, errors.New("noted on nothing"))
@@ -123,13 +110,10 @@ func TestTheCauseIsTheFirstFailureNoted(t *testing.T) {
 	scope.Drop()
 }
 
-// A held scope's failures reach the attempt when its caller keeps them and never when it drops
-// them, while each request it sends is marked on the attempt at once either way. Scopes nest: a
-// note goes to the innermost, and Keep passes it to the scope that encloses that one.
 func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 	failure := errors.New("POST https://api.github.com/graphql: status 502: bad gateway")
 	t.Run("kept", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		held, scope := Hold(ctx)
 		NoteSent(held)
 		NoteFailure(held, failure)
@@ -142,12 +126,11 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("dropped", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		held, scope := Hold(ctx)
 		NoteSent(held)
 		NoteFailure(held, failure)
 		scope.Drop()
-		// Notes after the scope settled follow its choice.
 		NoteFailure(held, errors.New("after the drop"))
 		scope.Keep()
 		if sent, failed, cause := attempt.Outcome(); !sent || failed || cause != "" {
@@ -155,7 +138,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("a note after Keep goes straight on", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		held, scope := Hold(ctx)
 		scope.Keep()
 		NoteFailure(held, failure)
@@ -164,7 +147,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("a failure that reached the attempt first stays the cause", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		held, scope := Hold(ctx)
 		NoteFailure(held, failure)
 		NoteFailure(ctx, errors.New("the loop's own, noted first on the attempt"))
@@ -174,7 +157,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 		}
 	})
 	t.Run("nested", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		outer, outerScope := Hold(ctx)
 		inner, innerScope := Hold(outer)
 		NoteSent(inner)
@@ -188,7 +171,7 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 			t.Fatalf("both kept: failed %v, cause %q; want the inner scope's failure", failed, cause)
 		}
 
-		ctx, attempt = Begin(context.Background())
+		ctx, attempt = Begin(context.Background(), CIReconcile)
 		outer, outerScope = Hold(ctx)
 		inner, innerScope = Hold(outer)
 		NoteFailure(inner, failure)
@@ -200,16 +183,10 @@ func TestAHeldScopesNotesReachTheAttemptOnlyWhenKept(t *testing.T) {
 	})
 }
 
-// A held scope reached GitHub once a request was sent in it or in a scope it encloses, or once a
-// failure reached it, with no request too (a limit already recorded is noted though nothing was
-// sent): a request sent in a nested scope marks every scope around it, a failure an inner scope
-// holds reaches the outer one only when the inner keeps it, and neither a request sent outside
-// the scope nor a note made after the attempt's first failure marks it. A nil scope reached
-// nothing.
 func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 	failure := errors.New("GitHub rate limit on installation:7 recorded at 2026-11-18T08:00:00Z is in force; the request was not sent")
 	t.Run("a request sent in a nested scope", func(t *testing.T) {
-		ctx, _ := Begin(context.Background())
+		ctx, _ := Begin(context.Background(), CIReconcile)
 		outer, outerScope := Hold(ctx)
 		inner, innerScope := Hold(outer)
 		_, sibling := Hold(outer)
@@ -224,7 +201,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 		}
 	})
 	t.Run("a failure with no request", func(t *testing.T) {
-		ctx, _ := Begin(context.Background())
+		ctx, _ := Begin(context.Background(), CIReconcile)
 		outer, outerScope := Hold(ctx)
 		inner, innerScope := Hold(outer)
 		NoteFailure(inner, failure)
@@ -236,7 +213,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 			t.Fatal("the inner scope kept its failure: the outer scope did not reach GitHub")
 		}
 
-		ctx, _ = Begin(context.Background())
+		ctx, _ = Begin(context.Background(), CIReconcile)
 		outer, outerScope = Hold(ctx)
 		inner, innerScope = Hold(outer)
 		NoteFailure(inner, failure)
@@ -246,7 +223,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 		}
 	})
 	t.Run("a note after the attempt's first failure", func(t *testing.T) {
-		ctx, _ := Begin(context.Background())
+		ctx, _ := Begin(context.Background(), CIReconcile)
 		NoteFailure(ctx, failure)
 		held, scope := Hold(ctx)
 		NoteFailure(held, errors.New("a later failure"))
@@ -255,7 +232,7 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 		}
 	})
 	t.Run("nothing", func(t *testing.T) {
-		ctx, _ := Begin(context.Background())
+		ctx, _ := Begin(context.Background(), CIReconcile)
 		if _, scope := Hold(ctx); scope.Reached() {
 			t.Fatal("a scope nothing was sent or noted in reached GitHub")
 		}
@@ -265,8 +242,6 @@ func TestAHeldScopeReachedGitHubBySendingOrByAFailure(t *testing.T) {
 	})
 }
 
-// countedError is an error that counts the calls of its Error(), so a test sees whether a note
-// made its text.
 type countedError struct{ calls int }
 
 func (e *countedError) Error() string {
@@ -274,15 +249,10 @@ func (e *countedError) Error() string {
 	return "a failure after the cause"
 }
 
-// A note made once the attempt holds its first failure can never be the cause: it leaves the
-// cause as it was and makes no text, in a held scope or out of one, and NoteFailuref formats
-// nothing then, nor on a ctx with no attempt. Nor does a held scope make the text of a note it
-// forgets: one after the failure it holds, or one after it was dropped. Where its note can still
-// be the cause, NoteFailuref notes the text fmt.Errorf makes.
 func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 	const first = "GET https://api.github.com/app/hook/deliveries: status 503: first"
 	t.Run("outside a held scope", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		NoteFailure(ctx, errors.New(first))
 		late := &countedError{}
 		NoteFailure(ctx, late)
@@ -292,7 +262,7 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 		}
 	})
 	t.Run("inside a held scope", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		held, scope := Hold(ctx)
 		NoteFailure(ctx, errors.New(first))
 		late := &countedError{}
@@ -304,7 +274,7 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 		}
 	})
 	t.Run("a note a held scope forgets", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		held, scope := Hold(ctx)
 		NoteFailure(held, errors.New(first))
 		late := &countedError{}
@@ -323,7 +293,7 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 		}
 	})
 	t.Run("NoteFailuref where its note can be the cause", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), CIReconcile)
 		NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", "acme/web", 7, errors.New("status 502"))
 		if _, failed, cause := attempt.Outcome(); !failed || cause != "re-read the head of acme/web PR #7: status 502" {
 			t.Fatalf("failed %v, cause %q; want the formatted note", failed, cause)
@@ -331,7 +301,6 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 	})
 }
 
-// recorded is one call of a test's Recorder.
 type recorded struct {
 	read      Read
 	succeeded bool
@@ -339,10 +308,6 @@ type recorded struct {
 	deadline  bool
 }
 
-// Finish records nothing without a recorder, for a caller that ended, or for an attempt that
-// sent nothing and noted nothing; otherwise it records failed with the first cause, or succeeded.
-// The write has a bound of its own, and one that fails is logged at ERROR and changes nothing
-// else.
 func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 	failure := errors.New("GET https://api.github.com/app/hook/deliveries: status 503: unavailable")
 	cases := []struct {
@@ -362,7 +327,6 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 		record: true,
 		want:   &recorded{read: CIReconcile, cause: failure.Error(), deadline: true},
 	}, {
-		// A request a recorded limit held is noted though nothing was sent.
 		name:   "a failure noted with nothing sent",
 		note:   func(ctx context.Context) { NoteFailure(ctx, failure) },
 		record: true,
@@ -384,7 +348,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			caller, end := context.WithCancel(context.Background())
 			defer end()
-			ctx, attempt := Begin(caller)
+			ctx, attempt := Begin(caller, CIReconcile)
 			tc.note(ctx)
 			if tc.ended {
 				end()
@@ -398,7 +362,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 					return ctx.Err()
 				}
 			}
-			Finish(caller, CIReconcile, attempt, record, nil)
+			Finish(caller, attempt, record, nil)
 			switch {
 			case tc.want == nil && len(calls) != 0:
 				t.Fatalf("recorded %+v, want nothing", calls)
@@ -409,11 +373,11 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 	}
 
 	t.Run("a recorder that fails", func(t *testing.T) {
-		ctx, attempt := Begin(context.Background())
+		ctx, attempt := Begin(context.Background(), WebhookRedelivery)
 		NoteSent(ctx)
 		logs := &logtest.Recorder{}
 		refused := errors.New("the database refused the write")
-		Finish(context.Background(), WebhookRedelivery, attempt, func(context.Context, Read, bool, string) error { return refused }, slog.New(logs))
+		Finish(context.Background(), attempt, func(context.Context, Read, bool, string) error { return refused }, slog.New(logs))
 		records := logs.Records()
 		if len(records) != 1 || records[0].Level != slog.LevelError {
 			t.Fatalf("logged %d records (%v), want one at ERROR", len(records), records)
@@ -429,15 +393,33 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 	})
 }
 
-// loadAnswer is what one of the test's loads of the record answers.
+func TestBeginNamesThePassesCallerKindAndTheReadFinishRecords(t *testing.T) {
+	for _, read := range Reads() {
+		ctx, attempt := Begin(context.Background(), read)
+		if kind := githubrate.CallerOf(ctx); kind != string(read) {
+			t.Errorf("a pass of %s calls GitHub as %q, want %q", read, kind, read)
+		}
+		held, _ := Hold(ctx)
+		if kind := githubrate.CallerOf(held); kind != string(read) {
+			t.Errorf("a held try of %s calls GitHub as %q, want %q", read, kind, read)
+		}
+		NoteSent(ctx)
+		var recordedRead Read
+		Finish(context.Background(), attempt, func(_ context.Context, read Read, _ bool, _ string) error {
+			recordedRead = read
+			return nil
+		}, nil)
+		if recordedRead != read {
+			t.Errorf("a pass begun as %s was recorded as %q", read, recordedRead)
+		}
+	}
+}
+
 type loadAnswer struct {
 	rows []Recorded
 	err  error
 }
 
-// The copy loads the record at start and again after each wake, each load under its own bound.
-// It holds nothing until a load succeeds, and a failed load is logged at WARN and keeps the copy
-// the last good load made.
 func TestCopyLoadsAtStartAndAfterAWakeAndKeepsItsCopyOnAFailedLoad(t *testing.T) {
 	var copied Copy
 	if rows, loaded := copied.Rows(); loaded || rows != nil {
@@ -460,16 +442,10 @@ func TestCopyLoadsAtStartAndAfterAWakeAndKeepsItsCopyOnAFailedLoad(t *testing.T)
 		defer close(ran)
 		copied.Run(ctx, load, wake, slog.New(logs))
 	}()
-	// started waits for the next load, which begins only after the one before it has ended.
 	started := func(what string) {
 		t.Helper()
-		select {
-		case bounded := <-calls:
-			if !bounded {
-				t.Fatalf("%s: the load has no bound of %s", what, loadTimeout)
-			}
-		case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
-			t.Fatalf("%s: no load started", what)
+		if bounded := testwait.Receive(t, what+": a load to start", calls); !bounded {
+			t.Fatalf("%s: the load has no bound of %s", what, loadTimeout)
 		}
 	}
 	warnings := func() int {
@@ -519,9 +495,5 @@ func TestCopyLoadsAtStartAndAfterAWakeAndKeepsItsCopyOnAFailedLoad(t *testing.T)
 	testwait.Eventually(t, "the copy to hold the newest rows", holds(second))
 
 	stop()
-	select {
-	case <-ran:
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
-		t.Fatal("Run did not return once its context ended")
-	}
+	testwait.Receive(t, "Run to return once its context ended", ran)
 }

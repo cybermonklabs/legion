@@ -1,18 +1,5 @@
-import type { Oklch } from "./contrast";
+import type { Oklch } from "@legion/design/checks/contrast";
 
-/**
- * Every Tailwind color shade this app renders, named. OKLCH values are copied from
- * `tailwindcss`'s default theme (`node_modules/tailwindcss/theme.css`) — Tailwind v4 defines its
- * default palette in OKLCH, not hex, and several hues moved meaningfully from Tailwind v3's
- * published hex constants (`sky-700` renders as `#0069a8` now, not v3's `#0369a1`), so this is
- * sourced from the real values rather than memorized hex.
- *
- * `classes.ts` is the only other module allowed to import this one for anything other than
- * tests: it is the sole place color *roles* (surface, text-primary, danger, ...) are assigned to
- * a swatch, and the sole place a component-facing `dark:`-paired className string is built.
- * Nothing outside `theme/` should import `palette.ts` directly or write a Tailwind color utility
- * literal — see `no-raw-colors.test.ts`, which enforces that mechanically.
- */
 export interface Swatch {
   readonly name: string;
   readonly oklch: Oklch;
@@ -36,6 +23,10 @@ export const SLATE_800 = swatch("slate-800", 0.279, 0.041, 260.031);
 export const SLATE_900 = swatch("slate-900", 0.208, 0.042, 265.755);
 export const SLATE_950 = swatch("slate-950", 0.129, 0.042, 264.695);
 
+export const NEUTRAL_100 = swatch("neutral-100", 0.97, 0, 0);
+export const NEUTRAL_300 = swatch("neutral-300", 0.87, 0, 0);
+export const NEUTRAL_900 = swatch("neutral-900", 0.205, 0, 0);
+
 export const SKY_50 = swatch("sky-50", 0.977, 0.013, 236.62);
 export const SKY_100 = swatch("sky-100", 0.951, 0.026, 236.824);
 export const SKY_200 = swatch("sky-200", 0.901, 0.058, 230.902);
@@ -53,6 +44,7 @@ export const ROSE_100 = swatch("rose-100", 0.941, 0.03, 12.58);
 export const ROSE_200 = swatch("rose-200", 0.892, 0.058, 10.001);
 export const ROSE_300 = swatch("rose-300", 0.81, 0.117, 11.638);
 export const ROSE_400 = swatch("rose-400", 0.712, 0.194, 13.428);
+export const ROSE_500 = swatch("rose-500", 0.645, 0.246, 16.439);
 export const ROSE_700 = swatch("rose-700", 0.514, 0.222, 16.935);
 export const ROSE_800 = swatch("rose-800", 0.455, 0.188, 13.697);
 export const ROSE_900 = swatch("rose-900", 0.41, 0.159, 10.272);
@@ -74,6 +66,7 @@ export const EMERALD_100 = swatch("emerald-100", 0.95, 0.052, 163.051);
 export const EMERALD_200 = swatch("emerald-200", 0.905, 0.093, 164.15);
 export const EMERALD_300 = swatch("emerald-300", 0.845, 0.143, 164.978);
 export const EMERALD_400 = swatch("emerald-400", 0.765, 0.177, 163.223);
+export const EMERALD_500 = swatch("emerald-500", 0.696, 0.17, 162.48);
 export const EMERALD_600 = swatch("emerald-600", 0.596, 0.145, 163.225);
 export const EMERALD_700 = swatch("emerald-700", 0.508, 0.118, 165.612);
 export const EMERALD_800 = swatch("emerald-800", 0.432, 0.095, 166.913);
@@ -105,19 +98,8 @@ export const RED_400 = swatch("red-400", 0.704, 0.191, 22.216);
 // biome-ignore lint/suspicious/noApproximativeNumericConstant: Tailwind's own lightness, not √½.
 export const GRAY_400 = swatch("gray-400", 0.707, 0.022, 261.325);
 
-/**
- * The issue page's own colours, each the value the approved prototype's stylesheet declares
- * (dispatch://INFRA-1196/artifact/issue-page-prototype-html, version 3: its `:root` tokens, and
- * the few literals its left pane, rail and waiting chip write), so the page is drawn in the
- * colours of the pictures its owner approved rather than in the nearest Tailwind shade. Each is
- * named for what it is on that page; its OKLCH triple renders to the prototype's hex exactly
- * (`styles-css-pin.test.ts` holds `styles.css` to it). The dark scheme draws Tailwind shades of
- * the same hue in their place (`styles.css`, `classes.ts`'s `PAGE_COLORS`).
- */
 export const PAGE_PAPER = swatch("page-paper", 1, 0, 0);
 export const PAGE_INK = swatch("page-ink", 0.2161, 0.0061, 56.043);
-/** A node's words, the prototype's `.body` (`#292524`): one step off the ink, which the
- *  reader's own words keep. */
 export const PAGE_WORDS = swatch("page-words", 0.2685, 0.0063, 34.298);
 export const PAGE_MUTED = swatch("page-muted", 0.4444, 0.0096, 73.639);
 export const PAGE_QUIET = swatch("page-quiet", 0.5534, 0.0116, 58.071);
@@ -126,7 +108,6 @@ export const PAGE_HAIR = swatch("page-hair", 0.8837, 0.0134, 82.401);
 export const PAGE_PANE = swatch("page-pane", 0.9848, 0.0013, 106.423);
 export const PAGE_MARK = swatch("page-mark", 0.9468, 0.0046, 78.298);
 export const PAGE_GUIDE = swatch("page-guide", 0.9232, 0.0026, 48.717);
-/** The bullet of an agent's words and of a node of no kind the prototype names (`#A8A29E`). */
 export const PAGE_BULLET = swatch("page-bullet", 0.7161, 0.0091, 56.259);
 export const PAGE_QUESTION = swatch("page-question", 0.5461, 0.2152, 262.881);
 export const PAGE_QUESTION_TINT = swatch("page-question-tint", 0.9705, 0.0142, 254.604);
@@ -152,9 +133,6 @@ export const PAGE_PASSED = swatch("page-passed", 0.5273, 0.1371, 150.069);
 export const PAGE_FAILED = swatch("page-failed", 0.5054, 0.1905, 27.518);
 export const PAGE_NOT_RUN = swatch("page-not-run", 0.551, 0.0234, 264.364);
 export const PAGE_IN_PROGRESS = swatch("page-in-progress", 0.4882, 0.2172, 264.376);
-/** The icon rail the issue page draws in place of the shell's navigation column: the
- *  prototype's `#rail`, a fixed dark surface in both schemes like the shell's own rail. Its
- *  active entry's ground is the prototype's white at 8 % over the rail, composited. */
 export const ICON_RAIL = swatch("icon-rail", 0.1889, 0.0369, 264.087);
 export const ICON_RAIL_TEXT = swatch("icon-rail-text", 0.869, 0.0198, 252.894);
 export const ICON_RAIL_ACCENT = swatch("icon-rail-accent", 0.7535, 0.139, 232.661);

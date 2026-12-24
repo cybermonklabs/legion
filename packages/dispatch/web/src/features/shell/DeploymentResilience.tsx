@@ -1,39 +1,32 @@
+import {
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
+import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
+import { beginRead, endRead } from "../../lib/read-observation";
 import {
   borderStrong,
-  card,
   dismissButtonText,
   focusVisibleRing,
   primaryButtonBg,
   primaryButtonHoverBg,
+  surfaceBg,
   textSecondaryOnSurface,
-} from "../../theme/classes";
-import * as markdownEngine from "../refs/markdown-engine";
+} from "../../theme/shell-classes";
+import { writeStorage } from "../writes/write-storage";
 
-// The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
-// that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
-// last CHUNK_RELOAD_WINDOW_MS. `web/index.html`'s inline script keeps the same rule on the same key
-// for a script or stylesheet that failed before any of this bundle ran, so the two share one
-// budget whichever failed first. The budget renews, so a tab open across many deployments recovers
-// from each, and a page whose assets fail on every load still stops after three reloads rather than
-// reloading for ever. The earlier once-only key, `dispatch.reloaded-for-chunk`, is neither read nor
-// written: a page of an older build in the same tab keeps spending it on its own.
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-const INDEX_ASSET_PATH = /^\/assets\/index-[^/]+\.js$/;
-// GET /api/v1/dashboard/builds answers `{serving, live}`: the entry chunk of the build the
-// answering process serves, and the entry chunks of the builds every live server process serves.
 const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
 
-declare const __DISPATCH_BUILD__: string;
-
-// The Navigation API, as much of it as this module uses: TypeScript's DOM library does not declare
-// it yet, and a browser without it leaves `window.navigation` undefined.
 interface NavigateEvent extends Event {
   readonly destination: { readonly sameDocument: boolean; readonly url: string };
   readonly downloadRequest: string | null;
@@ -50,80 +43,39 @@ declare global {
   }
 }
 
-function indexAssetPath(source: string): string | undefined {
-  const pathname = source.startsWith("/") ? source.split(/[?#]/, 1)[0] : new URL(source).pathname;
-  return INDEX_ASSET_PATH.test(pathname) ? pathname : undefined;
-}
-
-function runningIndexAsset(): string {
-  const scripts = document.querySelectorAll<HTMLScriptElement>("script[src]");
-  for (const script of scripts) {
-    const asset = indexAssetPath(script.src);
-    if (asset !== undefined) {
-      return asset;
-    }
-  }
-  // The build ID keeps Vite's entry chunk distinct for every deployment, including a rebuild with
-  // no source change: vite.config.ts defines it, and this is the reference that writes it into the
-  // entry chunk, so it stays. It is not an entry path, and deploymentChanged compares nothing with
-  // it: a page that names no entry chunk (Vite's dev server loads /src/main.tsx) offers no reload.
-  return __DISPATCH_BUILD__;
-}
-
-// Whether to offer the reload notice: only when every live server process serves one build, and it
-// is not this tab's. One request answers it, from whichever process the load balancer picks, since
-// every process reads the same registry; asking `/` instead named the build of that one process,
-// so during a rolling update or a rollback, while two builds are live, a tab was told to reload
-// into a page the next request could replace with its own build again. Anything but a 200 offers
-// nothing: a 404 from a process older than the route (one of the two during a roll), a 401, a 5xx,
-// and a network failure, which rejects and which the caller swallows. A page that names no entry
-// chunk offers nothing either: the build ID it falls back to is never a live entry path, so under
-// `bun run dev` every focus would offer a reload.
-//
-// The request is held to the read deadline, its body included, so a check Dispatch never answers
-// gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
 async function deploymentChanged(): Promise<boolean> {
-  const response = await fetch(DASHBOARD_BUILDS_PATH, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
-  });
-  if (response.status !== 200) {
-    return false;
+  const running = runningBuild();
+  const read = beginRead(DASHBOARD_BUILDS_PATH);
+  let body = "";
+  try {
+    const response = await fetch(DASHBOARD_BUILDS_PATH, {
+      cache: "no-store",
+      ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+      signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
+    });
+    if (response.status !== 200) {
+      return false;
+    }
+    body = await response.text();
+  } finally {
+    endRead(read, utf8Bytes(body));
   }
-  const { live } = (await response.json()) as { live?: unknown };
+  const { live } = JSON.parse(body) as { live?: unknown };
   if (!Array.isArray(live) || live.length !== 1) {
     return false;
   }
   const [newest] = live;
-  const running = runningIndexAsset();
-  return typeof newest === "string" && INDEX_ASSET_PATH.test(running) && newest !== running;
+  return (
+    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
+  );
 }
 
-// Set from the start of a navigation away from this page (`beforeunload`, or the Navigation API's
-// `navigate` to another document, since iOS Safari never fires `beforeunload`) until the page is
-// plainly still the reader's: shown again (`pageshow`, which a back/forward-cache restore fires,
-// or the tab becoming visible again), or pressed (a pointer or a key on it). WebKit and Firefox
-// cancel the chunk downloads still in flight when a navigation starts, WebKit also refuses the ones
-// the page starts after it, and Vite reports each as a failed chunk. Those are not a replaced
-// deployment, and a reload then would replace the reader's navigation with a reload of the page
-// they are leaving. A navigation can also not happen after all - cancelled at another page's leave
-// prompt, stopped, or answered by the server with a download - and no event says so; the press or
-// the return that follows is what ends the state, never a timer, since a refusal can arrive any
-// number of tasks after the navigation started.
 let leavingPage = false;
 
 function markPageLeaving(): void {
   leavingPage = true;
 }
 
-// A route change inside the app is a navigation within this document. A link with `download`
-// (Dispatch's Download version links) fires `navigate` to another document too, with
-// `downloadRequest` set, and then downloads the file and leaves the page where it is. Firefox
-// (Playwright's build, at least) then fires a second `navigate` for the same click, to the same
-// URL with no `downloadRequest`, so that immediate navigation is skipped. Once the page is
-// plainly still in use, the next navigation to that URL leaves like any other. iOS Safari fires
-// `navigate` from 26.2, for a link followed or a form submitted but not for an address the reader
-// types.
 let lastDownloadUrl: string | undefined;
 
 function markPageLeavingForAnotherDocument(event: NavigateEvent): void {
@@ -144,8 +96,6 @@ function markPageLeavingForAnotherDocument(event: NavigateEvent): void {
 function markPageStaying(): void {
   leavingPage = false;
   lastDownloadUrl = undefined;
-  // A reload the reader turned down at a leave prompt - one an unconfirmed keyed send raises -
-  // leaves the tab's budget as it was: the page is plainly still theirs, so nothing is spent.
   chunkReloadAskedAt = undefined;
 }
 
@@ -155,8 +105,6 @@ function markPageStayingWhenVisible(): void {
   }
 }
 
-// The recovery reloads of this tab that started within the window before `now`. A value that does
-// not parse as an array of times reads as none, and the next reload overwrites it.
 function recentChunkReloads(now: number): number[] {
   let stored: unknown;
   try {
@@ -172,26 +120,20 @@ function recentChunkReloads(now: number): number[] {
   );
 }
 
-/**
- * Spends one of the tab's recovery reloads at `now` and says whether one was left: true records
- * `now` (dropping the times that have left the window) and the caller reloads; false records
- * nothing. The same rule as `web/index.html`'s inline script, which shares the key.
- */
 export function spendChunkReload(now: number): boolean {
   const recent = recentChunkReloads(now);
   if (recent.length >= CHUNK_RELOAD_BUDGET) {
     return false;
   }
   recent.push(now);
-  window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, JSON.stringify(recent));
+  try {
+    window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, JSON.stringify(recent));
+  } catch {
+    return false;
+  }
   return true;
 }
 
-// When a chunk failure asked for one of the tab's recovery reloads and the page has not gone yet;
-// undefined otherwise. The reload is spent as the page goes (`pagehide`), at that time, rather than
-// when it is asked for: the browser may never leave - a leave prompt the reader cancels, a reload
-// something else stops - and a reload asked for and never taken would leave the budget one short
-// with the failed chunk still on the page.
 let chunkReloadAskedAt: number | undefined;
 
 function spendAskedChunkReload(): void {
@@ -200,20 +142,13 @@ function spendAskedChunkReload(): void {
     return;
   }
   chunkReloadAskedAt = undefined;
-  try {
-    spendChunkReload(askedAt);
-  } catch {
-    // A storage the browser refuses the page keeps no record; the reload still happens.
-  }
+  spendChunkReload(askedAt);
 }
 
-// Reloads the page for a chunk that failed to download while online, from the tab's budget.
 function reloadForChunkFailure(): void {
   if (leavingPage) {
     return;
   }
-  // A chunk that fails to download while the browser is offline is a network outage, not a
-  // replaced deployment: reloading now would swap the app for the browser's offline page.
   if (!navigator.onLine) {
     return;
   }
@@ -227,23 +162,12 @@ function reloadForChunkFailure(): void {
   window.location.reload();
 }
 
-// Vite dispatches `vite:preloadError` for a chunk or one of its stylesheets that failed to
-// download, and throws the failure to the importer unless the event is default-prevented. A
-// prevented failure of the chunk itself resolves the import with `undefined`, which the importer
-// reads as a module and fails on with a TypeError that says nothing about the download; a
-// prevented stylesheet failure loads the module without its styles. So the handler never
-// prevents it: the importer always sees the failure itself, and the page also reloads from the
-// tab's budget, never while it is being left. A failed chunk or stylesheet Vite preloaded through a
-// `<link>` is seen first by `web/index.html`'s inline script, which reloads; a reload fires
-// `beforeunload` before it returns, so this event for the same failure finds the page being left
-// and spends nothing more.
 export function installChunkFailureRecovery(): () => void {
   const navigation = window.navigation;
   window.addEventListener("beforeunload", markPageLeaving);
   navigation?.addEventListener("navigate", markPageLeavingForAnotherDocument);
   window.addEventListener("pagehide", spendAskedChunkReload);
   window.addEventListener("pageshow", markPageStaying);
-  // Captured on the window, so a handler that stops a press from propagating cannot hide it.
   window.addEventListener("pointerdown", markPageStaying, { capture: true });
   window.addEventListener("keydown", markPageStaying, { capture: true });
   document.addEventListener("visibilitychange", markPageStayingWhenVisible);
@@ -262,12 +186,6 @@ export function installChunkFailureRecovery(): () => void {
   };
 }
 
-// The other half of the offline-chunk policy above: the editor, Yjs, and Hocuspocus are
-// code-split so the issue route does not pay for them until a document mounts. A chunk that
-// fails to download while the browser is offline is retried once the network returns; Chromium
-// caches a failed module fetch in its module map, so that retry can reject again, in which case
-// the failure propagates like an online one and reaches `reloadForChunkFailure`, which reloads
-// while the tab's budget lasts.
 export async function importWhenOnline<T>(load: () => Promise<T>): Promise<T> {
   for (;;) {
     try {
@@ -283,27 +201,65 @@ export async function importWhenOnline<T>(load: () => Promise<T>): Promise<T> {
   }
 }
 
-/**
- * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
- * deliberate reload once every live server process serves one build other than the page's.
- */
+const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
+  email: true,
+  number: true,
+  password: true,
+  search: true,
+  tel: true,
+  text: true,
+  url: true,
+};
+
+const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
+
+const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
+function holdsUnkeptInput(): boolean {
+  if (document.querySelector(OPEN_DIALOG) !== null) {
+    return true;
+  }
+  for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    "input, textarea"
+  )) {
+    const typed = field instanceof HTMLTextAreaElement || TEXT_INPUT_TYPES[field.type] === true;
+    if (typed && !field.disabled && !field.readOnly && field.value !== "") {
+      return true;
+    }
+  }
+  for (const region of document.querySelectorAll(EDITABLE_REGION)) {
+    if ((region.textContent ?? "").trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const dismissed = useRef(false);
   const lastVersionCheckAt = useRef(0);
-  // The banner is the one float of the foot's banner layer (`hooks/useFootInset.ts` lists the
-  // foot's layers and the elements in each). It stands 1rem above the page layer's property, which
-  // the hook chooses so the banner lies over no page element and stays on the screen. It has no
-  // floor. The hook holds its height, so the status corner keeps clear of it.
   const bannerRef = useRef<HTMLElement>(null);
   useFootInset(bannerRef, updateAvailable, "banner");
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void markdownEngine.warmMarkdownRenderer().catch(() => undefined);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
+  useEffect(
+    () =>
+      subscribeReload((reason) => {
+        const retired = reason === "build-retired";
+        if (
+          retired &&
+          document.visibilityState === "hidden" &&
+          !writeStorage().holdsUnconfirmed() &&
+          !holdsUnkeptInput() &&
+          spendChunkReload(Date.now())
+        ) {
+          window.location.reload();
+          return;
+        }
+        if (retired || !dismissed.current) setUpdateAvailable(true);
+      }),
+    []
+  );
 
   useEffect(() => {
     const checkForUpdate = () => {
@@ -332,11 +288,13 @@ export function DeploymentResilience(): ReactNode {
   return (
     <section
       aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-page-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${card} ${borderStrong}`}
+      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
       ref={bannerRef}
       role="status"
     >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>A new version is available - Reload</p>
+      <p className={`text-sm ${textSecondaryOnSurface}`}>
+        A new version is available - Reload to receive all updates
+      </p>
       <div className="flex shrink-0 items-center gap-2">
         <button
           className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}

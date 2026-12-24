@@ -7,7 +7,7 @@
 # file CI runs.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -19,14 +19,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
-# fixture <name>: a tree that passes — an image whose Dockerfile copies a manifest, a whole
-# package, another stage's output and a URL, a .dockerignore that drops the package's dist, and a
-# workflow whose push paths cover all of it. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -84,11 +76,13 @@ run_check() {
   set -e
 }
 
-# drop_path <root> <pattern>: removes one path filter line from the workflow.
+# has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
+has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
+
 drop_path() {
-  local root=$1 pattern=$2
-  grep -vF -- "- \"$pattern\"" "$root/.github/workflows/image.yaml" > "$root/tmp.yaml"
-  mv "$root/tmp.yaml" "$root/.github/workflows/image.yaml"
+  local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
+  grep -vF -- "- \"$pattern\"" "$file" > "$root/tmp.yaml"
+  mv "$root/tmp.yaml" "$file"
 }
 
 echo "case: every input is covered"
@@ -106,21 +100,108 @@ check "passes only because **/dist drops dist/out.js" "$(is "$status" 0)"
 : > "$root/.dockerignore"
 run_check "$root"
 check "fails once the .dockerignore keeps dist" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/dist/out.js is built")"
+check "names the file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/dist/out.js is built")"
+
+echo "case: repeated sources and builds scan the effective ignore rules once"
+root=$(fixture context-ignore-reuse)
+# Count the real predicate's calls without replacing it; keep the report outside the walked tree.
+cat > "$root/.github/scripts/sitecustomize.py" <<'PY'
+import atexit
+import json
+import os
+import sys
+
+calls = {}
+
+
+def profile(frame, event, arg):
+    if (
+        event == "call"
+        and frame.f_code.co_name == "ignored"
+        and frame.f_globals.get("__name__") == "workflow_paths"
+    ):
+        relative = frame.f_locals["relative"]
+        calls[relative] = calls.get(relative, 0) + 1
+
+
+def report():
+    sys.setprofile(None)
+    with open(os.environ["IMAGE_IGNORE_PROFILE"], "w") as output:
+        json.dump(calls, output)
+
+
+atexit.register(report)
+sys.setprofile(profile)
+PY
+cat >> "$root/docker/Dockerfile" <<'DOCKERFILE'
+COPY packages/app /repeat
+ADD packages/app/src/*.ts /src/
+RUN --mount=type=bind,source=packages/other,target=/other cat /other/readme.md
+DOCKERFILE
+cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+IMAGE_IGNORE_PROFILE="$work/context-ignore-reuse.json" run_check "$root"
+check "the uncovered bind source still fails" "$(is "$status" 1)"
+check "names the uncovered bind source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:9): packages/other/readme.md is built")"
+ignore_scan_max=$(python3 - "$work/context-ignore-reuse.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1]) as report:
+        calls = json.load(report)
+except FileNotFoundError:
+    print("no report")
+else:
+    print(max(calls.values(), default=0))
+PY
+)
+check "each file reaches the real ignore predicate only once" "$(is "$ignore_scan_max" 1)"
+
+echo "case: one context keeps general, absent and Dockerfile-specific ignore rules separate"
+for ignore in general none; do
+  root=$(fixture "context-ignore-$ignore")
+  printf 'FROM scratch\nCOPY packages /packages\n' > "$root/docker/Dockerfile"
+  cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
+  if [ "$ignore" = general ]; then
+    printf '**/dist\npackages/other\n' > "$root/.dockerignore"
+    printf '**/dist\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Secondfile
+  else
+    rm "$root/.dockerignore"
+    printf '**/dist\npackages/other\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Dockerfile
+  fi
+  cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Secondfile
+YAML
+  run_check "$root"
+  check "$ignore and specific rules leave exactly one build uncovered" "$(is "$status" 1)"
+  check "only that build owes the file its own rules keep" \
+    "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages (docker/$uncovered_dockerfile:2): packages/other/readme.md is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
+  check "the other build uses its own ignore rules" "$(has_line "$out" '::error::1 image trigger problem(s)')"
+done
 
 echo "case: a path filter removed"
 root=$(fixture dropped-source)
 drop_path "$root" "packages/app/**"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the source, its line and an uncovered file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/[a-z/.]* and 2 more are built")"
+check "names the source, its line and an uncovered file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/[a-z/.]* and 2 more are built")"
 
 echo "case: a new COPY source without a filter"
 root=$(fixture new-source)
 echo 'COPY packages/other /other' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the new source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7): packages/other/readme.md is built")"
+check "names the new source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7): packages/other/readme.md is built")"
 
 echo "case: a directory copied whole but filtered in part"
 root=$(fixture partial)
@@ -129,8 +210,6 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names a file outside the partial filter" "$(contains "$out" 'packages/app/src/[a-z/]*\.ts and 1 more are built')"
 
-# `*` inside one directory is workflow_paths.test.sh's rule now; what this asserts is the file
-# this checker names when a single-star filter leaves a deeper source uncovered.
 echo "case: * stays inside one directory"
 root=$(fixture single-star)
 sed -i 's|      - "packages/app/\*\*"|      - "packages/app/*"\n      - "packages/app/src/*"|' \
@@ -148,6 +227,61 @@ for input in docker/** .dockerignore .github/workflows/image.yaml; do
 done
 check "and names it" "$(contains "$out" 'does not cover .github/workflows/image.yaml')"
 
+echo "case: two callers pass different build paths to the same workflow"
+root=$(fixture called-build-paths)
+mkdir -p "$root/docker/one" "$root/docker/two"
+for image in one two; do
+  printf 'FROM scratch\nCOPY layer /layer\n' > "$root/docker/$image/Image.Dockerfile"
+  printf '%s\n' "$image" > "$root/docker/$image/layer"
+  cat > "$root/.github/workflows/$image.yaml" <<YAML
+name: Build $image
+on:
+  push:
+    paths:
+      - "docker/$image/**"
+      - ".github/workflows/$image.yaml"
+      - ".github/workflows/image.yaml"
+jobs:
+  publish:
+    uses: ./.github/workflows/image.yaml
+    with:
+      context: docker/$image
+      dockerfile: docker/$image/Image.Dockerfile
+YAML
+done
+cat > "$root/.github/workflows/image.yaml" <<'YAML'
+name: Shared image build
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+YAML
+run_check "$root"
+check "each caller only owes its own input set" "$(is "$status" 0)"
+sed -i 's|"docker/two/\*\*"|"docker/two/Image.Dockerfile"|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller missing a file from its own context fails" "$(is "$status" 1)"
+check "names the second caller's missed source" \
+  "$(contains "$out" '.github/workflows/two.yaml on.push.paths .* does not cover layer .* docker/two/layer is built')"
+sed -i 's|context: docker/two|context: ${{ inputs.context }}|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller cannot pass an expression in place of a path" "$(is "$status" 1)"
+check "names the caller and the unreadable input" \
+  "$(contains "$out" '.github/workflows/two.yaml jobs.publish must pass context as a plain repository path')"
+
 echo "case: a negated path filter that drops an input"
 root=$(fixture negated)
 sed -i 's|      - "packages/app/\*\*"|&\n      - "!packages/app/src/**"|' "$root/.github/workflows/image.yaml"
@@ -155,8 +289,6 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names a negated file" "$(contains "$out" 'packages/app/src/')"
 
-# That an event with no path filter covers everything is workflow_paths.test.sh's rule; what this
-# asserts is this checker's verdict on such a workflow, which is that it owes nothing.
 echo "case: an event without a path filter covers everything"
 root=$(fixture unfiltered)
 cat > "$root/.github/workflows/image.yaml" <<'YAML'
@@ -184,8 +316,6 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the trigger" "$(contains "$out" 'on.push.paths-ignore does not cover packages/app')"
 
-# workflow_paths.test.sh owns the rule that `?`, `+` and `\` are refused; this asserts the
-# sentence this checker refuses them with.
 echo "case: a GitHub path pattern using ?, + or \\ is refused, not guessed"
 # GitHub reads `package.json?` as package.jso or package.json; picomatch as package.json plus one
 # character. The check refuses GitHub's form rather than read it either way.
@@ -201,8 +331,45 @@ echo 'RUN --mount=type=bind,source=packages/other,target=/o cat /o/readme.md' >>
 echo 'RUN --mount=type=secret,id=token true' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
-check "a secret mount is not a source" "$(is "$(contains "$out" "Dockerfile${colon}8")" false)"
+check "names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
+check "a secret mount is not a source" "$(is "$(contains "$out" "Dockerfile:8")" false)"
+for spelling in "type=bind,src=packages/other,target=/o" "source=packages/other,target=/o"; do
+  root=$(fixture "bind-mount-${spelling//[=,\/]/-}")
+  echo "RUN --mount=$spelling cat /o/readme.md" >> "$root/docker/Dockerfile"
+  run_check "$root"
+  check "a mount --mount=$spelling fails" "$(is "$status" 1)"
+  check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
+done
+
+echo "case: an instruction word ends at any white space, and a continued line is one instruction, as BuildKit reads them"
+# BuildKit's splitCommand splits an instruction at the first run of [\t\v\f\r ] after its word, so a
+# tab after COPY or RUN makes the same instruction as a space, and the check reads its source.
+root=$(fixture tab-copy)
+printf 'COPY\tpackages/other /other\n' >> "$root/docker/Dockerfile"
+run_check "$root"
+check "a COPY with a tab after its word fails" "$(is "$status" 1)"
+check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
+root=$(fixture tab-mount)
+printf 'RUN\t--mount=type=bind,source=packages/other,target=/o cat /o/readme.md\n' >> "$root/docker/Dockerfile"
+run_check "$root"
+check "a RUN with a tab before its mount fails" "$(is "$status" 1)"
+check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
+# BuildKit ends a line at a line feed alone (bufio.ScanLines), so a vertical tab, a form feed or a
+# lone carriage return after COPY is white space inside the instruction, not the end of its line.
+for space in 'vertical tab:\v' 'form feed:\f' 'carriage return:\r'; do
+  name=${space%%:*}
+  root=$(fixture "copy-${name// /-}")
+  # shellcheck disable=SC2059 # the format holds the escape of the character under test
+  printf "COPY${space#*:}packages/other /other\n" >> "$root/docker/Dockerfile"
+  run_check "$root"
+  check "a COPY with a $name after its word fails" "$(is "$status" 1)"
+  check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
+done
+root=$(fixture continued)
+printf 'COPY \\\n    packages/other /other\n' >> "$root/docker/Dockerfile"
+run_check "$root"
+check "a COPY continued on the next line fails" "$(is "$status" 1)"
+check "  and names its source at the line it starts on" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 
 echo "case: a source the check cannot resolve fails instead of reading nothing"
 root=$(fixture variable)
@@ -224,161 +391,100 @@ run_check "$root"
 check "no image build at all fails" "$(is "$status" 1)"
 check "says it proves nothing" "$(contains "$out" 'proves nothing')"
 
-echo "case: a called workflow is covered by its caller's trigger and the filters gating the call"
-# callers <root> <gate filter lines>: turns image.yaml into a called workflow and adds a caller
-# whose push paths cover everything the image reads and whose call is gated on one filter.
+echo "case: a called workflow is covered by its caller's trigger and the gates of the call"
+# Use a synthetic path so these generic caller cases do not claim a production workflow's pinned gates.
 callers() {
-  local root=$1 gate=$2
+  local root=$1
   sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
     "$root/.github/workflows/image.yaml"
-  cat > "$root/.github/workflows/release.yaml" <<YAML
-name: Release
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
 on:
   push:
     branches: [main]
     paths:
       - "**"
+  workflow_dispatch:
 jobs:
-  changes:
-    runs-on: ubuntu-24.04
-    outputs:
-      image: \${{ steps.filter.outputs.image }}
-      other: \${{ steps.filter.outputs.other }}
-    steps:
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: .github/ci-filters.yaml
   image:
-    needs: changes
-    if: needs.changes.outputs.image == 'true' || needs.changes.outputs.other == 'true'
     uses: ./.github/workflows/image.yaml
 YAML
-  cat > "$root/.github/ci-filters.yaml" <<YAML
-image:
-$gate
-other:
-  - 'packages/other/**'
-YAML
 }
-all_inputs="  - 'package.json'
-  - 'packages/app/**'
-  - 'docker/**'
-  - '.dockerignore'
-  - '.github/workflows/image.yaml'"
 
 root=$(fixture called-green)
-callers "$root" "$all_inputs"
+callers "$root"
 run_check "$root"
-check "a gate covering every input passes" "$(is "$status" 0)"
-check "names the caller and its gate" "$(contains "$out" 'release.yaml on.push.paths + jobs.image.if (jobs.changes filter image or jobs.changes filter other)')"
+check "a caller whose push covers every input passes" "$(is "$status" 0)"
+check "names the caller and its job" "$(contains "$out" 'caller.yaml on.push.paths (jobs.image)')"
 
-# The calling job is gated by the jobs it needs as well as by its own if:, the shape
-# release.yaml's worker_image once had (needs: [changes, cli], cli itself gated). Its always()
-# is what breaks the inheritance there; without one the narrow gate binds.
+# The calling job is gated by the jobs it needs as well as by its own if:: a gate that admits no
+# push leaves the caller's push owing nothing.
 root=$(fixture called-transitive-gate)
-callers "$root" "$all_inputs"
-python3 - "$root/.github/workflows/release.yaml" <<'PYEOF'
+callers "$root"
+python3 - "$root/.github/workflows/caller.yaml" <<'PYEOF'
 import sys
 path = sys.argv[1]
 text = open(path).read()
 text = text.replace(
-    "  image:\n    needs: changes\n",
-    "  gatekeeper:\n    needs: changes\n"
-    "    if: needs.changes.outputs.other == 'true'\n"
+    "  image:\n",
+    "  gatekeeper:\n"
+    "    if: github.event_name == 'workflow_dispatch'\n"
     "    runs-on: ubuntu-24.04\n"
     "    steps:\n      - run: echo gate\n"
-    "  image:\n    needs: [changes, gatekeeper]\n",
+    "  image:\n    needs: gatekeeper\n",
 )
 open(path, "w").write(text)
 PYEOF
 run_check "$root"
-check "a gate the calling job inherits through needs: fails" "$(is "$status" 1)"
-check "names the job it came from" "$(contains "$out" 'jobs.gatekeeper.if (jobs.changes filter other)')"
+check "a gate the calling job inherits through needs: reaches the call" "$(is "$status" 0)"
+check "names the job it came from" "$(contains "$out" 'caller.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run')"
 
-sed -i "s|^    if: needs.changes.outputs.other == 'true'$|    if: always() \&\& needs.changes.outputs.other == 'true'|" \
+echo "case: a gate on a job's output fails, rather than reading as ungated"
+root=$(fixture called-output-gate)
+callers "$root"
+sed -i 's|^  image:$|&\n    if: needs.setup.outputs.image == '"'"'true'"'"'|' "$root/.github/workflows/caller.yaml"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "quotes the term" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by \`needs.setup.outputs.image == 'true'\`")"
+
+echo "case: the tested-source gate keeps the production push's coverage"
+root=$(fixture called-release-pin)
+callers "$root"
+mv "$root/.github/workflows/caller.yaml" "$root/.github/workflows/release.yaml"
+cat > "$root/.github/workflows/release-tree-tested.yaml" <<'YAML'
+name: Release tree check
+on: workflow_call
+jobs: {}
+YAML
+sed -i "s|^  image:$|  tree_tested:\n    uses: ./.github/workflows/release-tree-tested.yaml\n    permissions: {actions: read, checks: read, contents: read}\n  worker_image_attest:\n    needs: [tree_tested, worker_image]\n    if: always() \\&\\& needs.tree_tested.result == 'success' \\&\\& needs.tree_tested.outputs.release_sha != '' \\&\\& needs.worker_image.outputs.digest != ''|" \
+  "$root/.github/workflows/release.yaml"
+cat >> "$root/.github/workflows/release.yaml" <<'YAML'
+  worker_image:
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.digest.outputs.value }}
+    steps:
+      - id: digest
+        run: echo 'value=fixture' >> "$GITHUB_OUTPUT"
+YAML
+run_check "$root"
+check "pin and full push coverage pass together" "$(is "$status" 0)"
+check "the main push still owes the build's inputs" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest)')"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "the pin does not excuse missing inputs" "$(is "$status" 1)"
+check "names the production push's missing input" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest) does not cover')"
+sed -i 's|^      - "docker/\*\*"$|      - "**"|; s|checks: read|checks: write|' \
   "$root/.github/workflows/release.yaml"
 run_check "$root"
-check "and still fails, since always() on the NEEDED job does not break inheritance" "$(is "$status" 1)"
-
-root=$(fixture called-gate-gap)
-callers "$root" "$(printf '%s\n' "$all_inputs" | grep -v '.dockerignore')"
-run_check "$root"
-check "a gate missing an input fails, though the caller's push covers it" "$(is "$status" 1)"
-check "names the input" "$(contains "$out" 'jobs.changes filter other) does not cover .dockerignore')"
-
-root=$(fixture called-unreadable-gate)
-callers "$root" "$all_inputs"
-sed -i "s|needs.changes.outputs.other == 'true'|needs.changes.outputs.manual == 'true'|" \
-  "$root/.github/workflows/release.yaml"
-run_check "$root"
-check "a gate on an output that is no paths filter fails, rather than reading as ungated" "$(is "$status" 1)"
-check "names the output" "$(contains "$out" 'gated on needs.changes.outputs.manual, which is not a dorny/paths-filter filter')"
-
-echo "case: the gate shape release.yaml writes is read"
-root=$(fixture called-release-shape)
-callers "$root" "$all_inputs"
-python3 - "$root/.github/workflows/release.yaml" <<'PY'
-import sys
-path = sys.argv[1]
-text = open(path).read().replace(
-    "    if: needs.changes.outputs.image == 'true' || needs.changes.outputs.other == 'true'\n",
-    "    if: >-\n"
-    "      always() && (needs.changes.result == 'success' || needs.changes.result == 'skipped') &&\n"
-    "      (needs.changes.outputs.image == 'true' || needs.changes.outputs.other == 'true' ||\n"
-    "      github.event_name == 'workflow_dispatch')\n",
-)
-open(path, "w").write(text)
-PY
-run_check "$root"
-check "passes" "$(is "$status" 0)"
-check "names both filters" "$(contains "$out" 'jobs.image.if (jobs.changes filter image or jobs.changes filter other)')"
-
-echo "case: a gate in any other shape fails, rather than being read as ||"
-root=$(fixture called-and)
-callers "$root" "$all_inputs"
-sed -i "s#    if: .*#    if: (needs.changes.outputs.image == 'true') \&\& (needs.changes.outputs.other == 'true')#" \
-  "$root/.github/workflows/release.yaml"
-run_check "$root"
-check "outputs in two &&-joined clauses fail" "$(is "$status" 1)"
-check "says why" "$(contains "$out" 'jobs.image builds or calls an image, and its if: tests needs.\*.outputs in more than one &&-joined clause')"
-
-root=$(fixture called-not-true)
-callers "$root" "$all_inputs"
-sed -i "s#needs.changes.outputs.other == 'true'#needs.changes.outputs.other != 'false'#" \
-  "$root/.github/workflows/release.yaml"
-run_check "$root"
-check "an output compared with anything but == 'true' fails" "$(is "$status" 1)"
-check "quotes the term" "$(contains "$out" "tests an output as \`needs.changes.outputs.other != 'false'\`")"
-
-root=$(fixture called-every)
-callers "$root" "$all_inputs"
-sed -i "s#^        with:\$#&\n          predicate-quantifier: 'every'#" "$root/.github/workflows/release.yaml"
-run_check "$root"
-check "predicate-quantifier: every fails" "$(is "$status" 1)"
-check "names it" "$(contains "$out" 'predicate-quantifier: every, which this check cannot evaluate')"
-check "  and the two quantifiers it reads" "$(contains "$out" 'use the default, some, or some-with-excludes to exclude with `!` patterns')"
-
-# With no `!` pattern, some-with-excludes matches what some does.
-root=$(fixture called-some-with-excludes)
-callers "$root" "$all_inputs"
-sed -i "s#^        with:\$#&\n          predicate-quantifier: 'some-with-excludes'#" "$root/.github/workflows/release.yaml"
-run_check "$root"
-check "predicate-quantifier: some-with-excludes on filters with no ! pattern passes" "$(is "$status" 0)"
-
-# That a paths-filter pattern keeps picomatch's `?` is workflow_paths.test.sh's rule; what this
-# asserts is that this checker reads a caller's filter that way and owes nothing for it.
-echo "case: a paths-filter pattern keeps picomatch's ?"
-root=$(fixture called-dorny-question)
-callers "$root" "$(printf '%s\n' "$all_inputs" | sed "s|'package.json'|'package.jso?'|")"
-run_check "$root"
-check "package.jso? covers package.json in a dorny filter" "$(is "$status" 0)"
+check "a similarly named write-capable gate is not a trusted release intake" "$(is "$status" 1)"
+check "names the rejected pin condition" "$(contains "$out" "jobs.worker_image_attest builds or calls an image, and its if: is narrowed by \`needs.tree_tested.outputs.release_sha != ''\`")"
 
 echo "case: a workflow_call input tested == '' is a call mode, not a path filter"
-# call_modes <root> <docker job if line> <calling job if line> [extra release.yaml on: line]:
+# call_modes <root> <docker job if line> <calling job if line> [extra caller.yaml on: line]:
 # makes image.yaml a called workflow declaring one workflow_call input, mode, beside a
 # pull_request trigger of its own, whose paths drop the dist the .dockerignore drops so they match
-# only files the build reads, and adds a release.yaml whose push covers everything and calls it
+# only files the build reads, and adds a caller.yaml whose push covers everything and calls it
 # twice, the way release.yaml calls worker-image.yaml: build with mode unset, then attest with
 # mode: attest. An empty line argument leaves that if: out.
 call_modes() {
@@ -410,8 +516,8 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
-  cat > "$root/.github/workflows/release.yaml" <<YAML
-name: Release
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
 on:
   push:
     branches: [main]
@@ -435,25 +541,24 @@ call_modes "$root" "if: inputs.mode == ''" ""
 run_check "$root"
 check "a build job gated on its own workflow's workflow_call input passes" "$(is "$status" 0)"
 check "the called workflow's own trigger is still checked" "$(contains "$out" 'against .github/workflows/image.yaml on.pull_request.paths$')"
-check "and so is the call that leaves the input unset" "$(contains "$out" 'against .github/workflows/release.yaml on.push.paths (jobs.build)$')"
-check "and the call that sets it" "$(contains "$out" 'against .github/workflows/release.yaml on.push.paths (jobs.attest)$')"
+check "and so is the call that leaves the input unset" "$(contains "$out" 'against .github/workflows/caller.yaml on.push.paths (jobs.build)$')"
+check "and the call that sets it" "$(contains "$out" 'against .github/workflows/caller.yaml on.push.paths (jobs.attest)$')"
 
-# Control: the call mode excuses no trigger, so a caller's push that leaves an input out still
-# fails.
 root=$(fixture call-mode-narrow-caller)
 call_modes "$root" "if: inputs.mode == ''" ""
-sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "a call-mode gate does not excuse a caller's narrow push" "$(is "$status" 1)"
-check "  which is named" "$(contains "$out" 'release.yaml on.push.paths (jobs.build) does not cover')"
+check "  which is named" "$(contains "$out" 'caller.yaml on.push.paths (jobs.build) does not cover')"
 
 root=$(fixture call-mode-case)
 call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
 run_check "$root"
 check "any letter case reads the same, as GitHub compares" "$(is "$status" 0)"
 
-# worker-image.yaml's build job: the call mode beside the closed and draft event terms. The draft
-# term still needs every pull request trigger that runs the build to list ready_for_review.
+# A build job whose call mode stands beside the closed and draft event terms, as worker-image.yaml's
+# build job's did while pull requests called it. The draft term still needs every pull request
+# trigger that runs the build to list ready_for_review.
 call_mode_events="if: \${{ inputs.mode == '' && github.event.action != 'closed' && !github.event.pull_request.draft }}"
 root=$(fixture call-mode-beside-event-terms)
 call_modes "$root" "$call_mode_events" ""
@@ -568,7 +673,6 @@ run_check "$root"
 check "an input workflow_call does not declare is refused" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "jobs.docker builds or calls an image, and its if: is narrowed by \`inputs.other == ''\`")"
 
-# A declared input tested in any shape but inputs.<name> == '', the one comparison admitted.
 shape_index=0
 for shape in "inputs.mode" "contains(inputs.mode, 'attest')" "inputs.mode == github.ref_name" "'' == inputs.mode"; do
   shape_index=$((shape_index + 1))
@@ -579,296 +683,105 @@ for shape in "inputs.mode" "contains(inputs.mode, 'attest')" "inputs.mode == git
   check "  and quotes the term" "$(contains "$out" "is narrowed by \`$shape\`")"
 done
 
-# run_step <root> <run body>: replaces the build-push-action step with a run step, leaving the
-# workflow with no build this check can read.
-run_step() {
-  local root=$1 body=$2
-  python3 - "$root/.github/workflows/image.yaml" "$body" <<'PYEOF'
-import sys
-path, body = sys.argv[1], sys.argv[2]
-indented = "\n".join("          " + line for line in body.replace("\\n", "\n").splitlines())
-text = open(path).read()
-head, _, _ = text.partition("      - uses: docker/build-push-action@v6")
-open(path, "w").write(f"{head}      - name: Build\n        run: |\n{indented}\n")
-PYEOF
-}
-
-echo "case: the building job's own if: gate narrows what the trigger covers"
-# gate_build_job <root> <filter patterns>: adds a changes job to image.yaml and gates the
-# building job on one of its filters, the shape ci.yaml uses.
-gate_build_job() {
-  local root=$1 patterns=$2
-  python3 - "$root" "$patterns" <<'PY'
-import sys
-root, patterns = sys.argv[1], sys.argv[2]
-path = f"{root}/.github/workflows/image.yaml"
-text = open(path).read()
-head, marker, tail = text.partition("jobs:\n")
-changes = (
-    "  changes:\n"
-    "    runs-on: ubuntu-24.04\n"
-    "    outputs:\n"
-    "      gated: ${{ steps.filter.outputs.gated }}\n"
-    "    steps:\n"
-    "      - uses: dorny/paths-filter@v3\n"
-    "        id: filter\n"
-    "        with:\n"
-    "          filters: .github/ci-filters.yaml\n"
-)
-open(f"{root}/.github/ci-filters.yaml", "w").write(f"gated:\n{patterns}\n")
-tail = tail.replace(
-    "  docker:\n    runs-on: ubuntu-24.04\n",
-    "  docker:\n    needs: changes\n    if: needs.changes.outputs.gated == 'true'\n"
-    "    runs-on: ubuntu-24.04\n",
-)
-open(path, "w").write(head + marker + changes + tail)
-PY
-}
-
-# The negative control: the build job runs only when an unrelated filter matched, so a commit
-# touching the image's own inputs builds nothing. The check must say so.
-root=$(fixture gated-build-unrelated)
-gate_build_job "$root" "  - 'packages/other/**'"
-run_check "$root"
-check "a build gated on an unrelated filter fails" "$(is "$status" 1)"
-check "names the building job's gate" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated)')"
-check "names an input the gate drops" "$(contains "$out" 'does not cover docker/Dockerfile')"
-
-root=$(fixture gated-build-complete)
-gate_build_job "$root" "  - 'package.json'
-  - 'packages/app/**'
-  - 'docker/**'
-  - '.dockerignore'
-  - '.github/workflows/image.yaml'"
-run_check "$root"
-check "a gate listing every input passes" "$(is "$status" 0)"
-check "names the gate it read" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated)')"
-
-root=$(fixture gated-build-partial)
-gate_build_job "$root" "  - 'package.json'
-  - 'packages/app/**'
-  - 'docker/**'
-  - '.github/workflows/image.yaml'"
-run_check "$root"
-check "a gate missing one input fails, though the trigger covers it" "$(is "$status" 1)"
-check "names that input" "$(contains "$out" 'does not cover .dockerignore')"
-
-echo "case: a narrowed output is read as narrowed, and admitted only where nothing is published"
-# `.github/workflows/ci.yaml#full-ci` shape: the filter reaches the job only while the term beside it holds, so
-# the job runs on fewer changes than the filter selects. Read as the plain shape — a search for
-# `steps.<id>.outputs.<name>` anywhere in the expression — it would credit the job with the
-# filter's whole coverage while the real gate is narrower. A job whose builds publish nothing has
-# no pin that could miss a commit, so there the narrowing is admitted; a job that publishes one
-# would leave a change the filter selects with no image built for it.
-#
-# narrow_output <root> <term>: rewrites the changes job's output into that shape, behind the
-# workflow_dispatch term, which can only hand the job 'true' and so only widens.
-narrow_output() {
-  local root=$1 term=$2
-  python3 - "$root/.github/workflows/image.yaml" "$term" <<'PY'
-import sys
-path, term = sys.argv[1], sys.argv[2]
-text = open(path).read()
-plain = "      gated: ${{ steps.filter.outputs.gated }}\n"
-assert text.count(plain) == 1, "the fixture's output is not the plain shape"
-narrowed = (
-    "      gated: ${{ github.event_name == 'workflow_dispatch' && 'true' || "
-    + term
-    + " && steps.filter.outputs.gated || 'false' }}\n"
-)
-open(path, "w").write(text.replace(plain, narrowed))
-PY
-}
-
-# publishing_build <root>: the build pushes its result, which is what forbids a narrowed gate.
-publishing_build() {
-  sed -i 's|^          file: docker/Dockerfile$|&\n          push: true|' \
-    "$1/.github/workflows/image.yaml"
-}
-
-full_ci="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))"
-
-root=$(fixture narrowed-gate-loads)
-gate_build_job "$root" "$all_inputs"
-narrow_output "$root" "$full_ci"
-run_check "$root"
-check "a narrowed output passes where every build of the job publishes nothing" "$(is "$status" 0)"
-check "and its filter still decides the build" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated)')"
-
-root=$(fixture narrowed-gate-publishes)
-gate_build_job "$root" "$all_inputs"
-narrow_output "$root" "$full_ci"
-publishing_build "$root"
-run_check "$root"
-check "a narrowed output fails where the job's build publishes" "$(is "$status" 1)"
-check "names the job and the narrowing term" \
-  "$(contains "$out" "^::error::jobs.docker builds or calls an image its job publishes, and is gated on needs.changes.outputs.gated, which hands it steps.filter.outputs.gated only while \`$(printf '%s' "$full_ci" | sed 's|[.*]|\\&|g')\` holds")"
-check "says what the author must do" "$(contains "$out" 'drop the narrowing term from that output, which leaves the filter deciding the job, or keep the narrowed output for a job whose every docker/build-push-action step publishes nothing')"
-
-echo "case: a widening term may read another step's output, but not a second paths-filter output"
-# ci.yaml's every-job term reads the scope step's output: `<term> && 'true'` can only hand the job
-# 'true', whatever <term> reads, so the filter still decides the build. A widening term that reads
-# the paths-filter step itself is a second holder of a filter's verdict, which this check does not
-# read, so it stays refused.
-# widen_output <root> <term>: rewrites the changes job's output to `<term> && 'true' || <filter>`.
-widen_output() {
-  python3 - "$1/.github/workflows/image.yaml" "$2" <<'PY'
-import sys
-path, term = sys.argv[1], sys.argv[2]
-text = open(path).read()
-plain = "      gated: ${{ steps.filter.outputs.gated }}\n"
-assert text.count(plain) == 1, "the fixture's output is not the plain shape"
-open(path, "w").write(text.replace(plain, "      gated: ${{ " + term + " && 'true' || steps.filter.outputs.gated }}\n"))
-PY
-}
-root=$(fixture widening-another-step)
-gate_build_job "$root" "$all_inputs"
-widen_output "$root" "steps.scope.outputs.every_job"
-run_check "$root"
-check "a widening term reading another step's output passes" "$(is "$status" 0)"
-check "and its filter still decides the build" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated)')"
-root=$(fixture widening-the-filter-step)
-gate_build_job "$root" "$all_inputs"
-widen_output "$root" "steps.filter.outputs.other == 'true'"
-run_check "$root"
-check "a widening term reading the paths-filter step is refused" "$(is "$status" 1)"
-check "  as an output this check cannot read" \
-  "$(contains "$out" 'gated on needs.changes.outputs.gated, which is not a dorny/paths-filter filter this check can read')"
-
-echo "case: a gate reaches the build however it is written"
-# gate_probe <root> <docker job header> [extra job yaml]: a changes job exposing img (covers
-# every input) and narrow (covers docker/** only), with the build job's header supplied.
+# gate_probe <root> <docker job header> [<job before it>]: replaces the first two lines of
+# image.yaml's docker job with <docker job header>, and puts <job before it> ahead of that job.
 gate_probe() {
-  local root=$1 header=$2 extra=${3:-}
-  python3 - "$root" "$header" "$extra" <<'PY'
+  python3 - "$1/.github/workflows/image.yaml" "$2" "${3:-}" <<'PY'
 import sys
-root, header, extra = sys.argv[1], sys.argv[2], sys.argv[3]
-path = f"{root}/.github/workflows/image.yaml"
+path, header, extra = sys.argv[1:4]
 text = open(path).read()
 head, marker, tail = text.partition("jobs:\n")
-changes = (
-    "  changes:\n"
-    "    runs-on: ubuntu-24.04\n"
-    "    outputs:\n"
-    "      img: ${{ steps.filter.outputs.img }}\n"
-    "      narrow: ${{ steps.filter.outputs.narrow }}\n"
-    "    steps:\n"
-    "      - uses: dorny/paths-filter@v3\n"
-    "        id: filter\n"
-    "        with:\n"
-    "          filters: .github/ci-filters.yaml\n"
-)
-open(f"{root}/.github/ci-filters.yaml", "w").write(
-    "img:\n"
-    "  - 'package.json'\n"
-    "  - 'packages/app/**'\n"
-    "  - 'docker/**'\n"
-    "  - '.dockerignore'\n"
-    "  - '.github/workflows/image.yaml'\n"
-    "narrow:\n"
-    "  - 'docker/**'\n"
-)
-tail = tail.replace("  docker:\n    runs-on: ubuntu-24.04\n", header)
-open(path, "w").write(head + marker + changes + (extra + "\n" if extra else "") + tail)
+plain = "  docker:\n    runs-on: ubuntu-24.04\n"
+assert plain in tail, "the fixture's docker job is not the plain shape"
+tail = tail.replace(plain, header, 1)
+open(path, "w").write(head + marker + (extra + "\n" if extra else "") + tail)
 PY
 }
+# gatekeeper: a job that runs only on a dispatch, so a build that inherits its gate owes push
+# nothing, and the output says so.
 gatekeeper="  gatekeeper:
-    needs: changes
-    if: needs.changes.outputs.narrow == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - run: echo gate"
+# needed_if <root> <expression>: the docker job needs a job whose if: is <expression>.
+needed_if() {
+  gate_probe "$1" "  docker:
+    needs: gatekeeper
+    runs-on: ubuntu-24.04
+" "  gatekeeper:
+    if: $2
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo gate"
+}
+push_checked="against .github/workflows/image.yaml on.push.paths"
 
-# Controls, so a green below means the gate was read rather than the harness misfiring.
-root=$(fixture gate-control-complete)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.img == 'true'
+echo "case: the terms that do not narrow by path stay accepted"
+# `!cancelled()` and a bare `!github…` need quoting or ${{ }}: bare, YAML reads them as tags.
+# The draft and closed event terms are true on every event that builds a pinnable image (push,
+# merge_group, workflow_dispatch and a workflow_call from one of them carry no pull_request and
+# no closed action), and this fixture's trigger is push; the draft term under a pull_request
+# trigger is a later case. Each leaves push owed, so the trigger is still checked.
+shape_index=0
+for shape in "success()" '"!cancelled()"' "always()" \
+  '"!github.event.pull_request.draft"' "github.event.action != 'closed'" \
+  "\${{ !github.event.pull_request.draft && github.event.action != 'closed' }}" \
+  "github.run_attempt == '1'" \
+  "\${{ github.event_name != 'merge_group' || github.run_attempt == '1' }}"; do
+  shape_index=$((shape_index + 1))
+  root=$(fixture "gate-neutral-$shape_index")
+  gate_probe "$root" "  docker:
+    if: $shape
     runs-on: ubuntu-24.04
 "
-run_check "$root"
-check "a complete gate on the builder passes" "$(is "$status" 0)"
-check "and is named" "$(contains "$out" 'jobs.docker.if (jobs.changes filter img)')"
+  run_check "$root"
+  check "if: $shape passes" "$(is "$status" 0)"
+  check "  and push is still checked" "$(contains "$out" "$push_checked")"
+done
 
-root=$(fixture gate-control-narrow)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.narrow == 'true'
-    runs-on: ubuntu-24.04
-"
+root=$(fixture gate-event-on-needed)
+needed_if "$root" "\${{ github.event.action != 'closed' && !github.event.pull_request.draft }}"
 run_check "$root"
-check "a narrow gate on the builder fails" "$(is "$status" 1)"
-check "names an input it drops" "$(contains "$out" 'does not cover package.json')"
+check "both event terms on a needed job pass" "$(is "$status" 0)"
+check "  and push is still checked" "$(contains "$out" "$push_checked")"
 
-# (a) GitHub skips a job whose needed job was skipped, so a gate reaches the build through
-# `needs:` even when the build job carries no `if:` of its own.
-root=$(fixture gate-transitive-needs)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
+root=$(fixture gate-event-on-needed-refused)
+needed_if "$root" "github.event.pull_request.draft"
 run_check "$root"
-check "a gate inherited through needs: fails" "$(is "$status" 1)"
-check "names the job it was inherited from" "$(contains "$out" 'jobs.gatekeeper.if (jobs.changes filter narrow)')"
+check "a positive draft test on a needed job is refused" "$(is "$status" 1)"
+check "  and names that job" "$(contains "$out" 'jobs.gatekeeper builds or calls an image, and its if: is narrowed by')"
 
-# Two jobs' gates must both hold, so they AND; filters inside one if: are ||-joined and widen.
-root=$(fixture gate-own-plus-transitive)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
+# ci.yaml's merge-group re-run guard: a re-run attempt runs on the commit attempt 1 ran on, so
+# the build's coverage is unchanged.
+root=$(fixture gate-attempt-on-needed)
+needed_if "$root" "\${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
 run_check "$root"
-check "a complete own gate does not excuse a narrow inherited one" "$(is "$status" 1)"
+check "the merge-group re-run guard on a needed job passes" "$(is "$status" 0)"
+check "  and push is still checked" "$(contains "$out" "$push_checked")"
 
-# (b) A top-level && term naming a github. context narrows the gate on something that is not a
-# path, so a trigger this check pairs it with may never reach the job. (github.event_name is the
-# one context read, and only in the shapes the event-term cases below exercise.)
-root=$(fixture gate-and-event-term)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.img == 'true' && github.actor != 'dependabot'
-    runs-on: ubuntu-24.04
-"
+# The control: the same guard against any other attempt skips the first attempt of a change, so
+# it is refused on the needed job too.
+root=$(fixture gate-attempt-on-needed-refused)
+needed_if "$root" "\${{ github.event_name != 'merge_group' || github.run_attempt == '2' }}"
 run_check "$root"
-check "an && term on a github. context is refused" "$(is "$status" 1)"
-check "quotes the term" "$(contains "$out" "is narrowed by \`github.actor != 'dependabot'\`")"
-
-# (c) An if: naming no needs.*.outputs is a gate this check cannot evaluate, not an absent one.
-root=$(fixture gate-no-needs-if)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-"
-run_check "$root"
-check "an if: with no paths-filter output is refused" "$(is "$status" 1)"
-check "quotes the term" "$(contains "$out" "is narrowed by \`github.ref == 'refs/heads/main'\`")"
-
-# always() does not narrow by path, so it stays ungated.
-root=$(fixture gate-always)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: always()
-    runs-on: ubuntu-24.04
-"
-run_check "$root"
-check "always() is read as ungated" "$(is "$status" 0)"
+check "an attempt test the allowlist does not admit is refused on the needed job" "$(is "$status" 1)"
+check "  and names that job" "$(contains "$out" 'jobs.gatekeeper builds or calls an image, and its if: is narrowed by')"
 
 echo "case: an if: this check does not model is refused, never read as ungated"
+# A positive draft test and an == 'closed' test would skip every pinnable build (the case above
+# says why). The attempt shapes are the re-run guard's neighbours: only `github.run_attempt ==
+# '1'`, which skips no first attempt, is neutral, and an event exclusion is read beside a
+# neutral term alone.
 shape_index=0
-# The three after the first four are a positive draft test and an == 'closed' test, which would
-# skip every pinnable build (the next case's comment says why). The last four are the attempt
-# guard's neighbours: only `github.run_attempt == '1'`, which skips no first attempt, is
-# neutral, and an event exclusion is read beside a neutral term alone.
-for shape in "false" "vars.RUN_IT == 'true'" "needs.changes.outputs.img == 'true' && vars.RUN_IT" "needs.changes.outputs.img == 'true' && false" \
+for shape in "false" "vars.RUN_IT == 'true'" "always() && vars.RUN_IT" "always() && false" \
+  "always() && github.actor != 'dependabot'" "github.ref == 'refs/heads/main'" \
   "github.event.pull_request.draft" "github.event.pull_request.draft == true" "github.event.action == 'closed'" \
   "github.run_attempt" "github.run_attempt == '2'" "github.run_attempt != '1'" \
   "github.event_name != 'merge_group' || github.actor == 'dependabot'"; do
   shape_index=$((shape_index + 1))
   root=$(fixture "gate-unmodelled-$shape_index")
   gate_probe "$root" "  docker:
-    needs: changes
     if: $shape
     runs-on: ubuntu-24.04
 "
@@ -877,98 +790,47 @@ for shape in "false" "vars.RUN_IT == 'true'" "needs.changes.outputs.img == 'true
   check "  and quotes the term" "$(contains "$out" 'which this check cannot')"
 done
 
-echo "case: the terms that do not narrow by path stay accepted"
-shape_index=0
-# `!cancelled()` and a bare `!github…` need quoting or ${{ }}: bare, YAML reads them as tags.
-# The draft and closed event terms are true on every event that builds a pinnable image (push,
-# merge_group, workflow_dispatch and a workflow_call from one of them carry no pull_request and
-# no closed action), and this fixture's trigger is push; the draft term under a pull_request
-# trigger is the next case.
-for shape in "success()" '"!cancelled()"' "always() && needs.changes.outputs.img == 'true'" \
-  "(needs.changes.result == 'success' || needs.changes.result == 'skipped') && needs.changes.outputs.img == 'true'" \
-  '"!github.event.pull_request.draft"' "github.event.action != 'closed'" \
-  "\${{ !github.event.pull_request.draft && needs.changes.outputs.img == 'true' }}" \
-  "github.event.action != 'closed' && needs.changes.outputs.img == 'true'" \
-  "github.run_attempt == '1'" \
-  "github.run_attempt == '1' && needs.changes.outputs.img == 'true'" \
-  "\${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && needs.changes.outputs.img == 'true' }}"; do
-  shape_index=$((shape_index + 1))
-  root=$(fixture "gate-neutral-$shape_index")
+echo "case: needs.<job>.result is neutral only when it admits 'skipped'"
+# The shape this guards is #1562's regression: a smoke job tidied up to reuse another job's setup.
+# always() does not free the build from that job's gate, because `result == 'success'` re-imposes
+# it - GitHub skips the smoke on a change that skips the job it needs. The push
+# trigger leaves .dockerignore out, so a build the gatekeeper's gate reaches owes push nothing and
+# passes, and one it does not reach fails on that file.
+# result_gate <fixture> <docker job's if:>: the docker job needs the gatekeeper under that if:.
+result_gate() {
+  root=$(fixture "$1")
   gate_probe "$root" "  docker:
-    needs: changes
-    if: $shape
+    needs: gatekeeper
+    if: $2
     runs-on: ubuntu-24.04
-"
+" "$gatekeeper"
+  drop_path "$root" .dockerignore
   run_check "$root"
-  check "if: $shape passes" "$(is "$status" 0)"
-  case $shape in
-    *needs.changes.outputs.img*)
-      check "  and reads the filter beside it" "$(contains "$out" 'jobs.docker.if (jobs.changes filter img)')" ;;
-  esac
-done
-
-# changes_if <root> <expression>: gates the dorny/paths-filter job itself, as ci.yaml gates the
-# changes job its worker-image call needs.
-changes_if() {
-  python3 - "$1/.github/workflows/image.yaml" "$2" <<'PYEOF'
-import sys
-path, expression = sys.argv[1], sys.argv[2]
-text = open(path).read()
-marker = "  changes:\n    runs-on: ubuntu-24.04\n"
-assert marker in text, "no changes job to gate"
-open(path, "w").write(text.replace(marker, f"  changes:\n    if: {expression}\n    runs-on: ubuntu-24.04\n"))
-PYEOF
 }
+inherited="image.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run"
+result_gate gate-result-requires-success "always() && needs.gatekeeper.result == 'success'"
+check "result == 'success' pulls in the named job's gate, even past always()" "$(is "$status" 0)"
+check "  and says so" "$(contains "$out" "$inherited")"
 
-root=$(fixture gate-event-on-changes)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-"
-changes_if "$root" "\${{ github.event.action != 'closed' && !github.event.pull_request.draft }}"
-run_check "$root"
-check "both event terms on the needed changes job pass" "$(is "$status" 0)"
-check "  and the build job's filter is still read" "$(contains "$out" 'jobs.docker.if (jobs.changes filter img)')"
+result_gate gate-result-admits-skipped "always() && needs.gatekeeper.result != 'failure'"
+check "result != 'failure' admits skipped, so it stays neutral" "$(is "$status" 1)"
+check "  and push is checked" "$(contains "$out" 'image.yaml on.push.paths does not cover .dockerignore')"
 
-# The control: the changes job's if: is read, so a positive draft test there is refused.
-root=$(fixture gate-event-on-changes-refused)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-"
-changes_if "$root" "github.event.pull_request.draft"
-run_check "$root"
-check "a positive draft test on the needed changes job is refused" "$(is "$status" 1)"
-check "  and names that job" "$(contains "$out" 'jobs.changes builds or calls an image, and its if: is narrowed by')"
+result_gate gate-result-or-skipped "always() && (needs.gatekeeper.result == 'success' || needs.gatekeeper.result == 'skipped')"
+check "an || that includes 'skipped' stays neutral" "$(is "$status" 1)"
+check "  so the named job's gate is not pulled in" "$(is "$(contains "$out" 'jobs.gatekeeper.if')" false)"
 
-# ci.yaml's shape: the changes job every image gate is inherited from skips a merge-group re-run
-# attempt, which runs on the commit attempt 1 ran on, so the build's coverage is unchanged and
-# the filter beside the gate is still read.
-root=$(fixture gate-attempt-on-changes)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-"
-changes_if "$root" "\${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
-run_check "$root"
-check "the merge-group re-run guard on the needed changes job passes" "$(is "$status" 0)"
-check "  and the build job's filter is still read" "$(contains "$out" 'jobs.docker.if (jobs.changes filter img)')"
+result_gate gate-result-requires-success-bang-cancelled "\"!cancelled() && needs.gatekeeper.result == 'success'\""
+check "the same, past !cancelled() rather than always()" "$(is "$status" 0)"
+check "  and says so" "$(contains "$out" "$inherited")"
 
-# The control: the same guard against any other attempt skips the first attempt of a change, so
-# it is refused on the needed job too.
-root=$(fixture gate-attempt-on-changes-refused)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-"
-changes_if "$root" "\${{ github.event_name != 'merge_group' || github.run_attempt == '2' }}"
-run_check "$root"
-check "an attempt test the allowlist does not admit is refused on the needed job" "$(is "$status" 1)"
-check "  and names that job" "$(contains "$out" 'jobs.changes builds or calls an image, and its if: is narrowed by')"
+echo "case: a result comparison is compared case-insensitively, as GitHub does"
+result_gate gate-result-capital-success "always() && needs.gatekeeper.result == 'Success'"
+check "result == 'Success' is read like 'success'" "$(contains "$out" "$inherited")"
+
+result_gate gate-result-capital-skipped "always() && needs.gatekeeper.result != 'FAILURE'"
+check "result != 'FAILURE' still admits skipped" "$(is "$status" 1)"
+check "  so the named job's gate is not pulled in" "$(is "$(contains "$out" 'jobs.gatekeeper.if')" false)"
 
 echo "case: the draft term is admitted only under pull request triggers that list ready_for_review"
 # A draft's head that the draft term skips is built once the draft is marked ready only by a
@@ -978,8 +840,8 @@ echo "case: the draft term is admitted only under pull request triggers that lis
 # on the same paths, with `types: [<types>]` when given and GitHub's default types when not. It
 # also gives image.yaml's building job, its last, a step after the build, and image.yaml a job
 # that builds nothing, so neither that job nor a call of image.yaml only builds and the other
-# direction (case 6: a pull request trigger whose filters match a file no build reads) is not
-# owed here; these cases are about the draft term.
+# direction (a pull request trigger whose filters match a file no build reads) is not owed here;
+# these cases are about the draft term.
 on_pull_request() {
   local file=$1 types=${2:-}
   sed -i 's|^  push:$|  pull_request:|' "$file"
@@ -989,11 +851,10 @@ on_pull_request() {
   printf '      - run: echo tested\n  tested:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo tested\n' \
     >> "$(dirname "$file")/image.yaml"
 }
-draft_build="  docker:
-    needs: changes
-    if: \${{ !github.event.pull_request.draft && needs.changes.outputs.img == 'true' }}
+draft_build='  docker:
+    if: "!github.event.pull_request.draft"
     runs-on: ubuntu-24.04
-"
+'
 without_ready="opened, synchronize, reopened, closed"
 with_ready="opened, synchronize, reopened, ready_for_review, closed"
 
@@ -1025,59 +886,35 @@ run_check "$root"
 check "the draft term on the build step itself is refused the same way" "$(is "$status" 1)"
 check "  and names the step" "$(contains "$out" "jobs.docker step 'an unnamed step' builds or calls an image and its if: skips a draft")"
 
-# called_draft <name> [types]: a draft-gated build in a called workflow, whose caller runs on
-# pull_request with those types.
 called_draft() {
   root=$(fixture "$1")
-  callers "$root" "$all_inputs"
+  callers "$root"
   sed -i 's|^  docker:$|&\n    if: "!github.event.pull_request.draft"|' "$root/.github/workflows/image.yaml"
-  on_pull_request "$root/.github/workflows/release.yaml" "${2:-}"
+  on_pull_request "$root/.github/workflows/caller.yaml" "${2:-}"
   run_check "$root"
 }
 called_draft draft-called-default-types
 check "a called draft-gated build whose caller's pull_request lacks ready_for_review is refused" "$(is "$status" 1)"
-check "  and names the caller's trigger" "$(contains "$out" 'release.yaml on.pull_request, which runs it, does not list ready_for_review')"
+check "  and names the caller's trigger" "$(contains "$out" 'caller.yaml on.pull_request, which runs it, does not list ready_for_review')"
 called_draft draft-called-with-ready "$with_ready"
 check "a called draft-gated build whose caller's pull_request lists ready_for_review passes" "$(is "$status" 0)"
 
-root=$(fixture draft-on-changes-without-ready)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-"
-changes_if "$root" "\${{ github.event.action != 'closed' && !github.event.pull_request.draft }}"
+root=$(fixture draft-on-needed-without-ready)
+needed_if "$root" "\${{ github.event.action != 'closed' && !github.event.pull_request.draft }}"
 on_pull_request "$root/.github/workflows/image.yaml" "$without_ready"
 run_check "$root"
-check "the draft term on the needed changes job is refused the same way" "$(is "$status" 1)"
-check "  and names that job" "$(contains "$out" 'jobs.changes builds or calls an image and its if: skips a draft')"
+check "the draft term on a needed job is refused the same way" "$(is "$status" 1)"
+check "  and names that job" "$(contains "$out" 'jobs.gatekeeper builds or calls an image and its if: skips a draft')"
 
 root=$(fixture closed-without-ready)
 gate_probe "$root" "  docker:
-    needs: changes
-    if: github.event.action != 'closed' && needs.changes.outputs.img == 'true'
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
 "
 on_pull_request "$root/.github/workflows/image.yaml" "$without_ready"
 run_check "$root"
 check "github.event.action != 'closed' alone needs no ready_for_review" "$(is "$status" 0)"
 
-# The draft term inside the filters clause is one more || term, which only widens: it skips no
-# draft (a draft whose diff the filter matches still builds), so it owes no ready_for_review.
-root=$(fixture draft-widening-in-filters-clause)
-gate_probe "$root" "  docker:
-    needs: changes
-    if: \${{ needs.changes.outputs.img == 'true' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
-"
-on_pull_request "$root/.github/workflows/image.yaml" "$without_ready"
-run_check "$root"
-check "a draft term ||-joined into the filters clause needs no ready_for_review" "$(is "$status" 0)"
-check "  and the filter is still read" "$(contains "$out" 'jobs.docker.if (jobs.changes filter img)')"
-check "  and no draft skip is reported" "$(is "$(contains "$out" 'skips a draft')" false)"
-
-# draft_on <name> <on: block>: a draft-gated build in image.yaml whose whole `on:` is the given
-# block, with on_pull_request's job that builds nothing beside it.
 draft_on() {
   root=$(fixture "$1")
   gate_probe "$root" "$draft_build"
@@ -1121,49 +958,19 @@ draft_on draft-types-string-other "on:
 check "a string types: opened is refused" "$(is "$status" 1)"
 check "  and names on.pull_request" "$(contains "$out" 'image.yaml on.pull_request, which runs it, does not list ready_for_review')"
 
-echo "case: needs.<job>.result is neutral only when it admits 'skipped'"
-# The live shape this guards: envoy-smoke tidied up to reuse envoy-go's setup. always() does not
-# free the build from envoy-go's gate, because `result == 'success'` re-imposes it — GitHub
-# skips the smoke on a change that skips envoy-go, which is #1562's regression exactly.
-root=$(fixture gate-result-requires-success)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: always() && needs.gatekeeper.result == 'success' && needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "result == 'success' pulls in the named job's gate, even past always()" "$(is "$status" 1)"
-check "names the job it came from" "$(contains "$out" 'jobs.gatekeeper.if (jobs.changes filter narrow)')"
-
-root=$(fixture gate-result-admits-skipped)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: always() && needs.gatekeeper.result != 'failure' && needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "result != 'failure' admits skipped, so it stays neutral" "$(is "$status" 0)"
-
-root=$(fixture gate-result-or-skipped)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: always() && (needs.gatekeeper.result == 'success' || needs.gatekeeper.result == 'skipped') && needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "an || that includes 'skipped' stays neutral" "$(is "$status" 0)"
-
-root=$(fixture gate-result-requires-success-bang-cancelled)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: \"!cancelled() && needs.gatekeeper.result == 'success' && needs.changes.outputs.img == 'true'\"
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "the same, past !cancelled() rather than always()" "$(is "$status" 1)"
+run_step() {
+  local root=$1 body=$2
+  python3 - "$root/.github/workflows/image.yaml" "$body" <<'PYEOF'
+import sys
+path, body = sys.argv[1], sys.argv[2]
+indented = "\n".join("          " + line for line in body.replace("\\n", "\n").splitlines())
+text = open(path).read()
+head, _, _ = text.partition("      - uses: docker/build-push-action@v6")
+open(path, "w").write(f"{head}      - name: Build\n        run: |\n{indented}\n")
+PYEOF
+}
 
 echo "case: a build step's own if: is a gate too, and is allowlisted the same way"
-# step_if <root> <expression>: names and gates the build-push-action step itself.
 step_if() {
   local root=$1 expression=$2
   python3 - "$root/.github/workflows/image.yaml" "$expression" <<'PYEOF'
@@ -1175,39 +982,18 @@ replacement = "      - name: Build image\n        uses: docker/build-push-action
 open(path, "w").write(text.replace(marker, replacement))
 PYEOF
 }
-unchanged="  docker:
-    runs-on: ubuntu-24.04
-"
-
-root=$(fixture step-gate-complete)
-gate_probe "$root" "$unchanged"
-step_if "$root" "needs.changes.outputs.img == 'true'"
-run_check "$root"
-check "a complete gate on the step passes" "$(is "$status" 0)"
-check "and is named" "$(contains "$out" "jobs.docker step 'Build image' if (jobs.changes filter img)")"
-
-root=$(fixture step-gate-narrow)
-gate_probe "$root" "$unchanged"
-step_if "$root" "needs.changes.outputs.narrow == 'true'"
-run_check "$root"
-check "a narrow gate on the step fails" "$(is "$status" 1)"
-check "names an input it drops" "$(contains "$out" 'does not cover package.json')"
-
 root=$(fixture step-gate-unreadable)
-gate_probe "$root" "$unchanged"
 step_if "$root" "github.ref == 'refs/heads/main'"
 run_check "$root"
 check "a step gate this check cannot evaluate is refused" "$(is "$status" 1)"
 check "quotes the term" "$(contains "$out" "is narrowed by \`github.ref == 'refs/heads/main'\`")"
 
 root=$(fixture step-gate-vars)
-gate_probe "$root" "$unchanged"
 step_if "$root" "vars.RUN_IT"
 run_check "$root"
 check "a step gate on vars is refused too" "$(is "$status" 1)"
 
 root=$(fixture step-gate-false)
-gate_probe "$root" "$unchanged"
 step_if "$root" "false"
 run_check "$root"
 check "a step gate of false is refused too" "$(is "$status" 1)"
@@ -1221,8 +1007,8 @@ check "a call-mode term in the build step's own if: is refused" "$(is "$status" 
 check "  and quotes the term" "$(contains "$out" "step 'Build image' builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"
 
 echo "case: one gate is admitted as data, for one workflow and one job and no other"
-# The live shape: the browser image's build step is skipped where the published image was
-# already built from the tree's Dockerfile, which no path filter can say. The hatch is an entry
+# The live shape: the CI image's matrix job is skipped where the published image already
+# carries the tree's recipe, which no path filter can say. The hatch is an entry
 # in PINNED_IMAGE_GATES, keyed to the workflow, the job and the term's exact text.
 #
 # pin_gate <root> <workflow file> <job id> <term>: replaces the symlinked checker with a copy
@@ -1245,14 +1031,12 @@ PYEOF
 published="steps.decide.outputs.publish == 'true'"
 
 root=$(fixture pinned-gate-unlisted)
-gate_probe "$root" "$unchanged"
 step_if "$root" "$published"
 run_check "$root"
 check "a gate on what the package already serves is refused unlisted" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "is narrowed by \`$published\`")"
 
 root=$(fixture pinned-gate-listed)
-gate_probe "$root" "$unchanged"
 step_if "$root" "$published"
 pin_gate "$root" ".github/workflows/image.yaml" "docker" "$published"
 run_check "$root"
@@ -1263,7 +1047,6 @@ check "  and the excusal names the if: it was read in" \
 # Keyed to one job: the same term in a job no entry names is refused, and the entry that
 # excused nothing fails beside it rather than standing as an exemption nobody reviews again.
 root=$(fixture pinned-gate-other-job)
-gate_probe "$root" "$unchanged"
 step_if "$root" "$published"
 pin_gate "$root" ".github/workflows/image.yaml" "changes" "$published"
 run_check "$root"
@@ -1277,7 +1060,6 @@ check "  and the entry that excused nothing fails too" \
 # hold at all is passed over, since this check runs over the fixtures here as well as over the
 # repository, so the second workflow is a real one.)
 root=$(fixture pinned-gate-other-workflow)
-gate_probe "$root" "$unchanged"
 step_if "$root" "$published"
 cat > "$root/.github/workflows/other.yaml" <<'YAML'
 name: Other
@@ -1296,20 +1078,10 @@ check "  and quotes the term" "$(contains "$out" "is narrowed by \`$published\`"
 check "  and the entry that excused nothing fails too" \
   "$(contains "$out" "PINNED_IMAGE_GATES names .github/workflows/other.yaml job docker term")"
 
-# An entry excuses its own term and nothing beside it: the filter gate in the same `if:` is
-# read as it always was, so a filter that drops an input still fails.
-root=$(fixture pinned-gate-beside-a-filter)
-gate_probe "$root" "$unchanged"
-step_if "$root" "needs.changes.outputs.narrow == 'true' && $published"
-pin_gate "$root" ".github/workflows/image.yaml" "docker" "$published"
-run_check "$root"
-check "the filter beside an excused term still decides" "$(is "$status" 1)"
-check "  and names the input that filter drops" "$(contains "$out" 'does not cover package.json')"
-
 echo "case: a file computed into a build's inputs is data, and then read like the context"
-# The live shape: browser-image.yaml's build step writes a `labels:` whose value is the recipe
-# hash its row step computes with .github/scripts/ci_images.py, so that file decides the bytes
-# the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
+# The live shape: ci-image-build.yaml's build leg writes `labels:` using the recipe hash
+# its prepare job computes with .github/scripts/ci_images.py. That file also selects the
+# platforms, while no `COPY` names it and no key of the build step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
 # computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
@@ -1330,8 +1102,6 @@ PYEOF
   chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
 }
 
-# Nothing is inferred from a file sitting in the tree: unlisted, it is no input of this build,
-# and the trigger that leaves it out is left alone.
 root=$(fixture computed-input-unlisted)
 mkdir -p "$root/scripts"
 echo 'print("the hash the labels: carries")' > "$root/scripts/recipe.py"
@@ -1378,7 +1148,6 @@ check "an entry naming a file this tree has not got fails" "$(is "$status" 1)"
 check "  and says which path" \
   "$(contains "$out" 'COMPUTED_BUILD_INPUTS names scripts/gone.py, which this tree has not got')"
 
-# V5: an action that builds an image and is not the one this check reads.
 root=$(fixture tripwire-bake-action)
 python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
 import sys
@@ -1506,8 +1275,6 @@ run_step "$root" 'docker pull debian:trixie-slim'
 run_check "$root"
 check "a run step that does not build is not flagged" "$(contains "$out" 'this check covered 0 image builds')"
 
-# extra_step <root> <run body>: appends a run step to the fixture's docker job, leaving the
-# readable build-push-action build in place. A literal \n in the body is a newline.
 extra_step() {
   local root=$1 body=$2
   python3 - "$root/.github/workflows/image.yaml" "$body" <<'PYEOF'
@@ -1554,8 +1321,6 @@ PYEOF
   chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
 }
 
-# allowlist <root> <step id> <hits> <reason>: NOT_A_BUILD_STEPS naming one step of the fixture's
-# docker job as building nothing, pinned to <hits> - the reviewed edit a refusal asks for.
 allowlist() {
   list_step "$1" NOT_A_BUILD_STEPS "$2" "$3" "$4"
 }
@@ -1566,24 +1331,25 @@ allowlist() {
 plumbing_reason="the fixture pins it as plumbing of the image build"
 
 echo "case: every build shape is refused, and only a listed step is excused"
-# A table, not single literals: every row is a real invocation, asserting the refusal, that the
-# step is named and that the matched text is printed, so no row can pass on the zero-build
-# guard. `\n` in a body is a newline: a build under a wrapper, or after an inspecting command,
-# is the shape that hid an escape hatch in every pattern-based veto this replaced.
+# Put each shape in a separately named step so one checker run can exercise the entire table.
+# A refusal for one step cannot satisfy another step's assertions. Escaped newlines still make
+# multi-line run bodies, including builds after a command that only inspects.
+root=$(fixture build-shapes)
+declare -a build_labels=()
+declare -A build_kinds=() build_diagnostics=()
 while IFS='|' read -r label certain body; do
   [ -n "$label" ] || continue
-  root=$(fixture "build-$label")
-  run_step "$root" "$body"
-  run_check "$root"
-  check "build shape $label is refused" "$(is "$status" 1)"
-  check "  and names the step" "$(contains "$out" "Build builds an image in a run step")"
-  check "  and prints the whole command" "$(contains "$out" "builds an image in a run step ('")"
-  if [ "$certain" = "yes" ]; then
-    check "  and the list is not offered for a certain build" "$(contains "$out" "This shape cannot be listed in NOT_A_BUILD_STEPS")"
-  else
-    check "  and the last remedy asks for an id and an entry" "$(contains "$out" "give the step an \`id:\` and add")"
+  if [[ -v 'build_kinds[$label]' ]]; then
+    echo "duplicate build shape: $label" >&2
+    exit 1
   fi
-done <<'BUILDS'
+  build_labels+=("$label")
+  build_kinds[$label]=$certain
+  printf '      - name: Build %s\n        run: |\n' "$label"
+  while IFS= read -r line; do
+    printf '          %s\n' "$line"
+  done <<<"${body//\\n/$'\n'}"
+done >> "$root/.github/workflows/image.yaml" <<'BUILDS'
 docker-build-f-docker|yes|docker build -f docker/Dockerfile .
 docker-buildx-build-load|yes|docker buildx build --load -f docker/Dockerfile .
 docker-buildx-b-load|yes|docker buildx b --load -f docker/Dockerfile .
@@ -1712,6 +1478,25 @@ docker-compose-f-x-2|yes|docker compose -f x.yml run app true
 docker-compose-f-x-3|yes|docker compose -f x.yml watch
 docker-compose-f-x-4|yes|docker compose -f x.yml up -d -e X=--no-build
 BUILDS
+run_check "$root"
+prefix='::error file=.github/workflows/image.yaml::.github/workflows/image.yaml: Build '
+while IFS= read -r line; do
+  [[ $line == "$prefix"* ]] || continue
+  diagnostic=${line#"$prefix"}
+  label=${diagnostic%% *}
+  build_diagnostics[$label]=$diagnostic
+done <<< "$out"
+for label in "${build_labels[@]}"; do
+  diagnostic=${build_diagnostics[$label]-}
+  check "build shape $label is refused" "$([[ $status == 1 && -n $diagnostic ]] && echo true || echo false)"
+  check "  and names the step" "$(contains "$diagnostic" "^$label builds an image in a run step")"
+  check "  and prints the whole command" "$(contains "$diagnostic" "builds an image in a run step ('")"
+  if [ "${build_kinds[$label]}" = "yes" ]; then
+    check "  and the list is not offered for a certain build" "$(contains "$diagnostic" "This shape cannot be listed in NOT_A_BUILD_STEPS")"
+  else
+    check "  and the last remedy asks for an id and an entry" "$(contains "$diagnostic" "give the step an \`id:\` and add")"
+  fi
+done
 
 # The continuation form cannot go in the table: its body spans two lines.
 root=$(fixture build-continuation)
@@ -1827,8 +1612,6 @@ check "  and the remedy asks for an id" "$(contains "$out" "give the step an \`i
 check "  and the entry matching nothing fails too" "$(contains "$out" "which matches 0 steps that build")"
 
 echo "case: T1 - two unnamed steps are two steps, not one"
-# Both collapse to "an unnamed step", so a name-keyed entry excused whichever came first and
-# the other's build with it. Neither has an id, so neither can be listed at all.
 root=$(fixture listed-two-unnamed)
 python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
 import sys
@@ -1956,8 +1739,6 @@ run_check "$root"
 check "both lines are printed" "$(contains "$out" "('docker run --rm golang go build ./...', 'docker run --rm golang go build ./...')")"
 
 echo "case: P2 - a certain build cannot be listed, whatever its entry says"
-# A `--load` build is the anchored shape with nothing in its own text to say otherwise, so no
-# entry can vouch for it and the list is not offered.
 root=$(fixture unlistable-buildx-load)
 extra_step "$root" "docker buildx build --load --file docker/Dockerfile ."
 step_id "$root" "Extra" "really-builds"
@@ -1994,8 +1775,6 @@ check "the earthly entry is refused" "$(is "$status" 1)"
 check "  and says it cannot be listed" "$(contains "$out" "cannot be:")"
 
 echo "case: P3 - an inner step under a caller with no id cannot be listed"
-# Keyed by its bare id, it answered to an entry written for a job-level step of the same id,
-# and inherited that entry the moment the job-level step was removed.
 root=$(fixture composite-caller-without-id)
 mkdir -p "$root/.github/actions/helper"
 cat > "$root/.github/actions/helper/action.yml" <<'YAML'
@@ -2088,8 +1867,6 @@ allowlist "$root" "lints-only" "'docker buildx build --check -f docker/Dockerfil
 run_check "$root"
 check "the lint is excused once listed" "$(is "$status" 0)"
 
-# The same entry, with --check swapped for --load: the pinned command no longer matches, and
-# the swapped command is certain, so no entry can cover it.
 root=$(fixture inspecting-swapped-to-build)
 extra_step "$root" "docker buildx build --load -f docker/Dockerfile ."
 step_id "$root" "Extra" "lints-only"
@@ -2210,27 +1987,7 @@ extra_step "$root" "docker compose exec app go run ./cmd/x"
 run_check "$root"
 check "compose exec running a go program is not a build" "$(is "$status" 0)"
 
-echo "case: a result comparison is compared case-insensitively, as GitHub does"
-root=$(fixture gate-result-capital-success)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: always() && needs.gatekeeper.result == 'Success' && needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "result == 'Success' is read like 'success'" "$(is "$status" 1)"
-
-root=$(fixture gate-result-capital-skipped)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    if: always() && needs.gatekeeper.result != 'FAILURE' && needs.changes.outputs.img == 'true'
-    runs-on: ubuntu-24.04
-" "$gatekeeper"
-run_check "$root"
-check "result != 'FAILURE' still admits skipped" "$(is "$status" 0)"
-
 echo "case: a local action is read, not trusted"
-# local_action <root> <action.yml body>: replaces the build step with a ./ action that has it.
 local_action() {
   local root=$1 body=$2
   mkdir -p "$root/.github/actions/local"
@@ -2288,7 +2045,6 @@ run_check "$root"
 check "a local node20 action is refused, since its program is unread" "$(is "$status" 1)"
 check "  and says how to admit it" "$(contains "$out" 'add this action to NON_BUILDING_ACTIONS')"
 
-# The three local composites are READ, not named: appending a build to one must be seen.
 root=$(fixture local-action-composite-appended)
 mkdir -p "$root/.github/actions/setup-bun"
 cat > "$root/.github/actions/setup-bun/action.yml" <<'ACTION'
@@ -2322,10 +2078,6 @@ run_check "$root"
 check "a JavaScript action is admitted, so zero builds is what fails" "$(contains "$out" 'this check covered 0 image builds')"
 
 echo "case: a ./ action under a second checkout of this repository is that action here"
-# base_action <root> <checkout path, or empty for none> <uses>: the fixture's build moved into a
-# local composite action, and a job that runs it through a second checkout of this same
-# repository — one checkout at the root, one at <checkout path>, and <uses> in place of the
-# build step.
 base_action() {
   local root=$1 path=$2 uses=$3 repository=${4:-} second=""
   mkdir -p "$root/.github/actions/builder"
@@ -2375,11 +2127,10 @@ run_check "$root"
 check "a uses under the job's checkout at base is read as this tree's action" "$(is "$status" 0)"
 check "  and its build counts" "$(contains "$out" '(1 image build(s))')"
 check "  and its image inputs are checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs')"
-# Read, not skipped: the trigger is still held to the inputs of the image that action builds.
 drop_path "$root" "packages/app/**"
 run_check "$root"
 check "an input that action's build reads is still owed" "$(is "$status" 1)"
-check "  and the uncovered file is named" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3)")"
+check "  and the uncovered file is named" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3)")"
 
 for written in ./base base/; do
   root=$(fixture "base-checkout-path-$(echo "$written" | tr './' '--')")
@@ -2432,10 +2183,47 @@ run_check "$root"
 check "a foreign workflow_call is refused" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" 'acme/ci/.github/workflows/image.yml@v1')"
 
+results_pair() {
+  local root=$1 file=$2 uses=$3
+  cat > "$root/.github/workflows/ci-results.yaml" <<'YAML'
+name: CI results
+on:
+  workflow_call:
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+  cat > "$root/.github/workflows/$file" <<YAML
+name: CI results push
+on:
+  push:
+    paths:
+      - "package.json"
+      - "packages/app/**"
+      - "docker/**"
+      - ".dockerignore"
+      - ".github/workflows/ci-results.yaml"
+      - ".github/workflows/$file"
+jobs:
+  ci-results:
+    uses: $uses
+YAML
+}
+
+echo "case: a call of this repository's own workflow by the repository's name, at main, is refused"
+root=$(fixture results-call-main)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, a workflow outside this repository')"
+
 echo "case: a github.event_name conjunct narrows which events trigger the build"
-# two_events <root> <if:>: image.yaml triggered by pull_request, whose paths cover every input and
-# drop the dist the .dockerignore drops (so they match no file the build does not read), and by
-# push, whose paths leave out .dockerignore, with the building job carrying that if:.
 two_events() {
   local root=$1 condition=$2
   cat > "$root/.github/workflows/image.yaml" <<YAML
@@ -2469,7 +2257,6 @@ jobs:
 YAML
 }
 
-# The control: with no event term, push owes .dockerignore and fails.
 root=$(fixture event-control)
 two_events "$root" "always()"
 run_check "$root"
@@ -2507,14 +2294,8 @@ check "!= 'pull_request' leaves push owed" "$(is "$status" 1)"
 check "  and names push's gap" "$(contains "$out" 'image.yaml on.push.paths does not cover .dockerignore')"
 
 root=$(fixture event-on-needed-job)
-gate_probe "$root" "  docker:
-    needs: [changes, gatekeeper]
-    runs-on: ubuntu-24.04
-" "  gatekeeper:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo gate"
+sed -i 's|^  docker:$|  gatekeeper:\n    if: github.event_name == '"'"'workflow_dispatch'"'"'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo gate\n  docker:\n    needs: gatekeeper|' \
+  "$root/.github/workflows/image.yaml"
 run_check "$root"
 check "an event term on a needed job narrows the build too" "$(is "$status" 0)"
 check "  so push is not checked" "$(contains "$out" 'image.yaml on.push.paths: not checked, since jobs.gatekeeper.if admits no push run')"
@@ -2537,8 +2318,6 @@ ${{ 'pull_request' == github.event_name }}
 SHAPES
 
 echo "case: !github.event.pull_request.draft is neutral only beside ready_for_review"
-# draft_gate <root> <line under pull_request:>: adds a pull_request trigger to the fixture, whose
-# paths match exactly the files the build reads, and skips the building job on a draft.
 draft_gate() {
   local root=$1 line=$2
   sed -i "s|^  workflow_dispatch:\$|  pull_request:\n$line\n    paths:\n      - \"package.json\"\n      - \"packages/app/**\"\n      - \"!packages/app/dist/**\"\n      - \"docker/**\"\n      - \".dockerignore\"\n      - \".github/workflows/image.yaml\"\n&|" "$root/.github/workflows/image.yaml"
@@ -2567,98 +2346,6 @@ two_events "$root" "\${{ !github.event.pull_request.draft && github.event_name =
 run_check "$root"
 check "a draft term as one && conjunct beside an event term passes" "$(is "$status" 0)"
 
-echo "case: the router's shape: a pull_request-only call behind a draft-skipped changes job"
-# ci_router <root> <filter lines> [quantifier]: image.yaml becomes a called workflow with no path
-# trigger, and ci.yaml calls it as the router does: triggered by pull_request (with
-# ready_for_review), push and merge_group, none filtered by path; a changes job skipped on a draft,
-# whose paths-filter step runs under the quantifier (default some); the calling job admitted on
-# pull_request only and gated on one filter. The build reads the Actions cache under its own scope
-# and writes it only on main, as worker-image.yaml does.
-ci_router() {
-  local root=$1 gate=$2 quantifier=${3:-some}
-  cat > "$root/.github/workflows/image.yaml" <<'YAML'
-name: Image
-on:
-  workflow_call:
-  workflow_dispatch:
-jobs:
-  docker:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile
-          cache-from: type=gha,scope=worker-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
-YAML
-  cat > "$root/.github/workflows/ci.yaml" <<YAML
-name: CI
-on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-  push:
-    branches: [main]
-  merge_group:
-    types: [checks_requested]
-jobs:
-  changes:
-    if: \${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
-    outputs:
-      worker_image: \${{ steps.filter.outputs.worker_image }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: dorny/paths-filter@v4
-        id: filter
-        with:
-          predicate-quantifier: $quantifier
-          filters: .github/ci-filters.yaml
-  worker-image:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true'
-    uses: ./.github/workflows/image.yaml
-YAML
-  cat > "$root/.github/ci-filters.yaml" <<YAML
-worker_image:
-$gate
-YAML
-}
-
-# The same inputs, with packages/app named by what the .dockerignore keeps of it, so the filter
-# matches only files the build reads.
-router_inputs="  - 'package.json'
-  - 'packages/app/package.json'
-  - 'packages/app/src/**'
-  - 'docker/**'
-  - '.dockerignore'
-  - '.github/workflows/image.yaml'"
-
-root=$(fixture router-green)
-ci_router "$root" "$router_inputs"
-run_check "$root"
-check "the router's shape passes" "$(is "$status" 0)"
-check "  checks pull_request through the call's gate" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image)')"
-check "  and not push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
-check "  nor merge_group" "$(contains "$out" 'ci.yaml on.merge_group: not checked, since jobs.worker-image.if admits no merge_group run')"
-
-root=$(fixture router-gap)
-ci_router "$root" "$(printf '%s\n' "$router_inputs" | grep -v '.dockerignore')"
-run_check "$root"
-check "a filter missing an input fails" "$(is "$status" 1)"
-check "  and names it" "$(contains "$out" 'jobs.changes filter worker_image) does not cover .dockerignore')"
-
-root=$(fixture router-no-ready-for-review)
-ci_router "$root" "$all_inputs"
-sed -i 's|types: \[opened, reopened, synchronize, ready_for_review\]|types: [opened, reopened, synchronize]|' \
-  "$root/.github/workflows/ci.yaml"
-run_check "$root"
-check "the draft-skipped changes job fails without ready_for_review" "$(is "$status" 1)"
-check "  and names the job and the remedy" "$(contains "$out" 'jobs.changes builds or calls an image and its if: .*add ready_for_review to the pull_request types')"
-
-# pr_trigger <root>: a pull_request trigger with the push trigger's paths beside it.
 pr_trigger() {
   sed -i 's|^  workflow_dispatch:|  pull_request:\n    paths:\n      - "package.json"\n      - "packages/app/**"\n      - "docker/**"\n      - ".dockerignore"\n      - ".github/workflows/image.yaml"\n  workflow_dispatch:|' \
     "$1/.github/workflows/image.yaml"
@@ -2701,91 +2388,41 @@ printf '  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo test\n
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 
-echo "case: a pull request gate on a job that only builds matches a file no build reads"
-root=$(fixture pr-gated-build)
-sed -i 's|^  workflow_dispatch:|  pull_request:\n&|' "$root/.github/workflows/image.yaml"
-gate_build_job "$root" "  - 'package.json'
-  - 'packages/**'
-  - 'docker/**'
-  - '.dockerignore'
-  - '.github/workflows/image.yaml'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "  names the gate, a file and how many more" "$(contains "$out" 'image.yaml on.pull_request + jobs.docker.if (jobs.changes filter gated) matches packages/[a-z/.]* and 1 more, which no image build reads')"
-sed -i "s|^  - 'packages/\*\*'|  - 'packages/app/package.json'\n  - 'packages/app/src/**'|" \
-  "$root/.github/ci-filters.yaml"
-run_check "$root"
-check "passes once the filter is narrowed" "$(is "$status" 0)"
-check "  and says so" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated): matches only files its image builds read')"
-
-root=$(fixture pr-gated-build-and-test)
-sed -i 's|^  workflow_dispatch:|  pull_request:\n&|' "$root/.github/workflows/image.yaml"
-gate_build_job "$root" "  - 'package.json'
-  - 'packages/**'
-  - 'docker/**'
-  - '.dockerignore'
-  - '.github/workflows/image.yaml'"
-printf '      - run: echo test\n' >> "$root/.github/workflows/image.yaml"
-run_check "$root"
-check "a building job that also runs a step of its own is left alone" "$(is "$status" 0)"
-check "  and says why" "$(contains "$out" 'not checked for files no image build reads, since jobs.changes filter gated gates jobs.docker, which does more than build an image')"
-
-echo "case: the router's call of a build-only workflow, gated on a filter that matches a file no build reads"
-# The inputs, with a `!` pattern for the dist the .dockerignore drops: under some-with-excludes
-# the filter then matches only files the build reads.
-excluding_inputs="$all_inputs
-  - '!**/dist/**'"
-
-root=$(fixture router-over-broad)
-ci_router "$root" "$all_inputs"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "  names the gate and the file" "$(contains "$out" 'ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image) matches packages/app/dist/out.js, which no image build reads')"
-check "  and the remedy" "$(contains "$out" 'under predicate-quantifier: some-with-excludes, a `!` pattern excludes')"
-ci_router "$root" "$excluding_inputs" some-with-excludes
-run_check "$root"
-check "passes once some-with-excludes and a ! pattern drop the dist" "$(is "$status" 0)"
-check "  and says so" "$(contains "$out" 'jobs.changes filter worker_image): matches only files its image builds read')"
-
-root=$(fixture router-shared-filter)
-ci_router "$root" "$all_inputs"
-printf "  test:\n    needs: changes\n    if: needs.changes.outputs.worker_image == 'true'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo test\n" \
-  >> "$root/.github/workflows/ci.yaml"
-run_check "$root"
-check "a filter that also gates a job doing more than build is left alone" "$(is "$status" 0)"
-check "  and says why" "$(contains "$out" 'not checked for files no image build reads, since jobs.changes filter worker_image gates jobs.test, which does more than build an image')"
-
 echo "case: a called workflow whose job builds and then runs a step of its own"
-# A job is the same job wherever its steps are: ci.yaml's jobs each hold theirs in a workflow of
-# their own, so one that builds an image and then runs a suite against it does more than build,
-# and the filter gating its caller owes the suite's files.
-root=$(fixture router-called-does-more)
-ci_router "$root" "$excluding_inputs" some-with-excludes
+# A job is the same job wherever its steps are: a caller's job holds its steps in the workflow it
+# calls, so one whose called job builds an image and then runs a suite against it does more than
+# build, and the caller's pull request trigger owes the suite's files.
+root=$(fixture called-builds-only)
+callers "$root"
+sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/caller.yaml"
+run_check "$root"
+check "a caller's pull request trigger of a workflow that only builds is held to the files the build reads" "$(is "$status" 1)"
+check "  and names a file no build reads" "$(contains "$out" 'caller.yaml on.pull_request.paths (jobs.image) matches .*, which no image build reads')"
+
+root=$(fixture called-does-more)
+callers "$root"
+sed -i 's|^  push:$|  pull_request:|' "$root/.github/workflows/caller.yaml"
 printf '      - run: echo test\n' >> "$root/.github/workflows/image.yaml"
 run_check "$root"
 check "a caller of a workflow whose job does more is left alone" "$(is "$status" 0)"
-check "  and says why" "$(contains "$out" 'not checked for files no image build reads, since jobs.changes filter worker_image gates jobs.worker-image, which does more than build an image')"
-
-root=$(fixture router-called-builds-only)
-ci_router "$root" "$excluding_inputs" some-with-excludes
-run_check "$root"
-check "the same called file without that step is read as building only" "$(is "$status" 0)"
-check "  and the filter is held to the files the build reads" "$(contains "$out" 'jobs.changes filter worker_image): matches only files its image builds read')"
+check "  and no file is named" "$(is "$(contains "$out" 'which no image build reads')" false)"
 
 echo "case: BUILD_PLUMBING_STEPS is held to the step it pins"
 # The list is how a `run:` step of such a job says it is the build's own plumbing, and it is
 # held to that step: a step that runs something else, or is gone, must not go on being excused.
 root=$(fixture plumbing-pinned)
-ci_router "$root" "$excluding_inputs" some-with-excludes
+pr_trigger "$root"
 extra_step "$root" 'echo "tag=v1" >> "$GITHUB_OUTPUT"'
 step_id "$root" "Extra" "tag"
+run_check "$root"
+check "an unlisted run step makes the job do more, so its pull request trigger is left alone" "$(is "$status" 0)"
 list_step "$root" BUILD_PLUMBING_STEPS "tag" "'echo \"tag=v1\" >> \"\$GITHUB_OUTPUT\"'" "$plumbing_reason"
 run_check "$root"
-check "a pinned run step leaves its job building only" "$(is "$status" 0)"
-check "  and the filter is held to the files the build reads" "$(contains "$out" 'jobs.changes filter worker_image): matches only files its image builds read')"
+check "a pinned run step is read as the build's plumbing" "$(is "$status" 1)"
+check "  so the pull request trigger is held to the files the build reads" \
+  "$(contains "$out" 'image.yaml on.pull_request.paths matches packages/app/dist/out.js, which no image build reads')"
 
 root=$(fixture plumbing-text-moved)
-ci_router "$root" "$excluding_inputs" some-with-excludes
 extra_step "$root" 'echo "tag=v2" >> "$GITHUB_OUTPUT"'
 step_id "$root" "Extra" "tag"
 list_step "$root" BUILD_PLUMBING_STEPS "tag" "'echo \"tag=v1\" >> \"\$GITHUB_OUTPUT\"'" "$plumbing_reason"
@@ -2795,125 +2432,12 @@ check "  and names the entry, the pinned text and the step's" \
   "$(contains "$out" "BUILD_PLUMBING_STEPS pins .github/workflows/image.yaml job docker step id 'tag' to \['echo \"tag=v1\" >> \"\$GITHUB_OUTPUT\"'\], and it runs \['echo \"tag=v2\" >> \"\$GITHUB_OUTPUT\"'\]")"
 
 root=$(fixture plumbing-step-gone)
-ci_router "$root" "$excluding_inputs" some-with-excludes
 list_step "$root" BUILD_PLUMBING_STEPS "tag" "'echo \"tag=v1\" >> \"\$GITHUB_OUTPUT\"'" "$plumbing_reason"
 run_check "$root"
 check "an entry matching no step is refused" "$(is "$status" 1)"
 check "  and says the key names none" "$(contains "$out" "step id 'tag', which matches 0 run steps; an entry must name exactly one")"
 
-root=$(fixture router-push-only)
-ci_router "$root" "$all_inputs"
-sed -i "s|if: github.event_name == 'pull_request' \&\& needs|if: github.event_name == 'push' \&\& needs|" \
-  "$root/.github/workflows/ci.yaml"
-run_check "$root"
-check "a call admitting only push is left alone" "$(is "$status" 0)"
-check "  and no file is named" "$(is "$(contains "$out" 'which no image build reads')" false)"
-
-echo "case: worker_image's ! patterns under predicate-quantifier: some-with-excludes"
-root=$(fixture excludes-green)
-ci_router "$root" "$excluding_inputs" some-with-excludes
-run_check "$root"
-check "! patterns that drop exactly what the build does not read pass" "$(is "$status" 0)"
-check "  checks the gate" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image)')"
-check "  and finds it exact" "$(contains "$out" 'jobs.changes filter worker_image): matches only files its image builds read')"
-
-root=$(fixture excludes-missing)
-ci_router "$root" "$all_inputs" some-with-excludes
-run_check "$root"
-check "a missing ! pattern fails the reverse check" "$(is "$status" 1)"
-check "  and names the file the .dockerignore drops" "$(contains "$out" 'jobs.changes filter worker_image) matches packages/app/dist/out.js, which no image build reads')"
-
-root=$(fixture excludes-input)
-ci_router "$root" "$excluding_inputs
-  - '!docker/**'" some-with-excludes
-run_check "$root"
-check "a ! pattern that drops a file the build reads fails the forward check" "$(is "$status" 1)"
-check "  and names the input" "$(contains "$out" 'jobs.changes filter worker_image) does not cover docker/Dockerfile')"
-
-root=$(fixture excludes-before-include)
-ci_router "$root" "  - '!docker/**'
-$all_inputs" some-with-excludes
-run_check "$root"
-check "an exclusion holds wherever it stands in the list" "$(is "$status" 1)"
-check "  so a later include takes nothing back" "$(contains "$out" 'jobs.changes filter worker_image) does not cover docker/Dockerfile')"
-
-root=$(fixture some-negated)
-ci_router "$root" "$excluding_inputs"
-run_check "$root"
-check "a ! pattern under some is refused" "$(is "$status" 1)"
-check "  and says what some makes of it" "$(contains "$out" "has !\*\*/dist/\*\*, a \`!\` pattern under predicate-quantifier: some, where it matches every file outside")"
-check "  and names the remedy" "$(contains "$out" 'give the step predicate-quantifier: some-with-excludes')"
-
-# The filters are computed from the files of .github/ci-gates, and the one that declares a gating
-# filter is selected by it - a change there can change what the filter selects - though no image
-# build reads it, so the reverse check passes over that one file as it passes over the workflow
-# whose trigger it is. Another gate file, which declares some other filter, is no such file.
-root=$(fixture excludes-gate-file)
-mkdir -p "$root/.github/ci-gates"
-printf 'EXCLUDED = excluded("worker_image", "the image check proves it", [])\n' > "$root/.github/ci-gates/worker-image.py"
-printf 'GATE = gate("app", "app")\n' > "$root/.github/ci-gates/app.py"
-ci_router "$root" "$excluding_inputs
-  - '.github/ci-gates/worker-image.py'" some-with-excludes
-run_check "$root"
-check "a filter naming the gate file that declares it passes" "$(is "$status" 0)"
-check "  and the filter is still held to the build's files" "$(contains "$out" 'jobs.changes filter worker_image): matches only files its image builds read')"
-ci_router "$root" "$excluding_inputs
-  - '.github/ci-gates/worker-image.py'
-  - '.github/ci-gates/app.py'" some-with-excludes
-run_check "$root"
-check "a gate file of another filter is refused" "$(is "$status" 1)"
-check "  and named" "$(contains "$out" 'jobs.changes filter worker_image) matches .github/ci-gates/app.py, which no image build reads')"
-
-root=$(fixture excludes-other-file)
-ci_router "$root" "$excluding_inputs
-  - 'packages/other/**'" some-with-excludes
-run_check "$root"
-check "another file no build reads is still refused" "$(is "$status" 1)"
-check "  and named" "$(contains "$out" 'jobs.changes filter worker_image) matches packages/other/readme.md, which no image build reads')"
-
-# The file a paths-filter step names is read where the action reads it, and one that is not
-# there, or is there and refuses the open, is refused naming it, never read as a gate with no
-# filter.
-root=$(fixture filters-file-absent)
-ci_router "$root" "$excluding_inputs" some-with-excludes
-rm "$root/.github/ci-filters.yaml"
-run_check "$root"
-check "a filters file that is absent is refused" "$(is "$status" 1)"
-check "  and named as absent" \
-  "$(contains "$out" '::error file=.github/ci-filters.yaml::.github/ci-filters.yaml is absent, and a dorny/paths-filter step reads its filters from it')"
-
-root=$(fixture filters-file-refused)
-ci_router "$root" "$excluding_inputs" some-with-excludes
-rm "$root/.github/ci-filters.yaml"
-mkdir "$root/.github/ci-filters.yaml"
-run_check "$root"
-check "a filters file that refuses the open is refused" "$(is "$status" 1)"
-check "  and named as there and refusing it" \
-  "$(contains "$out" '::error file=.github/ci-filters.yaml::.github/ci-filters.yaml is there and refuses the open (IsADirectoryError: Is a directory)')"
-
-# js-yaml, which the action reads the file with, refuses a mapping holding one key twice, so a
-# filters file repeating a filter name is refused naming the file, the key and both lines, never
-# read as its last copy.
-root=$(fixture filters-file-repeated)
-ci_router "$root" "$excluding_inputs" some-with-excludes
-second=$(($(wc -l <"$root/.github/ci-filters.yaml") + 1))
-printf "worker_image:\n  - 'docs/**'\n" >> "$root/.github/ci-filters.yaml"
-run_check "$root"
-check "a filters file that holds one filter name twice is refused" "$(is "$status" 1)"
-check "  and named, with the key and the line of each copy" \
-  "$(contains "$out" "::error file=.github/ci-filters.yaml::.github/ci-filters.yaml is not valid YAML: the mapping key 'worker_image' of line $second is the key of line 1 again: ")"
-
-for shape in 'alternation:{docker/**,.dockerignore}' 'closer:docker/}'; do
-  pattern=${shape#*:}
-  root=$(fixture "excludes-brace-${shape%%:*}")
-  ci_router "$root" "$excluding_inputs
-  - '$pattern'" some-with-excludes
-  run_check "$root"
-  check "$pattern in a paths-filter filter is refused" "$(is "$status" 1)"
-  check "  as a brace picomatch expands" "$(contains "$out" "jobs.changes filter worker_image has ${pattern//\*/\\*}, a brace picomatch expands")"
-done
-
-# That a brace is a literal rather than an expansion is workflow_paths.test.sh's rule; these two
+# workflow_paths.py treats a brace as a literal rather than an expansion; these two
 # assert what this checker does with one: it refuses it in a GitHub paths filter by name, and it
 # leaves the sources a .dockerignore brace does not drop owed.
 echo "case: braces in a GitHub path filter are refused, and a .dockerignore reads them literally"
@@ -2928,6 +2452,62 @@ sed -i 's|"packages/app/\*\*"|"packages/app/package.json"|' "$root/.github/workf
 printf 'packages/app/{src,dist}\n' > "$root/.dockerignore"
 run_check "$root"
 check "a .dockerignore brace drops nothing, as Docker reads it" "$(is "$status" 1)"
-check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/[a-z/.]* and 2 more are built")"
+check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/[a-z/.]* and 2 more are built")"
+
+# copied_file <root> <directory> <path>...: the Dockerfile's web stage copies <directory>, on its
+# line 3, and the tree holds each <path>.
+copied_file() {
+  local root=$1 directory=$2
+  shift 2
+  sed -i "s|^COPY package.json ./\$|&\nCOPY $directory $directory|" "$root/docker/Dockerfile"
+  for path in "$@"; do
+    mkdir -p "$(dirname "$root/$path")"
+    echo 'package tool' > "$root/$path"
+  done
+}
+
+echo "case: a file under a directory the build copies whole that a path trigger leaves out"
+root=$(fixture copied-directory-path-trigger)
+copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "  naming the trigger and its remedy" \
+  "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile:3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
+
+echo "case: two builds whose .dockerignore patterns warn alike print the warning once"
+# Two builds whose .dockerignore patterns give one warning each, [[a] and [[b], from the same line
+# of workflow_paths.py: Python prints it once, so the run prints it once. Its whole output, stderr
+# included, is that of the same two builds where only the first pattern warns, which prints that
+# warning once whatever the check does.
+# two_builds <fixture> <the first build's .dockerignore> <the second build's .dockerignore>:
+# image.yaml's job builds docker/Secondfile too, a copy of docker/Dockerfile beside its own
+# .dockerignore; both copy packages/daemon, and image.yaml's push covers every path; out is the
+# output with the fixture's path made `<root>`.
+two_builds() {
+  local root
+  root=$(fixture "$1")
+  sed -i 's|      - "package.json"|      - "**"|' "$root/.github/workflows/image.yaml"
+  copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
+  printf '%b' "$2" > "$root/.dockerignore"
+  cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
+  printf '%b' "$3" > "$root/docker/Secondfile.dockerignore"
+  cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Secondfile
+YAML
+  run_check "$root"
+  out=${out//"$root"/<root>}
+}
+warnings() { grep -c 'FutureWarning: Possible nested set at position 1' <<<"$out" || true; }
+two_builds context-lists-warning-in-second-build '**/dist\n' '**/dist\n[[b]\n'
+check "a pattern only the second build's own file holds warns" "$(is "$(warnings)" 1)"
+two_builds context-lists-warning-in-one-build '**/dist\n[[a]\n' '**/dist\n'
+one_warning=$out
+two_builds context-lists-warning-across-builds '**/dist\n[[a]\n' '**/dist\n[[b]\n'
+check "pass" "$(is "$status" 0)"
+check "  printing their shared warning once" "$(is "$(warnings)" 1)"
+check "  with the whole output of the builds where only the first pattern warns" "$(is "$out" "$one_warning")"
 
 summary "check-image-trigger-paths.sh"

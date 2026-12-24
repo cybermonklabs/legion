@@ -1,312 +1,663 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
-import { buildInboxPath, type InboxRoute } from "../refs/routes";
+import { focusLost, scrollToNearest } from "../../components/focus-place";
+import type { LandingTarget } from "../../components/SelectionBar";
+import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
+import { placeInView } from "../doc/readers-place";
+import { takesText } from "../shell/keymap";
+import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
-import { ROW_ATTRIBUTE } from "./inbox-row";
+import { type InboxEntryState, inboxEntryState } from "./entry-state";
+import { buildInboxPath, type InboxRoute } from "./inbox-route";
+import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { type KeepBegun, useKeepStart } from "./keep-start";
 import { type InboxListRow, rowId } from "./list-row";
-import { answerOutstanding } from "./outstanding-answers";
-import type { InboxSection } from "./sections";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { type PlacedRow, useSelectionPlace } from "./selection-place";
 
-/** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,
- *  whatever the server says now. */
-export interface PlacedRow {
-  /** The grouping band the row was drawn under, whichever Group by the list is on. */
-  group: string;
-  row: InboxListRow;
-  section: InboxSection;
+type SelectMode = "column-default" | "push" | "replace";
+
+type AddressReading = "answered" | "listed" | "unlisted";
+
+const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
+
+const READING_VIEW_SELECTOR = "[data-inbox-reading-row]";
+
+type HandOffTarget = string | null;
+
+interface HandOff {
+  readonly acted: ReadonlySet<string>;
+  readonly target: HandOffTarget;
+  readonly focused: Element | null;
+  readonly selected: string | undefined;
 }
 
-/** The rows a row of the reader's stood between, as they last saw it: either is undefined
- *  where it stood at that end of the list. */
-interface Neighbours {
-  above: string | undefined;
-  below: string | undefined;
+function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): string | undefined {
+  let after: string | undefined;
+  let foundActed = false;
+  for (let index = drawn.length - 1; index >= 0; index -= 1) {
+    const placed = drawn[index];
+    if (placed === undefined) continue;
+    const id = rowId(placed.row);
+    if (acted.has(id)) {
+      if (after !== undefined) return after;
+      foundActed = true;
+    } else {
+      if (foundActed) return id;
+      after = id;
+    }
+  }
+  return undefined;
+}
+
+function dropStrandedCaret(): void {
+  if (!focusLost()) return;
+  const selection = window.getSelection();
+  if (selection === null || selection.rangeCount === 0 || !selection.isCollapsed) return;
+  const node = selection.getRangeAt(0).startContainer;
+  const element = node instanceof Element ? node : node.parentElement;
+  if (element !== null && takesText(element)) return;
+  selection.removeAllRanges();
 }
 
 export interface PaneSelectionOptions {
-  /** How many rows a bulk snooze is deferring; zero while none is out. */
-  bulkSnoozing: number;
-  /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
+  answerRecorded: (id: string) => boolean;
+  bulkSnoozing: ReadonlySet<string>;
   candidates: readonly InboxListRow[];
-  /** The address this list is on. The selection is written into its `?item=`. */
+  changeUnderWay: (row: InboxListRow) => boolean;
+  columns: boolean;
+  drawUndrawnRow: (id: string, land: (row: HTMLElement) => void) => () => void;
   filter: InboxRoute;
-  /** The list's root, where the selected row's own element is looked up. */
+  focusUndrawnRow: (id: string) => boolean;
+  leftByReader: (id: string) => boolean;
+  readerTook: (id: string) => boolean;
   listRef: RefObject<HTMLElement | null>;
-  /** Opens the folded band, for an `?item=` naming a row the reader deferred. */
-  openFoldedBand: () => void;
-  /** Whether the reading column is on. Without it there is no selection, the column shows
-   *  nothing, and nothing is written to the address. */
-  paneShown: boolean;
-  /** The rows the reader can see, in the order they see them, as the list last rendered them.
-   *  The list keeps this record for its own motion hold, and the selection is answered against
-   *  exactly the rows in it. */
+  onOpenRowLeft: (id: string) => void;
+  ownSendLanded: (id: string) => boolean;
+  ownSendHeld: (row: InboxListRow) => boolean;
+  openFoldedBand: (key: string) => void;
+  pane: boolean;
   presented: RefObject<readonly PlacedRow[]>;
-  /** Ask ids whose own snooze write is out. */
+  region: RefObject<HTMLElement | null>;
+  replyUnderWay: (row: InboxListRow) => boolean;
+  rowsReady: boolean;
+  snoozeRefused: (id: string) => boolean;
   snoozing: ReadonlySet<string>;
 }
 
 export interface PaneSelection {
-  /** The row the column is showing, by its `rowId`, or undefined while it shows none. */
+  close: () => void;
   id: string | undefined;
-  /** Selects a row, or nothing, and writes it to the address. */
+  paneId: string | undefined;
+  selectByKey: (id: string) => void;
+  open: (id: string) => void;
   select: (id: string | undefined) => void;
-  /** The selection as it stands now, for a callback whose closure is older than it: an answer's
-   *  own card holds the `onAnswered` of the render its write began in, and by the time the
-   *  server records that answer the row has left the list and the selection has moved on. */
   selectedNow: RefObject<string | undefined>;
-  /** The selected row's own element, or null while the list holds none. */
+  neighbour: (delta: 1 | -1, from?: string) => string | undefined;
   selectedRow: () => HTMLElement | null;
-  /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
-   *  and the arrows do while the reading column is on, in place of roving the focus. */
-  step: (delta: 1 | -1) => void;
-  /**
-   * Every row the list holds this commit, a folded band's included, and, from the rows the
-   * reader can see, the row the column shows. Called once per commit, after `presented`
-   * is written: where the selection would go next is read there, off the rows as they stand,
-   * rather than when it is wanted.
-   */
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
-  /** Where the selection goes when the row it is on leaves the bands: the row below where that
-   *  one stood, else the row above it, read off the list as it stood while it still held it. */
+  retained: () => InboxListRow | undefined;
+  retainedRow: (id: string) => InboxListRow | undefined;
+  keepBegun: (id: string) => KeepBegun | undefined;
+  keptForWriting: () => boolean;
   nextAfterSelected: () => string | undefined;
+  dismissFromBar: (ids: readonly string[], dismiss: () => void) => void;
+  snoozeFromBar: (ids: readonly string[], snooze: () => void) => void;
+  settleBarSnooze: () => void;
+  takeHandOff: () => LandingTarget | undefined;
 }
 
-/**
- * The Inbox reading column's selection: which row the column shows, how the keys and the
- * address move it, and what keeps it on a question whose row has gone.
- *
- * The address holds the selection (`?item=`), so a reload or a link keeps the reader's place;
- * below the column's width, and in the drawer, there is no selection and nothing is written.
- */
 export function usePaneSelection({
+  answerRecorded,
   bulkSnoozing,
   candidates,
+  changeUnderWay,
+  columns,
+  drawUndrawnRow,
   filter,
+  focusUndrawnRow,
+  leftByReader,
+  readerTook,
   listRef,
+  onOpenRowLeft,
   openFoldedBand,
-  paneShown,
+  ownSendLanded,
+  ownSendHeld,
+  pane,
   presented,
+  region,
+  replyUnderWay,
+  rowsReady,
+  snoozeRefused,
   snoozing,
 }: PaneSelectionOptions): PaneSelection {
-  const navigate = useNavigate();
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+  const go = useAddressNavigate();
+  const historyEntry = useHistoryEntry();
+  const entry = inboxEntryState(historyEntry.state);
+  const [picked, setPicked] = useState<{ id: string | undefined; entry?: string }>({
+    id: undefined,
+  });
+  const stepOnEntry = picked.entry === historyEntry.key;
+  const abandonedStep = picked.entry !== undefined && !stepOnEntry;
+  const selectedId = abandonedStep ? filter.item : picked.id;
+  const setSelectedId = (id: string | undefined) =>
+    setPicked((current) => (current.entry === undefined && current.id === id ? current : { id }));
   const selectedNow = useRef<string | undefined>(undefined);
   selectedNow.current = selectedId;
-  /** The `?item=` this list has already answered: without it, writing the selection to the
-   *  address would read back as a reader's own navigation and select the row again, one step
-   *  behind every `j`. */
   const shownItem = useRef<string | undefined>(undefined);
 
-  /** Every row this list holds, a folded band's included: what `?item=` is answered against. */
   const listedRows = useRef<readonly PlacedRow[]>([]);
-  /** The row the column is showing, as the Inbox last held it, and whether it is being kept
-   *  there past its row. */
-  const paneSubject = useRef<{ row: InboxListRow; kept: boolean } | undefined>(undefined);
-  // The rows the selected one stood between when the list last held it, either of them
-  // undefined where it stood at that end: where it stood, rather than the one row the
-  // selection would move to, because that one row cannot say where it stood. For the last row
-  // there is nothing below, so the row above names it, and a step reading that as the row
-  // which took its place walks up for `j` and over a row for `k`.
-  //
-  // One record for every way a row leaves - the reader's own answer, which takes it at once
-  // below, their own snooze, which takes it once the write lands, and the server withdrawing,
-  // resolving or answering the question elsewhere - and read on every commit rather than when
-  // it is wanted, because a snooze folds its row into `Later` the moment they pick: while that
-  // write is out the read is held, so where they are sent is read off the list as it stood
-  // when they deferred. The commit that drops the row holds it for the same reason: the row is
-  // gone from that commit's list, and where it was heading is exactly what the settling effect
-  // is about to read this for.
-  const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
-  /** Where the selection goes when the row it is on leaves the bands: the next row the reader
-   *  can see after it, else the nearest above it, so the column always shows something they
-   *  can act on. */
-  const nextAfterSelected = (): string | undefined =>
-    stoodBetween.current.below ?? stoodBetween.current.above;
+  const paneSubject = useRef<
+    { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
+  >(undefined);
+  const keepBegun = useKeepStart(() =>
+    paneSubject.current?.kept === true ? paneSubject.current.row : undefined
+  );
+  const { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt } =
+    useSelectionPlace(presented, selectedId, keepBegun);
+  const revealNext = useRef(true);
 
-  const select = (id: string | undefined): void => {
+  const leaving = useRef<string | undefined>(undefined);
+  const listAnswered = useRef(false);
+
+  const select = (id: string | undefined, mode: SelectMode = "replace"): void => {
+    revealNext.current = true;
     setSelectedId(id);
     selectedNow.current = id;
+    writeAddress(id, mode);
+  };
+  const selectByKey = (id: string) => {
+    revealNext.current = true;
+    selectedNow.current = id;
+    setPicked({ entry: historyEntry.key, id });
+  };
+  const writeAddress = (id: string | undefined, mode: SelectMode = "replace") => {
     shownItem.current = id;
-    if (id !== filter.item) {
-      // Replace, never push: a reader walking the list with `j` would otherwise have to press
-      // Back once per row to leave the page, the rule the assignee filter already holds to.
-      // Selecting nothing clears `?item=` rather than leaving it on the row that has just
-      // left: a reload reads the address, and an address naming a row the reader deferred
-      // would open the folded band and put that question back in front of them.
-      navigate(buildInboxPath({ ...filter, item: id }), { replace: true });
+    const written: InboxEntryState =
+      mode === "push"
+        ? { inboxOverList: true }
+        : id === undefined
+          ? {}
+          : inboxEntryState({
+              inboxDefaultPick: mode === "column-default",
+              inboxOverList: entry.inboxOverList,
+            });
+    if (
+      id === filter.item &&
+      written.inboxDefaultPick === entry.inboxDefaultPick &&
+      written.inboxOverList === entry.inboxOverList
+    ) {
+      return;
+    }
+    go(buildInboxPath({ ...filter, item: id }), {
+      replace: mode !== "push",
+      state: Object.keys(written).length === 0 ? undefined : written,
+    });
+  };
+
+  const leaveView = (): void => {
+    if (entry.inboxOverList !== true) {
+      select(undefined);
+      return;
+    }
+    if (leaving.current !== historyEntry.key) {
+      leaving.current = historyEntry.key;
+      historyEntry.back();
     }
   };
 
-  const step = (delta: 1 | -1): void => {
+  const neighbour = (delta: 1 | -1, from = selectedId): string | undefined => {
     const visible = presented.current;
-    const at = visible.findIndex((placed) => rowId(placed.row) === selectedId);
+    const at = visible.findIndex((placed) => rowId(placed.row) === from);
     if (at !== -1) {
       const next = visible[at + delta];
-      if (next !== undefined) select(rowId(next.row));
-      return;
+      return next === undefined ? undefined : rowId(next.row);
     }
-    // The column is holding a question past its row (their unsent answer, or one the server has
-    // not decided yet), so there is no row to step from: the place that row held is read off
-    // the rows it stood between, and the step runs from there rather than from the top of the
-    // list. The row it stood above took its place; where it stood last there is no such row,
-    // and the row it stood below is the one before the place it held.
-    const { above, below } = stoodBetween.current;
-    const belowAt = visible.findIndex((placed) => rowId(placed.row) === below);
-    const aboveAt = visible.findIndex((placed) => rowId(placed.row) === above);
-    const stood = belowAt !== -1 ? belowAt : aboveAt !== -1 ? aboveAt + 1 : -1;
+    const stood = stoodAt(visible);
     const next =
       stood === -1
         ? visible[delta === 1 ? 0 : visible.length - 1]
         : visible[delta === 1 ? stood : stood - 1];
-    if (next !== undefined) select(rowId(next.row));
+    return next === undefined ? undefined : rowId(next.row);
   };
 
-  /** The row the column is showing, or null while it is showing none. Held to the selection,
-   *  because the effect keeping that row on screen is the selection's and nothing else's. */
+  const rowElement = useCallback(
+    (id: string): HTMLElement | null =>
+      listRef.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null,
+    [listRef]
+  );
   const selectedRow = useCallback(
-    () =>
-      selectedId === undefined
-        ? null
-        : (listRef.current?.querySelector<HTMLElement>(
-            `[${ROW_ATTRIBUTE}="${CSS.escape(selectedId)}"]`
-          ) ?? null),
-    [listRef, selectedId]
+    () => (selectedId === undefined ? null : rowElement(selectedId)),
+    [rowElement, selectedId]
   );
 
-  /**
-   * What the column shows this commit, given the selected row among the ones the list renders
-   * (none, where it renders none at all). Normally that row, which leaves the column as it
-   * leaves the list. Two things outlive the row, both of them the reader's own answer to a
-   * question:
-   *
-   * Their unsent answer. A question whose row the server dropped while they had typed one into
-   * its box stays in the column - the card draws its closed state, with that text under it -
-   * until they select another row, so an answer they are in the middle of writing is never taken
-   * off the screen under their hands.
-   *
-   * Their sent answer, until the server decides it (`outstanding-answers.ts`). `useAskAnswerForm`
-   * drops the row the moment the answer goes out, and the column hands the selection on when the
-   * server records it (`recordAnswered`), not when the page guesses it will: an answer the server
-   * refuses leaves the question here with the card's own refusal and its Retry under what they
-   * answered - the one surface that refusal is shown on - exactly as it does below this column's
-   * width, where the reader's hand on the row holds it (`heldRow`). This is `snoozing`'s rule for
-   * a deferred row, for the one write whose own optimistic update takes the row out of the Inbox
-   * read rather than merely out of this view.
-   *
-   * A kept row is drawn as its row among `candidates` where it is one, else as last seen.
-   *
-   * A row held by neither - an ask they have neither typed nor sent an answer to, and every
-   * thread row, which a dismiss takes out of the list under its own optimistic update - leaves
-   * the column as it leaves the list, the first row this list selected for them included.
-   */
+  const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
+  const shownPane = useRef<string | undefined>(undefined);
+  const paneId = columns && stepOnEntry ? shownPane.current : openId;
+  useLayoutEffect(() => {
+    shownPane.current = paneId;
+  }, [paneId]);
+  useLayoutEffect(() => {
+    if (!columns || !stepOnEntry || selectedId === paneId) return;
+    const promote = () => {
+      flushSync(() => {
+        setPicked((current) => (current === picked ? { id: current.id } : current));
+      });
+    };
+    const scheduler = (
+      window as Window & {
+        scheduler?: {
+          postTask(
+            task: () => void,
+            options: { priority: "user-blocking"; signal: AbortSignal }
+          ): Promise<void>;
+        };
+      }
+    ).scheduler;
+    if (scheduler === undefined) {
+      const timer = window.setTimeout(promote, 0);
+      return () => window.clearTimeout(timer);
+    }
+    const cancellation = new AbortController();
+    void scheduler
+      .postTask(promote, { priority: "user-blocking", signal: cancellation.signal })
+      .catch((error: unknown) => {
+        if (!cancellation.signal.aborted) reportError(error);
+      });
+    return () => cancellation.abort();
+  }, [columns, paneId, picked, selectedId, stepOnEntry]);
+  const onShownRow = (): boolean => pane && (columns || openId !== undefined);
+
+  const begun = useRef<readonly HandOff[]>([]);
+  const focusTo = useRef<HandOff | undefined>(undefined);
+  const readingHandOff = useRef<HandOff | undefined>(undefined);
+  const landedWatch = useRef<AbortController | undefined>(undefined);
+  const barSnooze = useRef<readonly string[] | null>(null);
+  const selectedByHandOff = useRef<string | undefined>(undefined);
+  const drawsAny = (acted: ReadonlySet<string>): boolean =>
+    presented.current.some((placed) => acted.has(rowId(placed.row)));
+  const readingView = (): HTMLElement | null =>
+    region.current?.querySelector<HTMLElement>(READING_VIEW_SELECTOR) ?? null;
+  const targetElement = (target: HandOffTarget): HTMLElement | null => {
+    const view = readingView();
+    if (view !== null) {
+      return target !== null && view.dataset.inboxReadingRow === target
+        ? view.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)
+        : null;
+    }
+    const selector =
+      target === null ? EMPTY_SELECTOR : `[${ROW_ATTRIBUTE}="${CSS.escape(target)}"]`;
+    return region.current?.querySelector<HTMLElement>(selector) ?? null;
+  };
+  const takeBegun = (ids: readonly string[]): HandOff | undefined => {
+    const handOff =
+      ids.length === 0
+        ? undefined
+        : begun.current.find((each) => ids.every((id) => each.acted.has(id)));
+    if (handOff !== undefined) begun.current = begun.current.filter((each) => each !== handOff);
+    return handOff;
+  };
+  const targetNow = (acted: ReadonlySet<string>): HandOffTarget | undefined => {
+    const visible = presented.current;
+    if (drawsAny(acted)) return itemAfter(visible, acted) ?? null;
+    if (!onShownRow() || selectedNow.current === undefined || !acted.has(selectedNow.current)) {
+      return visible.length === 0 ? null : undefined;
+    }
+    const next = nextAfterSelected();
+    if (next !== undefined && visible.some((placed) => rowId(placed.row) === next)) return next;
+    const first = visible[0];
+    return first === undefined ? null : rowId(first.row);
+  };
+  const stillThere = (handOff: HandOff): boolean => {
+    const { acted, target } = handOff;
+    if (columns || (pane && handOff.selected !== undefined)) {
+      const now = selectedNow.current;
+      if (now === undefined) return target === null;
+      return acted.has(now) || now === target || now === handOff.selected;
+    }
+    if (focusOnDocument()) return true;
+    const active = document.activeElement;
+    const row = active?.closest<HTMLElement>(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE);
+    return (
+      (row !== null && row !== undefined && (acted.has(row) || row === target)) ||
+      (handOff.focused !== null && active === handOff.focused)
+    );
+  };
+
+  const beginHandOff = (ids: readonly string[]): void => {
+    const acted = new Set(ids);
+    begun.current = [
+      ...begun.current.filter((handOff) => !ids.some((id) => handOff.acted.has(id))),
+      {
+        acted,
+        focused: document.activeElement,
+        selected: onShownRow() ? selectedNow.current : undefined,
+        target: itemAfter(presented.current, acted) ?? null,
+      },
+    ];
+  };
+
+  const landHandOff = (ids: readonly string[]): void => {
+    const began = takeBegun(ids);
+    const acted = new Set(ids);
+    const target =
+      began !== undefined &&
+      began.acted.size === acted.size &&
+      (began.target === null ||
+        presented.current.some((placed) => rowId(placed.row) === began.target))
+        ? began.target
+        : targetNow(acted);
+    if (target === undefined) return;
+    const handOff: HandOff = {
+      acted,
+      focused: began?.focused ?? null,
+      selected: began?.selected,
+      target,
+    };
+    if (!stillThere(handOff)) return;
+    const shownRow = onShownRow();
+    if (!columns && openId !== undefined && drawsAny(acted)) {
+      if (!acted.has(openId)) return;
+      readingHandOff.current = handOff;
+    } else if (shownRow && target !== null) {
+      if (target !== selectedNow.current) {
+        selectedByHandOff.current = target;
+        select(target);
+      }
+    } else if (shownRow && !drawsAny(acted) && acted.has(selectedNow.current ?? "")) {
+      if (columns) select(undefined);
+      else leaveView();
+    }
+    focusTo.current = handOff;
+    landedWatch.current?.abort();
+    const watch = new AbortController();
+    landedWatch.current = watch;
+    const movedOn = () => {
+      if (focusTo.current === handOff) focusTo.current = undefined;
+      watch.abort();
+    };
+    document.addEventListener("keydown", movedOn, { capture: true, signal: watch.signal });
+    document.addEventListener("pointerdown", movedOn, { capture: true, signal: watch.signal });
+  };
+
+  const dismissFromBar = (ids: readonly string[], dismiss: () => void): void => {
+    if (ids.length === 0) return;
+    beginHandOff(ids);
+    dismiss();
+    landHandOff(ids);
+  };
+
+  const snoozeFromBar = (ids: readonly string[], snooze: () => void): void => {
+    if (ids.length === 0) return;
+    beginHandOff(ids);
+    barSnooze.current = ids;
+    snooze();
+  };
+
+  const settleBarSnooze = (): void => {
+    const ids = barSnooze.current;
+    if (ids === null || ids.some((id) => bulkSnoozing.has(id))) return;
+    barSnooze.current = null;
+    const taken = ids.filter((id) => !snoozeRefused(id));
+    if (taken.length === 0) {
+      takeBegun(ids);
+    } else {
+      landHandOff(taken);
+    }
+  };
+
+  const takeHandOff = (): LandingTarget | undefined => {
+    const handOff = focusTo.current;
+    if (handOff === undefined) return undefined;
+    focusTo.current = undefined;
+    landedWatch.current?.abort();
+    const target: LandingTarget = () => targetElement(handOff.target);
+    const id = handOff.target;
+    if (id !== null && readingView() === null) {
+      target.draw = (land) => drawUndrawnRow(id, land);
+    }
+    return target;
+  };
+
   const paneRow = (listed: InboxListRow | undefined): InboxListRow | undefined => {
     const subject = paneSubject.current;
-    if (!paneShown || selectedId === undefined) {
+    if (!pane || paneId === undefined) {
       paneSubject.current = undefined;
       return undefined;
     }
     if (listed !== undefined) {
-      paneSubject.current = { kept: false, row: listed };
+      paneSubject.current = { kept: false, keptForWriting: false, row: listed, writing: false };
       return listed;
     }
-    if (subject === undefined || rowId(subject.row) !== selectedId) {
+    if (subject === undefined || rowId(subject.row) !== paneId) {
       paneSubject.current = undefined;
       return undefined;
     }
-    const kept = subject.kept || answerOutstanding(selectedId) || answerDraft(selectedId) !== "";
-    const row = candidates.find((candidate) => rowId(candidate) === selectedId) ?? subject.row;
-    paneSubject.current = kept ? { kept: true, row } : undefined;
+    const writing =
+      !ownSendLanded(paneId) &&
+      (subject.writing ||
+        (subject.row.kind === "ask" && answerDraft(paneId) !== "") ||
+        ((subject.row.kind === "thread" || subject.row.kind === "answered") &&
+          !leftByReader(paneId) &&
+          replyUnderWay(subject.row)));
+    const keptForWriting = writing || (!leftByReader(paneId) && changeUnderWay(subject.row));
+    const kept = ownSendHeld(subject.row) || keptForWriting;
+    const row = candidates.find((candidate) => rowId(candidate) === paneId) ?? subject.row;
+    paneSubject.current = kept ? { kept: true, keptForWriting, row, writing } : undefined;
     return kept ? row : undefined;
   };
 
   const showing = (listed: readonly PlacedRow[]): InboxListRow | undefined => {
     listedRows.current = listed;
+    listAnswered.current = true;
     const visible = presented.current;
-    // Read here, where the rows stand as the reader sees them, and held while a snooze of the
-    // selected row is out: that write folds its row into `Later` on the pick, so a read taken
-    // after it would answer with the row above rather than the row that took its place. Held too
-    // on a commit whose list no longer holds the selected row at all: that is the commit the
-    // settling effect reads this on, and the answer it wants is the one taken while the row was
-    // still there.
-    if (selectedId === undefined) {
-      stoodBetween.current = { above: undefined, below: undefined };
-    } else if (!snoozing.has(selectedId) && bulkSnoozing === 0) {
-      const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
-      if (at !== -1) {
-        stoodBetween.current = {
-          above: visible[at - 1] === undefined ? undefined : rowId(visible[at - 1].row),
-          below: visible[at + 1] === undefined ? undefined : rowId(visible[at + 1].row),
-        };
-      }
-    }
-    return paneRow(visible.find(({ row }) => rowId(row) === selectedId)?.row);
+    notePlace(selectedId !== undefined && (snoozing.has(selectedId) || bulkSnoozing.size !== 0));
+    return paneRow(visible.find(({ row }) => rowId(row) === paneId)?.row);
   };
 
-  // What the selection is, settled after each commit against the rows this list holds.
-  //
-  // The address names it, and is read as the reader's own move - the first visit, a link, a
-  // reload - exactly while it says something this list has not already answered: a row it holds
-  // is selected (its band opened first, if the reader linked into a folded one: following the
-  // link is what they asked for), and one it does not hold leaves the first visible row
-  // selected and the address rewritten. Otherwise the selection is the reader's, and the address
-  // follows it.
-  useEffect(() => {
-    // A list that holds nothing - still loading, failed, or genuinely empty - answers no
-    // address: `?item=` is left unread until there are rows to read it against.
-    if (!paneShown || listedRows.current.length === 0) {
+  const handedTo = (): string | undefined =>
+    selectedId === undefined
+      ? undefined
+      : (begun.current.find((handOff) => handOff.acted.has(selectedId))?.target ?? undefined);
+
+  const readAddress = (visible: readonly PlacedRow[]): AddressReading => {
+    if (filter.item === shownItem.current) return "answered";
+    shownItem.current = filter.item;
+    const wanted = listedRows.current.find((placed) => rowId(placed.row) === filter.item);
+    if (wanted === undefined) return "unlisted";
+    const id = rowId(wanted.row);
+    revealNext.current = true;
+    setSelectedId(id);
+    if (!shown(visible, id)) openFoldedBand(wanted.group);
+    return "listed";
+  };
+
+  const settleBesideList = (): void => {
+    if (listedRows.current.length === 0) {
+      if (
+        selectedId !== undefined &&
+        (ownSendLanded(selectedId) ||
+          (paneSubject.current?.kept !== true &&
+            !candidates.some((row) => rowId(row) === selectedId)))
+      ) {
+        select(undefined);
+      }
       return;
     }
     const visible = presented.current;
-    if (filter.item !== shownItem.current) {
-      shownItem.current = filter.item;
-      const wanted = listedRows.current.find((placed) => rowId(placed.row) === filter.item);
-      if (wanted !== undefined) {
-        const id = rowId(wanted.row);
-        setSelectedId(id);
-        if (!visible.some((placed) => rowId(placed.row) === id)) openFoldedBand();
-        return;
-      }
+    const address = readAddress(visible);
+    if (address === "listed") return;
+    const top = visible[0];
+    if (
+      address === "unlisted" &&
+      filter.item === undefined &&
+      historyEntry.navigationType === "POP" &&
+      top !== undefined
+    ) {
+      select(rowId(top.row), "column-default");
+      revealNext.current = false;
+      return;
     }
-    if (visible.some((placed) => rowId(placed.row) === selectedId)) {
+    if (shown(visible, selectedId)) {
+      if (selectedId !== filter.item && (!stepOnEntry || paneId === selectedId)) {
+        writeAddress(selectedId);
+      }
+      return;
+    }
+    if (paneSubject.current?.kept === true) return;
+    const pressed = handedTo();
+    const next = pressed ?? movedSelected() ?? neighbourOfSelected();
+    if (shown(visible, next)) {
+      select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
+      revealNext.current = false;
+      if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
+      return;
+    }
+    select(top === undefined ? undefined : rowId(top.row), "column-default");
+    revealNext.current = false;
+  };
+
+  const settleReadingView = (): void => {
+    if (filter.item === undefined) {
+      shownItem.current = undefined;
+      if (selectedId !== undefined) setSelectedId(undefined);
+      return;
+    }
+    if (entry.inboxDefaultPick === true) {
+      leaveView();
+      return;
+    }
+    if (listedRows.current.length === 0) {
+      if (listAnswered.current && paneSubject.current?.kept !== true) {
+        if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
+          dropStrandedCaret();
+          onOpenRowLeft(selectedId);
+        }
+        leaveView();
+      }
+      return;
+    }
+    const visible = presented.current;
+    if (readAddress(visible) === "listed") return;
+    if (shown(visible, selectedId)) {
       if (selectedId !== filter.item) select(selectedId);
       return;
     }
-    // A question the column is keeping for the reader's unsent answer keeps the selection with
-    // it: the row has gone, the question has not, and only their next pick ends that.
-    if (paneSubject.current?.kept === true) {
+    if (paneSubject.current?.kept === true) return;
+    const handOff = readingHandOff.current;
+    if (selectedId !== undefined && handOff?.acted.has(selectedId) === true) {
+      readingHandOff.current = undefined;
+      if (handOff.target !== null && shown(visible, handOff.target)) {
+        select(handOff.target);
+        return;
+      }
+    }
+    const moved = movedSelected();
+    if (moved !== undefined && shown(visible, moved)) {
+      select(moved);
       return;
     }
-    // The row the selection was on has left the bands - the reader deferred it, the server
-    // took it away - so the selection goes where that row was heading and the address follows
-    // it, down to naming no row at all when the list has none left to show.
-    const next = nextAfterSelected();
-    const first = visible[0];
-    select(
-      visible.some((placed) => rowId(placed.row) === next)
-        ? next
-        : first === undefined
-          ? undefined
-          : rowId(first.row)
-    );
+    if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
+      dropStrandedCaret();
+      onOpenRowLeft(selectedId);
+      leaveView();
+      return;
+    }
+    const next = handedTo() ?? nextAfterSelected();
+    if (shown(visible, next)) {
+      select(next);
+      return;
+    }
+    leaveView();
+  };
+
+  useLayoutEffect(() => {
+    if (abandonedStep) setSelectedId(selectedId);
+    if (!pane || !rowsReady) {
+      return;
+    }
+    if (leaving.current !== undefined) {
+      if (leaving.current === historyEntry.key) return;
+      leaving.current = undefined;
+    }
+    if (columns) settleBesideList();
+    else settleReadingView();
   });
 
-  // The selected row is kept on screen as the reader walks the list: the column beside it shows
-  // the row they cannot see otherwise.
   useEffect(() => {
-    if (!paneShown || selectedId === undefined) {
+    const reveal = revealNext.current;
+    revealNext.current = true;
+    const handed = selectedByHandOff.current;
+    selectedByHandOff.current = undefined;
+    if (!columns || paneId === undefined || paneId === handed) {
       return;
     }
-    selectedRow()?.scrollIntoView?.({ block: "nearest" });
-  }, [paneShown, selectedId, selectedRow]);
+    if (reveal) {
+      const row = rowElement(paneId);
+      if (row !== null) {
+        scrollToNearest(row);
+      } else {
+        let cancelled = false;
+        const abandon = drawUndrawnRow(paneId, (drawn) => {
+          queueMicrotask(() => {
+            if (!cancelled && drawn.isConnected) scrollToNearest(drawn);
+          });
+        });
+        return () => {
+          cancelled = true;
+          abandon();
+        };
+      }
+    }
+  }, [columns, drawUndrawnRow, paneId, rowElement]);
+
+  const lastSelected = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const left = lastSelected.current;
+    lastSelected.current = columns ? undefined : openId;
+    if (!pane || columns || left === undefined || selectedId !== undefined) {
+      return;
+    }
+    if (focusTo.current?.acted.has(left) === true) return;
+    if (answerRecorded(left)) return;
+    const row = rowElement(left);
+    if (row === null) {
+      focusUndrawnRow(left);
+      return;
+    }
+    row.focus({ preventScroll: true });
+    placeInView(row, { block: "center" });
+  });
+
+  useEffect(() => () => landedWatch.current?.abort(), []);
 
   return {
-    id: selectedId,
+    close: leaveView,
+    dismissFromBar,
+    id: openId,
+    paneId,
+    neighbour,
     nextAfterSelected,
-    select,
+    open: (id) => select(id, columns ? "replace" : "push"),
+    retained: () => paneSubject.current?.row,
+    retainedRow: (id) => {
+      const row = paneSubject.current?.row;
+      return row !== undefined && rowId(row) === id ? row : undefined;
+    },
+    keepBegun,
+    keptForWriting: () => paneSubject.current?.keptForWriting === true,
+    select: (id) => (id === undefined && !columns ? leaveView() : select(id)),
+    selectByKey,
     selectedNow,
     selectedRow,
+    settleBarSnooze,
     showing,
-    step,
+    snoozeFromBar,
+    takeHandOff,
   };
+}
+
+function shown(visible: readonly PlacedRow[], id: string | undefined): boolean {
+  return visible.some((placed) => rowId(placed.row) === id);
 }

@@ -1,30 +1,20 @@
 package oidctest
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// handleToken answers the three grants a confidential client makes, as
-// Cognito's token endpoint does for the first two and Google's does for the
-// third: a code exchange returns an ID token, an access token and a refresh
-// token (none once OmitRefreshTokens is set); a refresh returns a fresh ID
-// token and access token and no new refresh token; and a device code grant
-// (RFC 8628 section 3.4) returns what a code exchange does, once a person has
-// approved its user code, answering authorization_pending until they have and
-// expired_token once the code's life has run out. Each grant is the client's
-// own, and authenticates as the client, device code included, as Google's
-// device grant does: a code, a refresh token or a device code another client
-// was issued is invalid_grant. A code whose authorization request carried a
-// PKCE challenge is exchanged only with the code_verifier whose S256 is that
-// challenge (RFC 7636 section 4.6); a missing or wrong verifier is
-// invalid_grant, and spends the code like any refusal.
 func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		tokenError(w, http.StatusBadRequest, "invalid_request")
@@ -38,15 +28,13 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow.tokenRequests = append(flow.tokenRequests, clientAuthentication(r))
-	delay := flow.tokenDelay
+	c, delay := flow.tokenClock, flow.tokenDelay
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, c, delay) {
 		return
 	}
 	i.mu.Lock()
 	if failure := flow.token; failure.status != 0 || failure.drop {
-		// The failure and the refresh count are read and kept under the lock; the answer is written
-		// without it, as the delay above and handleRevoke's failure answer are.
 		if r.PostForm.Get("grant_type") == "refresh_token" {
 			flow.refreshes++
 		}
@@ -66,6 +54,12 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
+			if failure.stalled != nil {
+				select {
+				case failure.stalled <- struct{}{}:
+				default:
+				}
+			}
 			breakOff(w, r, failure.cut)
 		case failure.code == "":
 			http.Error(w, http.StatusText(failure.status), failure.status)
@@ -74,19 +68,32 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	defer i.mu.Unlock()
+	bodyClock, bodyDelay := flow.tokenBodyClock, flow.tokenBodyDelay
+	body, status, message := func() (map[string]any, int, string) {
+		defer i.mu.Unlock()
+		return i.tokenGrant(flow, r)
+	}()
+	switch status {
+	case http.StatusOK:
+		writeTokenGrant(w, r, body, bodyClock, bodyDelay)
+	case http.StatusInternalServerError:
+		http.Error(w, message, status)
+	default:
+		tokenError(w, status, message)
+	}
+}
+
+func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, int, string) {
 	clientID, clientSecret, basic, err := basicCredentials(r)
 	if err != nil {
-		tokenError(w, http.StatusUnauthorized, "invalid_client")
-		return
+		return nil, http.StatusUnauthorized, "invalid_client"
 	}
 	if !basic {
 		clientID, clientSecret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
 	client, served := flow.clients[clientID]
 	if !served || clientSecret != client.clientSecret {
-		tokenError(w, http.StatusUnauthorized, "invalid_client")
-		return
+		return nil, http.StatusUnauthorized, "invalid_client"
 	}
 	var (
 		claims  map[string]any
@@ -97,15 +104,11 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		grant, ok := flow.codes[r.PostForm.Get("code")]
 		delete(flow.codes, r.PostForm.Get("code"))
 		if !ok || grant.clientID != clientID || grant.redirectURI != r.PostForm.Get("redirect_uri") {
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
+			return nil, http.StatusBadRequest, "invalid_grant"
 		}
-		// A missing verifier is refused outright rather than hashed, so it can
-		// never match a recorded challenge.
 		verifier := r.PostForm.Get("code_verifier")
 		if grant.challenge != "" && (verifier == "" || oauth2.S256ChallengeFromVerifier(verifier) != grant.challenge) {
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
+			return nil, http.StatusBadRequest, "invalid_grant"
 		}
 		claims = maps.Clone(grant.claims)
 		if grant.nonce != "" {
@@ -119,8 +122,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		flow.refreshes++
 		grant, ok := flow.grants[r.PostForm.Get("refresh_token")]
 		if !ok || grant.revoked || grant.clientID != clientID {
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
+			return nil, http.StatusBadRequest, "invalid_grant"
 		}
 		claims = maps.Clone(grant.claims)
 	case deviceCodeGrantType:
@@ -128,19 +130,13 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		grant, waiting := flow.deviceCodes[code]
 		switch {
 		case !waiting || grant.clientID != clientID:
-			tokenError(w, http.StatusBadRequest, "invalid_grant")
-			return
-		case !time.Now().Before(grant.expires):
+			return nil, http.StatusBadRequest, "invalid_grant"
+		case !i.clock.Now().Before(grant.expires):
 			delete(flow.deviceCodes, code)
-			tokenError(w, http.StatusBadRequest, "expired_token")
-			return
+			return nil, http.StatusBadRequest, "expired_token"
 		case grant.claims == nil:
-			tokenError(w, http.StatusBadRequest, "authorization_pending")
-			return
+			return nil, http.StatusBadRequest, "authorization_pending"
 		}
-		// The poll that redeems a device code spends it, as the exchange
-		// spends an authorization code; a poll that is answered
-		// authorization_pending spends nothing.
 		delete(flow.deviceCodes, code)
 		claims = maps.Clone(grant.claims)
 		if !flow.omitRefresh {
@@ -148,10 +144,9 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 			flow.grants[refresh] = &refreshGrant{clientID: clientID, claims: maps.Clone(grant.claims)}
 		}
 	default:
-		tokenError(w, http.StatusBadRequest, "unsupported_grant_type")
-		return
+		return nil, http.StatusBadRequest, "unsupported_grant_type"
 	}
-	now := time.Now()
+	now := i.clock.Now()
 	claims["iss"] = i.issuerClaim
 	claims["aud"] = clientID
 	claims["iat"] = now.Add(-time.Minute).Unix()
@@ -161,8 +156,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	idToken, err := sign(client.key, claims)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, http.StatusInternalServerError, err.Error()
 	}
 	body := map[string]any{
 		"access_token": randomValue(),
@@ -173,13 +167,30 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 	if refresh != "" {
 		body["refresh_token"] = refresh
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(body)
+	return body, http.StatusOK, ""
 }
 
-// clientAuthentication is how a token request authenticates its client, named as
-// token_endpoint_auth_methods_supported names it: client_secret_basic for HTTP Basic,
-// client_secret_post for the client's secret in the form, and none for neither.
+func writeTokenGrant(w http.ResponseWriter, r *http.Request, body map[string]any, c clock.Clock, delay time.Duration) {
+	w.Header().Set("Content-Type", "application/json")
+	if delay <= 0 {
+		_ = json.NewEncoder(w).Encode(body)
+		return
+	}
+	var encoded bytes.Buffer
+	_ = json.NewEncoder(&encoded).Encode(body)
+	payload := encoded.Bytes()
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	w.WriteHeader(http.StatusOK)
+	first := len(payload) / 2
+	if _, err := w.Write(payload[:first]); err != nil {
+		return
+	}
+	if http.NewResponseController(w).Flush() != nil || !wait(r, c, delay) {
+		return
+	}
+	_, _ = w.Write(payload[first:])
+}
+
 func clientAuthentication(r *http.Request) string {
 	if _, _, basic := r.BasicAuth(); basic {
 		return "client_secret_basic"
@@ -190,10 +201,6 @@ func clientAuthentication(r *http.Request) string {
 	return "none"
 }
 
-// basicCredentials is the client a request names by HTTP Basic, each part form-decoded, since RFC
-// 6749 section 2.3.1 has a client form-encode its id and secret before it joins them (x/oauth2's
-// AuthStyleInHeader does): basic is false for a request with no Basic credentials, and err is set
-// for one whose id or secret does not decode.
 func basicCredentials(r *http.Request) (clientID, clientSecret string, basic bool, err error) {
 	rawID, rawSecret, basic := r.BasicAuth()
 	if !basic {
@@ -208,11 +215,6 @@ func basicCredentials(r *http.Request) (clientID, clientSecret string, basic boo
 	return clientID, clientSecret, true, nil
 }
 
-// handleRevoke answers a revocation as Cognito's /oauth2/revoke does for a
-// client with a secret: the client authenticates with HTTP Basic, the body
-// carries the token, and a token the pool does not know, or has revoked
-// already, is answered 200 like one it revokes now. A revoked refresh token's
-// next refresh answers invalid_grant.
 func (i *Issuer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		tokenError(w, http.StatusBadRequest, "invalid_request")
@@ -241,7 +243,7 @@ func (i *Issuer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	flow.revocation.requests = append(flow.revocation.requests, token)
 	status, code, redirect, delay := flow.revocation.status, flow.revocation.code, flow.revocation.redirect, flow.revocation.delay
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) {
 		return
 	}
 	if redirect != "" {
@@ -264,11 +266,6 @@ func (i *Issuer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// breakOff ends an answer whose body the token endpoint promised and did not send, as how says:
-// cutClose aborts the response, so the server closes the connection; cutReset takes the
-// connection and resets it (a TCP RST: SO_LINGER of zero, then close); cutStall sends nothing
-// more until the client hangs up, so the client's own timeout ends its read. The caller holds no
-// lock of the issuer's.
 func breakOff(w http.ResponseWriter, r *http.Request, how cutAnswer) {
 	switch how {
 	case cutReset:

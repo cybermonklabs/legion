@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's generated API snapshots are committed one path and component per file.
+  The OpenAPI JSON aggregates are assembled by the root install and consuming typechecks.
+  Generated Go tool declarations are one file per tool, preserving catalogue order and standalone Go builds.
+time: 2026-12-07T02:47:12Z
+custom:
+  Issue: generated-contract-hotspots

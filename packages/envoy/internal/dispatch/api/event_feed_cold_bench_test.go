@@ -15,32 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// coldFeedComments is how many comment.created events the cold benchmarks read: the page the 2x
-// bound was stated over, which is also the page BenchmarkTheActivityFeedsWarmRead measures warm.
 const coldFeedComments = 200
 
-// coldFeedDisplayCache empties the display trees a restart empties, by filling it: one value the
-// cache charges exactly its bound evicts everything else and is itself evicted by the first tree
-// the read puts, so the read measured after this one starts from nothing and nothing of this call
-// is left to measure. The filler's bytes are the caller's one allocation, handed back here under
-// a key of their own each round, since a key the cache already holds is only marked used again.
-//
-// What no helper here empties is the connection pool's prepared statements, which a restart
-// empties too: a real first read also parses each statement it runs, this one does not, and a
-// cold read measured here is the work of the server alone.
 func coldFeedDisplayCache(filler json.RawMessage, round int) {
 	pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)),
 		pmdoc.DisplayLatest, filler)
 }
 
-// coldFeedAnswers empties the answers the two lists keep, which a restart empties and which any
-// write to the issue invalidates: a feed read after either is an answer encoded and compressed
-// again.
-func coldFeedAnswers(s *server) { s.listAnswers = newListAnswerCache() }
+func coldFeedAnswers(s *server) { s.listAnswers = newListAnswerCache(listAnswerCacheBytes) }
 
-// coldFeedUnstoredTrees empties the table of stored trees, which is the state of a deployment
-// between the migration and the end of the fill pass (texttreefill): the read finds no tree,
-// reads every text for display itself, and stores what it read when the answer is written.
 func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
 	b.Helper()
 	if _, err := database.Pool.Exec(b.Context(), `delete from text_trees`); err != nil {
@@ -48,35 +31,17 @@ func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
 	}
 }
 
-// coldFeedFiller is the value coldFeedDisplayCache empties the display cache with: the longest
-// tree the cache keeps at all, which with its key and its entry is charged exactly the cache's
-// bound. Its array is made exactly that long, so its capacity is that length.
-func coldFeedFiller() json.RawMessage { return make(json.RawMessage, pmdoc.DisplayTreeLongestKept) }
+func coldFeedFiller() json.RawMessage {
+	return make(json.RawMessage, pmdoc.DisplayTreeLongestKept())
+}
 
-// BenchmarkTheActivityFeedsColdRead measures GET /api/v1/issues/{key}/events as a server answers
-// it when nothing it kept is there to answer from. Every arm goes through the mux Register
-// mounts and takes gzip, exactly as BenchmarkTheActivityFeedsWarmRead's do; what differs is what
-// the read finds waiting:
-//
-//   - with trees: the restart itself. Both caches empty, the table holding the tree of every
-//     text the page carries, which the writes that made them stored. This is the arm the 2x
-//     bound is stated over, against the one below it.
-//   - without trees: the same read by a caller that sends no header, the baseline of the bound.
-//   - with trees, the trees cached: the answer invalidated but the trees still held, which is
-//     every read after the first comment of a session - a write moves both lists' validators and
-//     leaves the bodies this process has already read exactly where they were.
-//   - with trees, the table empty: a deployment between the migration and the end of the fill
-//     pass, where the read finds no stored tree, reads all 200 texts for display and stores what
-//     it read before it returns.
-//
-// It is the cold half of the pair the bound is stated over. The warm benchmark measures what a
-// dashboard's repeat reads cost; this measures what the first one after a deploy costs.
 func BenchmarkTheActivityFeedsColdRead(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 
 	handler, database, _, server := newRegisteredTestServer(b, testServerOptions{})
 	benchmarkFeedProject(b, database, "FEED")
 	target := benchmarkCommentFeed(b, handler, coldFeedComments)
+	server.detached.Wait()
 	filler := coldFeedFiller()
 	for _, read := range []struct {
 		name     string
@@ -112,21 +77,13 @@ func BenchmarkTheActivityFeedsColdRead(b *testing.B) {
 	}
 }
 
-// BenchmarkTheActivityFeedsColdStages measures each step a cold read with trees pays over a cold
-// read without them, one at a time and on the same page of 200 comment events: the one pass that
-// registers every payload's texts with the request's reader, the query that reads their stored
-// trees, the cache puts that take them, the fill that keys them by path, the JSON encode of the
-// answer and its compression, the last two measured both ways so the difference the trees make
-// in each is what the arm names.
-//
-// The steps are the handler's own calls in the handler's order (listIssueEvents), so what they
-// add up to is the step list of the read itself and not a model of it.
 func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 
 	handler, database, _, server := newRegisteredTestServer(b, testServerOptions{})
 	benchmarkFeedProject(b, database, "FEED")
 	key := benchmarkColdFeedIssue(b, handler)
+	server.detached.Wait()
 	ctx := b.Context()
 	events, err := server.readEvents(ctx, model.Actor{}, issueOwner(key), eventListOptions{descending: true, limit: coldFeedComments})
 	if err != nil {
@@ -135,24 +92,27 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	texts := eventDisplayTexts(nil, events...)
-	sums := make([][32]byte, 0, len(texts))
-	seen := make(map[[32]byte]struct{}, len(texts))
-	for _, text := range texts {
-		sum := pmdoc.TextSum(text)
-		if _, repeated := seen[sum]; repeated {
+	entries := eventDisplayTexts(nil, events...)
+	keys := make([]texttrees.Key, 0, len(entries))
+	seen := make(map[texttrees.Key]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.Mode != pmdoc.DisplayBody {
+			b.Fatalf("the feed of %s carries a non-body text (mode %d), which these steps do not read", key, entry.Mode)
+		}
+		textKey := texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode}
+		if _, repeated := seen[textKey]; repeated {
 			continue
 		}
-		seen[sum] = struct{}{}
-		sums = append(sums, sum)
+		seen[textKey] = struct{}{}
+		keys = append(keys, textKey)
 	}
 	table := texttrees.New(database.Pool)
-	stored, err := table.Read(ctx, pmdoc.DisplayLatest, sums)
+	stored, err := table.ReadKeys(ctx, keys)
 	if err != nil {
 		b.Fatalf("read the stored trees of %s: %v", key, err)
 	}
-	if len(stored) != len(sums) {
-		b.Fatalf("the table holds %d of the feed's %d trees, want all of them", len(stored), len(sums))
+	if len(stored) != len(keys) {
+		b.Fatalf("the table holds %d of the feed's %d trees, want all of them", len(stored), len(keys))
 	}
 	filler := coldFeedFiller()
 
@@ -161,8 +121,8 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		for b.Loop() {
 			reader := builtDisplayTrees(true)
 			attachEventTrees(events, reader)
-			if len(reader.texts) != len(sums) {
-				b.Fatalf("the page registered %d texts, want %d", len(reader.texts), len(sums))
+			if len(reader.texts) != len(keys) {
+				b.Fatalf("the page registered %d texts, want %d", len(reader.texts), len(keys))
 			}
 		}
 	})
@@ -170,7 +130,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the priming query", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := table.Read(ctx, pmdoc.DisplayLatest, sums); err != nil {
+			if _, err := table.ReadKeys(ctx, keys); err != nil {
 				b.Fatalf("read the stored trees: %v", err)
 			}
 		}
@@ -185,8 +145,8 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)),
 				pmdoc.DisplayLatest, filler)
 			b.StartTimer()
-			for _, sum := range sums {
-				pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayLatest, stored[sum])
+			for _, held := range keys {
+				pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
 			}
 		}
 	})
@@ -194,8 +154,8 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the trees of the answer", func(b *testing.B) {
 		b.ReportAllocs()
 		shaped := make([]model.Event, len(events))
-		for _, sum := range sums {
-			pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayLatest, stored[sum])
+		for _, held := range keys {
+			pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
 		}
 		for b.Loop() {
 			copy(shaped, events)
@@ -255,24 +215,19 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.ReportAllocs()
 		round := 0
 		for b.Loop() {
-			// The cache is emptied between rounds: DisplayTreeToStore answers a tree the cache
-			// holds, and what this arm measures is the reading of a text no cache holds.
 			b.StopTimer()
 			round++
 			coldFeedDisplayCache(filler, round)
 			b.StartTimer()
-			for _, text := range texts {
-				if tree := pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest); tree == nil {
-					b.Fatalf("no tree of %q", text)
+			for _, entry := range entries {
+				if tree := pmdoc.DisplayTreeToStore(entry.Text, pmdoc.DisplayBody); tree == nil {
+					b.Fatalf("no tree of %q", entry.Text)
 				}
 			}
 		}
 	})
 }
 
-// benchmarkColdFeedIssue opens the issue the stage benchmarks read: one issue carrying the page
-// of comments the bound was stated over, checked through the feed route exactly as
-// benchmarkCommentFeed's is.
 func benchmarkColdFeedIssue(b *testing.B, handler http.Handler) string {
 	b.Helper()
 	key := benchmarkFeedIssue(b, handler, "A cold feed of comments")

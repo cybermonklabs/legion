@@ -2,65 +2,80 @@ package duty_test
 
 import (
 	"context"
-	"errors"
+	"log/slog"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A lone loop of a fixed cadence - the compaction, issue-ask repair and prune loops, each on
-// duty.RunLeased's ticker - must serve every period its run spans: each pass records the period
-// after the one the pass before it recorded. Here every pass takes 40% of the interval, as a
-// compaction sweep of many owed documents takes a noticeable share of its own. A loop whose next
-// tick is armed only once the pass returns is due one interval plus that pass's time after the
-// tick before, so its due times drift across the period boundaries and, about every two and a
-// half passes here, jump over a whole period that no pass serves: the period a lone process
-// loses. A loop that ticks on a ticker, its due times one interval apart while each pass takes
-// less than the interval, serves every one.
+type periodGate struct {
+	mu     sync.Mutex
+	served []time.Time
+}
+
+func (g *periodGate) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Leases, _ string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	boundary := duty.PeriodBoundary(due, period)
+	g.mu.Lock()
+	refused := len(g.served) > 0 && g.served[len(g.served)-1].Equal(boundary)
+	g.mu.Unlock()
+	if refused {
+		return false
+	}
+	pass(ctx)
+	g.mu.Lock()
+	g.served = append(g.served, boundary)
+	g.mu.Unlock()
+	return true
+}
+
+func (g *periodGate) periods() []time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]time.Time(nil), g.served...)
+}
+
 func TestRunLeasedServesEveryPeriodOfALoneLoopWhosePassesTakeTime(t *testing.T) {
-	database := storetest.Open(t)
-	leases := leasesOf(t, database)
-	const name = "document-compaction"
-	const interval, passTime = time.Second, 400 * time.Millisecond
-	const passes = 7
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const name = "document-compaction"
+		const interval, passTime = time.Second, 400 * time.Millisecond
+		const periods = 7
 
-	// Each pass reads the period the pass before it recorded: Exclusive writes a pass's record once
-	// the pass has returned, so the record a pass reads at its start is its predecessor's.
-	recorded := make(chan time.Time, passes)
-	ctx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		duty.RunLeased(ctx, leases, name, interval, duty.TickAtStart, func(ctx context.Context) {
-			var boundary time.Time
-			err := database.Pool.QueryRow(ctx, `select boundary from duty_passes where lease = $1`, name).Scan(&boundary)
-			if err == nil {
-				recorded <- boundary
-			} else if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
-				t.Errorf("read the loop's last recorded period: %v", err)
+		gate := &periodGate{}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		booted := time.Now()
+		go func() {
+			defer close(done)
+			duty.RunLeasedUnderGate(ctx, name, interval, duty.TickAtStart, gate.exclusive, func(ctx context.Context) {
+				_ = clock.Real().Sleep(ctx, passTime)
+			})
+		}()
+		synctest.Sleep((periods-1)*interval + interval/2)
+		stop(t, "RunLeasedUnderGate", cancel, done)
+
+		served := gate.periods()
+		first := duty.PeriodBoundary(booted, interval)
+		for i, boundary := range served {
+			want := first.Add(time.Duration(i) * interval)
+			if boundary.Equal(want) {
+				continue
 			}
-			time.Sleep(passTime)
-		})
-	}()
-	defer func() { stop(); <-done }()
-
-	var got []time.Time
-	for len(got) < passes-1 {
-		select {
-		case boundary := <-recorded:
-			got = append(got, boundary)
-		case <-time.After(runLeasedDeadline):
-			t.Fatalf("the loop recorded %d periods in %v with an interval of %v; want %d", len(got), runLeasedDeadline, interval, passes-1)
+			if i == 0 {
+				t.Errorf("the first pass served the period %v past the one the loop booted in, want that one: the tick at start is due at the moment the loop starts",
+					boundary.Sub(first))
+				continue
+			}
+			t.Errorf("pass %d served the period %v after the boot period and the pass before it the period %v after it, %v apart: %d period(s) between them got no pass (each pass takes %v of the %v interval)",
+				i+1, boundary.Sub(first), served[i-1].Sub(first), boundary.Sub(served[i-1]), int(boundary.Sub(served[i-1])/interval)-1, passTime, interval)
 		}
-	}
-	for i := 1; i < len(got); i++ {
-		if step := got[i].Sub(got[i-1]); step != interval {
-			t.Errorf("pass %d served the period at %s and the pass after it the period at %s, %v later: %d period(s) between them got no pass (each pass takes %v of the %v interval)",
-				i+1, got[i-1].UTC().Format("15:04:05.000"), got[i].UTC().Format("15:04:05.000"), step, int(step/interval)-1, passTime, interval)
+		if len(served) != periods {
+			t.Errorf("the loop served %d periods in %v with an interval of %v (each pass takes %v of it); want %d, one per period it ran through",
+				len(served), time.Since(booted), interval, passTime, periods)
 		}
-	}
+	})
 }

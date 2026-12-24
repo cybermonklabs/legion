@@ -42,6 +42,8 @@
 -- constants are renumbered later. internal/api's
 -- TestPodUpdateContractIsTheContractThatIntroducedTheOp pins the Go constant to the same 46, so
 -- the two cannot drift apart without that test failing.
+--
+-- It carries no way back.
 alter table claims add column update_answered_by_turn_end boolean not null default false;
 alter table claims add column update_reasked_for_push_check boolean not null default false;
 update claims set update_answered_by_turn_end = true

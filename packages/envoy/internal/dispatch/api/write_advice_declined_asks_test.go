@@ -1,10 +1,3 @@
-// write_advice_declined_asks_test.go proves INFRA-1282's R6: a session that opens a question on
-// an issue holding a declined ask is told so by the write itself - which question a person
-// declined, and what they wrote - so the same question is not put to them again. Only a write
-// that opens a question carries it - the ask route, and an edit that adds an ask block - and it
-// stands apart from the related-item check beside
-// it: no crowding of that check's three places drops it, a check that was not made does not take
-// it away, and its own read failing costs the rest of the advice nothing.
 package api
 
 import (
@@ -16,10 +9,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// declinedAsksOf is the declined_asks part of a write's advice and whether the write carried the
-// part at all, which a decode into a struct could not tell from an empty list.
 func declinedAsksOf(t *testing.T, what, responseBody string) ([]adviceDeclinedAsk, bool) {
 	t.Helper()
 	raw, carried := rawAdviceFields(t, what, responseBody)["declined_asks"]
@@ -33,8 +25,6 @@ func declinedAsksOf(t *testing.T, what, responseBody string) ([]adviceDeclinedAs
 	return items, true
 }
 
-// requireNamesTheDeclinedAsk fails t unless the write's advice names that one declined ask, with
-// the question that was asked and the person's note.
 func requireNamesTheDeclinedAsk(t *testing.T, what, responseBody string, want adviceDeclinedAsk) {
 	t.Helper()
 	items, carried := declinedAsksOf(t, what, responseBody)
@@ -46,7 +36,6 @@ func requireNamesTheDeclinedAsk(t *testing.T, what, responseBody string, want ad
 	}
 }
 
-// declineTheAsk closes askID as a person who will not answer it, with their note.
 func declineTheAsk(t *testing.T, handler http.Handler, askID, note string) {
 	t.Helper()
 	declined := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/decline", map[string]any{
@@ -57,8 +46,18 @@ func declineTheAsk(t *testing.T, handler http.Handler, askID, note string) {
 	}
 }
 
-// addAnAskBlock is the edit a session makes when it puts a question into a document: one more ask
-// block at the end of it.
+func issueWithADeclinedAsk(t *testing.T, handler http.Handler, project, session string) (issueKey string, declined adviceDeclinedAsk, open string) {
+	t.Helper()
+	createAdviceProject(t, handler, project)
+	spec := "# A declined ask\n"
+	issueKey = createAdviceIssue(t, handler, project, "An issue with a declined ask", &spec).Key
+	declined = adviceDeclinedAsk{Question: "Which queue should the importer read from?", Note: "Not mine to say."}
+	declined.ID = openAskAs(t, handler, issueKey, session, declined.Question)
+	declineTheAsk(t, handler, declined.ID, declined.Note)
+	open = openAskAs(t, handler, issueKey, session, "Which region holds the replica?")
+	return issueKey, declined, open
+}
+
 func addAnAskBlock(t *testing.T, handler http.Handler, artifactID string, actor map[string]any, blockID, question string) string {
 	t.Helper()
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -73,18 +72,15 @@ func addAnAskBlock(t *testing.T, handler http.Handler, artifactID string, actor 
 	return edited.Body.String()
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should the billing exporter use?"
 	const note = "I have no view on this one; pick what the team can run."
-	// theDeclinedAsk is the part the write's answer carries, once the person has declined.
 	theDeclinedAsk := func(id string) adviceDeclinedAsk {
 		return adviceDeclinedAsk{ID: id, Question: question, Note: note}
 	}
 
-	// The two writes that open a question name it, and a write that opens none does not,
-	// whether it is a comment or an edit that added no ask block: the reminder reaches the agent
-	// that is about to ask and nobody else.
 	t.Run("the ask route and an edit that adds an ask block, but not a comment or a plain edit", func(t *testing.T) {
 		handler := newTestHandler(t)
 		createAdviceProject(t, handler, "NEXT")
@@ -109,9 +105,6 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		}
 		requireNamesTheDeclinedAsk(t, "the edit that added an ask block", edit, declined)
 
-		// R6 asks for the reminder on "an edit of one of the issue's documents that adds an ask
-		// block", so an edit that adds none puts no question to anyone: it carries no reminder,
-		// and the rest of its advice is answered as ever.
 		plain := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{
 				"op": "insert", "markdown": "The exporter runs nightly.", "after": "end",
@@ -142,8 +135,6 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		}
 	})
 
-	// Every declined ask of the issue, not a page of them: a cap would drop exactly the question
-	// the session is about to put again. They come oldest first, the order the read gives.
 	t.Run("every declined ask of the issue", func(t *testing.T) {
 		handler := newTestHandler(t)
 		createAdviceProject(t, handler, "EACH")
@@ -171,14 +162,37 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		}
 	})
 
-	// The part stands apart from the related-item check's own result: a check that filled all
-	// three of its places with other items keeps it, and a check that was not made at all keeps
-	// it too.
+	t.Run("the decline its node holds, not its row", func(t *testing.T) {
+		handler, database := newTestHandlerWithStore(t)
+		createAdviceProject(t, handler, "NODE")
+		spec := "# Read off the node\n"
+		issue := createAdviceIssue(t, handler, "NODE", "Declines its node holds", &spec)
+		declinedID := openAskAs(t, handler, issue.Key, "session-node", question)
+		declineTheAsk(t, handler, declinedID, note)
+		openID := openAskAs(t, handler, issue.Key, "session-node", "Which store should it write to?")
+		ctx := t.Context()
+		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', resolution = null where id = $1`, declinedID); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("reopen the row of the declined ask %s alone, as the release before writes it: %v", declinedID, err)
+		}
+		if tag, err := database.Pool.Exec(ctx, `
+			update asks set state = 'resolved',
+			       resolution = jsonb_build_object('kind', $2::text, 'reason', 'Not mine to say.', 'actor', jsonb_build_object('kind', 'user', 'id', 'alice'), 'at', now())
+			where id = $1`, openID, model.AskResolutionDeclined); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("decline the row of the open ask %s alone, as the release before writes it: %v", openID, err)
+		}
+
+		asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+			"question": "Which window do we deploy in?", "actor": adviceSessionActor("session-node"),
+		})
+		if asked.Code != http.StatusCreated {
+			t.Fatalf("the next ask: status=%d body=%s", asked.Code, asked.Body.String())
+		}
+		requireNamesTheDeclinedAsk(t, "the ask after a decline its node holds and its row does not", asked.Body.String(), theDeclinedAsk(declinedID))
+	})
+
 	t.Run("whatever the related-item check answered", func(t *testing.T) {
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 		createAdviceProject(t, handler, "CROWD")
-		// One invented word per filler issue, each held by that issue alone, so the picker
-		// chooses them all and every filler is a keyword match: four owners for three places.
 		words := []string{"zymurvexa", "zymurvexb", "zymurvexc", "zymurvexd"}
 		for _, word := range words {
 			createSuggestionIssue(t, handler, map[string]any{
@@ -204,7 +218,6 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		}
 		requireNamesTheDeclinedAsk(t, "the ask whose check filled every place", crowded.Body.String(), declined)
 
-		// A check that cannot run at all: the allowance ends before its first read.
 		served.suggestionTimeout = spentRelatedAllowance
 		unchecked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which of them comes last?", "actor": adviceSessionActor("session-crowded"),
@@ -218,20 +231,11 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		requireNamesTheDeclinedAsk(t, "the ask whose check was not made", unchecked.Body.String(), declined)
 	})
 
-	// The read fails on its own: the field is left unset and every other line of the advice is
-	// answered as ever, because what the session asked about is not this reminder.
 	t.Run("a failed read leaves the rest of the advice standing", func(t *testing.T) {
 		handler, _ := newFailingAdviceHandler(t, "declined_asks", 0)
-		createAdviceProject(t, handler, "STANDS")
-		spec := "# Standing advice\n"
-		issue := createAdviceIssue(t, handler, "STANDS", "A failed declined-asks read", &spec)
-		declinedID := openAskAs(t, handler, issue.Key, "session-standing", question)
-		declineTheAsk(t, handler, declinedID, note)
-		// An open ask of the same session, so your_open_asks has something to lose. It is the
-		// first write since the person's decline, which is the human event the count runs from.
-		blocker := openAskAs(t, handler, issue.Key, "session-standing", "Which region holds the replica?")
+		issueKey, _, blocker := issueWithADeclinedAsk(t, handler, "STANDS", "session-standing")
 
-		asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
 			"question": "Which store should the exporter write to?", "actor": adviceSessionActor("session-standing"),
 		})
 		if asked.Code != http.StatusCreated {
@@ -253,25 +257,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	})
 }
 
-// adviceBoundBytes is what the declined-ask reminder of one write may cost the wire. R6 asks
-// for every declined ask of the issue by name, so the count of them is not what bounds the
-// field; the text of each is. The server cuts both the question and the person's note to the
-// head its one reader prints (declinedAskHeadUnits in write_advice.go, held equal to
-// QUESTION_HEAD, 200 UTF-16 units, in packages/envoy-client/src/ask-answer.ts), and that
-// reader, declinedAskLines in packages/envoy-client/src/related-check.ts, prints what it was
-// sent and cuts nothing itself, for the reason its own comment gives: "a note running to 32,000
-// units costs the write nothing and the whole of it stands at the ask's link". So the advice
-// carries heads, and a person's longest note costs the next question nothing.
 const adviceBoundBytes = 64 * 1024
 
-// TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote holds the reminder to a size,
-// against the notes a person may actually write: ten declined asks, each note at the bound the
-// decline route takes (contracts.DispatchEventBodyMax). It guards against the defect measured
-// on 4157f15c, when the read sent every note whole (packages/envoy/internal/dispatch/api/
-// write_advice.go, readDeclinedAsks): the write's answer was 322,039 bytes, 321,506 of them the
-// advice, of which the reader printed 4,446 characters. Every write that opened a question on
-// such an issue paid that, and the cost grew with each decline. The read sends heads now
-// (declinedAskHead), and this test fails if they ever go.
 func TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote(t *testing.T) {
 	t.Parallel()
 	const declines = 10
@@ -291,7 +278,6 @@ func TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote(t *testing.T) 
 	if asked.Code != http.StatusCreated {
 		t.Fatalf("the next ask: status=%d body=%s", asked.Code, asked.Body.String())
 	}
-	// R6 first: the bound is kept by cutting each ask's text, never by dropping an ask.
 	items, carried := declinedAsksOf(t, "the ask after ten long declines", asked.Body.String())
 	if !carried || len(items) != declines {
 		t.Fatalf("declined_asks named %d asks, want all %d of them", len(items), declines)

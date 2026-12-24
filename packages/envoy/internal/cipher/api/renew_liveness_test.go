@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// TestRenewDistinguishesAnEndedEnrollmentFromARecoverableProofFailure makes the renewal contract
-// explicit: an enrollment the broker knows ended is ENROLLMENT_NOT_LIVE, which a pod renewer may
-// stop on; a live enrollment whose proof iat is outside skew is still PROOF_INVALID, which it must
-// retry after the clock is corrected.
 func TestRenewDistinguishesAnEndedEnrollmentFromARecoverableProofFailure(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	id, key := ts.newSessionEnrollment(t, "renew-liveness", "ada@example.com")
 	path := "/v1/enrollments/" + id + "/renew"
@@ -37,13 +34,8 @@ func TestRenewDistinguishesAnEndedEnrollmentFromARecoverableProofFailure(t *test
 	}
 }
 
-// TestAPodWhoseLeaseRanOutWhileNoBrokerServedRenewsAndReadsItsGrant is the outage the broker's
-// serving clock (enroll.ServingClock) covers, seen at the API before that clock beats again: the
-// database comes back to a broker that kept running, its last beat ten minutes back, longer than
-// the threshold the last beat recorded. A pod whose lease ran out in that gap still proves who it
-// is, has its grant's values released and renews; one whose lease ran out before the last beat is
-// still refused as ended.
 func TestAPodWhoseLeaseRanOutWhileNoBrokerServedRenewsAndReadsItsGrant(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	ctx := context.Background()
 	id, key := ts.newServicePod(t)

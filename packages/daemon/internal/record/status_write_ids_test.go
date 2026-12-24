@@ -1,0 +1,312 @@
+package record
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+type statusWriteRig struct {
+	t       *testing.T
+	st      *store.Store
+	records *Postgres
+	now     time.Time
+}
+
+func newStatusWriteRig(t *testing.T) statusWriteRig {
+	t.Helper()
+	return statusWriteRig{t: t, st: migratedStore(t), records: NewStore(), now: time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)}
+}
+
+func (r statusWriteRig) record(key, project string) {
+	r.t.Helper()
+	issue := issueFixture(key)
+	issue.Tree, issue.Project, issue.Parent = key, project, nil
+	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, writeIssue(context.Background(), tx, r.records, issue)) })
+}
+
+func (r statusWriteRig) queue(issue string) int64 {
+	r.t.Helper()
+	row, err := NewOutboxRow(issue, OrdinaryStatusWrite("todo", "retro", ""), r.now)
+	must(r.t, err)
+	var id int64
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		id, err = r.records.EnqueueID(context.Background(), tx, row)
+		must(r.t, err)
+	})
+	return id
+}
+
+func (r statusWriteRig) claim(row int64) string {
+	r.t.Helper()
+	var claimed OutboxRow
+	var ok bool
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		var err error
+		claimed, ok, err = r.records.ClaimRow(context.Background(), tx, row, r.now, time.Minute)
+		must(r.t, err)
+	})
+	if !ok {
+		r.t.Fatalf("outbox row %d was not claimable at %s", row, r.now)
+	}
+	return claimed.LeaseToken
+}
+
+func (r statusWriteRig) put(id StatusWriteID, lease string) bool {
+	r.t.Helper()
+	var kept bool
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		var err error
+		kept, err = r.records.PutStatusWriteAttempt(context.Background(), tx, id, lease)
+		must(r.t, err)
+	})
+	return kept
+}
+
+func (r statusWriteRig) bump(row int64, lease string) bool {
+	r.t.Helper()
+	var bumped bool
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		var err error
+		bumped, err = r.records.BumpStatusWriteKey(context.Background(), tx, row, lease)
+		must(r.t, err)
+	})
+	return bumped
+}
+
+func (r statusWriteRig) keep(issue string, readSeq int64) (StatusWriteID, string) {
+	r.t.Helper()
+	id := StatusWriteID{WriteID: uuid.NewString(), Issue: issue, OutboxRow: r.queue(issue), ReadSeq: readSeq}
+	lease := r.claim(id.OutboxRow)
+	if !r.put(id, lease) {
+		r.t.Fatalf("the attempt of %s's write at %d was not kept under its row's own lease", issue, readSeq)
+	}
+	return id, lease
+}
+
+func (r statusWriteRig) finish(row int64, lease string) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, r.records.FinishLeasedOutbox(context.Background(), tx, row, lease)) })
+}
+
+func (r statusWriteRig) match(writeID string, seq int64) {
+	r.t.Helper()
+	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, r.records.MatchStatusWrite(context.Background(), tx, writeID, seq)) })
+}
+
+func (r statusWriteRig) ofRow(row int64) *StatusWriteID {
+	r.t.Helper()
+	var id *StatusWriteID
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		var err error
+		id, err = r.records.StatusWriteOfRow(context.Background(), tx, row)
+		must(r.t, err)
+	})
+	return id
+}
+
+func (r statusWriteRig) byID(writeID string) *StatusWriteID {
+	r.t.Helper()
+	var id *StatusWriteID
+	inTx(r.t, r.st, func(tx pgx.Tx) {
+		var err error
+		id, err = r.records.StatusWriteByID(context.Background(), tx, writeID)
+		must(r.t, err)
+	})
+	return id
+}
+
+func TestAStatusWriteAttemptIsKeptOnlyWhileItsRowsLeaseHolds(t *testing.T) {
+	t.Parallel()
+	r := newStatusWriteRig(t)
+	const issue = "LEGION-401"
+	r.record(issue, "LEGION")
+	row := r.queue(issue)
+	write := uuid.NewString()
+	attempt := func(readSeq int64) StatusWriteID {
+		return StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: readSeq}
+	}
+	stands := func(why string, want *StatusWriteID) {
+		t.Helper()
+		if got := r.ofRow(row); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: the identity of outbox row %d = %+v, want %+v", why, row, got, want)
+		}
+		if want == nil {
+			return
+		}
+		if got := r.byID(write); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: the identity of write %s = %+v, want %+v", why, write, got, want)
+		}
+	}
+
+	if r.put(attempt(41), "") {
+		t.Fatal("an attempt was kept with no lease on a row no run holds")
+	}
+	stands("no lease on a row no run holds", nil)
+	lease := r.claim(row)
+	if r.put(attempt(41), "another run's lease") {
+		t.Fatal("an attempt was kept under another run's lease")
+	}
+	stands("another run's lease", nil)
+
+	if !r.put(attempt(41), lease) {
+		t.Fatal("the first attempt was not kept under the row's own lease")
+	}
+	stands("the first attempt", &StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: 41})
+	if r.bump(row, "another run's lease") {
+		t.Fatal("the key round moved under another run's lease")
+	}
+	if !r.bump(row, lease) {
+		t.Fatal("the key round did not move under the row's own lease")
+	}
+	stands("a refusal that wrote nothing", &StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: 41, KeyRound: 1})
+	var err error
+	inTx(t, r.st, func(tx pgx.Tx) {
+		_, err = r.records.PutStatusWriteAttempt(context.Background(), tx, StatusWriteID{WriteID: uuid.NewString(), Issue: issue, OutboxRow: row, ReadSeq: 43}, lease)
+	})
+	if err == nil || !strings.Contains(err.Error(), write) {
+		t.Fatalf("an attempt of the row under another UUID = %v, want a refusal naming the UUID the row keeps, %s", err, write)
+	}
+	stands("an attempt under another UUID", &StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: 41, KeyRound: 1})
+
+	inTx(t, r.st, func(tx pgx.Tx) {
+		must(t, r.records.RetryOutbox(context.Background(), tx, row, lease, r.now, "Dispatch answered 503", nil))
+	})
+	if r.put(attempt(43), lease) || r.bump(row, lease) {
+		t.Fatal("the lease of a run that retried the row still kept an attempt or moved the round")
+	}
+	stands("the lease of a run that retried the row", &StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: 41, KeyRound: 1})
+
+	next := r.claim(row)
+	if !r.put(attempt(43), next) {
+		t.Fatal("a later attempt was not kept under the lease of the row's next run")
+	}
+	stands("a later attempt", &StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: 43, KeyRound: 1})
+
+	r.finish(row, next)
+	if r.put(attempt(45), next) || r.bump(row, next) {
+		t.Fatal("the lease of a run that finished the row still kept an attempt or moved the round")
+	}
+	stands("a finished row", &StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: 43, KeyRound: 1})
+
+	for _, unknown := range []string{uuid.NewString(), "not-a-uuid", ""} {
+		if got := r.byID(unknown); got != nil {
+			t.Fatalf("the identity of write %q = %+v, want none", unknown, got)
+		}
+	}
+}
+
+func TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched(t *testing.T) {
+	t.Parallel()
+	r := newStatusWriteRig(t)
+	for _, tc := range []struct {
+		name, issue string
+		readSeq     int64
+		matched     int64
+		open        bool
+	}{
+		{name: "read at the record's sequence", issue: "LEGION-411", readSeq: 41, open: true},
+		{name: "read above the record's sequence", issue: "LEGION-412", readSeq: 44, open: true},
+		{name: "read below the record's sequence", issue: "LEGION-413", readSeq: 40},
+		{name: "matched", issue: "LEGION-414", readSeq: 41, matched: 43},
+	} {
+		r.record(tc.issue, "LEGION")
+		id, _ := r.keep(tc.issue, tc.readSeq)
+		if tc.matched != 0 {
+			r.match(id.WriteID, tc.matched)
+			r.match(id.WriteID, tc.matched+4)
+			if got := r.ofRow(id.OutboxRow); got == nil || got.MatchedSeq != tc.matched {
+				t.Fatalf("%s: the identity after two matches = %+v, want the first match, %d", tc.name, got, tc.matched)
+			}
+		}
+		seq := readIssue(t, r.st, r.records, tc.issue).LastDispatchSeq
+		var open bool
+		inTx(t, r.st, func(tx pgx.Tx) {
+			var err error
+			open, err = r.records.OpenStatusWrites(context.Background(), tx, tc.issue, seq)
+			must(t, err)
+		})
+		if open != tc.open {
+			t.Errorf("%s: %s, read at %d, with the record at %d, open = %t, want %t", tc.name, tc.issue, tc.readSeq, seq, open, tc.open)
+		}
+	}
+	r.record("LEGION-415", "LEGION")
+	inTx(t, r.st, func(tx pgx.Tx) {
+		open, err := r.records.OpenStatusWrites(context.Background(), tx, "LEGION-415", 41)
+		must(t, err)
+		if open {
+			t.Error("LEGION-415, which keeps no identity, has one open, want none: another issue's open write is not its own")
+		}
+	})
+}
+
+func TestTheSweepDeletesOnlyIdentitiesWhoseRowIsGoneAndWhoseRecordPassedThem(t *testing.T) {
+	t.Parallel()
+	r := newStatusWriteRig(t)
+	kept := map[string]StatusWriteID{}
+	for _, tc := range []struct {
+		issue, project string
+		readSeq        int64
+		matched        int64
+		queued         bool
+	}{
+		{issue: "LEGION-421", project: "LEGION", readSeq: 40},
+		{issue: "LEGION-422", project: "LEGION", readSeq: 30, matched: 35},
+		{issue: "LEGION-423", project: "LEGION", readSeq: 41},
+		{issue: "LEGION-424", project: "LEGION", readSeq: 30, queued: true},
+		{issue: "OTHER-421", project: "OTHER", readSeq: 10},
+	} {
+		r.record(tc.issue, tc.project)
+		id, lease := r.keep(tc.issue, tc.readSeq)
+		if tc.matched != 0 {
+			r.match(id.WriteID, tc.matched)
+		}
+		if !tc.queued {
+			r.finish(id.OutboxRow, lease)
+		}
+		kept[tc.issue] = id
+	}
+	sweep := func(project string) int64 {
+		t.Helper()
+		var swept int64
+		inTx(t, r.st, func(tx pgx.Tx) {
+			var err error
+			swept, err = r.records.SweepStatusWrites(context.Background(), tx, project)
+			must(t, err)
+		})
+		return swept
+	}
+	standing := func() []string {
+		t.Helper()
+		var issues []string
+		for _, issue := range []string{"LEGION-421", "LEGION-422", "LEGION-423", "LEGION-424", "OTHER-421"} {
+			if r.byID(kept[issue].WriteID) != nil {
+				issues = append(issues, issue)
+			}
+		}
+		return issues
+	}
+
+	if swept := sweep("LEGION"); swept != 2 {
+		t.Errorf("the sweep of LEGION deleted %d identities, want 2", swept)
+	}
+	if got, want := standing(), []string{"LEGION-423", "LEGION-424", "OTHER-421"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the identities after the sweep of LEGION are those of %v, want %v", got, want)
+	}
+	if swept := sweep("OTHER"); swept != 1 {
+		t.Errorf("the sweep of OTHER deleted %d identities, want 1", swept)
+	}
+	if swept := sweep("LEGION"); swept != 0 {
+		t.Errorf("a second sweep of LEGION deleted %d identities, want none", swept)
+	}
+	if got, want := standing(), []string{"LEGION-423", "LEGION-424"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the identities after the sweeps are those of %v, want %v", got, want)
+	}
+}

@@ -4,12 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
-// subjectProjectFixture is packages/contracts/fixtures/subject-project.json, which the TypeScript
-// readers run too (subject-project.test.ts and subject.test.ts): one table, so a case added for
-// either language is run by both and the two readers of a message name cannot drift apart.
 type subjectProjectFixture struct {
 	Families []string `json:"families"`
 	Builders []struct {
@@ -80,8 +78,6 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	// Each section held at least this many rows when this was written: a read that answers a
-	// handful of them, or none, passes while covering nothing.
 	for section, count := range map[string][2]int{
 		"builders":       {len(fixture.Builders), 7},
 		"issueProject":   {len(fixture.IssueProject), 8},
@@ -103,12 +99,17 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 }
 
 func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
+	t.Parallel()
 	builders := map[string]func(args []string) string{
-		"dispatchIssueSubject": func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
-		"agentSubject":         func(args []string) string { return AgentSubject(args[0], args[1]) },
-		"legacyAgentSubject":   func(args []string) string { return LegacyAgentSubject(args[0]) },
-		"roleSubject":          func(args []string) string { return RoleSubject(args[0], args[1]) },
-		"legionWakeSubject":    func(args []string) string { return LegionWakeSubject(args[0]) },
+		"dispatchIssueSubject":  func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
+		"dispatchRecordSubject": func(args []string) string { return DispatchRecordSubject(args[0], args[1], args[2]) },
+		"agentSubject":          func(args []string) string { return AgentSubject(args[0], args[1]) },
+		"legacyAgentSubject":    func(args []string) string { return LegacyAgentSubject(args[0]) },
+		"roleSubject":           func(args []string) string { return RoleSubject(args[0], args[1]) },
+		"legionWakeSubject":     func(args []string) string { return LegionWakeSubject(args[0]) },
+		"legionStateSubject":    func(args []string) string { return LegionStateSubject(args[0]) },
+		"legionWorkerSubject":   func(args []string) string { return LegionWorkerSubject(args[0]) },
+		"mergeBotRunSubject":    func(args []string) string { return MergeBotRunSubject(args[0], args[1]) },
 	}
 	for _, row := range readSubjectProjectFixture(t).Builders {
 		build, ok := builders[row.Fn]
@@ -123,6 +124,7 @@ func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 }
 
 func TestAnIssueKeyNamesItsProject(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).IssueProject {
 		if project, ok := IssueProject(row.Key); project != row.Project || ok != row.OK {
 			t.Errorf("IssueProject(%q) = %q, %v; want %q, %v", row.Key, project, ok, row.Project, row.OK)
@@ -131,6 +133,7 @@ func TestAnIssueKeyNamesItsProject(t *testing.T) {
 }
 
 func TestALegionRoleNamesItsTokensProject(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).RoleProject {
 		if got := RoleProject(row.Role); got != row.Project {
 			t.Errorf("RoleProject(%q) = %q, want %q", row.Role, got, row.Project)
@@ -139,6 +142,7 @@ func TestALegionRoleNamesItsTokensProject(t *testing.T) {
 }
 
 func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).SubjectProject {
 		project, repo, ok := SubjectProject(row.Subject)
 		if project != row.Project || repo != row.Repo || ok != row.OK {
@@ -148,13 +152,13 @@ func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
 }
 
 func TestAnOldFormTopicReadsAsItsNewForm(t *testing.T) {
+	t.Parallel()
 	fixture := readSubjectProjectFixture(t)
 	for _, row := range fixture.CanonicalTopic {
 		canonical, legacy := CanonicalTopic(row.Topic)
 		if canonical != row.Canonical || legacy != row.Legacy {
 			t.Errorf("CanonicalTopic(%q) = %q, %v; want %q, %v", row.Topic, canonical, legacy, row.Canonical, row.Legacy)
 		}
-		// An old-form topic and its new form are each other's twins.
 		if row.Legacy {
 			if twin, ok := LegacyTwin(row.Canonical); !ok || twin != row.Topic {
 				t.Errorf("LegacyTwin(%q) = %q, %v; want %q, true", row.Canonical, twin, ok, row.Topic)
@@ -164,6 +168,7 @@ func TestAnOldFormTopicReadsAsItsNewForm(t *testing.T) {
 }
 
 func TestANewFormTopicNamesItsOldForm(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).LegacyTwin {
 		twin, ok := LegacyTwin(row.Canonical)
 		want := ""
@@ -177,6 +182,7 @@ func TestANewFormTopicNamesItsOldForm(t *testing.T) {
 }
 
 func TestAClaimedRoleReadsInEitherForm(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).CanonicalRole {
 		project, name, legacy := CanonicalRole(row.Role)
 		if project != row.Project || name != row.Name || legacy != row.Legacy {
@@ -186,6 +192,7 @@ func TestAClaimedRoleReadsInEitherForm(t *testing.T) {
 }
 
 func TestATopicsFormsAreItselfAndItsOtherForm(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).TopicForms {
 		if got := TopicForms(row.Topic); !slices.Equal(got, row.Forms) {
 			t.Errorf("TopicForms(%q) = %q, want %q", row.Topic, got, row.Forms)
@@ -193,11 +200,8 @@ func TestATopicsFormsAreItselfAndItsOtherForm(t *testing.T) {
 	}
 }
 
-// A role claim is keyed by its bare name whenever its project is the one the name itself gives
-// (RoleProject), which is every claim a build made before any producer addressed a role under
-// another project, and by its project and name only when the project differs; each key reads back
-// to the pair it was written from.
 func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).RoleClaimKey {
 		if got := RoleClaimKey(row.Project, row.Role); got != row.Key {
 			t.Errorf("RoleClaimKey(%q, %q) = %q, want %q", row.Project, row.Role, got, row.Key)
@@ -208,10 +212,8 @@ func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
 	}
 }
 
-// An issue event's name carries its issue's key in either form, the new one under the key's own
-// project; a name of the family whose key is in neither form, and a name of any other family,
-// carries none.
 func TestAnIssueEventNamesItsKeyInEitherForm(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).IssueEventKey {
 		key, legacy, ok := IssueEventKey(row.Subject)
 		if key != row.Key || legacy != row.Legacy || ok != row.OK {
@@ -220,13 +222,8 @@ func TestAnIssueEventNamesItsKeyInEitherForm(t *testing.T) {
 	}
 }
 
-// A claim's project, once a claim keys on its project (ClaimProject, which t-c-8 wires into the
-// listener's route; in this slice the route decides with RoleProject and calls nothing here): a
-// Legion role token works for the project its own name gives, whatever a claim requests, and only
-// a free-form role name takes a requested project, which must be a project key or NoProject. A
-// request the rule refuses is an error, never a claim keyed under a project the role does not work
-// for.
 func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).ClaimProject {
 		project, err := ClaimProject(row.Role, row.Requested)
 		if row.Error {
@@ -241,17 +238,21 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-// The families SubjectProject reads each name the whole family as a pattern, X.>, which is what
-// the bus census (internal/bus subject_project_coverage_test.go) compares with the stream's own
-// subjects.
-func TestEverySubjectProjectFamilyIsAPrefixAndWildcard(t *testing.T) {
+func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testing.T) {
+	t.Parallel()
 	families := SubjectProjectFamilies()
 	if want := readSubjectProjectFixture(t).Families; !slices.Equal(families, want) {
 		t.Fatalf("SubjectProjectFamilies = %q, want the shared cases' %q", families, want)
 	}
 	for _, family := range families {
-		if len(family) < len("notifications.x.>") || family[len(family)-2:] != ".>" {
+		prefix, wildcard := strings.CutSuffix(family, ">")
+		switch {
+		case len(family) < len("notifications.x.>"):
+			t.Errorf("family %q is shorter than any family's pattern", family)
+		case wildcard && !strings.HasSuffix(prefix, "."):
 			t.Errorf("family %q is not a literal prefix followed by .>", family)
+		case strings.ContainsAny(prefix, "*>") || strings.Contains(family, ".."):
+			t.Errorf("family %q holds a wildcard or an empty token before its end", family)
 		}
 	}
 }

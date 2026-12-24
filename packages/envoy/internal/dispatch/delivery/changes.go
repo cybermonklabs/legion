@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,28 +11,68 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Change is one delivery_changes row (migration 0100): what changed, its run's kind when it is a
-// run or a job, and the time that decides which windows it can touch, before and after (a pull
-// request's merged_at; a run's later head commit or start). The row triggers write one only when a
-// row's content changed, so a reconcile pass that finds nothing new logs none.
 type Change struct {
 	Seq     int64
 	At      time.Time
-	Kind    string // "pull_request" | "run" | "run_job" | "session_group" | "settings"
-	RunKind string // "deploy" | "pr_checks" | "" for the rest
+	Kind    string
+	RunKind string
 	Repo    string
 	Ref     string
 	TOld    *time.Time
 	TNew    *time.Time
 }
 
-// ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
+const (
+	ChangeKindPullRequest  = "pull_request"
+	ChangeKindRun          = "run"
+	ChangeKindRunJob       = "run_job"
+	ChangeKindSessionGroup = "session_group"
+	ChangeKindSettings     = "settings"
+	ChangeKindIssueFacts   = "issue_facts"
+	ChangeKindIssueFilings = "issue_filings"
+)
+
+var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
+
+var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
+
 const ChangeRetention = 24 * time.Hour
 
-// ChangesSince reads up to limit changes after seq, oldest first. seq is allocated in commit order
-// (each trigger takes one advisory lock before it inserts), so a reader that has read through seq
-// never meets a later commit below it.
-func ChangesSince(ctx context.Context, q Querier, seq int64, limit int) ([]Change, error) {
+const ChangesChannel = "delivery_changes"
+
+const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
+
+func queueLockChanges(batch *pgx.Batch) {
+	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
+}
+
+const drainBatch = 250
+
+func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
+	var total int64
+	for {
+		moved, more, err := DrainPendingBatch(ctx, pool)
+		total += moved
+		if err != nil || !more {
+			return total, err
+		}
+	}
+}
+
+func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, error) {
+	moved, err := drainOneBatch(ctx, pool)
+	return moved, err == nil && moved == drainBatch, err
+}
+
+func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
+	var moved int64
+	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
+		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
+	}
+	return moved, nil
+}
+
+func ChangesSince(ctx context.Context, q store.Queryer, seq int64, limit int) ([]Change, error) {
 	rows, err := q.Query(ctx, `
 		select seq, at, kind, coalesce(run_kind, ''), coalesce(repo, ''), coalesce(ref, ''), t_old, t_new
 		from delivery_changes
@@ -54,38 +95,61 @@ func ChangesSince(ctx context.Context, q Querier, seq int64, limit int) ([]Chang
 	return changes, rows.Err()
 }
 
-// LatestChangeSeq is the newest change's seq, or 0 when the log is empty.
-func LatestChangeSeq(ctx context.Context, q Querier) (int64, error) {
-	var seq int64
-	err := q.QueryRow(ctx, `select coalesce(max(seq), 0) from delivery_changes`).Scan(&seq)
-	return seq, err
-}
-
-// OldestChangeSeq is the oldest kept change's seq, or 0 when the log is empty: a reader whose
-// cursor is below it has missed changes PruneChanges removed.
-func OldestChangeSeq(ctx context.Context, q Querier) (int64, error) {
+func OldestChangeSeq(ctx context.Context, q store.Queryer) (int64, error) {
 	var seq int64
 	err := q.QueryRow(ctx, `select coalesce(min(seq), 0) from delivery_changes`).Scan(&seq)
 	return seq, err
 }
 
-// ChangeAt is when the change at seq was recorded, or nil when no row holds seq (pruned, or the log
-// was reset): a reader compares it with the time it read for its cursor to tell a reset log.
-func ChangeAt(ctx context.Context, q Querier, seq int64) (*time.Time, error) {
-	var at time.Time
-	err := q.QueryRow(ctx, `select at from delivery_changes where seq = $1`, seq).Scan(&at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &at, nil
+type ChangeCursor struct {
+	Seq    int64
+	At     *time.Time
+	ReadAt time.Time
 }
 
-// PruneChanges deletes every change recorded more than ChangeRetention before the database's now(),
-// and answers how many it deleted. Each row's at is the database's clock too, so the cutoff and the
-// rows it compares share one clock whichever process prunes.
+func (c ChangeCursor) Through(changes []Change, limit int, checked time.Time) ChangeCursor {
+	if n := len(changes); n > 0 {
+		at := changes[n-1].At
+		c.Seq, c.At = changes[n-1].Seq, &at
+	}
+	if len(changes) < limit {
+		c.ReadAt = checked
+	}
+	return c
+}
+
+func CursorLost(ctx context.Context, q store.Queryer, cursor ChangeCursor, now time.Time) (bool, error) {
+	var held *time.Time
+	var latest int64
+	var clock time.Time
+	if err := q.QueryRow(ctx, `
+		select (select at from delivery_changes where seq = $1),
+		       (select coalesce(max(seq), 0) from delivery_changes),
+		       now()
+	`, cursor.Seq).Scan(&held, &latest, &clock); err != nil {
+		return false, err
+	}
+	if latest > 0 && latest < cursor.Seq {
+		return true, nil
+	}
+	moved := held == nil || (cursor.At != nil && !held.Equal(*cursor.At))
+	young := cursor.At != nil && clock.Sub(*cursor.At) < ChangeRetention
+	stalled := now.Sub(cursor.ReadAt) > ChangeRetention
+	return moved && (young || stalled), nil
+}
+
+func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
+	var head ChangeCursor
+	err := q.QueryRow(ctx, `select seq, at from delivery_changes order by seq desc limit 1`).Scan(&head.Seq, &head.At)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ChangeCursor{}, nil
+	}
+	if err != nil {
+		return ChangeCursor{}, err
+	}
+	return head, nil
+}
+
 func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
 	tag, err := pool.Exec(ctx, `delete from delivery_changes where at < now() - $1::interval`, ChangeRetention)
 	if err != nil {

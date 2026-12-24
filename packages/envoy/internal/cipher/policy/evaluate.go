@@ -11,15 +11,20 @@ import (
 // Requester is an enrolled session or pod as the policy sees it.
 type Requester struct {
 	// Operator is the email of the person whose machine login the session enrolled under. For a
-	// pod it is the person a person's pod login carried, while BROKER_POD_OPERATORS still maps the
-	// pod's account to that person (requests.Machine.requester), and empty for any other pod.
+	// pod it is the person a person's pod login carried, while the pod still acts for that person
+	// (requests.Machine.requester, enroll.Service.ActingPerson): BROKER_POD_OPERATORS maps the
+	// pod's account to them, or, for a person's pod of a role namespace, a read of its namespace's
+	// roster group two hours old or newer lists them. Empty for any other pod.
 	Operator string
-	// Service is the service of the machine login that enrolled the session, set only when the
-	// session is a pod whose verified service account is one of the accounts BROKER_SERVICES maps
-	// to that same service (requests.Machine.requester); empty otherwise. A service may list
-	// several accounts, but each account is listed once and proves exactly one service, since a
-	// machine login's service is its own claim and only the pod's account can prove it: an
-	// account listed for another service, or for none, proves nothing here.
+	// Service is the service the session asks as (requests.Machine.serviceOf). For a pod it is
+	// the service BROKER_SERVICES binds the pod's verified service account to, while that service
+	// is the service of the login that enrolled the pod or one BROKER_SERVICE_ENROLLERS lists for
+	// that login's service (enroll.PodService): a pod a legion-daemon login enrolled under
+	// legion-daemon=legion-worker asks as legion-worker. For a machine's own session it is its
+	// credential's service, while BROKER_VM_SERVICES lists the machine's account for that service.
+	// Empty otherwise: the account proves the service, and the login's service alone proves none,
+	// so an account bound or listed for no service, or for a service other than those above,
+	// proves nothing here.
 	Service string
 	// Withheld is the names the session's operator withheld from it by revoking a grant of them
 	// the session got without asking (requests.Machine.RevokeByApprover). Evaluate answers each,
@@ -29,10 +34,10 @@ type Requester struct {
 	// member: a person an access list admitted from outside the deployment's sign-in domain, who
 	// sees only the projects that name them (projectaccess.MemberRestricted). That person is the
 	// session's enrollment's operator, which is not Operator for a person's pod that
-	// BROKER_POD_OPERATORS no longer maps (requests.Machine.restrictedOperator). The request
-	// machine asks Dispatch before any transaction opens (requests.Machine.Projects), so the
-	// policy reads it as plain data. Evaluate denies such a requester every secret,
-	// ReasonRestrictedMember.
+	// BROKER_POD_OPERATORS no longer maps, or whose role namespace's roster group no longer admits
+	// its person (requests.Machine.restrictedOperator). The request machine asks Dispatch before
+	// any transaction opens (requests.Machine.Projects), so the policy reads it as plain data.
+	// Evaluate denies such a requester every secret, ReasonRestrictedMember.
 	Restricted bool
 	// Projects is the projects the credential names that its person may see, as the caller
 	// resolved them: a session's enrollment's list, or the project an operator's entry maps a
@@ -89,8 +94,8 @@ const ReasonProjectNotNamed = "project-not-named"
 const ReasonProjectMissing = "project-missing"
 
 // ReasonProjectChannelsNeedAirlock is the Reason of a Deny for a project-channels secret
-// (TagProjectChannels) that no profile with a proxy block serves, asked for by a credential that
-// names a private project (Requester.ListsPrivate). Outside the airlock the release hands the
+// (TagProjectChannels) not served behind Cipher's proxy (Secret.Proxy), asked for by a credential
+// that names a private project (Requester.ListsPrivate). Outside the airlock the release hands the
 // session the real token, which it could then spend anywhere; behind it the proxy holds each post
 // to the channels the project's owner named. A credential that names no private project is
 // unchanged.
@@ -207,11 +212,7 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	case reason != "":
 		return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
 	}
-	// After the project rule: a secret whose use a private project's owner limits goes to such a
-	// credential only behind the airlock, where the proxy holds each post to the channels that
-	// owner named, which only a profile with a proxy block puts a name behind. Outside it the
-	// release hands over the real token, which the session could then spend anywhere.
-	if secret.ProjectChannels != "" && (secret.Profile == nil || secret.Profile.Proxy == nil) && r.ListsPrivate() {
+	if secret.ProjectChannels != "" && secret.Proxy == "" && r.ListsPrivate() {
 		return Decision{Outcome: Deny, Reason: ReasonProjectChannelsNeedAirlock, Source: secret.Source}, nil
 	}
 	withheld := s.Withholds(r, name)

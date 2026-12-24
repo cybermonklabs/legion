@@ -13,29 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// recordedKeys is how many keys the importer's record of ended flights holds an entry for.
 func recordedKeys(process *Importer) int {
 	process.ended.mu.Lock()
 	defer process.ended.mu.Unlock()
 	return len(process.ended.byKey)
 }
 
-// A call holds its key's entry open from before it stamps its call, so a flight whose starter
-// hung up, which looks the head up after the call's stamp and ends before the call looks for a
-// flight, is still recorded and answers the call. The starter's flight is held at its
-// installation lookup, which comes before its head lookup, and the starter hangs up, so no call
-// of the key holds the entry. A later call stamps its call and is held there (afterCalledAt).
-// The flight is released, looks the head up and ends. The later call, released, takes that
-// flight's answer: one head lookup in all, where a call that enters the key only after its stamp
-// finds nothing recorded and makes a second.
 func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(t *testing.T) {
+	t.Parallel()
 	rig := newRefusersRig(t, 0)
 	installation := rig.holdNextInstallation(t)
 	var stamped atomic.Int32
 	laterStamped, held := make(chan struct{}), make(chan struct{})
 	releaseLater := sync.OnceFunc(func() { close(held) })
-	// Cleanups run last registered first: a test that fails while the later call is held lets it
-	// go before Close waits for the flights.
 	t.Cleanup(releaseLater)
 	rig.process.afterCalledAt = func() {
 		if stamped.Add(1) == 2 {
@@ -61,9 +51,6 @@ func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(
 	rig.syncOf(archRepo, later)
 	receiveBeforeTheDeadline(t, "the later call to stamp its call", laterStamped)
 	installation.releaseHeld(t)
-	// A barrier on the flight's end: singleflight hands this call the answer of the flight still
-	// in flight under the key, or runs it alone when none is, so once it answers, the starter's
-	// flight has ended and recorded itself, and nothing is in flight under the key.
 	receiveBeforeTheDeadline(t, "the starter's flight to end",
 		rig.process.syncs.DoChan(syncKey("CORE", archRepo), func() (any, error) { return nil, nil }))
 	releaseLater()
@@ -78,13 +65,8 @@ func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(
 	}
 }
 
-// The record hands a call an ended flight by the rule Sync holds every answer to,
-// !servedAt().Before(calledAt): a flight whose head lookup went out at the very instant of the
-// call is fresh for it, one whose lookup went out a nanosecond before the call is not, and a
-// flight that failed before its lookup is dated by its start. A call that two clock readings put
-// at the same instant as the lookup must take the flight, or a refuser of it starts one more.
-// Once the key's last call has left, the record hands nothing back.
 func TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup(t *testing.T) {
+	t.Parallel()
 	var ended endedFlights
 	at := time.Now()
 	looked := &syncFlight{startedAt: at.Add(-time.Second), headAt: at}
@@ -116,13 +98,8 @@ func TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup(t *testing.T)
 	}
 }
 
-// The sync route hands Sync whatever project key and repository its path names, whether a
-// source reads that repository or not. Each sync of a repository no source reads answers
-// ErrNoSource, with the key and the repository in its text, and leaves no entry in the record
-// of ended flights once it has answered, so syncs that name keys of their own, however many,
-// grow nothing that outlives them. A sync of a source that exists, whose flight loads the row
-// and imports it, leaves none either.
 func TestSyncsOfRepositoriesNoSourceReadsLeaveNoEntryOnceAnswered(t *testing.T) {
+	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
 	client := newGitHubClient(t, branch.handler())
 	database := storetest.Open(t)

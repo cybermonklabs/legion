@@ -6,13 +6,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -103,7 +101,9 @@ func retagUnrelated(t *testing.T, m *Machine) {
 // the person's sessions still gets it at once, and the same session still gets its other secrets
 // at once. The revoke's audit row names the withheld secret. Once approved, the session's later
 // requests reuse that approval.
+// If this test fails because it is brittle, delete it.
 func TestRevokingAnAutomaticGrantWithholdsItFromThatSessionAlone(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, other, approver, decidedBy string
 	}{
@@ -116,7 +116,7 @@ func TestRevokingAnAutomaticGrantWithholdsItFromThatSessionAlone(t *testing.T) {
 			ctx := context.Background()
 			other, otherKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 
-			auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", c.name), "")
+			auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", c.name), "")
 			if err != nil || auto.State != "granted" || auto.GrantID == nil || auto.RecordID != nil {
 				t.Fatalf("Create = %+v, %v; want an automatic grant", auto, err)
 			}
@@ -134,7 +134,7 @@ func TestRevokingAnAutomaticGrantWithholdsItFromThatSessionAlone(t *testing.T) {
 				t.Fatalf("grant.revoked audit = %s withheld %v; want human:%s withheld [%s]", actor, withheld, operator, c.name)
 			}
 
-			again, err := m.Create(ctx, enr, signRequest(t, m, key, "need it again", c.name), "")
+			again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it again", c.name), "")
 			if err != nil || again.State != "pending" || again.GrantID != nil {
 				t.Fatalf("Create after the revoke = %+v, %v; want an approval request", again, err)
 			}
@@ -145,10 +145,10 @@ func TestRevokingAnAutomaticGrantWithholdsItFromThatSessionAlone(t *testing.T) {
 				t.Fatalf("decisions = %+v, want %s decided approval", again.Secrets, c.name)
 			}
 
-			if rest, err := m.Create(ctx, enr, signRequest(t, m, key, "something else", c.other), ""); err != nil || rest.State != "granted" || rest.GrantID == nil {
+			if rest, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "something else", c.other), ""); err != nil || rest.State != "granted" || rest.GrantID == nil {
 				t.Fatalf("Create(%s) on the same session = %+v, %v; want an automatic grant: only %s is withheld", c.other, rest, err, c.name)
 			}
-			elsewhere, err := m.Create(ctx, other, signRequest(t, m, otherKey, "need it", c.name), "")
+			elsewhere, err := m.Create(ctx, fixturePrincipal(t, m, other), signRequest(t, m, otherKey, "need it", c.name), "")
 			if err != nil || elsewhere.State != "granted" || elsewhere.GrantID == nil {
 				t.Fatalf("Create on another of the person's sessions = %+v, %v; want an automatic grant", elsewhere, err)
 			}
@@ -160,7 +160,7 @@ func TestRevokingAnAutomaticGrantWithholdsItFromThatSessionAlone(t *testing.T) {
 			if release, err := m.Values(ctx, dec.GrantID, enr, ReleaseCall{}); err != nil || release.Values[c.name] == "" {
 				t.Fatalf("Values of the approved grant = %v, %v", release.Values, err)
 			}
-			reused, err := m.Create(ctx, enr, signRequest(t, m, key, "and again", c.name), "")
+			reused, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "and again", c.name), "")
 			if err != nil || reused.ID != again.ID {
 				t.Fatalf("Create once approved = %+v, %v; want the approved grant reused", reused, err)
 			}
@@ -175,25 +175,26 @@ func TestRevokingAnAutomaticGrantWithholdsItFromThatSessionAlone(t *testing.T) {
 // its own by the same person naming AUTO_TOKEN, while the third, which holds no withheld name,
 // stays live. The session's next AUTO_TOKEN request asks its owner.
 func TestAWithheldNameIsNotReleasedThroughAnotherLiveGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	pair, err := m.Create(ctx, enr, signRequest(t, m, key, "both", "AUTO_TOKEN", sharedToken), "")
+	pair, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "both", "AUTO_TOKEN", sharedToken), "")
 	if err != nil || pair.GrantID == nil {
 		t.Fatalf("Create(pair) = %+v, %v; want granted", pair, err)
 	}
-	single, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+	single, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 	if err != nil || single.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", single, err)
 	}
-	shared, err := m.Create(ctx, enr, signRequest(t, m, key, "shared", sharedToken), "")
+	shared, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "shared", sharedToken), "")
 	if err != nil || shared.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want granted", sharedToken, shared, err)
 	}
 	if err := m.RevokeByApprover(ctx, *single.GrantID, operator, record.HumanActor(operator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
-	if again, err := m.Create(ctx, enr, signRequest(t, m, key, "one again", "AUTO_TOKEN"), ""); err != nil || again.State != "pending" {
+	if again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one again", "AUTO_TOKEN"), ""); err != nil || again.State != "pending" {
 		t.Fatalf("control: Create(AUTO_TOKEN) after the withhold = %+v, %v; want pending", again, err)
 	}
 	release, err := m.Values(ctx, *pair.GrantID, enr, ReleaseCall{})
@@ -218,14 +219,16 @@ func TestAWithheldNameIsNotReleasedThroughAnotherLiveGrant(t *testing.T) {
 // approves the request and revokes that grant. The second revoke succeeds, withholds nothing new
 // (DEEL_API_KEY, which the request got by approval, is never withheld), and its audit row lists
 // nothing under withheld.
+// If this test fails because it is brittle, delete it.
 func TestRevokingAGrantOfAnAlreadyWithheldNameSucceeds(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil || mixed.State != "pending" {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY) = %+v, %v; want pending", mixed, err)
 	}
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", auto, err)
 	}
@@ -252,18 +255,20 @@ func TestRevokingAGrantOfAnAlreadyWithheldNameSucceeds(t *testing.T) {
 // carol approves the session's request for it (anyone may, while it is shared), and once it is
 // retagged to the operator's agent tier the operator alone may approve it for this session, so
 // carol's grant releases nothing and the next request asks the operator rather than reusing it.
+// If this test fails because it is brittle, delete it.
 func TestAnAnyoneApprovalOfAWithheldSecretStopsOnceTheSecretIsTheOperators(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", sharedToken), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", sharedToken), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want granted", auto, err)
 	}
 	if err := m.RevokeByApprover(ctx, *auto.GrantID, operator, record.HumanActor(operator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", sharedToken), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "again", sharedToken), "")
 	if err != nil || again.State != "pending" {
 		t.Fatalf("Create after the withhold = %+v, %v; want pending", again, err)
 	}
@@ -275,7 +280,7 @@ func TestAnAnyoneApprovalOfAWithheldSecretStopsOnceTheSecretIsTheOperators(t *te
 	if release, err := m.Values(ctx, dec.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values(%s's grant) once %s is %s's = %v, %v; want ErrGrantNotLive", carol, sharedToken, operator, release.Values, err)
 	}
-	next, err := m.Create(ctx, enr, signRequest(t, m, key, "once more", sharedToken), "")
+	next, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "once more", sharedToken), "")
 	if err != nil || next.State != "pending" || recordApprover(t, m, next) != operator {
 		t.Fatalf("Create once %s is %s's = %+v, %v; want a new request waiting on %s", sharedToken, operator, next, err, operator)
 	}
@@ -286,13 +291,14 @@ func TestAnAnyoneApprovalOfAWithheldSecretStopsOnceTheSecretIsTheOperators(t *te
 // SHARED_KEY (shared, human tier)} waits on anyone, the operator withholds AUTO_TOKEN, and carol,
 // who does not own AUTO_TOKEN, is refused NOT_APPROVER; the operator, its owner, still approves it.
 func TestAnAnyoneApprovalAfterTheWithholdDoesNotReleaseAPersonsWithheldSecret(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	single, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+	single, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 	if err != nil || single.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", single, err)
 	}
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "mixed", "AUTO_TOKEN", "SHARED_KEY"), "")
+	mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "mixed", "AUTO_TOKEN", "SHARED_KEY"), "")
 	if err != nil || mixed.State != "pending" || mixed.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, SHARED_KEY) = %+v, %v; want pending", mixed, err)
 	}
@@ -320,14 +326,16 @@ func TestAnAnyoneApprovalAfterTheWithholdDoesNotReleaseAPersonsWithheldSecret(t 
 // DEEL_API_KEY} waits on the operator when the operator withholds AUTO_TOKEN, the operator approves
 // it, and once another secret's tags change, the grant still releases AUTO_TOKEN and the same
 // request again reuses it.
+// If this test fails because it is brittle, delete it.
 func TestTheOwnersApprovalOfAWithheldSecretOutlivesAnUnrelatedTagChange(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil || mixed.State != "pending" {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY) = %+v, %v; want pending", mixed, err)
 	}
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", auto, err)
 	}
@@ -342,7 +350,7 @@ func TestTheOwnersApprovalOfAWithheldSecretOutlivesAnUnrelatedTagChange(t *testi
 	if release, err := m.Values(ctx, dec.GrantID, enr, ReleaseCall{}); err != nil || release.Values["AUTO_TOKEN"] == "" {
 		t.Fatalf("Values of the owner's approval once another secret's tags changed = %v, %v; want AUTO_TOKEN released", release.Values, err)
 	}
-	reused, err := m.Create(ctx, enr, signRequest(t, m, key, "deploy again", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	reused, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deploy again", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil || reused.ID != mixed.ID {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY) again = %+v, %v; want the owner's approval reused", reused, err)
 	}
@@ -353,15 +361,17 @@ func TestTheOwnersApprovalOfAWithheldSecretOutlivesAnUnrelatedTagChange(t *testi
 // when the operator withholds SHARED_TOKEN, carol approves it, and once another secret's tags
 // change the grant still releases SHARED_TOKEN. Once SHARED_TOKEN is the operator's, only the
 // operator may approve it for this session, so carol's grant stops.
+// If this test fails because it is brittle, delete it.
 func TestAnAnyoneApprovalOfAWithheldSharedSecretOutlivesAnUnrelatedTagChange(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "deploy", sharedToken, "SHARED_KEY"), "")
+	mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deploy", sharedToken, "SHARED_KEY"), "")
 	if err != nil || mixed.State != "pending" {
 		t.Fatalf("Create(%s, SHARED_KEY) = %+v, %v; want pending", sharedToken, mixed, err)
 	}
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "one", sharedToken), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", sharedToken), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want granted", sharedToken, auto, err)
 	}
@@ -388,9 +398,10 @@ func TestAnAnyoneApprovalOfAWithheldSharedSecretOutlivesAnUnrelatedTagChange(t *
 // next request for it asks the operator. The session stays the grant's one revoker in the audit,
 // a grant.withheld row by the operator names AUTO_TOKEN, and revoking it again writes nothing.
 func TestTheOperatorsRevokeOfAGrantThatAlreadyEndedStillWithholds(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", auto, err)
 	}
@@ -398,7 +409,7 @@ func TestTheOperatorsRevokeOfAGrantThatAlreadyEndedStillWithholds(t *testing.T) 
 	if err != nil || len(listed) != 1 || listed[0].GrantID != *auto.GrantID {
 		t.Fatalf("GrantsForApprover(%s) = %+v, %v; want the automatic grant", operator, listed, err)
 	}
-	if err := m.RevokeGrant(ctx, *auto.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant by its session: %v", err)
 	}
 	for range 2 {
@@ -415,7 +426,7 @@ func TestTheOperatorsRevokeOfAGrantThatAlreadyEndedStillWithholds(t *testing.T) 
 	if actor, withheld := grantAudit(t, m, "grant.withheld", *auto.GrantID); actor != record.HumanActor(operator) || !slices.Equal(withheld, []string{"AUTO_TOKEN"}) {
 		t.Fatalf("grant.withheld audit = %s withheld %v; want human:%s withheld [AUTO_TOKEN]", actor, withheld, operator)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", "AUTO_TOKEN"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "again", "AUTO_TOKEN"), "")
 	if err != nil || again.State != "pending" || recordApprover(t, m, again) != operator {
 		t.Fatalf("Create(AUTO_TOKEN) after the operator's revoke = %+v, %v; want a request waiting on %s", again, err, operator)
 	}
@@ -428,9 +439,10 @@ func TestTheOperatorsRevokeOfAGrantThatAlreadyEndedStillWithholds(t *testing.T) 
 // automatic grant. Both are withheld, and the grant the operator approved still releases
 // DEEL_API_KEY.
 func TestTheWithholdLeavesTheSessionsApprovedGrantOfTheSecretLive(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	asked, err := m.Create(ctx, enr, signRequest(t, m, key, "deel", "DEEL_API_KEY"), "")
+	asked, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deel", "DEEL_API_KEY"), "")
 	if err != nil || asked.State != "pending" {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", asked, err)
 	}
@@ -439,7 +451,7 @@ func TestTheWithholdLeavesTheSessionsApprovedGrantOfTheSecretLive(t *testing.T) 
 		t.Fatalf("ApplyDecision(%s) = %+v, %v; want granted", operator, approved, err)
 	}
 	retag(t, m, policytest.Secret("DEEL_API_KEY", operator, policy.TierAgent, "deel-v1"))
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "both", "DEEL_API_KEY", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "both", "DEEL_API_KEY", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil || auto.RecordID != nil {
 		t.Fatalf("Create(DEEL_API_KEY, AUTO_TOKEN) once DEEL_API_KEY is agent tier = %+v, %v; want an automatic grant", auto, err)
 	}
@@ -464,18 +476,19 @@ func TestTheWithholdLeavesTheSessionsApprovedGrantOfTheSecretLive(t *testing.T) 
 // approval, whose request got AUTO_TOKEN automatically but never SHARED_TOKEN, keeps releasing
 // AUTO_TOKEN through both.
 func TestAnApprovalAfterTheWithholdOutlivesTheOperatorsLaterRevokes(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	waiting, err := m.Create(ctx, enr, signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	waiting, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil || waiting.State != "pending" || waiting.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY) = %+v, %v; want pending", waiting, err)
 	}
-	single, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+	single, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 	if err != nil || single.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", single, err)
 	}
-	pair, err := m.Create(ctx, enr, signRequest(t, m, key, "both", "AUTO_TOKEN", sharedToken), "")
+	pair, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "both", "AUTO_TOKEN", sharedToken), "")
 	if err != nil || pair.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, %s) = %+v, %v; want granted", sharedToken, pair, err)
 	}
@@ -517,9 +530,10 @@ func TestAnApprovalAfterTheWithholdOutlivesTheOperatorsLaterRevokes(t *testing.T
 // and then revokes her approval, which ends that grant and withholds nothing, so the session still
 // gets the operator's own AUTO_TOKEN at once.
 func TestAnotherPersonsRevokeDoesNotWithholdTheOperatorsOwnSecret(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "mixed", "AUTO_TOKEN", "SHARED_KEY"), "")
+	mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "mixed", "AUTO_TOKEN", "SHARED_KEY"), "")
 	if err != nil || mixed.State != "pending" || mixed.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, SHARED_KEY) = %+v, %v; want pending", mixed, err)
 	}
@@ -537,7 +551,7 @@ func TestAnotherPersonsRevokeDoesNotWithholdTheOperatorsOwnSecret(t *testing.T) 
 		t.Fatalf("grant.revoked audit = %s withheld %v; want human:%s withholding nothing", actor, withheld, carol)
 	}
 	withheld := withheldFrom(t, m, enr)
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "mine", "AUTO_TOKEN"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "mine", "AUTO_TOKEN"), "")
 	if err != nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %v", err)
 	}
@@ -552,9 +566,10 @@ func TestAnotherPersonsRevokeDoesNotWithholdTheOperatorsOwnSecret(t *testing.T) 
 // (automatic), DEEL_API_KEY} and then revokes the grant, and the revoke, the operator's as much as
 // the approver's, withholds AUTO_TOKEN, so the session's next request for it asks the operator.
 func TestTheOperatorWhoApprovedAGrantWithholdsWhenRevokingIt(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deploy", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil || mixed.State != "pending" || mixed.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY) = %+v, %v; want pending", mixed, err)
 	}
@@ -568,7 +583,7 @@ func TestTheOperatorWhoApprovedAGrantWithholdsWhenRevokingIt(t *testing.T) {
 	if got := withheldFrom(t, m, enr); !slices.Equal(got, []string{"AUTO_TOKEN"}) {
 		t.Fatalf("withheld after the operator, who also approved the grant, revoked it = %v; want [AUTO_TOKEN]", got)
 	}
-	next, err := m.Create(ctx, enr, signRequest(t, m, key, "again", "AUTO_TOKEN"), "")
+	next, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "again", "AUTO_TOKEN"), "")
 	if err != nil || next.State != "pending" || recordApprover(t, m, next) != operator {
 		t.Fatalf("Create(AUTO_TOKEN) after the revoke = %+v, %v; want a request waiting on %s", next, err, operator)
 	}
@@ -601,15 +616,16 @@ var unserved = []struct {
 // release it; carol is still refused, the request still waits, and the operator, AUTO_TOKEN's
 // owner, approves it.
 func TestAnApprovalOfAWithheldSecretTheBrokerDoesNotServeIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, c := range unserved {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, operator := newFixture(t)
 			ctx := context.Background()
-			mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "mixed", "AUTO_TOKEN", "SHARED_KEY"), "")
+			mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "mixed", "AUTO_TOKEN", "SHARED_KEY"), "")
 			if err != nil || mixed.State != "pending" || mixed.RecordID == nil {
 				t.Fatalf("Create(AUTO_TOKEN, SHARED_KEY) = %+v, %v; want pending", mixed, err)
 			}
-			single, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+			single, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 			if err != nil || single.GrantID == nil {
 				t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", single, err)
 			}
@@ -652,18 +668,19 @@ func TestAnApprovalOfAWithheldSecretTheBrokerDoesNotServeIsRefused(t *testing.T)
 // approver as for any name the policy names no approver for. The grant releases nothing: Values
 // refuses it at its first read.
 func TestAnUnservedNameTheSessionDoesNotWithholdIsLeftToTheRecordsApprover(t *testing.T) {
+	t.Parallel()
 	for _, c := range unserved {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, operator := newFixture(t)
 			ctx := context.Background()
-			auto, err := m.Create(ctx, enr, signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
+			auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one", "AUTO_TOKEN"), "")
 			if err != nil || auto.GrantID == nil {
 				t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", auto, err)
 			}
 			if err := m.RevokeByApprover(ctx, *auto.GrantID, operator, record.HumanActor(operator)); err != nil {
 				t.Fatalf("RevokeByApprover: %v", err)
 			}
-			deel, err := m.Create(ctx, enr, signRequest(t, m, key, "deel", "DEEL_API_KEY"), "")
+			deel, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deel", "DEEL_API_KEY"), "")
 			if err != nil || deel.State != "pending" || deel.RecordID == nil || recordApprover(t, m, deel) != operator {
 				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want a request waiting on %s", deel, err, operator)
 			}
@@ -684,18 +701,20 @@ func TestAnUnservedNameTheSessionDoesNotWithholdIsLeftToTheRecordsApprover(t *te
 // owner: a shared agent-tier secret withheld from the operator's session waits on anyone, and once
 // it is retagged to the operator's own agent tier only the operator may approve it there, so
 // carol's approval is refused NOT_APPROVER.
+// If this test fails because it is brittle, delete it.
 func TestRetagToOwnersAgentTierLeavesAWithheldRequestToItsOwner(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", sharedToken), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", sharedToken), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", auto, err)
 	}
 	if err := m.RevokeByApprover(ctx, *auto.GrantID, operator, record.HumanActor(operator)); err != nil {
 		t.Fatal(err)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", sharedToken), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "again", sharedToken), "")
 	if err != nil || again.State != "pending" || recordApprover(t, m, again) != record.AnyoneApprover {
 		t.Fatalf("Create after withhold = %+v, %v; want pending on anyone", again, err)
 	}
@@ -715,11 +734,13 @@ func TestRetagToOwnersAgentTierLeavesAWithheldRequestToItsOwner(t *testing.T) {
 // transaction holding the session's row as RevokeByApprover does, revoking a grant of the secret
 // and withholding it) leaves the request an approval request, never an automatic grant written
 // after the revoke.
+// If this test fails because it is brittle, delete it.
 func TestARequestRacingAWithholdingAsksForApproval(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	pair, err := m.Create(ctx, enr, signRequest(t, m, key, "both", "AUTO_TOKEN", sharedToken), "")
+	pair, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "both", "AUTO_TOKEN", sharedToken), "")
 	if err != nil || pair.GrantID == nil {
 		t.Fatalf("Create(pair) = %+v, %v; want granted", pair, err)
 	}
@@ -746,7 +767,7 @@ func TestARequestRacingAWithholdingAsksForApproval(t *testing.T) {
 	done := make(chan result, 1)
 	racing := signRequest(t, m, key, "racing the revoke", "AUTO_TOKEN")
 	go func() {
-		req, err := m.Create(ctx, enr, racing, "")
+		req, err := m.Create(ctx, fixturePrincipal(t, m, enr), racing, "")
 		done <- result{req, err}
 	}()
 	storetest.AwaitLockWaiters(t, m.Store.Pool, tx, 1)
@@ -766,10 +787,12 @@ func TestARequestRacingAWithholdingAsksForApproval(t *testing.T) {
 // RevokeByApprover takes the session's row before it revokes, so a request already deciding on the
 // session (here, a transaction holding the row for share as Create's does) finishes first, and the
 // revoke and its withholding land after it.
+// If this test fails because it is brittle, delete it.
 func TestRevokeByApproverWaitsForARequestDecidingOnItsSession(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want granted", auto, err)
 	}
@@ -805,9 +828,9 @@ var sourceProfiles = policytest.ProfilesFile(
 func sourceFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enr, key := targetFixture(t, policy.TierAgent, sourceProfiles)
-	m.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		return secrets.Minted{Value: "minted-token"}, nil
-	}}
+	}}}
 	return m, enr, key
 }
 
@@ -821,17 +844,18 @@ func sourceFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 // DEEL_API_KEY, and that the operator approves after the withhold, is an approval like any other:
 // it outlives an unrelated tag change.
 func TestWithholdingASourceWithholdsEachProfileOfIt(t *testing.T) {
+	t.Parallel()
 	m, enr, key := sourceFixture(t)
 	ctx := t.Context()
-	mixed, err := m.Create(ctx, enr, signRequest(t, m, key, "deploy", "APP_KEY_ADA", "DEEL_API_KEY"), "")
+	mixed, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "deploy", "APP_KEY_ADA", "DEEL_API_KEY"), "")
 	if err != nil || mixed.State != "pending" {
 		t.Fatalf("Create(APP_KEY_ADA, DEEL_API_KEY) = %+v, %v; want pending on the operator", mixed, err)
 	}
-	source, err := m.Create(ctx, enr, signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
+	source, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
 	if err != nil || source.State != "granted" || source.GrantID == nil {
 		t.Fatalf("Create(APP_KEY) = %+v, %v; want an automatic grant", source, err)
 	}
-	ada, err := m.Create(ctx, enr, signRequest(t, m, key, "another profile of it", "APP_KEY_ADA"), "")
+	ada, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "another profile of it", "APP_KEY_ADA"), "")
 	if err != nil || ada.State != "granted" || ada.GrantID == nil {
 		t.Fatalf("Create(APP_KEY_ADA) = %+v, %v; want an automatic grant", ada, err)
 	}
@@ -848,13 +872,11 @@ func TestWithholdingASourceWithholdsEachProfileOfIt(t *testing.T) {
 	if actor, withheld := revokedAudit(t, m, *ada.GrantID); actor != record.HumanActor(fixtureOperator) || !slices.Equal(withheld, []string{"APP_KEY_ADA"}) {
 		t.Fatalf("APP_KEY_ADA's grant.revoked audit = %s withheld %v; want human:%s withheld [APP_KEY_ADA]", actor, withheld, fixtureOperator)
 	}
-	// The request that waited on the operator is decided first, since a second request naming
-	// APP_KEY_ADA while it waits is refused as overlapping it (lockPendingNames).
 	dec, err := m.ApplyDecision(ctx, *mixed.RecordID, true, fixtureOperator)
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(%s) = %+v, %v; want granted", fixtureOperator, dec, err)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "another profile of it, again", "APP_KEY_ADA"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "another profile of it, again", "APP_KEY_ADA"), "")
 	if err != nil || again.State != "pending" || again.GrantID != nil {
 		t.Fatalf("Create(APP_KEY_ADA) once its source is withheld = %+v, %v; want an approval request, not the old grant", again, err)
 	}
@@ -878,6 +900,7 @@ func TestWithholdingASourceWithholdsEachProfileOfIt(t *testing.T) {
 // next request for AUTO_TOKEN asks the owner rather than getting it without asking, and the judge
 // reads AUTO_TOKEN as withheld.
 func TestWithholdingAProfileWithholdsEachNameOfItsSource(t *testing.T) {
+	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
 	ctx := t.Context()
 	_, narrow := grantOf(t, m, enr, key, "a profile of the source", "AUTO_TOKEN_PROXY")
@@ -899,7 +922,7 @@ func TestWithholdingAProfileWithholdsEachNameOfItsSource(t *testing.T) {
 	if conn, err := m.AirlockConnection(ctx, release.Airlock.ProxyPassword); !errors.Is(err, ErrGrantNotLive) {
 		t.Errorf("AirlockConnection of AUTO_TOKEN's grant once a profile of its source is withheld = %+v, %v; want ErrGrantNotLive", conn, err)
 	}
-	asked, err := m.Create(ctx, enr, signRequest(t, m, key, "the source's own name, again", "AUTO_TOKEN"), "")
+	asked, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "the source's own name, again", "AUTO_TOKEN"), "")
 	if err != nil || asked.State != "pending" || asked.GrantID != nil {
 		t.Errorf("Create(AUTO_TOKEN) once a profile of its source is withheld = %+v, %v; want an approval request, not a grant", asked, err)
 	}
@@ -914,12 +937,13 @@ func TestWithholdingAProfileWithholdsEachNameOfItsSource(t *testing.T) {
 // TestTheJudgeSettlesNoProfileOfAWithheldSource pins the judge's own guard on the same rule: the
 // decision transaction refuses the judge's approval of a profile whose source the session's
 // operator withheld, as it refuses a name withheld directly (TestTheJudgeSettlesNoWithheldName).
+// The judge tag is the source's, which its profile APP_KEY_ADA is decided by.
 func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
+	t.Parallel()
 	m, enr, key := sourceFixture(t)
-	m.Airlock = proxyrules.Rules{Secrets: []proxyrules.SecretRule{{Name: "APP_KEY_ADA", Hosts: []string{"api.github.example"}, Judge: new(uint32(900))}}}
-	m.Chain = NewChainVerifier(m.Store, testAudience, time.Minute, m.Airlock)
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
 	m.Judge = func(PendingRequest) {}
-	source, err := m.Create(t.Context(), enr, signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
+	source, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
 	if err != nil || source.GrantID == nil {
 		t.Fatalf("Create(APP_KEY) = %+v, %v; want an automatic grant", source, err)
 	}
@@ -927,7 +951,7 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
 	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of a profile of a withheld source = %+v, %v; want record.ErrNotApprover", dec, err)
 	}

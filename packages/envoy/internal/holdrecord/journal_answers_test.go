@@ -9,19 +9,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// canary is a record's value as an answer might carry it, and overflow a number no field of the
-// client holds: neither may reach an error.
 const (
 	canary   = "RECORD_VALUE_CANARY"
 	overflow = "1844674407370955161600123456789"
 )
 
-// answer answers a request itself with status and body, as a broker or a proxy before it might.
 func answer(status int, body string) func(http.ResponseWriter, *http.Request) bool {
 	return func(w http.ResponseWriter, _ *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
@@ -39,13 +38,8 @@ func rowRead(req *http.Request) bool {
 	return req.Method == http.MethodGet && req.URL.Path == "/v1/nats-hold"
 }
 
-// answerRows are TestTheHoldJournal's rows of the answers the client cannot use: no error quotes
-// an answer's body or a record's value. A refusal names the request's method and route, the
-// answer's status and a code the client knows; an answer that does not decode names the field and
-// the error's class. An error is printed and logged, and a body the client cannot read may hold
-// anything, a record's value among it. Each fails while an error copies the body, the code it
-// does not know, json's decoder error or the row's signed_at into its text.
-func answerRows(t *testing.T) {
+func TestHoldJournalAnswerErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("a refusal names its method, route, status and a known code, and quotes nothing of its body", func(t *testing.T) {
@@ -55,7 +49,7 @@ func answerRows(t *testing.T) {
 			name   string
 			status int
 			body   string
-			code   string // the RouteError's code, or "" for an unrecognized body
+			code   string
 		}{
 			{"a body holding a record value", http.StatusInternalServerError, `{"records":[{"value":"` + canary + `"}]}`, ""},
 			{"a body that is not JSON", http.StatusBadGateway, canary, ""},
@@ -85,6 +79,31 @@ func answerRows(t *testing.T) {
 		}
 	})
 
+	t.Run("the broker's answer through an unreadable key set is issuer_unavailable carrying its Retry-After", func(t *testing.T) {
+		hold := unreadablekeysettest.Read(t).HoldRoute
+		var body struct{ Message string }
+		if err := json.Unmarshal(hold.Body, &body); err != nil || body.Message == "" {
+			t.Fatalf("the captured hold answer %s carries no message (%v)", hold.Body, err)
+		}
+		r := newRig(t)
+		c := r.client(t)
+		r.once(rowRead, func(w http.ResponseWriter, _ *http.Request) bool {
+			hold.Write(w)
+			return true
+		})
+		_, err := c.Row(ctx)
+		var route *holdrecord.RouteError
+		if !errors.As(err, &route) || route.Status != http.StatusServiceUnavailable || route.Code != "issuer_unavailable" || route.RetryAfter != 5*time.Second {
+			t.Fatalf("Row through %s answered %v (%+v), want a RouteError 503 issuer_unavailable with RetryAfter 5s", hold.Request, err, route)
+		}
+		if route.Message != body.Message || strings.Contains(err.Error(), body.Message) {
+			t.Errorf("the RouteError's Message is %q and its text %q; want the broker's message %q kept in Message and out of the text", route.Message, err, body.Message)
+		}
+		if want := "GET /v1/nats-hold answered 503 issuer_unavailable"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the error %q does not name %q", err, want)
+		}
+	})
+
 	t.Run("an answer that does not decode names its field and class, and quotes neither its number nor its text", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -106,8 +125,6 @@ func answerRows(t *testing.T) {
 	})
 
 	t.Run("a signed journal whose hold_gen overflows does not decode, and no error quotes the number", func(t *testing.T) {
-		// The record is the operator's own, signed and stored through the routes: it verifies, and
-		// only its decoding refuses it.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-overflow", holdrecord.WorkflowCutover, nil)
@@ -128,8 +145,6 @@ func answerRows(t *testing.T) {
 	})
 
 	t.Run("a DELETE that fails in transport answers an error with neither its URL nor its signature", func(t *testing.T) {
-		// net/http's *url.Error quotes the URL whole, and the cohort delete's query holds the
-		// operator's signature. Fails while exchange wraps that error as it is.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-delete-url"
@@ -158,7 +173,6 @@ func answerRows(t *testing.T) {
 	})
 }
 
-// roundTripFunc is an http.RoundTripper made of a function.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

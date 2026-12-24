@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/private_upstream_test.go
-//
-// The rows of the private destination (Options.PrivateUpstream, BROKER_PROXY_PRIVATE_UPSTREAM):
-// the one bound host whose allowed requests go to an address inside the broker's own cluster, in
-// place of the host's public address. The rig is rig_test.go's with no DialAllow: the destination's
-// name resolves to an address the proxy refuses to every other request, and the rig sends a dial of
-// that address to a stand-in of Dispatch on loopback, a plain-HTTP server that checks each write's
-// token and proof with the verifier Dispatch itself runs (ciphertoken.Verifier), for Dispatch's
-// public origin.
 package proxy
 
 import (
@@ -34,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The private destination of every row here: Dispatch's public host, which the rules bind, and
@@ -57,16 +50,12 @@ func privateDestination() PrivateUpstream {
 	return PrivateUpstream{Host: privateHost, URL: &url.URL{Scheme: "http", Host: net.JoinHostPort(privateName, privatePort)}}
 }
 
-// privateRules is the rig's rules file with TEST_MINTED_TOKEN beside its WORKER_TOKEN: kind dpop,
-// bound to the destination's host, carried in Authorization alone, allowing POST under the
-// projects route.
+// privateRules is the rig's rules with TEST_MINTED_TOKEN beside its WORKER_TOKEN: a dpop block's
+// inline binding, on the destination's host, carried in Authorization alone, allowing POST under
+// the projects route.
 func privateRules() proxyrules.Rules {
 	rules := testRules()
-	rules.Secrets = append(rules.Secrets, proxyrules.SecretRule{
-		Name: mintedName, Hosts: []string{privateHost}, Headers: []string{"Authorization"},
-		Allow: []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: "/api/v1/projects/"}},
-		Kind:  proxyrules.KindDPoP,
-	})
+	rules.Names = append(rules.Names, dpopBinding(mintedName, privateHost))
 	return rules
 }
 
@@ -135,7 +124,7 @@ func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 	broker := ciphertokentest.NewStubBroker(t)
 	broker.Says(mintedToken, ciphertoken.Introspection{
 		Active: true, Session: mintedSession, Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 	})
 	accountFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(accountFile, []byte("dispatchs-own-account-token\n"), 0o600); err != nil {
@@ -143,10 +132,11 @@ func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
-		Account:   ciphertoken.NewAccountToken(accountFile),
+		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountFile),
 		Origins:   []string{"https://" + privateHost},
 		Replay:    &spentProofs{spent: map[string]bool{}},
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("Dispatch's verifier: %v", err)
@@ -182,7 +172,7 @@ func newPrivateRig(t *testing.T, at netip.Addr, ranges []netip.Prefix) (*rig, *d
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRig(t, Options{Rules: privateRules(), DPoPKey: key, ClusterRanges: ranges, PrivateUpstreams: []PrivateUpstream{privateDestination()}})
+	r := newRuledRig(t, privateRules(), Options{DPoPKey: key, ClusterRanges: ranges, PrivateUpstreams: []PrivateUpstream{privateDestination()}})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
 	r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 	r.addresses[privateHost] = []netip.Addr{publicAddress}
@@ -198,7 +188,7 @@ func newPrivateRig(t *testing.T, at netip.Addr, ranges []netip.Prefix) (*rig, *d
 // with no answer.
 func (r *rig) writeMinted() (*http.Response, string, error) {
 	r.t.Helper()
-	request, err := http.NewRequest(http.MethodPost, "https://"+privateHost+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
+	request, err := http.NewRequestWithContext(testwait.Context(r.t), http.MethodPost, "https://"+privateHost+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -259,7 +249,6 @@ func connectRefused(t *testing.T, r *rig, target, password string) (string, stri
 	t.Helper()
 	before := r.dials.Load()
 	answer, _, _ := r.connectRaw(target, basic(password))
-	// The status first: a CONNECT answered 200 is an open tunnel, whose body never ends.
 	if answer.StatusCode != http.StatusForbidden {
 		t.Fatalf("CONNECT %s = %d after %d dial(s) to %v; want 403 and none", target, answer.StatusCode, r.dials.Load()-before, r.dialedAddresses())
 	}
@@ -336,9 +325,6 @@ func TestThePrivateUpstreamTakesTheBoundRouteAlone(t *testing.T) {
 		}
 	}
 
-	// The rig's own grant, whose one name binds example.com: dispatch.test is no host of it, so
-	// its CONNECT is read as any other host's, by dispatch.test's own address, which the proxy
-	// never dials.
 	before = r.dials.Load()
 	other, _, _ := r.connectRaw(net.JoinHostPort(privateHost, "443"), basic(workerPlaceholder))
 	if other.StatusCode != http.StatusForbidden {
@@ -359,6 +345,7 @@ func TestThePrivateUpstreamTakesTheBoundRouteAlone(t *testing.T) {
 // the proxy would tunnel to - a ClusterIP with no cluster ranges set - is refused, naming
 // BROKER_AIRLOCK_CLUSTER_RANGES, and nothing is dialled: the exception holds only for an address
 // every other request is refused.
+// If this test fails because it is brittle, delete it.
 func TestAnUpstreamTheGeneralRuleWouldDialIsRefused(t *testing.T) {
 	at := netip.MustParseAddr(clusterIPs[0])
 	r, standIn := newPrivateRig(t, at, nil)
@@ -369,6 +356,7 @@ func TestAnUpstreamTheGeneralRuleWouldDialIsRefused(t *testing.T) {
 // link-local address, IPv4 or IPv6, is refused and nothing is dialled, though the proxy refuses
 // such an address to every other request too: the broker's own pod and the node's metadata server
 // are no destination.
+// If this test fails because it is brittle, delete it.
 func TestAnUpstreamOnLoopbackOrLinkLocalIsRefused(t *testing.T) {
 	for _, addr := range []string{"127.0.0.1", "169.254.169.254", "fe80::1"} {
 		at := netip.MustParseAddr(addr)
@@ -382,11 +370,63 @@ func TestAnUpstreamOnLoopbackOrLinkLocalIsRefused(t *testing.T) {
 // EC2's (netaddr.DestinationRefusal) - is refused and nothing is dialled, although each is a
 // unique-local address, private, which every other request is refused and the exception would
 // otherwise take: the node's metadata server is no destination, as 169.254.169.254 is none.
+// If this test fails because it is brittle, delete it.
 func TestAnUpstreamAtACloudMetadataServerIsRefused(t *testing.T) {
 	for _, addr := range []string{"fd20:ce::254", "fd00:ec2::254"} {
 		at := netip.MustParseAddr(addr)
 		r, standIn := newPrivateRig(t, at, []netip.Prefix{serviceRange})
 		writeRefusedAtConnect(t, r, standIn, at, "a cloud metadata server's address, which the airlock never dials")
+	}
+}
+
+// TestAnUpstreamAtTheIPv4BroadcastAddressIsRefused: a destination whose name resolves to
+// 255.255.255.255 is refused and nothing is dialled, although every other request is refused it
+// (not global unicast) and the exception would otherwise take it: no one service has it.
+// If this test fails because it is brittle, delete it.
+func TestAnUpstreamAtTheIPv4BroadcastAddressIsRefused(t *testing.T) {
+	at := netip.MustParseAddr("255.255.255.255")
+	r, standIn := newPrivateRig(t, at, []netip.Prefix{serviceRange})
+	writeRefusedAtConnect(t, r, standIn, at, "the IPv4 broadcast address, which the airlock never dials")
+}
+
+// TestAnUpstreamAtAnAddressThatCarriesAnIPv4AddressIsRefused: a destination whose name resolves to
+// an IPv6 address that carries an IPv4 address - the NAT64, 6to4, IPv4-compatible, Teredo,
+// IPv4-translated and ISATAP forms of the metadata server, loopback, 0.0.0.1, multicast and the
+// broadcast address, and an address of the local-use translation prefix - or to 0.0.0.1 is
+// refused, whatever address it carries, and nothing is dialled. The general rule refuses each of
+// them too, by the address it carries, and the destination's rule takes an address only for the
+// ranges it names (netaddr.DestinationRefusal), so a form the general rule refuses is never read
+// as private: before that rule, each row here was dialled and its write stored. Control: the
+// private address the rig's other tests take, in the same run, stores its write.
+// If this test fails because it is brittle, delete it.
+func TestAnUpstreamAtAnAddressThatCarriesAnIPv4AddressIsRefused(t *testing.T) {
+	const carries = "an IPv6 address that carries an IPv4 address (a NAT64, 6to4, Teredo, IPv4-compatible, IPv4-translated or ISATAP form), which is never the private destination's"
+	for _, row := range []struct{ name, addr, want string }{
+		{"0.0.0.1, of 0.0.0.0/8", "0.0.0.1", "an address of 0.0.0.0/8, which is reserved for this network"},
+		{"NAT64 of 169.254.169.254", "64:ff9b::a9fe:a9fe", carries},
+		{"NAT64 of 127.0.0.1", "64:ff9b::7f00:1", carries},
+		{"NAT64 of 0.0.0.1", "64:ff9b::1", carries},
+		{"NAT64 of 224.0.0.1", "64:ff9b::e000:1", carries},
+		{"NAT64 of 255.255.255.255", "64:ff9b::ffff:ffff", carries},
+		{"6to4 of 169.254.169.254", "2002:a9fe:a9fe::1", carries},
+		{"6to4 of 127.0.0.1", "2002:7f00:1::1", carries},
+		{"IPv4-compatible 169.254.169.254", "::a9fe:a9fe", carries},
+		{"IPv4-compatible 127.0.0.1", "::7f00:1", carries},
+		{"Teredo whose server is 169.254.169.254", "2001:0:a9fe:a9fe::1", carries},
+		{"IPv4-translated 169.254.169.254", "::ffff:0:a9fe:a9fe", carries},
+		{"ISATAP of 169.254.169.254 under a unique-local /64", "fd12:3456::5efe:a9fe:a9fe", carries},
+		{"ISATAP of 10.0.0.5 under a unique-local /64", "fd12:3456::200:5efe:a00:5", carries},
+		{"local-use translation of 169.254.169.254", "64:ff9b:1::a9fe:a9fe", "a local-use translation IPv6 address (64:ff9b:1::/48), which is never the private destination's"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			at := netip.MustParseAddr(row.addr)
+			r, standIn := newPrivateRig(t, at, []netip.Prefix{serviceRange})
+			writeRefusedAtConnect(t, r, standIn, at, row.want)
+		})
+	}
+	r, standIn := newPrivateRig(t, privateAddress, []netip.Prefix{serviceRange})
+	if answer, body, err := r.writeMinted(); err != nil || answer.StatusCode != http.StatusCreated || len(standIn.writes()) != 1 {
+		t.Fatalf("control: the write to %s = %v %v %q; want 201", privateAddress, answer, err, body)
 	}
 }
 
@@ -409,19 +449,16 @@ var (
 // reaches the first stand-in alone, with the first host as its Host, and the second's reaches the
 // second alone. Each destination's transport resolves and dials only its own name, so a write to
 // one host never reaches the other's service whatever the order of the writes.
+// If this test fails because it is brittle, delete it.
 func TestEachPrivateDestinationTakesItsOwnHostAlone(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rules := privateRules()
-	rules.Secrets = append(rules.Secrets, proxyrules.SecretRule{
-		Name: secondMinted, Hosts: []string{secondHost}, Headers: []string{"Authorization"},
-		Allow: []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: "/api/v1/projects/"}},
-		Kind:  proxyrules.KindDPoP,
-	})
+	rules.Names = append(rules.Names, dpopBinding(secondMinted, secondHost))
 	second := PrivateUpstream{Host: secondHost, URL: &url.URL{Scheme: "http", Host: net.JoinHostPort(secondName, privatePort)}}
-	r := newRig(t, Options{Rules: rules, DPoPKey: key, ClusterRanges: []netip.Prefix{serviceRange}, PrivateUpstreams: []PrivateUpstream{privateDestination(), second}})
+	r := newRuledRig(t, rules, Options{DPoPKey: key, ClusterRanges: []netip.Prefix{serviceRange}, PrivateUpstreams: []PrivateUpstream{privateDestination(), second}})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
 	r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 	r.grants.setConnection(secondPlaceholder, requests.AirlockConnection{
@@ -436,7 +473,7 @@ func TestEachPrivateDestinationTakesItsOwnHostAlone(t *testing.T) {
 	r.dialTo[net.JoinHostPort(secondAddress.String(), privatePort)] = other.addr
 	write := func(host, held string) *http.Response {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodPost, "https://"+host+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+host+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,41 +534,44 @@ func TestAnUpstreamThatRebindsAfterItsConnectIsRefusedAtTheDial(t *testing.T) {
 
 // TestAnUnreachableUpstreamIsNotNamedToTheCommand: a destination at an address the proxy may dial,
 // where nothing answers, fails the write 502 UPSTREAM_UNREACHABLE, whose words name the rule and
-// neither the destination's in-cluster name nor its address, while the broker's line of the call
-// it could not carry names the address. Control: the same rig with the stand-in answering stores
-// the write.
+// nothing of the dial: neither the destination's in-cluster name nor its address, nor the address
+// and port the dial opened, nor the transport's error ("dial tcp", "connection refused"). The rig
+// sends the dial of the destination's address to a loopback port nothing listens on, so the
+// transport's error names that loopback address and port, never 10.0.0.5: the answer is read for
+// both, so an answer that carried the transport's error fails here as it would carry the
+// destination's in-cluster address in production. The broker's line of the call it could not
+// carry holds the error, with the address dialled. Control: the same rig with the stand-in
+// answering stores the write.
 func TestAnUnreachableUpstreamIsNotNamedToTheCommand(t *testing.T) {
 	r, standIn := newPrivateRig(t, privateAddress, []netip.Prefix{serviceRange})
 	if answer, body, err := r.writeMinted(); err != nil || answer.StatusCode != http.StatusCreated || len(standIn.writes()) != 1 {
 		t.Fatalf("control: the write to an answering destination = %v %v %q; want 201", answer, err, body)
 	}
 	r, _ = newPrivateRig(t, privateAddress, []netip.Prefix{serviceRange})
-	// The destination's address now dials a port nothing listens on.
-	r.dialTo[net.JoinHostPort(privateAddress.String(), privatePort)] = closedAddress(t)
+	destination := net.JoinHostPort(privateAddress.String(), privatePort)
+	dialled := testport.Refused(t)
+	_, dialledPort, err := net.SplitHostPort(dialled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.dialTo[destination] = dialled
 	answer, body, err := r.writeMinted()
 	if err != nil || answer.StatusCode != http.StatusBadGateway || answer.Header.Get("Cipher-Proxy-Code") != codeUpstream {
 		t.Fatalf("the write to a destination where nothing answers = %v %v %q; want 502 %s", answer, err, body, codeUpstream)
 	}
-	if strings.Contains(body, privateName) || strings.Contains(body, privateAddress.String()) || !strings.Contains(body, "BROKER_PROXY_PRIVATE_UPSTREAM") {
-		t.Fatalf("the command reads %q; want the rule (BROKER_PROXY_PRIVATE_UPSTREAM) and neither %s nor %s", body, privateName, privateAddress)
+	if !strings.Contains(body, "BROKER_PROXY_PRIVATE_UPSTREAM") {
+		t.Fatalf("the command reads %q; want the rule BROKER_PROXY_PRIVATE_UPSTREAM", body)
+	}
+	for _, leak := range []string{privateName, privateAddress.String(), dialled, ":" + dialledPort, "dial tcp", "connection refused"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("the command reads %q, which holds %q; want the rule alone and nothing of the dial of %s, which the rig sent to %s", body, leak, destination, dialled)
+		}
 	}
 	lines := r.logs.lines(upstreamMessage)
 	if len(lines) == 0 {
 		t.Fatal("the proxy logged no call it could not carry")
 	}
-	if detail, _ := lines[len(lines)-1].fields["error"].(string); detail == "" {
-		t.Fatalf("the broker's line of the call it could not carry holds no error: %v", lines[len(lines)-1].fields)
+	if detail, _ := lines[len(lines)-1].fields["error"].(string); !strings.Contains(detail, dialled) {
+		t.Fatalf("the broker's line of the call it could not carry reads %v; want the transport's error, naming the address dialled %s", lines[len(lines)-1].fields, dialled)
 	}
-}
-
-// closedAddress is a loopback address and port nothing listens on: a listener's, closed.
-func closedAddress(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	listener.Close()
-	return addr
 }

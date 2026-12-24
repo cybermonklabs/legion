@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,59 +19,34 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// legionAgentRegistry is the Legion agent registry the /v1/legion/agents routes serve: its store
-// once the legion_agents bucket opened, or the reason it did not. A listener that cannot open the
-// bucket, its NATS grant lacking it being the usual cause, serves every other route and answers
-// these 503 naming that reason, since the registry is one Dispatch only displays (Dispatch answers
-// `legion_registry: "unavailable"` without it). While it has no store it opens the bucket again in
-// the background (retry), after a backoff and at once after every NATS connection event, so a
-// JetStream timeout, a slow first create, or a grant applied by a configuration reload with no
-// reconnect each serves once the open succeeds.
 type legionAgentRegistry struct {
-	logger *logging.Logger
-	// openBucket opens the bucket on a connection, under the retry's context: legionagents.Open
-	// with the listener's options.
-	openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error)
-	// conn is the connection the next open uses, the latest a connection event brought.
-	conn  atomic.Pointer[nats.Conn]
-	state atomic.Pointer[legionAgentState]
-	// failing is what the last open failed at, "open" or "move", or empty when it has not failed, so
-	// each kind of failure logs once rather than at each retry. Only the open in progress reads or
-	// writes it, and there is never more than one.
-	failing string
-	// reconnected wakes the retry at once after a connection event.
-	reconnected chan struct{}
-	// firstWait and maxWait bound the retry's backoff, which doubles from one to the other.
+	logger             *logging.Logger
+	openBucket         func(context.Context, *nats.Conn) (*legionagents.Store, error)
+	conn               atomic.Pointer[nats.Conn]
+	state              atomic.Pointer[legionAgentState]
+	failing            string
+	reconnected        chan struct{}
 	firstWait, maxWait time.Duration
-	// stop ends the retry, and retried is closed once it has returned.
-	stop    context.CancelFunc
-	retried chan struct{}
+	stop               context.CancelFunc
+	retried            chan struct{}
 }
 
-// legionAgentState is the store, or, while it is nil, why the routes answer 503.
 type legionAgentState struct {
 	store       *legionagents.Store
 	unavailable string
 }
 
-// The backoff between the retries of an open that failed: 1 s, doubling to 1 min.
 const (
 	legionAgentRetryFirstWait = time.Second
 	legionAgentRetryMaxWait   = time.Minute
 )
 
-// openLegionAgentRegistry opens the registry's bucket on conn. A bucket it cannot open logs one
-// ERROR and leaves the registry unavailable rather than ending the start, and the open is retried
-// in the background until it succeeds or close ends it.
 func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, opts ...legionagents.Option) *legionAgentRegistry {
 	return startLegionAgentRegistry(conn, logger, func(ctx context.Context, conn *nats.Conn) (*legionagents.Store, error) {
 		return legionagents.Open(ctx, conn, opts...)
 	}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
 }
 
-// startLegionAgentRegistry opens the bucket on conn through openBucket, and, when that fails,
-// starts the retry with a backoff doubling from firstWait to maxWait. Every open, the first
-// included, runs under the retry's context, so close ends an open that waits on the cluster.
 func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait time.Duration) *legionAgentRegistry {
 	ctx, stop := context.WithCancel(context.Background())
 	r := &legionAgentRegistry{
@@ -94,13 +68,6 @@ func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucke
 	return r
 }
 
-// open opens the bucket on the latest connection under ctx, and reports whether the registry has
-// its store. A connection event that lands during the open moves the store to the new connection:
-// the event's hook stores the connection before it reads the state, and open stores the state
-// before it reads the connection, so one of the two sees the other's. A move open makes that fails
-// leaves the registry without a store, and the retry opens the bucket again on the latest
-// connection: that event's hook found no store to move and only woke the retry, so no later event
-// is owed.
 func (r *legionAgentRegistry) open(ctx context.Context) bool {
 	conn := r.conn.Load()
 	store, err := r.openBucket(ctx, conn)
@@ -131,9 +98,6 @@ func (r *legionAgentRegistry) open(ctx context.Context) bool {
 	return true
 }
 
-// retry opens the bucket again until it opens or ctx ends: after a backoff doubling from firstWait
-// to maxWait, and at once, from firstWait again, after a connection event. It is the one open after
-// the first, so no two opens run at once.
 func (r *legionAgentRegistry) retry(ctx context.Context) {
 	defer close(r.retried)
 	wait := r.firstWait
@@ -155,9 +119,6 @@ func (r *legionAgentRegistry) retry(ctx context.Context) {
 	}
 }
 
-// close ends the retry, and an open under way with it, since every open runs under the retry's
-// context. main adds it as a drain hook. It does not wait for that open to return: an open that
-// ends after close only stores the registry's state.
 func (r *legionAgentRegistry) close(context.Context) {
 	if r.stop == nil {
 		return
@@ -165,10 +126,6 @@ func (r *legionAgentRegistry) close(context.Context) {
 	r.stop()
 }
 
-// reconnect is the registry's reconnect hook. A store it has moves to conn under ctx, the hook's
-// run, failing the hook as any other store's move does; a registry without one wakes the retry to
-// open the bucket on conn in the background, so an open that fails again holds up no other hook
-// for its 10 s, and fails no hook run, which the bus would retry without end.
 func (r *legionAgentRegistry) reconnect(ctx context.Context, conn *nats.Conn) error {
 	r.conn.Store(conn)
 	if store := r.state.Load().store; store != nil {
@@ -181,8 +138,6 @@ func (r *legionAgentRegistry) reconnect(ctx context.Context, conn *nats.Conn) er
 	return nil
 }
 
-// serving is the store the routes read and write, or false once it has answered the 503 naming
-// why there is none.
 func (r *legionAgentRegistry) serving(w http.ResponseWriter) (*legionagents.Store, bool) {
 	state := r.state.Load()
 	if state.store == nil {
@@ -192,47 +147,44 @@ func (r *legionAgentRegistry) serving(w http.ResponseWriter) (*legionagents.Stor
 	return state.store, true
 }
 
-// legionAgentBodyLimit bounds the body of a Legion agent registry write, one entry or a batch.
-const legionAgentBodyLimit = 1 << 20
+func (r *legionAgentRegistry) store() *legionagents.Store { return r.state.Load().store }
 
-// legionAgentBatchFailure is a batch write that failed after some entries may have been written
-// (legionagents.PartialWriteError): written counts those, and every write is idempotent, so the
-// caller sends the batch again once the failure is one to retry.
 type legionAgentBatchFailure struct {
+	Code    string `json:"code,omitempty"`
 	Error   string `json:"error"`
 	Written int    `json:"written"`
 }
 
-// answerLegionAgent is one registry entry as a read answers it (listenerwire.LegionAgentAnswer):
-// its live is the session's own registration state, as every reader of the session registry
-// judges it (session.StateOf through SessionRegistry.Lookup, sessionIsLive), never membership of
-// the session cache or of the registry.
-func answerLegionAgent(sessions *session.SessionRegistry, agent legionagents.Agent) listenerwire.LegionAgentAnswer {
+func answerLegionAgent(sessions *session.SessionRegistry, agent legionagents.Agent, answering bool) listenerwire.LegionAgentAnswer {
 	_, state := sessions.Lookup(agent.SessionID)
-	return listenerwire.LegionAgentAnswer{LegionAgent: agent, Live: sessionIsLive(state)}
+	return listenerwire.LegionAgentAnswer{LegionAgent: agent, Live: sessionIsLive(state), Answering: answering}
 }
 
-func answerLegionAgents(sessions *session.SessionRegistry, agents []legionagents.Agent) listenerwire.LegionAgentList {
+func answerLegionAgents(ctx context.Context, registry *legionagents.Store, sessions *session.SessionRegistry, agents []legionagents.Agent, projects map[string]bool) (listenerwire.LegionAgentList, error) {
 	entries := make([]listenerwire.LegionAgentAnswer, len(agents))
 	for i, agent := range agents {
-		entries[i] = answerLegionAgent(sessions, agent)
+		answering, read := projects[agent.LegionProject]
+		if !read {
+			var err error
+			if answering, err = legionProjectAnswers(ctx, registry, agent.LegionProject); err != nil {
+				return listenerwire.LegionAgentList{}, err
+			}
+			projects[agent.LegionProject] = answering
+		}
+		entries[i] = answerLegionAgent(sessions, agent, answering)
 	}
-	return listenerwire.LegionAgentList{Entries: entries}
+	return listenerwire.LegionAgentList{Entries: entries}, nil
 }
 
-// legionAgentReadContext bounds a whole registry read, a session key and its role token's listing
-// among them, to legionagents.ReadTimeout: every call the store makes on the bucket takes this
-// context, a listing's watch included, so a read the bucket does not answer is a 503 inside the
-// listener's 10 s HTTP write timeout rather than a dropped connection.
+func legionProjectAnswers(ctx context.Context, registry *legionagents.Store, project string) (bool, error) {
+	record, found, err := registry.Project(ctx, project)
+	return found && record.Answering, err
+}
+
 func legionAgentReadContext(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.Context(), legionagents.ReadTimeout)
 }
 
-// legionAgentErrorStatus is the status a registry failure answers: a session moved to another issue
-// or role is a 409, an invalid name or entry a 400 naming the rule (and, in a batch, the entry's
-// index), a batch past legionagents.MaxBatch a 413, a key NATS refuses as writeNATSError answers it
-// (a 413 too large, a 400 otherwise), and anything else a read or write the bucket did not answer, a
-// 503 to retry.
 func legionAgentErrorStatus(err error) int {
 	var conflict *legionagents.ConflictError
 	switch {
@@ -244,52 +196,46 @@ func legionAgentErrorStatus(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, bus.ErrRefused):
 		return http.StatusBadRequest
+	case errors.Is(err, legionagents.ErrMalformedRecord):
+		return listenerwire.FaultStatus
 	default:
 		return http.StatusServiceUnavailable
 	}
 }
 
-// writeLegionAgentError answers a registry call that failed with legionAgentErrorStatus's status. A
-// 503 carries `Retry-After: 1`, and a batch that failed after its checks
-// (legionagents.PartialWriteError) answers how many entries it wrote whole as `written`, whatever
-// its status.
 func writeLegionAgentError(w http.ResponseWriter, err error) {
 	status := legionAgentErrorStatus(err)
 	message := err.Error()
-	if status == http.StatusServiceUnavailable {
+	code := ""
+	switch {
+	case errors.Is(err, legionagents.ErrMalformedRecord):
+		message = "envoy: the legion agent registry holds a record it cannot decode: " + message
+		code = listenerwire.CodeMalformedRecord
+	case status == http.StatusServiceUnavailable:
 		w.Header().Set("Retry-After", "1")
 		message = "envoy: the legion agent registry did not answer: " + message
 	}
 	var partial *legionagents.PartialWriteError
 	if errors.As(err, &partial) {
-		writeJSON(w, status, legionAgentBatchFailure{Error: message, Written: partial.Written})
+		writeJSON(w, status, legionAgentBatchFailure{Code: code, Error: message, Written: partial.Written})
 		return
 	}
-	writeJSONError(w, status, message)
+	writeJSON(w, status, listenerwire.APIError{Code: code, Error: message})
 }
 
-// decodeLegionAgentBody decodes a registry write's body into into, answering a body past
-// legionAgentBodyLimit 413 and one that is not JSON 400. It reports whether the handler goes on.
-func decodeLegionAgentBody(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, legionAgentBodyLimit)
-	err := json.NewDecoder(r.Body).Decode(into)
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooLarge):
-		writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the body is past %d bytes", legionAgentBodyLimit))
-		return false
-	case err != nil:
-		writeJSONError(w, http.StatusBadRequest, "invalid json")
-		return false
+func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) bool {
+	if refusal := edgeLegionWriteRefusal(r); refusal != nil {
+		refusal.write(w)
+		return true
 	}
-	return true
+	if refusal := registryWriteBySession(r, logger); refusal != "" {
+		writeJSONError(w, http.StatusForbidden, refusal)
+		return true
+	}
+	return false
 }
 
-// legionAgentSessionHandler serves /v1/legion/agents/sessions/<session_id>. GET answers the
-// session's entry, its replacement within its role token and whether it is live, or
-// `404 {"error":"unknown legion agent <id>"}` when the bucket holds no entry for it. PUT records the
-// one entry its body holds, whose session_id must be the path's, and answers it as stored.
-func legionAgentSessionHandler(d *listenerDeps) http.HandlerFunc {
+func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
 		if sessionID == "" {
@@ -306,30 +252,34 @@ func legionAgentSessionHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			agent, err := registry.Get(ctx, sessionID)
 			if err == nil {
-				// At the edge an agent it does not show - one of another project's issue, or of a
-				// session that is no session of its issue's project confirmed by its stored record -
-				// is answered as one the registry does not hold (edgeScope.showsAgentConfirmed); a
-				// confirmation read that did not answer is the bus-unavailable 503
-				// writeLegionAgentError gives it.
 				var shown bool
 				var confErr error
 				if agent, shown, confErr = edgeScopeOf(r, nil).showsAgentConfirmed(ctx, d.sessions, agent); confErr != nil {
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
+				} else if refusal := d.privateProjects.holdOf(r).agentRefusal(agent.LegionAgentEntry); errors.Is(refusal, errHiddenAgent) {
+					err = legionagents.ErrNotFound
+				} else if refusal != nil {
+					privateProjectsUnknownRefusal().write(w)
+					return
 				}
 			}
-			switch {
-			case errors.Is(err, legionagents.ErrNotFound):
+			if errors.Is(err, legionagents.ErrNotFound) {
 				writeJSONError(w, http.StatusNotFound, "unknown legion agent "+sessionID)
-			case err != nil:
-				writeLegionAgentError(w, err)
-			default:
-				writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent))
+				return
 			}
+			var answering bool
+			if err == nil {
+				answering, err = legionProjectAnswers(ctx, registry, agent.LegionProject)
+			}
+			if err != nil {
+				writeLegionAgentError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
 		case http.MethodPut:
-			if refusal := edgeLegionWriteRefusal(r); refusal != nil {
-				refusal.write(w)
+			if refuseRegistryWrite(w, r, logger) {
 				return
 			}
 			if err := legionagents.ValidateSessionID(sessionID); err != nil {
@@ -337,7 +287,7 @@ func legionAgentSessionHandler(d *listenerDeps) http.HandlerFunc {
 				return
 			}
 			var entry legionagents.Entry
-			if !decodeLegionAgentBody(w, r, &entry) {
+			if !decodeAPIBody(w, r, &entry) {
 				return
 			}
 			if entry.SessionID != sessionID {
@@ -360,8 +310,6 @@ func legionAgentSessionHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-// legionAgentRoleHandler serves GET /v1/legion/agents/roles/<role_token>: every session of the role
-// token, newest first, the first being its current holder, `[]` when none.
 func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -384,22 +332,36 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 			writeLegionAgentError(w, err)
 			return
 		}
-		agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, agents)
+		scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+		agents, err = scope.agentsConfirmed(ctx, d.sessions, agents)
 		if err != nil {
 			writeLegionAgentError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, answerLegionAgents(d.sessions, agents))
+		project, issue := legionagents.RoleTokenParts(token)
+		issueRefusal := hold.agentRefusal(legionagents.Entry{Issue: issue, RoleToken: token})
+		if agents, err = hold.shownAgents(agents); err != nil || (issueRefusal != nil && !errors.Is(issueRefusal, errHiddenAgent)) {
+			privateProjectsUnknownRefusal().write(w)
+			return
+		}
+		answering, projects := false, map[string]bool{}
+		if scope.showsIssue(issue) && issueRefusal == nil {
+			if answering, err = legionProjectAnswers(ctx, registry, project); err != nil {
+				writeLegionAgentError(w, err)
+				return
+			}
+			projects[project] = answering
+		}
+		list, err := answerLegionAgents(ctx, registry, d.sessions, agents, projects)
+		if err != nil {
+			writeLegionAgentError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, listenerwire.LegionRoleAgentList{LegionAgentList: list, Answering: answering})
 	}
 }
 
-// legionAgentsHandler serves /v1/legion/agents. GET ?issue=<KEY> answers every session of the
-// issue, by role in workflow order, then newest first, `[]` when none. PUT records a batch,
-// `{"entries":[…]}` of at most legionagents.MaxBatch entries in a body of at most
-// legionAgentBodyLimit bytes, all validated and checked before the first write, so one bad entry
-// refuses the batch with nothing written. A batch that fails after that answers how many entries
-// were written (writeLegionAgentError).
-func legionAgentsHandler(d *listenerDeps) http.HandlerFunc {
+func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -424,16 +386,22 @@ func legionAgentsHandler(d *listenerDeps) http.HandlerFunc {
 				writeLegionAgentError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, answerLegionAgents(d.sessions, agents))
-		case http.MethodPut:
-			if refusal := edgeLegionWriteRefusal(r); refusal != nil {
-				refusal.write(w)
+			if agents, err = d.privateProjects.holdOf(r).shownAgents(agents); err != nil {
+				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			var body struct {
-				Entries []legionagents.Entry `json:"entries"`
+			list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{})
+			if err != nil {
+				writeLegionAgentError(w, err)
+				return
 			}
-			if !decodeLegionAgentBody(w, r, &body) {
+			writeJSON(w, http.StatusOK, list)
+		case http.MethodPut:
+			if refuseRegistryWrite(w, r, logger) {
+				return
+			}
+			var body listenerwire.LegionAgentBatch
+			if !decodeAPIBody(w, r, &body) {
 				return
 			}
 			if body.Entries == nil {
@@ -449,9 +417,48 @@ func legionAgentsHandler(d *listenerDeps) http.HandlerFunc {
 				writeLegionAgentError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string][]legionagents.Entry{"entries": stored})
+			writeJSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
 		default:
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
+	}
+}
+
+func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if refuseRegistryWrite(w, r, logger) {
+			return
+		}
+		project := strings.TrimPrefix(r.URL.Path, "/v1/legion/projects/")
+		if project == "" {
+			writeJSONError(w, http.StatusBadRequest, "legion_project is required", "legion_project")
+			return
+		}
+		if err := legionagents.ValidateProject(project); err != nil {
+			writeLegionAgentError(w, err)
+			return
+		}
+		var body listenerwire.LegionProjectRequest
+		if !decodeAPIBody(w, r, &body) {
+			return
+		}
+		if body.Answering == nil {
+			writeJSONError(w, http.StatusBadRequest, "answering is required", "answering")
+			return
+		}
+		registry, ok := d.legionAgents.serving(w)
+		if !ok {
+			return
+		}
+		stored, err := registry.PutProject(r.Context(), project, legionagents.Project{Answering: *body.Answering, UpdatedAt: body.UpdatedAt})
+		if err != nil {
+			writeLegionAgentError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, stored)
 	}
 }

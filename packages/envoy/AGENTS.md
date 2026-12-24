@@ -2,46 +2,44 @@
 
 The Go module `github.com/sjawhar/envoy`:
 Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
-It holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
-Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository root holds a note per component, and `README.md` has the commands.
+`ARCHITECTURE.md` holds the module's design: its parts, among them the Dispatch server and `infra/`, their boundaries, the invariants and decisions with their reasons, how it is built and deployed, and links to its component notes.
+Read `cmd/dispatch/AGENTS.md` before you change the Dispatch server, and `infra/AGENTS.md` before you change `infra/`.
+Each package's doc comment holds the rules of that package.
 
-## Components
+## Local checks
 
-- `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch,routing}`:
-  the per-machine listener, its webhooks, its `/v1` API and each session's delivery; `deploy/README.md` has its settings and operations.
+Run each command from `packages/envoy`, unless it names another directory.
 
-- `cmd/dispatch` with `internal/dispatch`: the Dispatch server, on Postgres with pgvector; read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` first.
+- A changed Go package: `go test -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
 
-- `cmd/cipherd` and `internal/cipher`: the secrets broker, with its clients `cmd/cipher` and `cmd/cipher-helper`;
-  `cmd/cipherd/README.md`, `cmd/cipher/README.md` and `docs/site/src/content/docs/broker/` at the repository root describe them.
+- An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 
-- `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
-  `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
+- A changed contract source in `packages/contracts`: `bun run gen:go` in `packages/contracts`, then commit the `*generated.go` files it writes.
 
-- `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
+- A changed note in `.dispatch/architecture`, or a component whose layout or dependencies changed: `go run ./cmd/architecture-check ../../.dispatch/architecture`.
 
-- `cmd/natstail` prints the envelopes on a NATS subject;
-  `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
-  `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
+- A changed `AGENTS.md` or `ARCHITECTURE.md`: `bun scripts/semantic-line-breaks.ts <file>` from the repository root.
 
-- `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the one image; `infra/` is a Go module of its own, with its own guide.
-
-## Rules
+## Traps
 
 - Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
 
-- `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
-  check a change to one of them in `infra/` too.
+- `infra/` is a Go module of its own in the root `go.work`, so `./...` here does not build, vet or test it.
+  Check a change to a package that `infra/` imports in `infra/` too (`ARCHITECTURE.md`, "The infrastructure module").
 
-- Compare a topic through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
+- Without `DISPATCH_TEST_DATABASE_URL` for Dispatch or `BROKER_TEST_DATABASE_URL` for the broker, most Postgres-backed tests skip, and `go test` still prints `ok`.
+  `scripts/database-skips.sh` fails a run on any skip.
 
-- In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).
+- No listener creates a bucket it copies (`bus.CopiedBuckets`): a bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds one missing answers each write that needs it 503 and names it on `/healthz`, and creates nothing.
+  The package comment of `infra/buckets` says how `envoy-infra buckets` makes and recreates a copied bucket.
+  The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
 
-- A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock.
+- In Dispatch, call the listener before a transaction opens, never inside one: `resolveThenLock` (`internal/dispatch/api/envoy_resolve.go`) runs the call with nothing held, then the write's transaction.
 
-- A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer stores that answer for 24 hours.
+- A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
-- Dispatch and the broker migrate at boot while the previous release still serves the same database:
-  a migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").
+- A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
 
-- Deliver to a session only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
+- Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database.
+  Their `Store.Migrate` implementations are in `internal/dispatch/store/store.go` and `internal/cipher/store/store.go`.
+  A migration that drops, renames or narrows waits a release (`internal/dispatch/store/README.md`, "Rolling releases").

@@ -16,25 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// containerListItems is how many items the flat list of this test holds, the count c-container-id
-// names: a list minted afresh on an edit of one of them would reparent every other item.
 const containerListItems = 1980
 
-// The store half of the untyped container rule (pmdoc's test of the same name holds the four rules
-// of the id carry itself): a one-item edit of a flat list of 1,980 items, uploaded through the
-// document upload path, leaves the list's id as it was, every unchanged sibling keeps its parent,
-// and the edit appends no parent tuple for one, where the commit before this child minted the list
-// afresh and appended 3,968 tuples for that edit. A block pointer naming the list still resolves
-// after the edit.
-//
-// The upload is the function the upload route calls: api's uploadArtifactFor hands a document to
-// storeArtifact, which writes a new version of an existing document with Docs.ReplaceText, then
-// the version row (Ledger.QueueVersion), then Docs.IndexDocumentReferences, in one transaction
-// (uploadDocumentVersion). The test drains the block-index reconciliation after each version as
-// well, so the edit's blocks are read once indexed, whether the write indexed them or left them to
-// the reconciliation (deferBlockIndexBlocks).
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv). A claim whose serves points at any block, so a pointer may name the list.
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
-	// A claim whose serves points at any block, so a pointer may name the list.
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{{
 		Name: "serves", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList},
 	}}))
@@ -82,9 +67,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	if changedAfter == changedBefore {
 		t.Errorf("the edited item's paragraph kept the id %q though its text changed, want a fresh one", changedBefore)
 	}
-	// Every block that stood before the edit but the edited paragraph is kept in its place: the
-	// paragraphs around the list, the 1,979 unchanged items and their paragraphs, and the edited
-	// item, a container that stays.
 	moved := 0
 	for id, parent := range before.parents {
 		if id == changedBefore {
@@ -123,8 +105,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		}
 		parents++
 		id := strings.TrimPrefix(tuple.FromID, "CORE-1/list#")
-		// A block the edit made, the changed paragraph's fresh one or a list minted afresh, is
-		// no sibling that stood before it.
 		if _, stood := before.parents[id]; !stood || id == changedBefore {
 			continue
 		}
@@ -139,9 +119,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		t.Errorf("the edit appended %d parent tuples for blocks it leaves in place, want none", siblings)
 	}
 	requireLinksTo(t, database, "the pointer naming the list, after the edit", listAddress, "serves CORE-1/checks#c1")
-	// The link is listed out of its citing block's own row, whatever its far end holds, so what
-	// the pointer names is read as well: the document still holds a block of that address, and it
-	// is the list.
 	var named string
 	if err := database.Pool.QueryRow(ctx, `
 		select coalesce((select d.type from document_blocks d
@@ -155,17 +132,17 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	}
 }
 
-// uploadDocumentVersion writes markdown as the document's next version as the upload route writes
-// one (api's storeArtifact): the document's text replaced by Docs.ReplaceText under the token of
-// the version it replaces, the version row, and the version's references indexed by
-// Docs.IndexDocumentReferences, whose store write the route appends under the event it records,
-// all in one transaction. This helper records no event, so the store write carries the store's
-// sentinel, as writeIndexedDocument's does. The document's settlement is cleared after it, as the
-// version it wrote settles it.
 func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service, artifactID, markdown string) {
 	t.Helper()
+	if err := uploadDocumentVersionErr(service, artifactID, markdown); err != nil {
+		t.Fatalf("upload a version of %s: %v", artifactID, err)
+	}
+	settle(t, database, artifactID)
+}
+
+func uploadDocumentVersionErr(service *Service, artifactID, markdown string) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if err := joinedWrite(service, func(ctx context.Context) error {
+	return joinedWrite(service, func(ctx context.Context) error {
 		precondition, err := replacementPrecondition(ctx, service, artifactID)
 		if err != nil {
 			return err
@@ -180,22 +157,17 @@ func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			select $1, max(number) + 1, $2, '[{"kind":"user","id":"alice"}]' from artifact_versions where artifact_id = $1
 			returning number
-		`, artifactID, written).Scan(&number); err != nil {
+		`, artifactID, written.Markdown).Scan(&number); err != nil {
 			return err
 		}
-		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written)
+		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written.Markdown)
 		if err != nil {
 			return err
 		}
 		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
-	}); err != nil {
-		t.Fatalf("upload a version of %s: %v", artifactID, err)
-	}
-	settle(t, database, artifactID)
+	})
 }
 
-// containerBlockRows is the document_blocks rows of one document: each block's parent block id,
-// the empty string for a block the document holds directly, its type and its excerpt.
 type containerBlockRows struct {
 	parents  map[string]string
 	types    map[string]string
@@ -221,7 +193,6 @@ func containerBlocks(t *testing.T, database *store.Store, artifactID string) con
 	return held
 }
 
-// only is the id of the document's one block of typ.
 func (r containerBlockRows) only(t *testing.T, typ string) string {
 	t.Helper()
 	var found []string
@@ -236,7 +207,6 @@ func (r containerBlockRows) only(t *testing.T, typ string) string {
 	return found[0]
 }
 
-// children is the ids of the blocks parent holds.
 func (r containerBlockRows) children(parent string) []string {
 	var held []string
 	for id, of := range r.parents {
@@ -247,7 +217,6 @@ func (r containerBlockRows) children(parent string) []string {
 	return held
 }
 
-// paragraph is the id of the one paragraph whose excerpt is text.
 func (r containerBlockRows) paragraph(t *testing.T, text string) string {
 	t.Helper()
 	var found []string

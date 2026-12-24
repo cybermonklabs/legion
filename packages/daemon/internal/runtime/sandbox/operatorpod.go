@@ -10,49 +10,25 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// ImageEnv are the variables the worker image's final stage sets (packages/daemon/docker/
-// worker.Dockerfile, ENV), which every container inherits, and which a pod's env therefore may not
-// override: AWS_CA_BUNDLE points the AWS CLI at Debian's system root bundle (the Dockerfile's ENV
-// comment says why);
-// CGO_ENABLED=0 keeps cgo off by default in every process that inherits the image's environment,
-// the image's gcc on PATH notwithstanding, so a role opts in per command (`CGO_ENABLED=1 go test
-// -race …`) rather than a deployment for every build; COREPACK_DEFAULT_TO_LATEST=0 keeps the
-// corepack shims on the pnpm and yarn their corepack ships; HOME and OMP_PROFILE place Oh My Pi's
-// profile, whose models and settings the image carries and whose sessions a pod never writes,
-// every session being a row in the session database; LEGION_OMP_PATH is the Oh My Pi the image
-// probe proves the workers run; DO_NOT_TRACK=1 is CodeGraph's telemetry and update-check opt-out;
-// LEGION_LEAK_CHECK_TAG is the tag of the shared public leak check the daemon reads and pushes to
-// the pod's launcher, which installs it once for the pod before any role starts
-// (launchers.serveLeakCheck); it is the image's pin and no deployment's to move;
-// PATH, which the runtime sets as well; and USER, the runtime user's name, legion, which the
-// skill-scenario rig's scripts read. TestImageEnvIsWhatTheWorkerImageSets holds the list to
-// the Dockerfile.
-var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "USER"}
+var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "PUBLIC_LEAK_CHECK_GITLEAKS", "USER"}
 
-// setter is who sets a variable a worker's Oh My Pi starts with, and whether the operator's pod
-// env may set it too: the pod baseline yields to the operator's own value, and the operator's
-// variables are its own.
 type setter struct {
 	who         string
 	operatorMay bool
 }
 
-// PodExchange is what a deployment's pods trade at the secrets broker, which decides what of a
-// pod Legion reserves (CheckPod, Runtime.specOwned): nothing, where the deployment names no
-// exchange audience (NoExchange); the exchange identity, where it names one
-// (runtime.kubernetes.agent_secrets.exchange_audience), whose variables (exchangeOwned), volume
-// and mount path are then Legion's (ExchangeIdentity); or that identity and, under
-// dispatch_token_broker, DISPATCH_TOKEN_BROKER (brokerOwned) beside it (ExchangeAndBroker). The
-// broker without the audience is none of them: configure and the configuration's loader refuse
-// it, since no pod would carry an identity to trade.
 type PodExchange int
 
 const (
@@ -61,9 +37,6 @@ const (
 	ExchangeAndBroker
 )
 
-// ExchangeOf is the PodExchange of a deployment that names exchangeAudience ("" for none) and sets
-// dispatch_token_broker where broker is true. A broker beside no audience is NoExchange, which is
-// what a pod carrying no identity to trade reserves.
 func ExchangeOf(exchangeAudience string, broker bool) PodExchange {
 	switch {
 	case exchangeAudience == "":
@@ -74,8 +47,6 @@ func ExchangeOf(exchangeAudience string, broker bool) PodExchange {
 	return ExchangeIdentity
 }
 
-// exchangeOf is ExchangeOf over the agent-secrets block agentSecrets, nil where the deployment
-// names none.
 func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 	if agentSecrets == nil {
 		return NoExchange
@@ -83,30 +54,8 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 	return ExchangeOf(agentSecrets.ExchangeAudience, broker)
 }
 
-// podVariables maps every variable a worker's Oh My Pi finds set before the shim exports a
-// provider key (shim.ReadProviderEnv) to who sets it: the runtime (runtimeOwned, the session
-// store's two variables named apart, since they are Legion's under either store, the controller's
-// Slack channel list, which the runtime sets in the controller's pod alone, Claude Code's three
-// (claudelaunch.Environment) and the session its launcher keeps (claudelaunch.SessionVariable),
-// which it tells a Claude role alone, in its start command, what holds a resumed Oh My Pi to the
-// session it resumes (runtime.SessionExclusiveVariable), which it tells a launch that resumes a
-// recorded Oh My Pi session alone, in its start command, and the name the
-// providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
-// image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
-// identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
-// launch secret's `<NAME>_FILE` pointer), the pod baseline, the two names this runtime composes
-// for each role out of the operator's own value (roleOperatorEnv: the settings overlays, which are
-// hand-added here since `composed` deliberately leaves them out, and every name of `composed`, the
-// spend attributes alone today), and the operator's own pod env. The exchange identity's two
-// variables (exchangeOwned) are the runtime's only where exchange carries that identity
-// (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them, and the
-// operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER (brokerOwned)
-// is the runtime's in the same way, only under ExchangeAndBroker, where the deployment sets
-// dispatch_token_broker: a deployment that does not keeps the name the operator's, as it was
-// before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) is named beside the
-// session store's variables though nothing of Legion's sets it: from the pinned Oh My Pi on it
-// replaces the config root the agent directory and a session's path key sit under, so it is
-// refused like them. The first setter of a name is the one named.
+const agentDirVariable = "PI_CODING_AGENT_DIR"
+
 func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
@@ -119,6 +68,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(ompsessions.DSNFileName, "is the name the providers volume mounts the session database's URL under (runtime.kubernetes.session_store)", false)
 	add(ompdirs.ConfigRootVariable, "replaces the config root Oh My Pi keeps the agent directory and a session's path key under (Legion's runtime sets none)", false)
+	add(agentDirVariable, "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)", false)
 	add(slackChannelsVariable, "Legion's runtime sets for the controller it launches, from the project's slack_channels alone", false)
 	add(launcher.TestPGVariable, "Legion's runtime sets in every role of an issue pod whose deployment serves the pod's own test database (runtime.kubernetes.test_postgres), and refuses here whether or not it does, since a pod env naming another server would point every test at it", false)
 	const claude = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
@@ -128,19 +78,17 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(claudelaunch.SessionVariable, claude, false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
-	// The composed names are this runtime's to compose as well, from the operator's own value and
-	// the launch's issue and role (runtime.SpendResourceAttributes, roleOperatorEnv): the operator
-	// writes the attributes its whole deployment is billed under, and the runtime writes the
-	// launch's after them, so a pod's attributes name the issue it serves. A provider key of
-	// such a name would be exported over a value every role's agent already starts with. The names
-	// come from the registry (composed) rather than from a list here, so a second one is covered
-	// by this refusal the day it is added rather than left for an operator's pod to write over;
-	// composed holds the spend attributes alone today, which is what the text names.
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
-		add(name, "the runtime composes in every pod from the operator's own attributes and the launch's issue and role", true)
+		add(name, composed[name], true)
 	}
 	for _, name := range slices.Sorted(maps.Keys(runtimeOwned)) {
 		add(name, "Legion's runtime sets in every pod", false)
+	}
+	for _, name := range slices.Sorted(maps.Keys(probeOwned)) {
+		add(name, "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run", false)
+	}
+	for _, name := range slices.Sorted(maps.Keys(launcherOwned)) {
+		add(name, "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built", false)
 	}
 	if exchange != NoExchange {
 		for _, name := range slices.Sorted(maps.Keys(exchangeOwned)) {
@@ -159,61 +107,22 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, "every launch sets (the git identity the role's GitHub App commits as)", false)
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
+	add(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)", false)
+	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
+	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {
 		add(name+"_FILE", "every launch sets (the pointer to the launch secret "+name+")", false)
 	}
 	for _, v := range podsafety.Variables() {
 		add(v.Name, "the pod baseline sets, and "+v.Reserved, false)
 	}
-	// The settings overlays are this runtime's to compose, from the operator's own pod env and the
-	// role's own files (roleOperatorEnv): the operator sets the pod's value, which is where its own
-	// overlays come from, but a provider key of that name would be exported over a value every
-	// role's agent already starts with.
-	add(settingsOverlays, "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)", true)
 	for name := range pod.Env {
 		add(name, "runtime.kubernetes.pod.env sets", true)
 	}
 	return set
 }
 
-// CheckPod refuses a piece of the operator's pod (runtime.kubernetes.pod) or a provider key that
-// collides with what Legion puts in a pod, naming both. A variable the runtime, the image, or every
-// launch sets would reach the agent's container twice, and one that places Oh My Pi's sessions
-// would move them off the store Legion resumes them from; a volume name would be in the pod twice;
-// a persistent_volume_claim naming one of Legion's own claims (legionClaim) would hand every pod an
-// issue's workspace or a repository cache;
-// a mount at, under, or above a path Legion mounts, the image owns (imageOwnedPaths), or a tool
-// runs from hides it or is hidden by it; and a mount at, under, or above xdgStateHome
-// (/home/legion/.local/state), the path Legion reserves in the image's home directory: no role's
-// agent keeps its Oh My Pi state there any more — each role has a separate state home, under the
-// issue's scratch on its volume (roleStateHome), which legionMountPaths already fences through
-// TreeRoot — and the image makes nothing there either, but Legion names it to the issue pod's
-// workspace-init (xdgEnvironment), so an operator's mount over it is refused here, at
-// `legion config check`, rather than left to surprise someone in a pod. (An operator's
-// pod.VolumeMounts reaches the launcher containers and the image probe's and no init container, so
-// this row speaks for the name rather than for workspace-init.) A provider key must name a
-// variable nothing else in the pod sets, since the shim refuses one its own environment names
-// and would replace one Oh My
-// Pi's environment gains after (the pod baseline), and skips one whose `<NAME>_FILE` pointer the
-// pod sets (shim.ReadProviderEnv); and it must read neither a providers secret's key nor the
-// providers Secret's key that holds the session database's URL (Store.DSNSecretKey, which the
-// postgres store alone has: under cloudsql-iam each pod signs in as itself, or as the service
-// account it impersonates, and mounts no session key at all), which the shim would export into Oh
-// My Pi's environment under the provider key's name. launchSecrets are the secrets every launch's
-// spec carries, by name, and providersSecrets those of them the providers Secret carries, none of
-// which may be the session database's URL key. exchange is what the deployment's pods trade
-// (PodExchange): only where they carry the exchange identity are its variables (exchangeOwned),
-// volume and mount path Legion's, and refused; a deployment that names no exchange audience keeps
-// them the operator's, as before the key existed. Only under ExchangeAndBroker, where it sets
-// dispatch_token_broker, is DISPATCH_TOKEN_BROKER (brokerOwned) Legion's and refused in the same
-// way. CheckPod refuses a provider key DISPATCH_TOKEN or DISPATCH_TOKEN_FILE whatever the
-// exchange, since the runtime owns DISPATCH_TOKEN_FILE, the token's pointer. Under
-// ExchangeAndBroker it gives the broker's own reason for the two keys: each role trades its pod's
-// identity for its own Dispatch token, so the providers Secret may hold no shared one. The shim
-// refuses the two keys at each start under DISPATCH_TOKEN_BROKER=1 as well
-// (shim.ReadProviderEnv), as the last check. configure runs it, and the daemon before its boot
-// and for `legion config check`.
-func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
+func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
@@ -225,16 +134,16 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 			return fmt.Errorf("runtime.kubernetes.pod.env sets %s, which %s", name, s.who)
 		}
 	}
-	// DISPATCH_PUBLIC_URL is Dispatch's dashboard as people open it, which every agent's dispatch
-	// command links to; it turns Dispatch off over a value the URL standard's parser refuses, so
-	// boot accepts only a value that parser takes (dashboardURL), where one typo would otherwise
-	// stop every agent's Dispatch writes. Both sides hold to
-	// packages/contracts/fixtures/dispatch-public-url.json.
 	if value, set := pod.Env["DISPATCH_PUBLIC_URL"]; set && !dashboardURL(value) {
-		return fmt.Errorf("runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to %+q, which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads", value)
+		return fmt.Errorf("runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to %s, which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads", dashboardShown(value))
+	}
+	for _, role := range issueRoles {
+		if !claim.IsPodSlot(claim.RoleAgentName(role)) {
+			return fmt.Errorf("runtime.kubernetes role %s cannot name a physical slot: its volume names and annotation keys must end in a letter or digit", role)
+		}
 	}
 	carriesIdentity := exchange != NoExchange
-	volumes := legionVolumeNames(carriesIdentity)
+	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity)
 	for i, volume := range pod.Volumes {
 		if slices.Contains(volumes, volume.Name) {
 			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
@@ -247,8 +156,6 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 	if tools.AgentSecrets != "" {
 		imageOwned = append(imageOwned, tools.AgentSecrets)
 	}
-	// Each owner's forbidden is the tail of its refusal, after "nor above": the first two own a
-	// set of paths, the last one directory.
 	owners := []struct {
 		paths           []string
 		owns, forbidden string
@@ -286,37 +193,49 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 		if name == ompsessions.DSNFileName {
 			return fmt.Errorf("provider_keys names %s, the file the providers volume mounts the session database's URL as (runtime.kubernetes.session_store): two of the volume's items would share that path", name)
 		}
+		shown, pointer := name, name+"_FILE"
+		if redact.TokenShaped(name) {
+			shown, pointer = tokenVariable, "(its name and _FILE)"
+		}
 		if s, set := variables[name]; set {
-			return fmt.Errorf("provider_keys names %s, which %s: a provider key must name a variable nothing else in the pod sets", name, s.who)
+			return fmt.Errorf("provider_keys names %s, which %s: a provider key must name a variable nothing else in the pod sets", shown, s.who)
 		}
 		if s, set := variables[name+"_FILE"]; set {
-			return fmt.Errorf("provider_keys names %s, whose pointer %s_FILE %s: the shim skips a key whose pointer the pod sets", name, name, s.who)
+			return fmt.Errorf("provider_keys names %s, whose pointer %s %s: the shim skips a key whose pointer the pod sets", shown, pointer, s.who)
 		}
 		if key := providerKeys[name]; slices.Contains(providersSecrets, key) {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the shim would export that secret into Oh My Pi's environment as %s", name, key, key, name)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the shim would export that secret into Oh My Pi's environment as %s", shown, key, key, shown)
 		}
 		if key := providerKeys[name]; key == sessionDSNKey {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", name, key, name)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", shown, key, shown)
 		}
 	}
 	return nil
 }
 
-// overlaps reports whether one of two clean absolute paths is the other or lies under it.
+func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
+	var warnings []string
+	for i, volume := range pod.Volumes {
+		prefix, agent := agentSlotVolumeForm(volume.Name, roles)
+		if prefix == "" {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("runtime.kubernetes.pod.volumes[%d].name %s has the form %s-<slot> of a volume Legion gives each slot of a pod, and collides with the %s volume of the slot of an agent named %s wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+			i, volume.Name, prefix, prefix, agent))
+	}
+	return warnings
+}
+
+const tokenVariable = "a variable that holds a token's run"
+
 func overlaps(a, b string) bool {
 	return a == b || atOrAbove(a, b) || atOrAbove(b, a)
 }
 
-// atOrAbove reports whether the clean absolute path above is below or lies under it.
 func atOrAbove(above, below string) bool {
 	return above == below || above == "/" || strings.HasPrefix(below, above+"/")
 }
 
-// throughImageLinks reports whether a mount at mount stands to guarded as related says, comparing
-// every spelling the worker image's directory links give each (pathSpellings): the kubelet
-// resolves a mount path in the image, so a mount at /run/legion/roles is one at
-// /var/run/legion/roles. spelled is "" when the paths as written are related, and otherwise the
-// note a refusal adds, naming the two spellings that are.
 func throughImageLinks(mount, guarded string, related func(mount, guarded string) bool) (spelled string, ok bool) {
 	if related(mount, guarded) {
 		return "", true
@@ -331,35 +250,25 @@ func throughImageLinks(mount, guarded string, related func(mount, guarded string
 	return "", false
 }
 
-// legionClaim reports whether claim is named as the volume claims Legion's pods and Sandboxes make
-// or made are: an issue pod's own disk, the generic ephemeral volume the kubelet names for its pod
-// and its volume (`legion-…-issue`, issuePod.disk); the controller's, which its Sandbox still owns
-// (IssueClaimName, `issue-legion-…`); a repository cache's (cacheClaimName, `cache-legion-…`); or a
-// tree's from the earlier layout legion-v10.0.0 kept (`tree-legion-…`, every clone, workspace and
-// session file of a tree). Every pod mounting such a claim would read and write that workspace or
-// that cache, so an operator volume naming one is refused. The pod's own disk is named the other
-// way round from the Sandbox-owned claims — the volume's name is the suffix, not the prefix — so it
-// needs a rule of its own rather than a fourth prefix.
 func legionClaim(claim string) bool {
 	for _, prefix := range []string{issueVolume + "-legion-", cacheVolume + "-legion-", "tree-legion-"} {
 		if strings.HasPrefix(claim, prefix) {
 			return true
 		}
 	}
-	return strings.HasPrefix(claim, "legion-") && strings.HasSuffix(claim, "-"+issueVolume)
+	return strings.HasPrefix(claim, "legion-") && (strings.HasSuffix(claim, "-"+issueVolume) || strings.HasSuffix(claim, "-"+testPGVolume))
 }
 
-// dashboardURL is whether value is a DISPATCH_PUBLIC_URL boot lets through: a rule narrower than
-// the URL standard's parser the agents' dispatch command reads the value with (envoy-client's
-// dispatchSettings), so boot accepts only values the agents accept, and refuses some they would
-// take (userinfo, a trailing dot, IPv4 shorthand, an internationalized name). It is http or https
-// with no userinfo; a plain host, which is a DNS name of ASCII letters, digits and hyphens (no
-// label empty, longer than 63 or starting `xn--`, and a last label neither all digits nor `0x`,
-// which the agents read as an IPv4 address), a four-octet dotted IPv4 address, or a bracketed
-// IPv6 address with no zone; and, when it names one, a port from 1 to 65535.
+func dashboardShown(value string) string {
+	if !strings.ContainsAny(value, "@?#") {
+		return fmt.Sprintf("%+q", value)
+	}
+	return redact.URL(value)
+}
+
 func dashboardURL(value string) bool {
 	parsed, err := url.Parse(value)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Opaque != "" || parsed.User != nil {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Opaque != "" || parsed.User != nil || natsurl.UserinfoPastHost(parsed) {
 		return false
 	}
 	if port := parsed.Port(); port != "" {
@@ -379,15 +288,10 @@ func dashboardURL(value string) bool {
 	return dashboardDNSName(host)
 }
 
-// dashboardDNSName is whether host is a DNS name dashboardURL takes: labels of ASCII letters,
-// digits and hyphens, none empty, longer than 63 or starting `xn--`, at most 253 characters in all,
-// and a last label that is neither all digits nor starts `0x`.
 func dashboardDNSName(host string) bool {
 	if host == "" || len(host) > 253 {
 		return false
 	}
-	// Lower-case only an ASCII host: strings.ToLower folds `İ` (U+0130) to `i` and the Kelvin sign
-	// (U+212A) to `k`, which would pass a non-ASCII name the agents may read as another host.
 	for _, r := range host {
 		if r > unicode.MaxASCII {
 			return false

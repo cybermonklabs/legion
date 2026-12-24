@@ -5,41 +5,19 @@ The Go daemon (`packages/daemon`) admits issues and runs an architect for each i
 Issues live in Dispatch, never in GitHub issues; Dispatch's server and Envoy, the event bus over NATS JetStream, are in `packages/envoy`.
 `README.md` describes each part and has the commands that build and test the repository.
 
-## Design principles
+## Architecture
 
-Each line is a default and its reason.
-Where two collide, decide the case and say why.
-A measurement outranks any line here.
+`ARCHITECTURE.md` holds the design principles of the repository, its parts and how they connect, and links the `ARCHITECTURE.md` of each package.
+Read it, and the `ARCHITECTURE.md` of each package a change touches, before you design the change.
 
-- Everything in Dispatch is a node in the graph, and a feature is a query over it; a feature that is hard to build over the model shows a defect in the model.
-
-- One source of truth for each fact: a copy never overrules the system that writes the fact.
-
-- The daemon is a state machine, not a gateway.
-
-- Agents are engineers: they get the privileges their work needs.
-
-- A new or changed requirement, or a weaker check, waits for a person's approval; no other fix needs one.
-
-- Start with the standard answer, then make it agent-native.
-
-- Fix a known mistake now; the status quo is no reason to keep it.
-
-- Prefer events to polling, and instrument and log everything.
-
-- Keep each bound you state: at the bound, refuse with the reason, and drop nothing in silence.
-
-- Fix waste before you buy capacity, and do not design around a cap you have not hit.
-
-- Testing means you boot the thing and run it; unit tests are scaffolding.
-
-- Make invalid input impossible to represent.
-
-- Change a contract so that the clients already deployed can still read it: no rollout updates both sides at once.
+An `ARCHITECTURE.md` records what the code cannot show: what a part is for, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
+It lists no files and restates no code: it names a path only where a reader starts or where an invariant lives.
+Change it in the same pull request when one of those changes, never for a new file or function.
 
 ## Layout
 
 Each directory below that is marked "guide" has an `AGENTS.md` of its own.
+Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
 - `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
   `docs/deployment.md` and `docs/kubernetes.md` say how it runs.
@@ -63,31 +41,40 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` says how each one runs.
+- `scripts/e2e/`: the end-to-end tests; each script and shared helper has a document in `scripts/e2e/docs/`.
 
-- `.github/workflows/ci.yaml`: the CI router; its header says how a job joins it.
+- `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
+  `tools/moves/README.md` says how to make a move and how to carry a branch.
+
+- `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
+
+- `.github/workflows/e2e.yaml`: [run named Go tests of a pushed public commit](scripts/e2e/docs/github-hosted-runner.md#named-go-tests).
+  Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits or worker-image tests.
 
 ## Pull requests and merging
 
-- `CONTRIBUTING.md` holds the pull request process: the title, the CI labels, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
+- `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
+  Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
 
-- Name neither the repository Legion is deployed from, nor the company that runs it, nor its Dispatch keys:
-  write "the deployment repository" and a neutral key such as `ACME`.
-  Legion's own names and `LEGION-<n>` keys are fine.
+- Do not add comments except documentation comments on exported names and tool directives.
+  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
+  A changelog fragment says what changed.
+  A commit message says what changed and why.
 
-- A skill, a role prompt and an `AGENTS.md` name no person: write "a person", "the operator" or "the human".
+- A skill, a role prompt, an `AGENTS.md` and an `ARCHITECTURE.md` name no person: write "a person", "the operator" or "the human".
   A login or a path that holds a name is fine.
 
 - Point to another guide by plain path (`packages/x/AGENTS.md`), never as `@packages/x/AGENTS.md`:
   Oh My Pi and Claude Code paste an `@path` into every session started here.
 
-- Guides keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a guide and fixes it.
+- Guides and `ARCHITECTURE.md` files keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a file and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
+
+- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: `//:gazelle_test` refuses any `BUILD.bazel` that is not the one Gazelle writes (`docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md`).
 
 - Version control is jj (Jujutsu).
 

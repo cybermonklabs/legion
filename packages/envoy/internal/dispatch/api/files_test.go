@@ -20,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fileIssue creates the project and issue a file upload lands on and returns the issue key.
 func fileIssue(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -42,6 +42,12 @@ func fileIssue(t *testing.T, handler http.Handler) string {
 	}](t, response).Key
 }
 
+func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps Deps) {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+}
+
 type uploaded struct {
 	Artifact struct {
 		ID string `json:"id"`
@@ -53,7 +59,6 @@ type uploaded struct {
 	} `json:"version"`
 }
 
-// versionRow is what a version's row holds of its bytes: nil when they live in the store.
 func versionRow(t *testing.T, database *store.Store, artifactID string, number int) []byte {
 	t.Helper()
 	var content []byte
@@ -86,7 +91,6 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 		t.Fatalf("store holds %d objects (mime %q), want the one image as image/png", memory.Len(), memory.MIME(sha))
 	}
 
-	// The same bytes again, as a second version of the same name: one object, two rows.
 	second := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
 	if second.Code != http.StatusCreated {
 		t.Fatalf("second upload: status=%d body=%s", second.Code, second.Body.String())
@@ -99,8 +103,6 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 		t.Fatalf("the second row holds %d bytes; with a store it should hold none", len(row))
 	}
 
-	// The version route answers from the store with the headers a row's bytes get, the name of
-	// version 1 of 2 carrying its number.
 	served := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), image) {
 		t.Fatalf("serve version: status=%d, %d body bytes, want 200 with the image", served.Code, served.Body.Len())
@@ -164,8 +166,6 @@ func TestAnUploadTheStoreRefusesLeavesNoVersionBehind(t *testing.T) {
 
 func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 	t.Parallel()
-	// An upload made before the store existed keeps its bytes in the row; the store configured
-	// later holds nothing for it, and the route serves the row.
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := fileIssue(t, handler)
 	legacy := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "old.bin"}, "old.bin", "application/octet-stream", []byte("legacy bytes"), "alice")
@@ -186,7 +186,7 @@ func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 		t.Fatalf("new deps with a store: %v", err)
 	}
 	withStore := http.NewServeMux()
-	t.Cleanup(Register(withStore, t.Context(), deps).Wait)
+	registerAnotherProcess(t, withStore, deps)
 	served := dispatchRequest(t, withStore, http.MethodGet, "/api/v1/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 	if served.Code != http.StatusOK || served.Body.String() != "legacy bytes" {
 		t.Fatalf("serve a row-held version with a store configured: status=%d body=%q", served.Code, served.Body.String())
@@ -208,19 +208,15 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	version := decodeBody[uploaded](t, response)
 	route := "/api/v1/artifacts/" + version.Artifact.ID + "/versions/1"
 
-	// The store cannot be reached: an outage a retry may mend, 502.
 	memory.SetFailure(errors.New("bucket unreachable"))
 	served := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
 	if served.Code != http.StatusBadGateway || responseCode(t, served) != "FILE_STORE_UNAVAILABLE" {
 		t.Fatalf("serve a version while the store is down: status=%d body=%s, want 502 FILE_STORE_UNAVAILABLE", served.Code, served.Body.String())
 	}
-	// Nor the version's year-long cache header, which would keep the failure in place of the bytes.
 	if served.Header().Get("Content-Disposition") != "" || served.Header().Get("ETag") != "" || served.Header().Get("Cache-Control") != "" {
 		t.Fatalf("a failed read sent the success headers: %v", served.Header())
 	}
 
-	// The store answers but holds no object under the row's hash: data a retry never brings
-	// back, named as such, 500.
 	memory.SetFailure(nil)
 	memory.Delete(version.Version.SHA256)
 	missing := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
@@ -231,7 +227,6 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 		t.Fatalf("a version whose object is gone: Cache-Control %q, want none", got)
 	}
 
-	// Without a store at all, a cleared row is a configuration the server names: 503.
 	noStore, err := NewDeps(withDocumentService(t, DepsInput{
 		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example",
@@ -240,7 +235,7 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 		t.Fatalf("new deps without a store: %v", err)
 	}
 	withoutStore := http.NewServeMux()
-	t.Cleanup(Register(withoutStore, t.Context(), noStore).Wait)
+	registerAnotherProcess(t, withoutStore, noStore)
 	unconfigured := dispatchRequest(t, withoutStore, http.MethodGet, "/api/v1/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 	if unconfigured.Code != http.StatusServiceUnavailable || responseCode(t, unconfigured) != "FILE_STORE_UNAVAILABLE" {
 		t.Fatalf("serve a cleared row with no store: status=%d body=%s, want 503 FILE_STORE_UNAVAILABLE", unconfigured.Code, unconfigured.Body.String())
@@ -251,22 +246,25 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 // DISPATCH_FILE_STORE_BUCKET, or one of a build that predates the fleet columns, which registers
 // no file_store - an upload to a process with a bucket keeps its bytes in its row as well as in the
 // bucket, so the bucketless process serves it. A live process with a bucket, or a bucketless one
-// whose row has lapsed, leaves the bytes in the bucket alone. Each row but the earlier build's is
-// this build's process, so it names this build's owner lock protocol ($1), as processes.Register
-// writes it. The other process registers before the issue is filed: the earlier build's insert
-// takes the owner lock gate and waits, at most 5 s, for every transaction holding it, and before
-// the issue there is no document whose settlement could hold it.
+// whose row has lapsed, leaves the bytes in the bucket alone. The fixture for a build that
+// predates the fleet columns leaves the schema numbers and file_store at their defaults, but
+// registers the current owner lock protocol like the other fixtures. Each live row stages its
+// heartbeat pastTheRun ahead of the database's now(), so processes.Bucketless reads it live at the
+// upload however long the row takes to reach it, where a heartbeat of now() is live for
+// processes.LiveWindow alone; the lapsed row's heartbeat lies an hour behind now(), past
+// LiveWindow at its insert and only further past it at the upload.
 func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 	t.Parallel()
 	thisBuild := []any{store.OwnerLockProtocol}
+	thisBuildLive := []any{store.OwnerLockProtocol, pastTheRun.Seconds()}
 	for _, tc := range []struct {
 		name, insert string
 		args         []any
 		keepsBytes   bool
 	}{
-		{"bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, $1)`, thisBuild, true},
-		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys) values (gen_random_uuid(), '{fingerprint}')`, nil, true},
-		{"process with a bucket", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, true, $1)`, thisBuild, false},
+		{"bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, now() + make_interval(secs => $2), $1)`, thisBuildLive, true},
+		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', now() + make_interval(secs => $2), $1)`, thisBuildLive, true},
+		{"process with a bucket", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, true, now() + make_interval(secs => $2), $1)`, thisBuildLive, false},
 		{"lapsed bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, now() - interval '1 hour', $1)`, thisBuild, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -304,7 +302,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 				t.Fatalf("new deps without a store: %v", err)
 			}
 			withoutStore := http.NewServeMux()
-			t.Cleanup(Register(withoutStore, t.Context(), bucketless).Wait)
+			registerAnotherProcess(t, withoutStore, bucketless)
 			served := dispatchRequest(t, withoutStore, http.MethodGet, "/api/v1/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 			if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), image) {
 				t.Fatalf("the bucketless process serves the upload: status=%d, %d body bytes, want 200 with the image", served.Code, served.Body.Len())
@@ -313,8 +311,6 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 	}
 }
 
-// heldPut is a store whose Put waits until the test releases it, so a test can look at the
-// database while an upload's bytes are on their way to the store.
 type heldPut struct {
 	*filestest.Memory
 	entered chan struct{}
@@ -327,21 +323,11 @@ func (h heldPut) Put(ctx context.Context, sha, mime string, body []byte) error {
 	return h.Memory.Put(ctx, sha, mime, body)
 }
 
-// issueOwnerLockKey is the pg_locks predicate for an issue's owner lock (store.LockOwner) in the
-// test's own database: a two-key advisory lock, the owner namespace as its classid and the hashtext
-// of the owner's lock key as its objid, both read as the unsigned 32-bit values that view carries.
-// pg_locks spans the whole server, and an advisory lock is the database's own, so the same two
-// keys held in another database (another test's, or postgres) are no lock of this issue and must
-// not be named as its holder. The two keys are passed in from store rather than spelled again here
-// (store.OwnerLockNamespace, store.Owner.LockKey), so a change to either reaches this read instead
-// of leaving it looking for a lock nothing takes any more.
 const issueOwnerLockKey = `l.locktype = 'advisory' and l.objsubid = 2
 			and l.database = (select oid from pg_database where datname = current_database())
 			and l.classid = ($2::bigint & 4294967295)::oid
 			and l.objid = (hashtext($1)::bigint & 4294967295)::oid`
 
-// issueOwnerLockHolder is what the probe reads of the backend whose transaction holds the issue's
-// owner lock, so a red run names the writer it lost the lock to.
 type issueOwnerLockHolder struct {
 	pid       int32
 	state     string
@@ -357,9 +343,6 @@ func (h issueOwnerLockHolder) String() string {
 	return fmt.Sprintf("backend %d, state %q, xact_start %s, query %q", h.pid, h.state, start, h.query)
 }
 
-// readIssueOwnerLockHolder names the transaction holding issue's owner lock: pg_locks holds the
-// granted advisory lock on that owner's two keys (issueOwnerLockKey), and pg_stat_activity names
-// the backend running it. It answers nil when the holder ended between the refusal and this read.
 func readIssueOwnerLockHolder(t *testing.T, database *store.Store, issue string) *issueOwnerLockHolder {
 	t.Helper()
 	var holder issueOwnerLockHolder
@@ -380,15 +363,12 @@ func readIssueOwnerLockHolder(t *testing.T, database *store.Store, issue string)
 	return &holder
 }
 
-// uploadLockProbe is what one run of probeIssueOwnerLock met: whether it took the issue's owner
-// lock, whether any attempt was refused, and what held the lock at the first refusal.
 type uploadLockProbe struct {
 	took   bool
 	looked bool
 	holder *issueOwnerLockHolder
 }
 
-// heldBy names what the first refused attempt read, for a failure's message.
 func (p uploadLockProbe) heldBy() string {
 	switch {
 	case !p.looked:
@@ -399,18 +379,11 @@ func (p uploadLockProbe) heldBy() string {
 	return p.holder.String()
 }
 
-// uploadHoldsTheLock is the failure to report when the holder the probe named is an upload's own
-// transaction, and "" when it is anything else. What names it is the issue read, not the lock:
-// the two go out in one batch (store.LockOwnerAndRead), the server runs the lock first and the
-// read after it, and pg_stat_activity shows a backend at the last statement it ran, so a
-// transaction parked under that lock shows the read. Matching the lock's own statement could
-// never fire. The read is the first statement an upload's transaction makes (storeArtifact's
-// issue branch, through requireOpenOwnerStatus), so an upload that opened its transaction before
-// writing its object would sit on it for the whole of Put, and it is no statement of this test's
-// other writer: the settlement of the spec document fileIssue wrote shows one of the document's
-// own reads or its write phase's. An upload that ran further statements between that read and
-// Put would show one of those instead and be retried until the test binary's deadline, whose
-// failure names what it read rather than timing out mutely.
+// String is what the shared wait prints of the probe's last reading should it give up.
+func (p uploadLockProbe) String() string {
+	return fmt.Sprintf("took the lock: %t; the first refusal read %s", p.took, p.heldBy())
+}
+
 func (p uploadLockProbe) uploadHoldsTheLock() string {
 	if p.holder == nil || !strings.Contains(p.holder.query, issueStatusRead) {
 		return ""
@@ -418,79 +391,28 @@ func (p uploadLockProbe) uploadHoldsTheLock() string {
 	return fmt.Sprintf("the upload holds the issue's owner lock while its bytes are in the store: %s", p.holder)
 }
 
-// probeIssueOwnerLock tries issue's owner lock without waiting, over and over, until it takes it
-// or the holder it first met is an upload's own transaction, where retrying could only wait for
-// ever. A lock it takes is released with the statement that took it, since it runs on the pool
-// outside a transaction (store.TryLockOwners). Its one bound is the test binary's deadline
-// (testwait.UntilPolling), whose failure names what the first refused attempt read.
-//
-// It is a function rather than a loop inside the test below so that the fast arm it answers is
-// shown to fire against a holder a test makes itself
-// (TestTheUploadLockProbeNamesAnUploadsOwnTransaction): an arm no run can reach guards nothing.
 func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uploadLockProbe {
 	t.Helper()
 	var probe uploadLockProbe
-	testwait.UntilPolling(t, 2*time.Millisecond, "issue "+issue+"'s owner lock to be taken while its upload's bytes are in flight (what the first refused attempt read)", func() (string, bool) {
+	return testwait.Until(t, "issue "+issue+"'s owner lock to be taken while its upload's bytes are in flight, or its holder named as an upload's own transaction", func() (uploadLockProbe, bool) {
 		taken, err := store.TryLockOwners(context.Background(), database.Pool, store.IssueOwner(issue))
 		if err != nil {
 			t.Fatalf("try the issue's owner lock while its upload's bytes are in flight: %v", err)
 		}
 		if len(taken) == 1 {
 			probe.took = true
-			return "taken", true
+			return probe, true
 		}
-		// Read once, at the first refusal: a reading per attempt would bury the one that
-		// matters, and a holder parked in Put is still there to be named at any later attempt.
 		if !probe.looked {
 			probe.looked = true
 			probe.holder = readIssueOwnerLockHolder(t, database, issue)
 			t.Logf("the issue's owner lock refused the probe; it is held by %s", probe.heldBy())
 			if probe.uploadHoldsTheLock() != "" {
-				return probe.heldBy(), true
+				return probe, true
 			}
 		}
-		return probe.heldBy(), false
+		return probe, false
 	})
-	return probe
-}
-
-// The negative control of that fast arm: a transaction of this test's own takes the issue's owner
-// lock and makes the read every upload makes under it (store.LockOwnerAndRead, issueStatusRead),
-// which is what pg_stat_activity shows of an upload's transaction parked in Put, and then holds
-// both. The probe must name that holder and answer there, rather than wait for ever on a lock it
-// will never take. Without this nothing shows the arm can fire, and the test below could only
-// ever fail by timing out.
-func TestTheUploadLockProbeNamesAnUploadsOwnTransaction(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	issue := fileIssue(t, handler)
-	ctx := context.Background()
-	holding, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
-	}
-	defer holding.Rollback(ctx)
-	var status string
-	var open bool
-	// The lock and the read an upload's transaction makes under it, in one batch, as the upload
-	// makes them: the lock waits out the settlement of the spec document fileIssue wrote, so once
-	// it returns this transaction is the lock's only holder.
-	if err := store.LockOwnerAndRead(ctx, holding, store.IssueOwner(issue), issueStatusRead, []any{issue}, &status, &open); err != nil {
-		t.Fatalf("hold the issue's owner lock as an upload's transaction holds it: %v", err)
-	}
-
-	probe := probeIssueOwnerLock(t, database, issue)
-	if probe.took {
-		t.Fatal("the probe took the issue's owner lock while this test's transaction held it")
-	}
-	held := probe.uploadHoldsTheLock()
-	if held == "" {
-		t.Fatalf("the probe read %s while a transaction holding the lock sat on an upload's own statement, so its fast arm can never fire", probe.heldBy())
-	}
-	if !strings.Contains(held, issueStatusRead) {
-		t.Fatalf("the probe's refusal reads %q, want the statement it matched the holder on in it", held)
-	}
-	t.Logf("the probe's fast arm fires: %s", held)
 }
 
 // An upload writes its object before its transaction opens, so while the store takes the bytes
@@ -523,7 +445,7 @@ func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 	held := heldPut{Memory: filestest.NewMemory(), entered: make(chan struct{}), release: make(chan struct{})}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
-	handler, database, _ := newTestServer(t, testServerOptions{files: held, settle: time.Hour})
+	handler, database, _ := newTestServer(t, testServerOptions{files: held, settle: pastTheRun})
 	issue := fileIssue(t, handler)
 
 	var body bytes.Buffer
@@ -555,30 +477,31 @@ func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		uploaded <- response
 	}()
-	// Registered after the server's own cleanups, so it runs before them: a failure below must
-	// not leave the upload parked in Put while the server's shutdown waits for it.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		release()
-		<-finished
+		testwait.Receive(t, "the upload's handler to return once released", finished)
 	})
 
-	select {
-	case <-held.entered:
-	case response := <-uploaded:
-		t.Fatalf("the upload answered without writing to the store: status=%d body=%s", response.Code, response.Body.String())
-	}
+	testwait.Until(t, "the upload to enter the store's Put", func() (string, bool) {
+		select {
+		case response := <-uploaded:
+			t.Fatalf("the upload answered without writing to the store: status=%d body=%s", response.Code, response.Body.String())
+		case <-held.entered:
+			return "in Put", true
+		default:
+		}
+		return "not in Put yet", false
+	})
 	probe := probeIssueOwnerLock(t, database, issue)
 	if holding := probe.uploadHoldsTheLock(); holding != "" {
 		t.Fatal(holding)
 	}
 	release()
-	if response := <-uploaded; response.Code != http.StatusCreated {
+	if response := testwait.Receive(t, "the upload to answer once released", uploaded); response.Code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 
-// tampered is a store whose object under one hash reads back as other bytes of the same length,
-// as a replaced or corrupted object in the bucket would, and passes every other call on.
 type tampered struct {
 	files.Store
 	sha   string

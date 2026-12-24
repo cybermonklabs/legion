@@ -54,10 +54,6 @@ func (s *testSessionStore) generation(login string) int64 {
 	return s.generations[login]
 }
 
-// testPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does. now
-// stands in for the database's clock: it dates each sign-in and confirmation, and Membership
-// answers a confirmation's age by it; nil is time.Now.
 type testPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]testPerson
@@ -65,8 +61,6 @@ type testPeopleStore struct {
 	now      func() time.Time
 }
 
-// testPerson is one person's row in testPeopleStore: ConfirmedAt is the store clock's time of
-// the last confirmation, zero for none.
 type testPerson struct {
 	RefreshToken string
 	Subject      string
@@ -93,7 +87,7 @@ func (s *testPeopleStore) Record(_ context.Context, email string) error {
 	return nil
 }
 
-func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) error {
+func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
@@ -102,7 +96,7 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) 
 	return nil
 }
 
-func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]
@@ -165,7 +159,6 @@ func (s *testPeopleStore) get(email string) (testPerson, bool) {
 	return person, found
 }
 
-// testSigningKey is the one-key set the package's session cookies are signed with.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
 func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
@@ -180,11 +173,9 @@ func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
 	return request
 }
 
-// A test or local harness header names a person by email; Dispatch's form of it is lowercased,
-// and the person is recorded as having signed in, which is what makes them assignable.
 func TestHeaderIdentityNamesThePersonLowercasedAndRecordsThem(t *testing.T) {
 	people := newTestPeopleStore(nil)
-	identity := HeaderIdentity{Header: "X-Dispatch-User", People: people}
+	identity := HeaderIdentity{People: people}
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("X-Dispatch-User", " Sami@Example.com ")
@@ -202,7 +193,7 @@ func TestHeaderIdentityNamesThePersonLowercasedAndRecordsThem(t *testing.T) {
 
 func TestHeaderIdentityRejectsAMissingHeader(t *testing.T) {
 	people := newTestPeopleStore(nil)
-	identity := HeaderIdentity{Header: "X-Dispatch-User", People: people}
+	identity := HeaderIdentity{People: people}
 	for _, value := range []string{"", "   "} {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req.Header.Set("X-Dispatch-User", value)
@@ -274,8 +265,6 @@ func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"SIGNIN_UNAVAILABLE"`) || !strings.Contains(w.Body.String(), "try again in a minute") {
 		t.Errorf("sign-in issuer unreachable: status %d body %s, want 503 SIGNIN_UNAVAILABLE", w.Code, w.Body.String())
 	}
-	// An issuer outage that is not the sign-in's (a service-account token's issuer) is not
-	// SIGNIN_UNAVAILABLE: only ErrSignInUnavailable answers that, whatever else the error carries.
 	w = httptest.NewRecorder()
 	WriteError(w, fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "SIGNIN_UNAVAILABLE") {

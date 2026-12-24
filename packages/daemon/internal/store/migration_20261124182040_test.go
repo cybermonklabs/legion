@@ -8,16 +8,10 @@ import (
 	"time"
 )
 
-// podDisksVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const podDisksVersion = 20261124182040
 
-// 20261124182040 adds issue_pod_disks, the disks of the pods of an issue's kept volume in which a
-// role started, and changes no table that the release before reads. A role's start in a pod of a
-// kept volume records that pod with its volume. The table's key is the issue and the pod, and it
-// refuses a row with no pod, with no kept volume or with no mark, which no write makes. The
-// negative control is the table itself, which is not there before the migration.
 func TestTheDisksOfAnIssuesPodsArriveWith20261124182040(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, podDisksVersion-1)
@@ -42,7 +36,6 @@ func TestTheDisksOfAnIssuesPodsArriveWith20261124182040(t *testing.T) {
 	if got := rowsAsText(t, store, disks); len(got) != 0 {
 		t.Fatalf("after the migration the table holds %v, want it empty", got)
 	}
-	// A role's start in a pod of a kept volume records that pod with its volume.
 	at := time.Date(2026, 11, 23, 9, 30, 0, 0, time.UTC)
 	if err := store.StartKeptPod(ctx, "infra", "INFRA-945", "pod-of-a-kept-volume", at); err != nil {
 		t.Fatalf("this release's start in a pod of a kept volume: %v", err)
@@ -51,9 +44,6 @@ func TestTheDisksOfAnIssuesPodsArriveWith20261124182040(t *testing.T) {
 		t.Fatalf("after this release's start the table holds %v, want %v", got, want)
 	}
 
-	// One row per issue and pod: the same pod of another issue is a row of its own, the same pair
-	// again is refused by the key, and a row with no pod, with no kept volume, or with no mark is
-	// refused.
 	const insert = `insert into issue_pod_disks (issue, pod_uid, kept_since, holds_earlier_work) values ($1, $2, $3, $4)`
 	if err := exec(insert, "OTHER-8", "pod-of-a-kept-volume", at, true); err != nil {
 		t.Fatalf("the same pod of another issue: %v", err)

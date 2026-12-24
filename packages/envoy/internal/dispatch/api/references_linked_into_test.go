@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,70 +15,78 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The sizes of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks' seed: the issue's
-// own documents and the current blocks each one holds, 2,000 blocks, and the other documents and
-// the blocks each one holds, 10,000 blocks, each of which mentions one of the 2,000.
 const (
-	linkedIntoOwnDocuments     = 40
-	linkedIntoOwnBlocks        = 50
-	linkedIntoLinkingDocuments = 500
-	linkedIntoLinkingBlocks    = 20
+	linkedIntoOwnBlocks     = 50
+	linkedIntoLinkingBlocks = 20
 )
 
-// The references read of an issue that 10,000 blocks of other documents link into answers 200
-// through the server's own route, inside its 2 s budget (referencesClosureBound), and linked_from
-// lists each of the 500 documents that hold those blocks once.
-//
-// The seed stands for production, where 17 issues never got a 200 from the route and 57 of its 65
-// statement timeouts were in its in statement (refs' linksInQuery). The issue holds its spec and
-// 40 documents of 50 blocks, so its own targets are 2,042 - the issue, its 41 documents and their
-// 2,000 blocks - about the size of the issue measured on a copy seeded at production's size; refs'
-// oneRowPerNode's comment gives the read's times there and on this seed. Here 500 documents of 20
-// blocks link into the issue's documents, each block mentioning one of their 2,000 blocks: 10,000
-// links, 5 into each block. The server's sessions run with JIT off, as production's Cloud SQL runs
-// every statement: it does not support PostgreSQL's LLVM JIT.
-//
-// seedLinkedInto writes the seed. One document of each side is written through the API, and the
-// rest are copies of its rows written in SQL (seedDocumentCopies), so the rows the read reads are
-// as the server's own writes make them. The database is then vacuumed and analyzed, as
-// dispatch-seed leaves the database it seeds.
-//
-// Negative control: with the array put back in oneRowPerNode,
-// `not (row(f.node_kind, f.node_id) = any(array(...)))` over `select row(o.kind, o.id) from own o`
-// in the out statement and `select row(t.kind, t.id) from targets t` in the in statement, the read
-// answers 503 REFERENCES_TIMEOUT on a slow machine, where the test fails at its status, and 200 on
-// a fast one, where it passes.
-// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin is the control that fails on
-// every machine: it holds the in statement's plan to the anti-join.
-func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
-	// Not parallel: it holds the read to a wall-clock budget, the route's 2 s
-	// (referencesClosureBound), which the package's parallel tests would share the machine with.
-	seed := seedLinkedInto(t)
+const referencesGrowthBound = 7
 
-	started := time.Now()
-	response := issueReferencesRequest(t, seed.handler, seed.issue.Key, "")
-	took := time.Since(started)
-	t.Logf("the references read of %s, which %d blocks link into, answered %d in %s", seed.issue.Key, seed.linksInto, response.Code, took.Round(time.Millisecond))
-	if response.Code != http.StatusOK {
-		t.Fatalf("references of an issue %d blocks link into: status=%d after %s body=%s, want 200 inside the %s budget",
-			seed.linksInto, response.Code, took.Round(time.Millisecond), response.Body.String(), referencesClosureBound)
+//nolint:paralleltest // it holds the route's reads to their 2 s budget (referencesClosureBound), wall clock that the load of the tests beside it can push past.
+func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
+	small := seedLinkedIntoIssue(t, 8, 100)
+	large := seedLinkedIntoIssue(t, 40, 500)
+	const reads = 3
+
+	smallWork, largeWork := closureWork(t, small), closureWork(t, large)
+	for _, mode := range explaintest.PlanCacheModes {
+		smallRows, largeRows := sumRows(smallWork[mode]), sumRows(largeWork[mode])
+		ratio := largeRows / smallRows
+		if ratio > referencesGrowthBound {
+			t.Errorf("under %s the plans of refs.Closure's read of an issue %d blocks link into handled %.0f rows (%s), %.2f times the %.0f (%s) of an issue %d blocks link into; want at most %v times (referencesGrowthBound)",
+				mode, large.links, largeRows, describeRows(largeWork[mode]), ratio, smallRows, describeRows(smallWork[mode]), small.links, referencesGrowthBound)
+		} else {
+			t.Logf("under %s the plans of refs.Closure's read handled %.0f rows (%s) for the issue %d blocks link into and %.0f rows (%s) for the issue %d blocks link into, %.2f times as many, at most %v",
+				mode, smallRows, describeRows(smallWork[mode]), small.links, largeRows, describeRows(largeWork[mode]), large.links, ratio, referencesGrowthBound)
+		}
 	}
-	answer := decodeBody[model.IssueReferences](t, response)
+
+	var answer *httptest.ResponseRecorder
+	var inside int
+	routeReads := make([]string, 0, reads)
+	for range reads {
+		response := issueReferencesRequest(t, large.handler, large.key, "")
+		described := strconv.Itoa(response.Code)
+		if response.Code != http.StatusOK {
+			described += " " + strings.TrimSpace(response.Body.String())
+		}
+		routeReads = append(routeReads, described)
+		if response.Code == http.StatusOK {
+			inside++
+			if answer == nil {
+				answer = response
+			}
+		}
+	}
+	if inside <= reads/2 {
+		t.Errorf("the route's %d reads of the references of an issue %d blocks link into answered %s; want their median to answer 200",
+			reads, large.links, strings.Join(routeReads, "; "))
+	} else {
+		t.Logf("the route's %d reads of the references of the issue %d blocks link into answered %s", reads, large.links, strings.Join(routeReads, "; "))
+	}
+
+	if answer == nil {
+		return
+	}
+	references := decodeBody[model.IssueReferences](t, answer)
 	listed := map[string]int{}
 	var others []string
-	for _, row := range answer.LinkedFrom {
-		if row.Node.Kind != "artifact" || !seed.linking[row.Node.ID] {
+	for _, row := range references.LinkedFrom {
+		if row.Node.Kind != "artifact" || !large.linking[row.Node.ID] {
 			others = append(others, row.Node.Kind+" "+row.Node.ID)
 			continue
 		}
 		listed[row.Node.ID]++
 	}
 	var missing, repeated int
-	for id := range seed.linking {
+	for id := range large.linking {
 		switch count := listed[id]; {
 		case count == 0:
 			missing++
@@ -87,36 +96,90 @@ func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing
 	}
 	if missing != 0 || repeated != 0 || len(others) != 0 {
 		t.Errorf("linked_from holds %d rows: %d of the %d linking documents missing, %d listed more than once, and %d other nodes %v; want each linking document once",
-			len(answer.LinkedFrom), missing, len(seed.linking), repeated, len(others), others)
+			len(references.LinkedFrom), missing, len(large.linking), repeated, len(others), others)
 	}
 }
 
-// linkedIntoSeed is what seedLinkedInto seeded: the server that serves it, through handler, and
-// its store, whose every session runs with JIT off; the issue; how many block links reach the
-// issue's blocks; and the id of each document that holds those links.
-type linkedIntoSeed struct {
-	handler   http.Handler
-	server    *server
-	store     *store.Store
-	issue     model.Issue
-	linksInto int
-	linking   map[string]bool
+var linkedIntoReader = model.Actor{Kind: "user", ID: "alice", Proven: true}
+
+func closureWork(t *testing.T, issue linkedIntoIssue) map[string][]float64 {
+	t.Helper()
+	ctx := context.Background()
+	statements := closureStatements(t, ctx, issue)
+	work := map[string][]float64{}
+	for _, mode := range explaintest.PlanCacheModes {
+		for _, statement := range statements {
+			plan := explaintest.ExplainBuffered(t, ctx, issue.served.Pool, statement, mode, "json")
+			work[mode] = append(work[mode], planRowsHandled(explaintest.Nodes(t, plan)))
+		}
+		if rows := sumRows(work[mode]); rows < float64(issue.links) {
+			t.Fatalf("under %s the plans of refs.Closure's %d statements for %s handled %.0f rows (%s), fewer than its %d links",
+				mode, len(statements), issue.key, rows, describeRows(work[mode]), issue.links)
+		}
+	}
+	return work
 }
 
-// seedLinkedInto writes the seed TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
-// describes, which TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin reads too,
-// on a database of its own whose server reads it with JIT off: an issue whose 40 documents beside
-// its spec hold 50 blocks each, and 500 other documents of 20 blocks, each block mentioning one of
-// the issue's 2,000. It fails t unless the issue's documents hold 2,000 blocks and 10,000 block
-// links reach them.
-func seedLinkedInto(t *testing.T) linkedIntoSeed {
+func closureStatements(t *testing.T, ctx context.Context, issue linkedIntoIssue) []explaintest.Statement {
+	t.Helper()
+	tx, err := issue.served.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the references read of %s: %v", issue.key, err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	references, err := refs.Closure(ctx, recorded, linkedIntoReader, issue.key, text.Origins{})
+	if err != nil {
+		t.Fatalf("refs.Closure's read of the references of %s: %v", issue.key, err)
+	}
+	if len(references.LinkedFrom) != len(issue.linking) {
+		t.Fatalf("refs.Closure's read of the references of %s lists %d nodes in linked_from, want its %d linking documents",
+			issue.key, len(references.LinkedFrom), len(issue.linking))
+	}
+	return recorded.Sent
+}
+
+func planRowsHandled(nodes []explaintest.Node) float64 {
+	var rows float64
+	for _, node := range nodes {
+		rows += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByJoinFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+	}
+	return rows
+}
+
+func sumRows(statements []float64) float64 {
+	var rows float64
+	for _, statementRows := range statements {
+		rows += statementRows
+	}
+	return rows
+}
+
+func describeRows(statements []float64) string {
+	described := make([]string, len(statements))
+	for at, rows := range statements {
+		described[at] = strconv.FormatFloat(rows, 'f', 0, 64)
+	}
+	return strings.Join(described, " + ")
+}
+
+type linkedIntoIssue struct {
+	handler http.Handler
+	server  *server
+	served  *store.Store
+	key     string
+	links   int
+	linking map[string]bool
+}
+
+func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linkedIntoIssue {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	served := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
 	})
-	handler, _, _, registered := newRegisteredTestServer(t, testServerOptions{store: served})
+	handler, _, _, registered := newRegisteredTestServer(t, testServerOptions{store: served, referencesBound: referencesClosureBound})
 	var jit string
 	if err := served.Pool.QueryRow(ctx, `select current_setting('jit')`).Scan(&jit); err != nil || jit != "off" {
 		t.Fatalf("the server's sessions read jit = %q (%v), want off", jit, err)
@@ -126,8 +189,6 @@ func seedLinkedInto(t *testing.T) linkedIntoSeed {
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 
-	// The issue's own documents: own-1.md through the API, and own-2.md to own-40.md its copies.
-	// own lists their blocks, document by document, each in its place in its document.
 	ownTexts := make([]string, linkedIntoOwnBlocks)
 	for index := range ownTexts {
 		ownTexts[index] = "Block " + strconv.Itoa(index+1) + " of a document of the issue's own."
@@ -135,12 +196,12 @@ func seedLinkedInto(t *testing.T) linkedIntoSeed {
 	ownTemplate := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "own-1.md", paragraphsMarkdown(ownTexts)).Artifact
 	ownTemplateBlocks := templateBlockIDs(t, served, ownTemplate.ID, ownTexts)
 	type ownBlock struct{ slug, refKey, id string }
-	own := make([]ownBlock, 0, linkedIntoOwnDocuments*linkedIntoOwnBlocks)
+	own := make([]ownBlock, 0, ownDocuments*linkedIntoOwnBlocks)
 	for _, id := range ownTemplateBlocks {
 		own = append(own, ownBlock{ownTemplate.Slug, ownTemplate.RefKey, id})
 	}
-	ownCopies := make([]seededDocument, 0, linkedIntoOwnDocuments-1)
-	for number := 2; number <= linkedIntoOwnDocuments; number++ {
+	ownCopies := make([]seededDocument, 0, ownDocuments-1)
+	for number := 2; number <= ownDocuments; number++ {
 		slug := "own-" + strconv.Itoa(number) + "-md"
 		document := seededDocument{
 			id: uuid.NewString(), slug: slug, name: "own-" + strconv.Itoa(number) + ".md",
@@ -154,8 +215,6 @@ func seedLinkedInto(t *testing.T) linkedIntoSeed {
 		ownCopies = append(ownCopies, document)
 	}
 
-	// The linking documents: Linking document 1 through the API, and the 499 others its copies.
-	// Block j of document k mentions the block own[(k*20+j) mod 2,000].
 	linkTexts := func(document int) (texts, targets []string) {
 		for index := range linkedIntoLinkingBlocks {
 			target := own[(document*linkedIntoLinkingBlocks+index)%len(own)]
@@ -168,8 +227,8 @@ func seedLinkedInto(t *testing.T) linkedIntoSeed {
 	linkingTemplate := createProjectDocument(t, handler, "OPS", "Linking document 1", paragraphsMarkdown(templateTexts))
 	linkingTemplateBlocks := templateBlockIDs(t, served, linkingTemplate.ID, templateTexts)
 	linking := map[string]bool{linkingTemplate.ID: true}
-	linkingCopies := make([]seededDocument, 0, linkedIntoLinkingDocuments-1)
-	for document := 1; document < linkedIntoLinkingDocuments; document++ {
+	linkingCopies := make([]seededDocument, 0, linkingDocuments-1)
+	for document := 1; document < linkingDocuments; document++ {
 		texts, targets := linkTexts(document)
 		number := strconv.Itoa(document + 1)
 		copied := seededDocument{
@@ -199,26 +258,21 @@ func seedLinkedInto(t *testing.T) linkedIntoSeed {
 	`, issue.Key).Scan(&ownBlocks, &linksInto); err != nil {
 		t.Fatalf("count the seed's blocks and links: %v", err)
 	}
-	if want := linkedIntoOwnDocuments * linkedIntoOwnBlocks; ownBlocks != want {
+	if want := ownDocuments * linkedIntoOwnBlocks; ownBlocks != want {
 		t.Fatalf("the issue's documents hold %d blocks, want %d", ownBlocks, want)
 	}
-	if want := linkedIntoLinkingDocuments * linkedIntoLinkingBlocks; linksInto != want {
+	if want := linkingDocuments * linkedIntoLinkingBlocks; linksInto != want {
 		t.Fatalf("%d block links reach the issue's blocks, want %d", linksInto, want)
 	}
 	t.Logf("seed: %d own blocks, %d links into them from %d documents, copied and vacuumed in %s",
 		ownBlocks, linksInto, len(linking), time.Since(seeded).Round(time.Millisecond))
-	return linkedIntoSeed{handler: handler, server: registered, store: served, issue: issue, linksInto: linksInto, linking: linking}
+	return linkedIntoIssue{handler: handler, server: registered, served: served, key: issue.Key, links: linksInto, linking: linking}
 }
 
-// paragraphsMarkdown is the markdown of a document of texts, one paragraph each.
 func paragraphsMarkdown(texts []string) string {
 	return strings.Join(texts, "\n\n") + "\n"
 }
 
-// templateBlockIDs is the id of the block the API wrote for each of texts, in their order, in the
-// document id, a document of those paragraphs alone. Each block's excerpt is its whole text, its
-// text_sha256 the SHA-256 of that text, and it sits at the document's top level, which is how
-// seedDocumentCopies writes a copy's blocks; a block that is not so fails the test.
 func templateBlockIDs(t *testing.T, database *store.Store, id string, texts []string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -258,30 +312,15 @@ func templateBlockIDs(t *testing.T, database *store.Store, id string, texts []st
 	return ids
 }
 
-// seededDocument is a copy seedDocumentCopies writes of a document the API wrote: its uuid, slug,
-// name and ref_key, the markdown of its one version, and its blocks.
 type seededDocument struct {
 	id, slug, name, refKey, markdown string
 	blocks                           []seededBlock
 }
 
-// seededBlock is a block of a seededDocument: the template's block in its place, its own id, its
-// text, and the node id of the block it mentions, where it mentions one.
 type seededBlock struct {
 	template, id, text, target string
 }
 
-// seedDocumentCopies writes copies, each a copy of the rows the API wrote for template, in one
-// transaction. Each copy takes the template's rows with its own uuid, slug, name, ref_key and
-// markdown, its own block ids, and each block's own text and the target it mentions: the artifacts
-// row; the store's nodes of the document and its blocks, which the rows of its blocks and their
-// links name, and its tuples about them (graph_nodes, graph_tuples); the version, with no render
-// stamp, since a copy holds no document state of its own (doc_updates) to have rendered it from,
-// as a version an upload writes without one does; the rows the version's triggers write, left as
-// the template's write left them (document_block_versions, refs_grammar_owed);
-// document_indexed_versions; the blocks and their texts, a block's node id being its document's
-// ref_key, '#' and its block id; and each block's links (block_refs) and the document's mention of
-// each target (refs). It writes no event.
 func seedDocumentCopies(t *testing.T, database *store.Store, template model.Artifact, copies []seededDocument) {
 	t.Helper()
 	ctx := context.Background()
@@ -306,11 +345,11 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			select d.id::uuid, a.issue_key, d.slug, d.name, a.kind, a.is_primary, a.created_by, a.created_at, a.project_key, d.ref_key, a.last_seq, a.session_id, a.role
 			from seeded_documents d cross join artifacts a where a.id = $1`, []any{template.ID}},
 		{"the store's nodes", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			select n.kind, d.ref_key, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
+			select n.kind, d.ref_key, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event, n.project_key, n.parties
 			from seeded_documents d join graph_nodes n on n.kind = 'artifact' and n.id = $1::text
 			union all
-			select n.kind, b.node_id, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event
+			select n.kind, b.node_id, n.supertag, n.visibility, n.state, n.attributes, n.made_at, n.made_by, n.source_event, n.project_key, n.parties
 			from seeded_blocks b join graph_nodes n on n.kind = 'block' and n.id = $1::text || '#' || b.template_block`, []any{template.RefKey}},
 		{"the store's tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
@@ -355,6 +394,9 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq, excerpt_block_id, excerpt_text, excerpt_version)
 			select r.from_kind, b.document, r.to_kind, b.target, r.kind, r.created_at, r.source_seq, b.block_id, b.text, r.excerpt_version
 			from seeded_blocks b join refs r on r.from_kind = 'artifact' and r.from_id = $1::text and r.excerpt_block_id = b.template_block`, []any{template.ID}},
+		{"the documents' excerpt freshness", `
+			insert into reference_excerpt_freshness (artifact_id, version)
+			select d.id::uuid, f.version from seeded_documents d join reference_excerpt_freshness f on f.artifact_id = $1`, []any{template.ID}},
 	}
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `

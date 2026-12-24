@@ -1,8 +1,6 @@
-// The startup flush outlasts a redial: nats.js rejects every pending flush with DISCONNECT each
-// time the connection redials, and a channel server whose hub was restarting as it started must
-// come up once the connection is back, not end the Claude Code session's channel for good.
 import { expect, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { settled } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -35,15 +33,12 @@ test("a startup flush the redial rejects is asked again, and the session registe
       async () => calls.some((call) => call.startsWith("subscribe ses_redial")),
       "the first registration",
     )
-    // Two flushes the redial rejected, then the one that reached the server.
     expect(nats.flushes).toBe(3)
   } finally {
     await session.shutdown()
   }
 })
 
-// A session given no way to replace its connection (`ChannelSessionOptions.reopen`) cannot start
-// without it; the channel servers give theirs one, and the rows after these show what it does.
 test("a startup flush on a connection closed for good still fails the start", async () => {
   const nats = new FakeNats([])
   nats.failFlushes = 1
@@ -56,13 +51,11 @@ test("a startup flush on a connection closed for good still fails the start", as
       heartbeatMs: 60_000,
     }),
   )
-  // Closed before the first attempt: the start says so, and registers nothing.
   await expect(started).rejects.toThrow(
     "the NATS connection closed before its subscriptions reached the server",
   )
 })
 
-/** Starts a session on `nats` with `signal` as its start signal; what the start came to. */
 async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]) {
   const identity = new SessionIdentity(`ses_stop_${crypto.randomUUID().slice(0, 8)}`, "/tmp")
   const started = startChannelSession(
@@ -73,8 +66,8 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
       startSignal: signal,
     }),
   )
-  const late = Bun.sleep(3_000).then(() => "still starting" as const)
-  const outcome = await Promise.race([
+  const outcome = await settled(
+    "the start's outcome",
     started.then(
       async (session) => {
         await session.shutdown()
@@ -82,8 +75,7 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
       },
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     ),
-    late,
-  ])
+  )
   return { outcome, registered: calls.some((call) => call.startsWith("subscribe ses_stop_")) }
 }
 
@@ -116,7 +108,6 @@ test("a stop while the startup flush waits to ask again ends the start", async (
   const calls: string[] = []
   const nats = new FakeNats(calls)
   nats.failFlushes = 1
-  // The first flush is rejected at once; the stop lands during the wait before the second.
   setTimeout(() => stopping.abort(), 50)
   expect(await startOutcome(nats, stopping.signal, calls)).toEqual({
     outcome: STOPPING,
@@ -125,7 +116,6 @@ test("a stop while the startup flush waits to ask again ends the start", async (
 })
 
 test("a connection closed for good while the startup flush is pending ends the start", async () => {
-  // nats.js's close does not reject a pending flush, so the start watches the connection itself.
   const calls: string[] = []
   const nats = new FakeNats(calls)
   nats.stallFlush = true
@@ -138,9 +128,6 @@ test("a connection closed for good while the startup flush is pending ends the s
   })
 })
 
-// The channel servers give every session a way to replace its connection, since neither Claude
-// Code nor Codex starts a channel server again: a start whose connection closed for good before
-// its flush goes on, and the session registers with its relay once the new connection is there.
 test("with a way to replace it, a connection closed for good while the startup flush is pending is replaced, and the session registers with its relay on the new one", async () => {
   const calls: string[] = []
   const nats = new FakeNats(calls)
@@ -169,7 +156,6 @@ test("with a way to replace it, a connection closed for good while the startup f
   )
   const registered = (): boolean => calls.some((call) => call.startsWith("subscribe ses_start_"))
   try {
-    // Started with no live connection: nothing registered with a relay it does not hold.
     expect(registered()).toBe(false)
     reopened.resolve()
     await waitFor(async () => registered(), "the registration on the new connection")
@@ -179,8 +165,6 @@ test("with a way to replace it, a connection closed for good while the startup f
   }
 })
 
-// A close the server makes itself is no loss to replace: a stop aborts the start signal and then
-// closes the connection, and the start ends as a stop, dialing nothing.
 test("with a way to replace it, a stop that closes the connection while the startup flush is pending ends the start and dials nothing", async () => {
   const stopping = new AbortController()
   const calls: string[] = []

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -30,11 +31,6 @@ const (
 	connectionNonce = "server-nonce-of-this-connection"
 )
 
-// connectionVector is a proof committed with the token, the nonce and the thumbprint it verifies
-// with, and the instant it was signed: testdata/connection-proof-go.json is the Go signer's
-// (cipherclient.ConnectionProof), which the TypeScript client's checker reads too. The proof is
-// kept as its three segments, joined by dots to read it: a proof of a throwaway key over an
-// example token is no credential, and a joined one reads as a JWT to the push leak check.
 type connectionVector struct {
 	ProofSegments []string `json:"proof_segments"`
 	Token         string   `json:"token"`
@@ -43,8 +39,6 @@ type connectionVector struct {
 	Now           int64    `json:"now"`
 }
 
-// The Go signer's committed proof verifies at the instant it was signed, and with no other nonce:
-// the vector a client of another language is held to is one this checker accepts.
 func TestTheGoConnectionProofVectorVerifies(t *testing.T) {
 	raw, err := os.ReadFile("testdata/connection-proof-go.json")
 	require.NoError(t, err)
@@ -57,8 +51,6 @@ func TestTheGoConnectionProofVectorVerifies(t *testing.T) {
 	require.ErrorIs(t, ciphertoken.VerifyConnectionProof(proof, vector.Token, "another-nonce", vector.Thumbprint, now), ciphertoken.ErrProofInvalid)
 }
 
-// connectionSigner signs connection proofs with a key of its own, and lets a test change any part
-// of one: the claims, the 'typ' header, the algorithm and the key.
 type connectionSigner struct {
 	key crypto.Signer
 	alg jose.SignatureAlgorithm
@@ -72,8 +64,6 @@ func newConnectionSigner(t *testing.T) *connectionSigner {
 	return &connectionSigner{key: key, alg: jose.ES256, typ: "dpop+jwt"}
 }
 
-// jkt is the RFC 7638 thumbprint of the signer's public key, which the broker records as the key
-// a token it mints is bound to.
 func (s *connectionSigner) jkt(t *testing.T) string {
 	t.Helper()
 	sum, err := (&jose.JSONWebKey{Key: s.key.Public()}).Thumbprint(crypto.SHA256)
@@ -81,7 +71,6 @@ func (s *connectionSigner) jkt(t *testing.T) string {
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// claims are the claims of a sound proof for token over nonce, issued at iat.
 func connectionClaims(token, nonce string, iat time.Time) map[string]any {
 	sum := sha256.Sum256([]byte(token))
 	return map[string]any{
@@ -108,17 +97,11 @@ func (s *connectionSigner) sign(t *testing.T, claims map[string]any) string {
 	return compact
 }
 
-// A proof of the key the token is bound to, over this connection's nonce and naming the token, the
-// connection's method and target and a fresh 'iat', verifies.
 func TestAConnectionProofVerifies(t *testing.T) {
 	signer := newConnectionSigner(t)
-	// A proof's 'iat' is whole seconds, so the window's edges are read from the instant it names.
 	now := time.Unix(time.Now().Unix(), 0)
 	proof := signer.sign(t, connectionClaims(connectionToken, connectionNonce, now))
 	require.NoError(t, ciphertoken.VerifyConnectionProof(proof, connectionToken, connectionNonce, signer.jkt(t), now))
-	// The window is the HTTP check's: a proof from ProofClockSkew ahead of the server's clock,
-	// and one ProofLifespan plus ProofClockSkew old, both still verify; a second past either edge
-	// does not.
 	for offset, verifies := range map[time.Duration]bool{
 		-ciphertoken.ProofClockSkew:                                          true,
 		-ciphertoken.ProofClockSkew - time.Second:                            false,
@@ -130,10 +113,6 @@ func TestAConnectionProofVerifies(t *testing.T) {
 	}
 }
 
-// Every claim the connection binds is checked, and a refusal names the claim: the nonce (so a proof
-// captured from one connection is refused on another), the token's hash, the method, the target,
-// the issue time, the 'typ', the algorithm and the 'jti'. A sound proof by a key the token is not
-// bound to is the key mismatch, as it is for an HTTP request.
 func TestAConnectionProofIsRefused(t *testing.T) {
 	now := time.Now()
 	for _, row := range []struct {
@@ -199,13 +178,6 @@ func TestAConnectionProofIsRefused(t *testing.T) {
 	})
 }
 
-// SessionCaller is the reading a verifier built without Options.ServesReadOnly makes of the
-// broker's answer: for every answer, a live one and each one Verify refuses, it answers what such a
-// verifier's Verify answers for a request presenting a token the broker answers that way with a
-// sound proof. A verifier with the switch also admits a read-only token, which SessionCaller
-// refuses (TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne), a token narrowed to reading
-// among them: each answer of the narrowed answers' golden file is a row, refused by both
-// (TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly).
 func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 	caller := newSigner(t)
 	inactive := liveToken(caller.jkt, time.Hour)
@@ -220,22 +192,37 @@ func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 	otherClient.ClientID = "another-client"
 	unknownScope := liveToken(caller.jkt, time.Hour)
 	unknownScope.ProjectScope = "everything"
-	// A named answer may name no project when it names a person (an account entry may name
-	// none), or when it names no person and names the account it acts as (an account entry may
-	// name neither), and names at most one. A named answer naming no person and a fleet is no
-	// token the broker mints: the service of that shape is always an account.
 	namedNoProject := liveToken(caller.jkt, time.Hour)
 	namedNoProject.ProjectScope, namedNoProject.Projects = ciphertoken.ProjectScopeNamed, nil
 	namedForAnAccount := liveToken(caller.jkt, time.Hour)
-	namedForAnAccount.Person, namedForAnAccount.Service, namedForAnAccount.Projects = "", "system:serviceaccount:example-ns:example-public", nil
-	namedForAFleet := liveToken(caller.jkt, time.Hour)
-	namedForAFleet.Person, namedForAFleet.Service, namedForAFleet.Projects = "", "example-fleet", nil
+	namedForAnAccount.Person, namedForAnAccount.Service, namedForAnAccount.Projects, namedForAnAccount.Scope = "", "system:serviceaccount:example-ns:example-public", nil, ""
+	namedForAFleet := namedForAnAccount
+	namedForAFleet.Service = "example-fleet"
+	namedForAWorkflowNoProject := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed)
+	namedForAWorkflowNoProject.Service = "example-org/example-repo/.github/workflows/sweep.yaml@refs/heads/main"
+	namedForAWorkflow := namedForAWorkflowNoProject
+	namedForAWorkflow.Projects = []string{"ACME"}
 	namedTwoProjects := liveToken(caller.jkt, time.Hour)
 	namedTwoProjects.ProjectScope, namedTwoProjects.Projects = ciphertoken.ProjectScopeNamed, []string{"ACME", "OTHER"}
 	serviceWithProjects := serviceToken(caller.jkt, time.Hour)
 	serviceWithProjects.Projects = []string{"ACME"}
-	// Each row names whether Verify admits it, so a row that answers otherwise fails by name with
-	// Verify's own error, rather than as a count that names none.
+	projects := make([]string, 17)
+	for i := range projects {
+		projects[i] = fmt.Sprintf("P%02d", i)
+	}
+	publicForPerson := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, "ACME")
+	publicForPerson.Person = "sjawhar"
+	publicRead := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
+	publicRead.Scope = ciphertoken.ScopeRead
+	publicScoped := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
+	publicScoped.Scope = "person"
+	publicCut := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
+	publicCut.AsOf = "2026-11-18T09:30:00.123456Z"
+	scoped := func(answer ciphertoken.Introspection, scope string) ciphertoken.Introspection {
+		answer.Scope = scope
+		return answer
+	}
+	namedForJob := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed, "ACME")
 	type row struct {
 		name     string
 		answer   ciphertoken.Introspection
@@ -254,15 +241,30 @@ func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 		{"named with no project, for a person", namedNoProject, true},
 		{"named with no project, for an account", namedForAnAccount, true},
 		{"named with no project and no person, for a fleet", namedForAFleet, false},
+		{"named with no project, for an account, holding the scope person", scoped(namedForAnAccount, "person"), false},
 		{"named with two projects", namedTwoProjects, false},
 		{"service with projects", serviceWithProjects, false},
+		{"a job's named token", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed, "ACME"), true},
+		{"a job's public token naming no project", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic), true},
+		{"a job's public token naming sixteen projects", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, projects[:16]...), true},
+		{"a public token naming seventeen projects", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, projects...), false},
+		{"a public token beside a person", publicForPerson, false},
+		{"a public token holding the scope read", publicRead, false},
+		{"a public token holding an OAuth scope", publicScoped, false},
+		{"a public token carrying a cut", publicCut, false},
+		{"a job's named token naming no project, for a workflow", namedForAWorkflowNoProject, false},
+		{"a job's named token naming one project, for a workflow", namedForAWorkflow, true},
+		{"a job's named token naming two projects", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopeNamed, "ACME", "OTHER"), false},
+		{"a job's named token holding the scope person", scoped(namedForJob, "person"), false},
+		{"a job's named token holding the scope approve", scoped(namedForJob, "approve"), false},
+		{"a job's named token holding an unknown scope word", scoped(namedForJob, "write"), false},
+		{"a person's named token holding the scope person", scoped(liveToken(caller.jkt, time.Hour), "person"), true},
+		{"a public token whose list is not sorted", jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic, "OTHER", "ACME"), false},
 	}
 	narrowed := ciphertokentest.NarrowedAnswers(t, caller.jkt, "ses_narrowed", time.Now().Add(time.Hour).Unix())
 	for _, kind := range slices.Sorted(maps.Keys(narrowed)) {
 		rows = append(rows, row{"narrowed from a " + kind, narrowed[kind], false})
 	}
-	// Every row presents a token of its own, and the bucket admits each of them: what is under test
-	// is the answer, not the address.
 	rig := newRig(t, func(options *ciphertoken.Options) {
 		options.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: len(rows)}
 	})
@@ -274,7 +276,8 @@ func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 			read, readErr := ciphertoken.SessionCaller(row.answer)
 			require.Equal(t, row.admitted, verifyErr == nil, "Verify answered %v", verifyErr)
 			require.Equal(t, row.admitted, readErr == nil, "SessionCaller answered %v", readErr)
-			require.Equal(t, verified, read)
+			require.Empty(t, read.KeyThumbprint)
+			require.Equal(t, verifiedCaller(read, caller.jkt), verified)
 			for _, sentinel := range []error{ciphertoken.ErrNotActive, ciphertoken.ErrKeyMismatch, ciphertoken.ErrNotASession} {
 				require.Equal(t, errors.Is(verifyErr, sentinel), errors.Is(readErr, sentinel), "%v and %v", verifyErr, readErr)
 			}

@@ -1,6 +1,3 @@
-// launcher_read_key_test.go holds the broker's answer to a launcher proof signed with a read
-// token's key: a read token is never bound to a key a live launcher credential is bound to, so a
-// proof that key signs authenticates as none of a person's credentials, whichever it names.
 package api_test
 
 import (
@@ -18,17 +15,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// readKeyMachine is the Google account of the box the person of these rows signs in on, listed
-// for signInCredentialFleet, which is what keeps a sign-in's credential authenticating.
 const readKeyMachine = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// signedDPoPProof is an RFC 9449 proof of key for a POST to htu.
 func signedDPoPProof(t *testing.T, key *ecdsa.PrivateKey, htu string) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
@@ -51,7 +46,6 @@ func signedDPoPProof(t *testing.T, key *ecdsa.PrivateKey, htu string) string {
 	return compact
 }
 
-// keyThumbprint is key's RFC 7638 thumbprint.
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -61,8 +55,6 @@ func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return thumbprint
 }
 
-// launcherState is everything a launcher proof's route could change: each credential's
-// revocation, and how many enrollments, grants and audit rows there are.
 func (ts *testServer) launcherState(t *testing.T) string {
 	t.Helper()
 	var state string
@@ -74,20 +66,12 @@ func (ts *testServer) launcherState(t *testing.T) string {
 	return state
 }
 
-// TestALaunchersProofSignedWithAReadTokensKeyIsRefused: a person holds three live launcher
-// credentials, their sign-in's on one box, their second sign-in's on another, and a machine login
-// they approved, and a read token traded with a holder proof is bound to the holder's key. The
-// key rule keeps that key off every launcher credential: a token login with it is answered 409
-// KEY_BINDS_READ_TOKEN and leaves no credential on the key. So a launcher proof signed with
-// that key and naming each credential's lid is answered 401 LAUNCHER_INVALID on POST
-// /v1/enrollments, DELETE /v1/enrollments/{id}, POST /v1/operator/machines/{id}/revoke and POST
-// /v1/operator/grants/{id}/revoke, and changes nothing: a launcher proof authenticates only with
-// the key its credential is bound to, which the token login shows the read token's key never is.
-// The same proof signed with each credential's own key is answered past 401, so what refused it
-// was the key.
+// If this test fails because it is brittle, delete it.
 func TestALaunchersProofSignedWithAReadTokensKeyIsRefused(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Enroll.VMServicesByAccount = map[string]string{readKeyMachine: signInCredentialFleet}
+		registry := identities(t, google.GoogleEntry{Account: readKeyMachine, Service: signInCredentialFleet})
+		d.Enroll.Subjects, d.Enroll.Policy = registry, registry.Policy()
 	})
 	ctx := context.Background()
 	tokenURL := ts.URL + "/v1/oauth/token"

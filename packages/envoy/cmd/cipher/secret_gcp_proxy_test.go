@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_proxy_test.go
-//
-// The secret forms under an airlock grant of a Google login, end to end: this command's own
-// Secret Manager client - gRPC, whose TLS handshake offers h2 and nothing else - reaches Secret
-// Manager through the broker's real airlock proxy, holding the grant's placeholder as its access
-// token, as `agent-secrets GCLOUD_DEMO -- sh -c 'CLOUDSDK_AUTH_ACCESS_TOKEN="$GCLOUD_DEMO"
-// agent-secrets secret …'` runs it. Only the hosts are stand-ins: Secret Manager is the fake
-// secret manager of secret_gcp_test.go behind TLS, with a certificate for its real name, and the
-// proxy dials it for that name.
 package main
 
 import (
@@ -32,12 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The one grant of this file: a Google login whose access token the proxy holds and whose
-// placeholder the command holds, bound to Secret Manager's host.
 const (
 	gcpAirlockHost        = "secretmanager.googleapis.com"
+	gcpAirlockKind        = "google"
 	gcpAirlockName        = "GCLOUD_TEST"
 	gcpAirlockGrantID     = "grant-gcloud-test"
 	gcpAirlockToken       = "the-real-access-token-of-the-grant"
@@ -45,7 +37,6 @@ const (
 	gcpAirlockPolicy      = "policy-v1"
 )
 
-// gcpAirlockGrant is the proxy's GrantSource: the one grant above, live, for its placeholder.
 type gcpAirlockGrant struct{}
 
 func (gcpAirlockGrant) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
@@ -75,21 +66,41 @@ func (gcpAirlockGrant) AirlockAccessPlaceholder(context.Context, string, string,
 	return "", fmt.Errorf("this grant has no Azure exchange")
 }
 
+func (gcpAirlockGrant) ProxyGrantsOfEnrollment(context.Context, string, string, []string) ([]requests.AirlockConnection, error) {
+	return nil, nil
+}
+
+func (gcpAirlockGrant) ProxyPlaceholderGrant(_ context.Context, placeholder string) (string, error) {
+	if placeholder == gcpAirlockPlaceholder {
+		return gcpAirlockGrantID, nil
+	}
+	return "", nil
+}
+
+func (gcpAirlockGrant) AirlockRules() proxyrules.Rules {
+	return proxyrules.Rules{
+		Kinds: []proxyrules.Kind{{Name: gcpAirlockKind, Hosts: []string{gcpAirlockHost}, Ways: []string{proxyrules.WayMint}}},
+		Names: []proxyrules.Binding{{Name: gcpAirlockName, Kind: gcpAirlockKind, Way: proxyrules.WayMint}},
+	}
+}
+
 // TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC: `agent-secrets secret list`,
 // built from this package and run as its own process, with the grant's placeholder in
 // CLOUDSDK_AUTH_ACCESS_TOKEN and HTTPS_PROXY naming the proxy with that placeholder as its
 // password, lists the secret Secret Manager holds; every Secret Manager call it made reached the
 // service carrying the grant's real token and never the placeholder; and nothing it printed
 // holds either. Its gRPC client offers h2 alone, so a proxy that answers HTTP/1.1 alone fails
-// it with "tls: no application protocol", as every secret form failed under a GCLOUD_DEMO grant
-// before the proxy carried HTTP/2. The process is the command's own so the SDK's proxy and root
-// certificate caches, each read once per process, read this row's environment.
+// its TLS handshake with "tls: no application protocol", as every secret form's failed under a
+// GCLOUD_DEMO grant before the proxy carried HTTP/2; the command then prints only the class of
+// that failure, "did not reach Secret Manager (TLS failed)" (storeUnreached in
+// internal/cipher/secretstore/gcp/failure.go). The process is the command's own so the SDK's
+// proxy and root certificate caches, each read once per process, read this row's environment.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:315).
 func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:293); it signals the test process or changes its signal handling (proxy.New, (*Server).serveBound, (*Server).valuesFor, (*Machine).AirlockValues, (*Machine).channelLimit, (*Machine).channelsOf, (*Client).Access, (*Client).get, (Reader).Get, (*GoogleAccount).Read, (*GoogleAccount).read, (*GoogleAccount).mint, (*GoogleAccount).generateIDToken, (*GoogleAccount).accessToken, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (proxy.New, (*Server).serveBound, (*Server).valuesFor, (*Machine).AirlockValues, (*Machine).channelLimit, (*Machine).channelsOf, (*Client).Access, (*Client).get, (Reader).Get, (*GoogleAccount).Read, (*GoogleAccount).read, (*GoogleAccount).mint, (*GoogleAccount).generateIDToken, (*GoogleAccount).accessToken, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
 	binary := buildAgentSecrets(t)
 
-	// Secret Manager: the fake, behind TLS with a certificate for its real name.
-	fake := newFakeSecretManager()
+	fake := gcptest.NewFakeSecretManager()
 	held, err := fake.CreateSecret(context.Background(), &secretmanagerpb.CreateSecretRequest{
 		Parent: "projects/" + testGCPProject, SecretId: "agent-secrets-demo-deploy-token",
 		Secret: &secretmanagerpb.Secret{Annotations: map[string]string{policy.TagOwner: "shared", policy.TagTier: "agent"}},
@@ -112,13 +123,11 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(serviceCertificate)), grpc.UnaryInterceptor(fake.recordAuthorization))
+	service := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(serviceCertificate)), grpc.UnaryInterceptor(fake.Intercept))
 	secretmanagerpb.RegisterSecretManagerServiceServer(service, fake)
 	go func() { _ = service.Serve(serviceListener) }()
 	t.Cleanup(service.Stop)
 
-	// The broker's own airlock proxy, with an authority of its own whose certificate is the
-	// only root the command trusts, dialing Secret Manager's stand-in for its name.
 	proxyAuthority, err := proxyrulestest.NewAuthority("airlock proxy test authority")
 	if err != nil {
 		t.Fatal(err)
@@ -127,13 +136,12 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca, err := proxy.NewAuthority(certFile, keyFile)
+	ca, err := proxy.NewAuthority(certFile, keyFile, proxy.AuthorityOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := proxy.New(proxy.Options{
 		CA: ca, Grants: gcpAirlockGrant{},
-		Rules: proxyrules.Rules{Secrets: []proxyrules.SecretRule{{Name: gcpAirlockName, Hosts: []string{gcpAirlockHost}}}},
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 			if host != gcpAirlockHost {
 				return nil, fmt.Errorf("this test resolves %s alone, and the command asked for %s", gcpAirlockHost, host)
@@ -162,13 +170,12 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	proxyURL := (&url.URL{Scheme: "http", Host: proxyListener.Addr().String(), User: url.UserPassword("agent-secrets", gcpAirlockPlaceholder)}).String()
 
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	ctx, cancel := context.WithTimeout(context.Background(), untilGiveUp(t))
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.UntilGiveUp(t))
 	defer cancel()
 	command := exec.CommandContext(ctx, binary, "secret", "list")
 	command.Env = append(os.Environ(),
 		"CLOUDSDK_AUTH_ACCESS_TOKEN="+gcpAirlockPlaceholder,
 		"HTTPS_PROXY="+proxyURL, "https_proxy="+proxyURL,
-		// The broker this row started is on loopback, and reached direct.
 		"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost",
 		"SSL_CERT_FILE="+certFile, "SSL_CERT_DIR="+t.TempDir(),
 		"GOOGLE_API_USE_MTLS_ENDPOINT=never", "GOOGLE_API_USE_CLIENT_CERTIFICATE=false",
@@ -185,9 +192,9 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 			t.Fatalf("secret list printed a credential:\n%s", out)
 		}
 	}
-	authorization, calls := fake.calledUnder()
+	authorization, calls := fake.CalledUnder()
 	if calls == 0 || authorization != "Bearer "+gcpAirlockToken {
 		t.Fatalf("Secret Manager was called %d times under %q; want every call under the grant's real token, which the proxy swapped in", calls, authorization)
 	}
-	t.Logf("secret list made %d Secret Manager calls (%v) through the airlock, each under the grant's real token", calls, fake.called())
+	t.Logf("secret list made %d Secret Manager calls (%v) through the airlock, each under the grant's real token", calls, fake.Called())
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,52 +16,30 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/consumernames"
+
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A Dispatch consumer recreated after messages already landed on the stream — deleted and
-// reopened, or a first boot against a stream that already carries history — starts at
-// DeliverNewPolicy: it will never receive those older messages. DispatchPosition's idle, not the
-// ack floor, is what tells Reconcile nothing more is ever coming for a record those messages
-// already advanced past.
-//
-// What the consumer's own ack floor reads there is the server's business and not the daemon's,
-// and the two servers this repository runs answer differently for exactly this consumer: on
-// nats-server 2.10.22, which `.github/ci-images.yaml` pins for CI, it stands at 0, behind the two
-// messages the consumer can never deliver; on 2.15.1, which `skill://legion-worker/references/
-// tools.md` tells a pod to run, it is initialised at the stream's last sequence, 2, level with the
-// target. Both readings carry the same facts — nothing pending and nothing awaiting an ack — so a
-// test that asserted the floor stood short of the target measured the server rather than this
-// code, and was red on the documented pod route while green in CI (dispatch://INFRA-3027).
-//
-// So the precondition is stated as what both servers hold: the consumer has delivered none of the
-// messages published before it and has none to deliver, which is the state idle is read from.
 func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
 	pool := migratedPool(t)
 	spec := consumerSpec(&lockedBuffer{})
-	// Each read of NATS this row makes gets a deadline of its own (rowRead): a minute, or what is
-	// left of the test binary's deadline less a second when that is sooner (testwait.Bounded).
-	// A read handed a context with no deadline gets nats.go's 5 s default instead
-	// (wrapContextWithoutDeadline), which a loaded machine can outrun, and which would make the row
-	// fail on a clock rather than on what it reads.
+	feed := capturedFeed(t)
+	spec.ReadDispatchEvent = feed.read
 	read := rowRead(t)
-	// A diagnostic for a failure whose cause is not yet known: one loaded run of this package
-	// under the race detector failed the precondition below with "delivered 0, with 2 pending
-	// and 0 awaiting an ack", which is what a durable that already existed before the two
-	// publishes reads (a planted DeliverNew durable reproduces that line exactly), while
-	// CreateStream had found the stream with no consumer moments before. The row's claim is
-	// about a consumer OpenConsumers creates after the publishes, so any consumer here is
-	// another's, and the failure names each by what it carries.
 	requireNoConsumers(t, read, stream)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.comment.created", envelopeJSON(t, "dispatch-comment", "dispatch",
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.comment.created", feed.published(t,
 		`{"id":2,"issue_key":"CAPTURE-3","seq":9,"notify":true,"type":"comment.created","payload":{"body":"hi"}}`))
 
 	opening, cancelOpening := read()
 	defer cancelOpening()
-	consumers, err := OpenConsumers(opening, js, pool, spec)
+	consumers, err := OpenConsumers(opening, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -73,10 +52,6 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	if target < 2 {
 		t.Fatalf("target = %d, want at least 2 (the two messages already published)", target)
 	}
-	// The precondition, read off the consumer itself: it was created at DeliverNew over the two
-	// messages, so it has none pending and none awaiting an ack, and no delivery of its own will
-	// ever carry them. A consumer that could still deliver one would make the idle below true for
-	// another reason than the one this test is about.
 	consumerRead, cancelConsumer := read()
 	defer cancelConsumer()
 	consumer, err := stream.Consumer(consumerRead, dispatchConsumerName(spec.Project))
@@ -109,28 +84,16 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	}
 }
 
-// nats-server answers a publish once it has stored the message, and counts the message into each
-// consumer's pending only afterwards, on a goroutine of the stream's own (DispatchPosition). A
-// CONSUMER.INFO read in between counts a Dispatch consumer with a message waiting as having nothing
-// pending and nothing awaiting an ack; read idle, it let the daemon's boot reconcile decide a key
-// that waiting message would still change (internal/daemon's
-// TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow, 1 of 20 race runs). The
-// stand-in answers that reading every time (lagStandIn's uncounted), so the gap the server leaves
-// for a moment is open for the whole row:
-//   - a GitHub message, which the Dispatch consumer's filter never matches, leaves it idle;
-//   - a Dispatch message stored after the consumer's delivered sequence makes it not idle;
-//   - with the stored-message get refused at once, or never answered until its bound passes (as
-//     NATS answers a user without the grant, and as a loaded server can), the poller's reading
-//     (DispatchPosition) keeps the counts' idle and a reconcile's (ReconcilePosition) reads not
-//     idle, each saying so at Warn.
 func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted(t *testing.T) {
-	// Not parallel: its reading holds only while the stored message's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testwait.Context(t)
 	served, _ := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
 	logs := &lockedBuffer{}
+	clock := clocktest.New(time.Now())
 	spec := consumerSpec(logs)
-	consumers, err := OpenConsumers(ctx, standIn, migratedPool(t), spec)
+	spec.Clock = clock
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -146,6 +109,24 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 		return position
 	}
 	position := func() DispatchConsumerPosition { return reading(consumers.DispatchPosition) }
+	readingCut := func(read func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition {
+		t.Helper()
+		bounded, cancel := rowRead(t)()
+		defer cancel()
+		type answer struct {
+			Position DispatchConsumerPosition
+			Err      error
+		}
+		got := answerOnceArmed(t, clock, "the reading", fmt.Sprintf("the stored-message get armed at its %s bound", consumerOldestBound),
+			[]time.Time{clock.Now().Add(consumerOldestBound)}, func() answer {
+				position, err := read(bounded)
+				return answer{position, err}
+			})
+		if got.Err != nil {
+			t.Fatalf("reading the Dispatch consumer's position: %v", got.Err)
+		}
+		return got.Position
+	}
 
 	publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	if got := position(); !got.Idle {
@@ -165,18 +146,19 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 		name   string
 		getMsg func(context.Context) (*jetstream.RawStreamMsg, error)
 		err    string
+		read   func(func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition
 	}{
 		{"refused", func(context.Context) (*jetstream.RawStreamMsg, error) {
 			return nil, errors.New("nats: permissions violation")
-		}, "nats: permissions violation"},
-		{"never answered", never, context.DeadlineExceeded.Error()},
+		}, "nats: permissions violation", reading},
+		{"never answered", never, context.DeadlineExceeded.Error(), readingCut},
 	} {
 		standIn.getMsg = failing.getMsg
 		logs.Reset()
-		if got := position(); !got.Idle {
+		if got := failing.read(consumers.DispatchPosition); !got.Idle {
 			t.Fatalf("the poller's position with the stored-message get %s = %+v, want the counts' idle", failing.name, got)
 		}
-		if got := reading(consumers.ReconcilePosition); got.Idle {
+		if got := failing.read(consumers.ReconcilePosition); got.Idle {
 			t.Fatalf("a reconcile's position with the stored-message get %s = %+v, want not idle", failing.name, got)
 		}
 		for _, wants := range [][]string{{"its idle is its own count alone"}, {"a reconcile reads the consumer as not idle"}} {
@@ -187,19 +169,12 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 	}
 }
 
-// rowRead returns what gives each read of a row its context: one bounded by a minute, or by what
-// is left of the test binary's deadline less a second when that is sooner (testwait.Bounded),
-// read when the read starts.
 func rowRead(t *testing.T) func() (context.Context, context.CancelFunc) {
 	return func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), testwait.Bounded(t, time.Minute, time.Second))
 	}
 }
 
-// requireNoConsumers fails t when stream holds a consumer, naming each by its name, when the
-// server created it, its config and what it has delivered, so a consumer some other actor made
-// says who it is. The listing takes its context from read, as the row's other reads do, and names
-// that context's bound when it fails.
 func requireNoConsumers(t *testing.T, read func() (context.Context, context.CancelFunc), stream jetstream.Stream) {
 	t.Helper()
 	ctx, cancel := read()
@@ -224,11 +199,6 @@ func requireNoConsumers(t *testing.T, read func() (context.Context, context.Canc
 	}
 }
 
-// A GitHub consumer that is found missing — deleted, or lost with the NATS server's state — while
-// events were published is created at the last message it applied, so every event published while
-// it was missing is applied, and none twice: the one at its position, already applied, is
-// delivered again and dropped as a duplicate. Both ways a consumer is created do it: the boot's
-// OpenConsumers, and a SetRepositories mid-run, as a recording on a repository not heard yet makes.
 func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 	t.Parallel()
 	for _, reopen := range []struct {
@@ -240,12 +210,12 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			return startConsume(t, js, spec, pool, factMarks())
 		}},
 		{"SetRepositories", func(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec, missing func()) func() {
-			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+			consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
 			missing()
-			if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
+			if err := consumers.SetRepositories(testwait.Context(t), capturedRepositories); err != nil {
 				t.Fatalf("SetRepositories: %v", err)
 			}
 			return runConsumers(t, consumers, factMarks())
@@ -266,7 +236,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			stop()
 
 			defer reopen.open(t, js, pool, spec, func() {
-				if err := stream.DeleteConsumer(context.Background(), github); err != nil {
+				if err := stream.DeleteConsumer(testwait.Context(t), github); err != nil {
 					t.Fatalf("delete the GitHub consumer: %v", err)
 				}
 				for number := 2; number <= 4; number++ {
@@ -287,7 +257,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			if line := logLine(logs.String(), "level=ERROR", "consumer="+github); line != "" {
 				t.Errorf("a consumer whose position the stream still holds logged an error: %s", line)
 			}
-			info, err := stream.Info(context.Background())
+			info, err := stream.Info(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("stream info: %v", err)
 			}
@@ -298,44 +268,80 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 	}
 }
 
-// Each read of the notification stream's info goes through a handle of its own, never through the
-// one handle the consumers share. This test reads at once: DispatchTarget on two goroutines; on a
-// third, SetRepositories after each delete of the GitHub consumer, which creates it again at its
-// stored position and so reads the stream's info (createConsumer); and on a fourth, for as long as
-// the third runs, Lag, while a Dispatch issue event waits unacknowledged on the Dispatch consumer,
-// so that every Lag reads that event's time (oldestWaiting) with a GetMsg on the shared handle,
-// which reads the handle's cached info. nats.go's Info writes the cached info of the handle it is
-// called on under no lock, so the race detector fails this test on a read of the stream's info on
-// the shared handle: createConsumer's beside Lag's GetMsg, and DispatchTarget's beside the other
-// goroutine's and Lag's. CI's daemon-go job runs this package under -race (ci_job_reads.py's
-// DAEMON_RACE_PACKAGES).
+func TestChangingRepositoriesDoesNotRecheckAnExistingConsumerForAStartupGap(t *testing.T) {
+	for _, name := range []string{"fixed", "generated"} {
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			js, stream, _ := freshJetStream(t)
+			spec := consumerSpec(&lockedBuffer{})
+			if name == "generated" {
+				cutover(t, pool, consumernames.CutoverDone)
+				spec = freshSpec(t, &lockedBuffer{}, js)
+			}
+			ctx := testwait.Context(t)
+			var recoveries atomic.Int64
+			spec.GitHubGap = func(context.Context) error {
+				recoveries.Add(1)
+				return nil
+			}
+			consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(consumers.Close)
+			before := consumers.github.CachedInfo().Created
+			stop := runConsumers(t, consumers, factMarks())
+			defer stop()
+
+			publish(t, js, "notifications.test.retained", []byte("retained"))
+			info, err := stream.Info(ctx)
+			if err != nil || info.State.FirstTime.IsZero() {
+				t.Fatalf("the fixture must retain a message: %v", err)
+			}
+			logical := githubConsumerName(spec.Project)
+			old := info.State.FirstTime.Add(-100 * time.Hour)
+			if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)`, logical, old); err != nil {
+				t.Fatal(err)
+			}
+
+			initial := recoveries.Load()
+			repositories := append(slices.Clone(spec.Repositories), ghrepo.MustParse("acme/new-repo"))
+			if err := consumers.SetRepositories(ctx, repositories); err != nil {
+				t.Fatal(err)
+			}
+			if got := consumers.github.CachedInfo().Created; !got.Equal(before) {
+				t.Fatal("SetRepositories replaced the durable; this test must update it in place")
+			}
+			if got := recoveries.Load() - initial; got != 0 {
+				t.Fatalf("updating a live durable marked startup reads %d times, want 0", got)
+			}
+		})
+	}
+}
+
 func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
-	// Not parallel: each Lag it reads has to answer within consumerOldestBound, 1 s, and consumerLagBound, 2 s, wall-clock bounds the load of tests beside it can cross.
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testwait.Context(t)
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	spec.Clock = clocktest.New(time.Now())
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
 	pushed := publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-	// A position stored for the GitHub consumer, so each creation of it reads the stream's info.
 	if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, $2, $3)`,
 		github, int64(pushed.Sequence), time.Now()); err != nil {
 		t.Fatalf("store the GitHub consumer's position: %v", err)
 	}
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	// Published after OpenConsumers created the Dispatch consumer at the next message, and handled
-	// by nothing, since nothing runs the consumers: it waits on the Dispatch consumer throughout.
 	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	waiting, err := stream.GetMsg(ctx, last.Sequence)
 	if err != nil {
 		t.Fatalf("read the waiting Dispatch event back: %v", err)
 	}
-	// The server counts it for the consumer only after the publish's ack (awaitWaiting), and the
-	// Lag loop below wants it waiting from its first read.
 	awaitWaiting(t, stream, dispatch, 1)
 
 	const reads, creations = 50, 10
@@ -370,8 +376,6 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	})
 	group.Go(func() error {
 		for {
-			// The control: Lag read the waiting event's time, so it took oldestWaiting's GetMsg on
-			// the shared handle.
 			if got := consumers.Lag(ctx)[0]; got.Name != dispatch || got.Waiting != 1 || !got.OldestAt.Equal(waiting.Time) || got.Unavailable != "" {
 				return fmt.Errorf("Lag's first consumer = %+v, want %s with the one event waiting, the oldest stored at %s, and nothing unavailable",
 					got, dispatch, waiting.Time)
@@ -387,8 +391,6 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	if err := group.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	// The control: OpenConsumers and every SetRepositories created the GitHub consumer at its
-	// stored position, the path that reads the stream's info.
 	if created := strings.Count(logs.String(), "created at the last message it applied"); created != creations+1 {
 		t.Fatalf("the GitHub consumer was created at its stored position %d times, want %d: once by OpenConsumers and once by each SetRepositories; logs:\n%s",
 			created, creations+1, logs)
@@ -396,11 +398,6 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	t.Logf("Lag read the waiting event's time %d times while the GitHub consumer was created %d times", lags, creations)
 }
 
-// A consumer that has applied nothing — here the GitHub consumer, whose only message was a push to
-// a tag, which is no fact of either kind and is acknowledged without a transaction, recording no
-// position — is created at the next message when it is
-// found missing, as a consumer created for the first time is: what was published before it is
-// not replayed.
 func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -423,7 +420,7 @@ func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T
 		t.Fatalf("%d positions stored for a message acknowledged without a transaction, want none", positions)
 	}
 
-	if err := stream.DeleteConsumer(context.Background(), github); err != nil {
+	if err := stream.DeleteConsumer(testwait.Context(t), github); err != nil {
 		t.Fatalf("delete the GitHub consumer: %v", err)
 	}
 	publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
@@ -442,12 +439,6 @@ func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T
 	}
 }
 
-// A position older than the stream's first message — the consumer was missing longer than the
-// stream keeps messages (72 hours), the stream was recreated, or the project was quiet, since only
-// an applied fact moves the position — starts the consumer at the stream's first message, and a
-// WARN line names the gap: the events published between may have been missed, the daemon applied
-// none of them, and the daemon's own read of each issue's pull request heals those it would have
-// acted on.
 func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -470,8 +461,6 @@ func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *
 	}
 }
 
-// factMarks is a handler that writes each fact it applies as a mark of its own: a pull request's
-// opened as pr-<number>.
 func factMarks() Handler {
 	return handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		var mark string
@@ -486,25 +475,23 @@ func factMarks() Handler {
 	})
 }
 
-// pullRequestOpenedEnvelope is the opened of sjawhar/legion#number on LEGION-208's branch, an event
-// of its own.
 func pullRequestOpenedEnvelope(t *testing.T, number int) []byte {
 	t.Helper()
 	return envelopeJSON(t, fmt.Sprintf("pr-opened-%d", number), "github", fmt.Sprintf(`{"action":"opened","author":"author","base_ref":"main",`+
-		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
+		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_repo":"sjawhar/legion","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
 		`"repo":"sjawhar/legion","title":"a pull request","updated_at":"2026-09-23T00:00:00Z","url":"https://github.com/sjawhar/legion/pull/%d"}`,
 		number, number, number))
 }
 
-// waitDelivered waits until consumer has delivered and had acknowledged every message it has.
 func waitDelivered(t *testing.T, stream jetstream.Stream, consumer string) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, consumer+" has every message delivered and acknowledged", func() bool {
-		item, err := stream.Consumer(context.Background(), consumer)
+		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
 			return false
 		}
-		info, err := item.Info(context.Background())
+		info, err := item.Info(ctx)
 		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 	})
 }
@@ -518,7 +505,6 @@ func storedStreamSeq(t *testing.T, pool *pgxpool.Pool, consumer string) int64 {
 	return seq
 }
 
-// logLine is the first line of logs holding every one of parts, or "" when none does.
 func logLine(logs string, parts ...string) string {
 	for line := range strings.SplitSeq(logs, "\n") {
 		if !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) }) {

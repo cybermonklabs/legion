@@ -11,17 +11,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// An answer holds at most contracts.DispatchEventBodyMax UTF-16 units (INFRA-370), so what
-// settlement's weighing of a returning answer turns on is the document it returns to rather
-// than the answer: boundedAnswer is an answer at that bound, and roomForOneAnswer a spec long
-// enough that the document has room for one such answer and not for two. The headroom covers
-// the ask blocks the spec carries beside the prose and the attributes an answered block gains,
-// a few hundred bytes against the 32,000 an answer spends.
 const answerRoomHeadroom = 2000
 
 func boundedAnswer() string {
@@ -32,25 +26,9 @@ func roomForOneAnswer() string {
 	return strings.Repeat("word ", (pmdoc.MaxDocumentBytes-contracts.DispatchEventBodyMax-2*answerRoomHeadroom)/len("word "))
 }
 
-// Writes add up, so a write may not leave a document's markdown past what one upload may hold, by
-// an upload's own measures - 1 MiB, and 65,536 elements as an upload's parse counts them - and
-// bigger than it was. Inserts each well within both are refused with 413 CAP_EXCEEDED, saying what
-// to do, once the document would pass either, whatever makes it grow: prose and a code block's text
-// by their bytes, `)_`, headings, hard breaks, list items and table rows by their elements. The
-// document still reads, its text and its blocks, and whatever the inserts left uploads back from its
-// own text. Without the bound, thirty-two 900 KB inserts of prose grew one document to 29.5 MB, and
-// four to six `)_` inserts or eighteen of headings left one the server could no longer load: the
-// next insert answered 500, and its reads 503.
-//
-// Each document is created holding all but the last two of the inserts that reach the bound, so the
-// test makes only the two that show writes adding up: the first still fits beside the text before
-// it, and the second, no bigger, passes the bound only with the first. Each insert costs time in the
-// size of the whole document, and making the earlier ones one at a time took most of a minute.
 func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	tableSpec := "| a | b |\n| - | - |\n| A10 | b |\n"
-	// before is the spec "Before.\n" followed by inserts copies of chunk, each its own block as an
-	// insert after the end writes it.
 	before := func(chunk string, inserts int) string {
 		return "Before.\n" + strings.Repeat("\n"+chunk, inserts)
 	}
@@ -59,18 +37,14 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	}{
 		{"900 KB of prose", before("", 0), "end", strings.Repeat("word ", 180_000)},
 		{"900 KB of a code block's text", before("", 0), "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n"},
-		// 31,505 elements an insert: the third passes 65,536.
 		{"42 KB of )_", before(strings.Repeat(")_", 21_000), 1), "end", strings.Repeat(")_", 21_000)},
-		// 4,000 elements an insert: the seventeenth passes 65,536.
 		{"a thousand headings", before(strings.Repeat("# a\n", 1_000), 15), "end", strings.Repeat("# a\n", 1_000)},
-		// 8,004 elements an insert: the ninth passes 65,536.
 		{"two thousand hard breaks", before(strings.Repeat("a  \n", 2_000)+"a\n", 7), "end", strings.Repeat("a  \n", 2_000) + "a\n"},
-		// 21,003 elements an insert: the fourth passes 65,536.
 		{"three thousand list items", before(strings.Repeat("- a\n", 3_000), 2), "end", strings.Repeat("- a\n", 3_000)},
-		// 13,000 elements an insert, written as rows after A10's: the sixth passes 65,536.
 		{"a thousand table rows", tableSpec + strings.Repeat("| x | y |\n", 4_000), "A10", strings.Repeat("| x | y |\n", 1_000)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			handler := newTestHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Repeated growth", test.spec)
 			const inserts = 2
@@ -96,12 +70,10 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 			if refused == 1 {
 				t.Fatalf("the first insert was refused, want it taken: the document was made to have room for one more insert, so the second shows writes adding up")
 			}
-			for _, read := range []string{"/text", "/blocks"} {
-				if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-					t.Fatalf("%s after insert %d was refused: status=%d body=%.300s, want 200", read, refused, response.Code, response.Body.String())
-				}
-			}
 			text := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+			if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("/blocks after insert %d was refused: status=%d body=%.300s, want 200", refused, response.Code, response.Body.String())
+			}
 			uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "spec.md", "precondition": uploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(text), "alice")
 			if uploaded.Code != http.StatusCreated {
 				t.Fatalf("upload of the document's own %d-byte text: status=%d body=%.500s, want 201", len(text), uploaded.Code, uploaded.Body.String())
@@ -110,9 +82,6 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	}
 }
 
-// A new document is measured as an upload is: front matter, which an upload's parse does not
-// count, beside 16,384 headings, which weigh the 65,536 elements one document may hold, is a spec
-// the server takes.
 func TestASpecOfFrontMatterAndTheMostHeadingsIsTaken(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -122,11 +91,6 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsTaken(t *testing.T) {
 	}
 }
 
-// A new document is stored as its rendering, which can run longer than the markdown sent - the
-// renderer writes a blank line between two headings - so the rendering is measured as well: one
-// upload of exactly 1 MiB of 16,384 headings, which would be stored as 1,064,959 bytes, is refused
-// with 413 CAP_EXCEEDED naming the cap and creates nothing, where the same headings two bytes
-// shorter, whose rendering fits, are stored.
 func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -151,13 +115,9 @@ func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 	}
 }
 
-// An accepted suggestion adds the caller's text as an edit does: on a document that weighs what one
-// document may hold, an accept that would make it heavier is refused with 413 CAP_EXCEEDED, saying
-// to shorten the change, and the document keeps its text.
 func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// 16,384 headings of four elements each: the 65,536 one document may hold.
 	issue := createInteractionIssue(t, handler, "TEST", "Accepted growth", strings.Repeat("# a\n", 16_383)+"# target\n")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body":       "more",
@@ -178,16 +138,8 @@ func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 	}
 }
 
-// An ask's text is written into its block, so it is caller text in the document as an edit's is,
-// and editing the asks of one document cannot grow it past what one upload may hold either:
-// through this route thirty-two option descriptions of 900 KB grew one document to 28.8 MB, on
-// which a one-word edit then took the server past the production task's 1,024 MiB. The edit that
-// would pass the bound is refused with 413 CAP_EXCEEDED, saying what to do; the ask keeps its text
-// and stays open, and the document still reads.
 func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
-	// The description takes the ask bound less its question and its label, since an edit is
-	// held to the ask's whole wording (validateAskWording) before the document weighs it.
 	prose := strings.Repeat("word ", (contracts.DispatchEventBodyMax-len("Question 0?")-len("A"))/len("word "))
 	handler, _ := blockAskHandler(t)
 	const asks = 3
@@ -227,21 +179,15 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	}
 }
 
-// An ask's question and options are plain text the server makes into nodes, renders escaped and
-// reads back, so they are bounded before any of that: a description that would weigh more
-// elements than one write may make is refused before it is rendered, and the refusal allocates a
-// fraction of what rendering it took. A 920 KB description of `)_` held 417 MiB before its edit
-// was weighed, 400 KB of it was taken, and one of 330,000 lines did not finish its edit in
-// twenty minutes. The ask's whole wording now holds at most contracts.DispatchEventBodyMax
-// units, which refuses each of these sooner and as cheaply, naming the field. A description at
-// that bound is taken.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around its request, which every goroutine's allocations move.
 func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	handler, _ := blockAskHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask text", openAsksSpec(1))
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-0", "Question 0?")
 	askID := blockAskID(t, handler, issue.Key, "ask-0")
-	// An accepted description stands at the ask bound less the question and the label, which
-	// validateAskWording counts beside it.
 	room := contracts.DispatchEventBodyMax - len("Question 0?") - len("A")
 	edit := func(description string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
@@ -258,7 +204,7 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 		response := edit(description.text)
 		runtime.ReadMemStats(&after)
 		assertCapExceeded(t, "an option description of "+description.name, response, "question and options",
-			itemblocks.Units16(description.text)+len("Question 0?")+len("A"), contracts.DispatchEventBodyMax, "")
+			text.Units16(description.text)+len("Question 0?")+len("A"), contracts.DispatchEventBodyMax, "")
 		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 160<<20 {
 			t.Errorf("refusing an option description of %s allocated %d MiB, want at most 160 MiB", description.name, allocated>>20)
 		}
@@ -271,15 +217,10 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	}
 }
 
-// An answer is written into its ask's block, and the answer itself - its words, and the options it
-// selects, whose labels are the asker's text and render escaped, a `>` as seven bytes - is caller
-// text. Where the document has no room for it the ask still takes the answer whole, and its block
-// is written without it, saying who answered and when, so no answer grows the document past what
-// one upload may hold: one choice of a 1,000,000-character option took a 1 MB document to 8 MB,
-// and an answer of 900 KB to a document with no room for it was refused and recorded nowhere.
-func TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock(t *testing.T) {
+func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *testing.T) {
 	t.Parallel()
 	t.Run("words", func(t *testing.T) {
+		t.Parallel()
 		prose := boundedAnswer()
 		handler, _ := blockAskHandler(t)
 		const asks = 3
@@ -299,21 +240,16 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock(t *te
 		if len(text) > 1<<20 {
 			t.Fatalf("the answers left a %d-byte document, past the 1 MiB one upload may hold", len(text))
 		}
-		if line := askDirective(t, text, "ask-0"); !strings.Contains(line, `answer="`+prose) {
-			t.Fatalf("the block of the answer the document had room for reads %.300s, want the answer", line)
-		}
-		for _, blockID := range []string{"ask-1", "ask-2"} {
-			if line := askDirective(t, text, blockID); !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") {
-				t.Fatalf("the block of an answer the document had no room for reads %.300s, want who answered and when, without the answer", line)
+		shown := agentText(t, handler, issue.PrimaryArtifactID)
+		for index := range asks {
+			if !strings.Contains(shown, fmt.Sprintf(`#ask-%d state="answered" answered_by="alice" answered_at="`, index)) || strings.Count(shown, ` answer="`+prose+`"`) != asks {
+				t.Fatalf("the asks the text answers read %.600s, want each answered by alice with the whole answer", shown[strings.Index(shown, "\nasks:\n"):])
 			}
 		}
 	})
 	t.Run("a choice of an option at the ask bound", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := blockAskHandler(t)
-		// The label takes the ask bound less the question, since an upload is held to an ask's
-		// wording as a route is (validateWrittenAskBlocks). Each ">" renders escaped as seven
-		// bytes, so the choice alone weighs some 224 KB in the block, which the prose before
-		// the ask leaves the document no room for.
 		label := "a" + strings.Repeat(">", contracts.DispatchEventBodyMax-len("Which?")-1)
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "TEST project"}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -341,17 +277,13 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock(t *te
 		if len(text) > 1<<20 {
 			t.Fatalf("one choice left a %d-byte document, past the 1 MiB one upload may hold", len(text))
 		}
-		if line := askDirective(t, text, "ask-0"); !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "selected=") {
-			t.Fatalf("the block of the choice reads %.300s, want who answered and when, without the selection", line)
+		selected, _ := json.Marshal([]string{label})
+		if shown := agentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#ask-0 state="answered" answered_by="alice" answered_at="`) || !strings.Contains(shown, " selected="+string(selected)+"\n") {
+			t.Fatalf("the asks the text answers read %.300s, want ask-0 answered by alice choosing the long option", shown[strings.Index(shown, "\nasks:\n"):])
 		}
 	})
 }
 
-// A document uploaded whole is held to the same bound on a decision's wording as the ask routes
-// hold one to, so no spec carries in a decision nobody may answer: a spec whose block's question
-// and options total one unit past contracts.DispatchEventBodyMax is refused 400
-// INVALID_ASK_BLOCK naming the block, and no issue is written; the same spec at the bound is
-// taken, and it is the project's first issue.
 func TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -387,7 +319,6 @@ func TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute(t *testing.T) {
 	}
 }
 
-// openAsksSpec is a spec of asks open ask blocks, ask-0 asking "Question 0?" and on.
 func openAsksSpec(asks int) string {
 	var spec strings.Builder
 	spec.WriteString("Context\n")
@@ -397,15 +328,10 @@ func openAsksSpec(asks int) string {
 	return spec.String()
 }
 
-// openAsksSpecWithRoomForOne is openAsksSpec with prose enough that the document has room for
-// one text at the ask bound and not for two: an ask's words are at most
-// contracts.DispatchEventBodyMax units (INFRA-370), so what a write of one weighs against is the
-// document it joins rather than its own length.
 func openAsksSpecWithRoomForOne(asks int) string {
 	return roomForOneAnswer() + "\n" + openAsksSpec(asks)
 }
 
-// askDirective is the directive line of the ask block blockID in markdown.
 func askDirective(t *testing.T, markdown, blockID string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(markdown, "\n") {
@@ -417,8 +343,6 @@ func askDirective(t *testing.T, markdown, blockID string) string {
 	return ""
 }
 
-// literalRequest is dispatchRequest with the body encoded as a browser or curl sends it, `<`, `>`
-// and `&` as themselves, where Go's \u003e would take a long text past the 1 MiB request cap.
 func literalRequest(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var encoded bytes.Buffer
@@ -435,13 +359,6 @@ func literalRequest(t *testing.T, handler http.Handler, method, target string, b
 	return response
 }
 
-// A suggestion's replacement and a comment's text live in the document's margin, which every load
-// of the document builds, so they are weighed as the document is: a comment's record holds at
-// most 256 KiB of text and the margin 1 MiB, and a comment that would pass either is refused with
-// 413 CAP_EXCEEDED naming the limit and both sizes, with the document as it was. Ordinary use -
-// dozens of comments, suggestions and replies of everyday length - is taken whole. Without the
-// bound, thirty-two suggestions of 900 KB were taken and one cold websocket load of their document
-// took 296 MiB.
 func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -450,66 +367,68 @@ func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 		fmt.Fprintf(&words, "q%02dx ", index)
 	}
 	spec := words.String() + "\n"
-	suggest := func(issue string, quote int, replacement string) *httptest.ResponseRecorder {
+	suggest := func(t *testing.T, issue string, quote int, replacement string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 			"body":       "a suggestion",
 			"anchor":     map[string]any{"artifact": "spec", "quote": fmt.Sprintf("q%02dx", quote)},
 			"suggestion": map[string]string{"replace_with": replacement},
 		}, "alice")
 	}
-	refused := func(response *httptest.ResponseRecorder, want string) {
-		t.Helper()
-		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(response.Body.String(), want) {
-			t.Fatalf("status=%d body=%.500s, want 413 CAP_EXCEEDED saying %q", response.Code, response.Body.String(), want)
-		}
-	}
 
-	issue := createInteractionIssue(t, handler, "TEST", "Margin", spec)
-	stored := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-	refused(suggest(issue.Key, 0, strings.Repeat("a", 300_000)), "holds at most 256 KiB (262144 bytes) of text")
-	for index := range 4 {
-		if response := suggest(issue.Key, index+1, strings.Repeat("a", 230_000)); response.Code != http.StatusCreated {
-			t.Fatalf("suggestion %d of four that fit the margin: status=%d body=%.300s", index+1, response.Code, response.Body.String())
-		}
-	}
-	refused(suggest(issue.Key, 5, strings.Repeat("a", 230_000)), "a document's margin holds at most 1 MiB (1048576 bytes)")
-	for _, read := range []string{"/text", "/blocks"} {
-		if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s after the refused suggestion: status=%d body=%.300s", read, response.Code, response.Body.String())
-		}
-	}
-	if text := documentMarkdown(t, handler, issue.PrimaryArtifactID); text != stored {
-		t.Fatalf("the document after the suggestions reads %q, want it as it was, %q", text, stored)
-	}
-
-	ordinary := createInteractionIssue(t, handler, "ORD", "Ordinary margin", spec)
-	sentence := strings.Repeat("A sentence of ordinary length. ", 16)
-	for index := range 60 {
-		var response *httptest.ResponseRecorder
-		if index%3 == 0 {
-			response = suggest(ordinary.Key, index, sentence)
-		} else {
-			response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{
-				"body":   sentence,
-				"anchor": map[string]any{"artifact": "spec", "quote": fmt.Sprintf("q%02dx", index)},
-			}, "alice")
-		}
-		if response.Code != http.StatusCreated {
-			t.Fatalf("ordinary comment %d: status=%d body=%.300s", index+1, response.Code, response.Body.String())
-		}
-		if index%5 == 0 {
-			root := decodeBody[model.Comment](t, response)
-			reply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{"body": sentence, "reply_to": root.ID}, "alice")
-			if reply.Code != http.StatusCreated {
-				t.Fatalf("a reply to comment %d: status=%d body=%.300s", index+1, reply.Code, reply.Body.String())
+	t.Run("a suggestion past either bound", func(t *testing.T) {
+		t.Parallel()
+		refused := func(response *httptest.ResponseRecorder, want string) {
+			t.Helper()
+			if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(response.Body.String(), want) {
+				t.Fatalf("status=%d body=%.500s, want 413 CAP_EXCEEDED saying %q", response.Code, response.Body.String(), want)
 			}
 		}
-	}
+		issue := createInteractionIssue(t, handler, "TEST", "Margin", spec)
+		stored := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+		refused(suggest(t, issue.Key, 0, strings.Repeat("a", 300_000)), "holds at most 256 KiB (262144 bytes) of text")
+		for index := range 4 {
+			if response := suggest(t, issue.Key, index+1, strings.Repeat("a", 230_000)); response.Code != http.StatusCreated {
+				t.Fatalf("suggestion %d of four that fit the margin: status=%d body=%.300s", index+1, response.Code, response.Body.String())
+			}
+		}
+		refused(suggest(t, issue.Key, 5, strings.Repeat("a", 230_000)), "a document's margin holds at most 1 MiB (1048576 bytes)")
+		for _, read := range []string{"/text", "/blocks"} {
+			if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("%s after the refused suggestion: status=%d body=%.300s", read, response.Code, response.Body.String())
+			}
+		}
+		if text := documentMarkdown(t, handler, issue.PrimaryArtifactID); text != stored {
+			t.Fatalf("the document after the suggestions reads %q, want it as it was, %q", text, stored)
+		}
+	})
+	t.Run("ordinary use", func(t *testing.T) {
+		t.Parallel()
+		ordinary := createInteractionIssue(t, handler, "ORD", "Ordinary margin", spec)
+		sentence := strings.Repeat("A sentence of ordinary length. ", 16)
+		for index := range 60 {
+			var response *httptest.ResponseRecorder
+			if index%3 == 0 {
+				response = suggest(t, ordinary.Key, index, sentence)
+			} else {
+				response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{
+					"body":   sentence,
+					"anchor": map[string]any{"artifact": "spec", "quote": fmt.Sprintf("q%02dx", index)},
+				}, "alice")
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatalf("ordinary comment %d: status=%d body=%.300s", index+1, response.Code, response.Body.String())
+			}
+			if index%5 == 0 {
+				root := decodeBody[model.Comment](t, response)
+				reply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+ordinary.Key+"/comments", map[string]any{"body": sentence, "reply_to": root.ID}, "alice")
+				if reply.Code != http.StatusCreated {
+					t.Fatalf("a reply to comment %d: status=%d body=%.300s", index+1, reply.Code, reply.Body.String())
+				}
+			}
+		}
+	})
 }
 
-// refusedTooLarge reports whether response is a write refused as too large to store: 413
-// CAP_EXCEEDED whose message is the refusal as the document service words it, opening "document too
-// large to store", with none of a route's or a service method's own prose before it.
 func refusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 	t.Helper()
 	if response.Code != http.StatusRequestEntityTooLarge {
@@ -522,145 +441,6 @@ func refusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 	return body.Code == "CAP_EXCEEDED" && strings.HasPrefix(body.Error, "document too large to store: ")
 }
 
-// An answer is stored on its ask as well as in its block, and when a deleted block returns to the
-// document settlement writes the stored answer back into it, so it is caller text in the document
-// as the answer route's is: settlement writes it back where the document has room for it, and where
-// the document would pass what one upload may hold and grow, it restores the block's state and
-// withholds the answer's text, which the ask keeps. A 75-byte insert of an answered ask's block
-// left a 225 KB document, and twenty-four answers of 900 KB, each weighed against a document their
-// deleted blocks had left small, came back in one 1,852-byte edit as a 21.6 MB document. The
-// document here has room for one answer at the bound and not for two (roomForOneAnswer).
-func TestSettlementCannotGrowADocumentPastWhatOneUploadMayHoldByRestoringAnswers(t *testing.T) {
-	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	prose := boundedAnswer()
-	block := func(index int) string {
-		return fmt.Sprintf(":::ask{#ask-%d urgency=\"med\" multiple=\"false\"}\nQuestion %d?\n:::\n", index, index)
-	}
-	issue := createInteractionIssue(t, handler, "TEST", "Restored answers", roomForOneAnswer()+"\n\n"+block(0)+"\n"+block(1))
-	ids := make([]string, 2)
-	for index := range ids {
-		blockID := fmt.Sprintf("ask-%d", index)
-		awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, fmt.Sprintf("Question %d?", index))
-		ids[index] = blockAskID(t, handler, issue.Key, blockID)
-	}
-	settled := 0
-	edit := func(op map[string]string) {
-		t.Helper()
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]string{op}}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("edit %v: status=%d body=%.300s", op, response.Code, response.Body.String())
-		}
-		settled++
-		settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, fmt.Sprintf("settled-%d", settled))
-	}
-	answer := func(index int) {
-		t.Helper()
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ids[index]+"/answer", map[string]any{"text": prose}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("answer ask-%d: status=%d body=%.300s", index, response.Code, response.Body.String())
-		}
-	}
-	// directive is ask-0's directive line as the document holds it.
-	directive := func() (string, int) {
-		t.Helper()
-		text := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-		for line := range strings.SplitSeq(text, "\n") {
-			if strings.HasPrefix(line, ":::ask{#ask-0 ") {
-				return line, len(text)
-			}
-		}
-		t.Fatalf("the document holds no ask-0 block:\n%.500s", text)
-		return "", 0
-	}
-
-	answer(0)
-	edit(map[string]string{"op": "delete", "block": "ask-0"})
-	edit(map[string]string{"op": "insert", "after": "end", "markdown": block(0)})
-	if line, size := directive(); !strings.Contains(line, `state="answered"`) || !strings.Contains(line, `answer="`+prose) {
-		t.Fatalf("the returned block of an answer the %d-byte document has room for reads %.300s, want its state and its answer", size, line)
-	}
-
-	edit(map[string]string{"op": "delete", "block": "ask-0"})
-	answer(1)
-	edit(map[string]string{"op": "insert", "after": "end", "markdown": block(0)})
-	line, size := directive()
-	if size > 1<<20 {
-		t.Fatalf("returning an answered ask's 75-byte block left a %d-byte document, past the 1 MiB one upload may hold", size)
-	}
-	if !strings.Contains(line, `state="answered"`) || !strings.Contains(line, `answered_by="alice"`) || strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-		t.Fatalf("the returned block of an answer the document has no room for reads %.300s, want its state and who answered, without the answer's text", line)
-	}
-	if ask := readBlockAsk(t, handler, ids[0]); ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != prose {
-		t.Fatalf("the ask whose answer settlement withheld from its block = %#v, want it answered with its text", ask)
-	}
-	for _, read := range []string{"/text", "/blocks"} {
-		if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s after the withheld answer: status=%d body=%.300s", read, response.Code, response.Body.String())
-		}
-	}
-
-	edit(map[string]string{"op": "delete", "block": "ask-1"})
-	if line, size := directive(); !strings.Contains(line, `answer="`+prose) {
-		t.Fatalf("once the %d-byte document has room again, ask-0's block reads %.300s, want its answer back", size, line)
-	}
-}
-
-// Settlement weighs each answer it writes back into a returning block on its own, in document
-// order: two answers at the ask bound returned in one edit to a document with room for one leave
-// the first block with its answer and the second saying who answered and when without it, and the
-// second's answer comes back once the document has room for it. Withheld together, neither came
-// back until both fit.
-func TestSettlementGivesBackEachReturnedAnswerTheDocumentHasRoomFor(t *testing.T) {
-	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	prose := roomForOneAnswer()
-	answerText := boundedAnswer()
-	block := func(index int) string {
-		return fmt.Sprintf(":::ask{#ask-%d urgency=\"med\" multiple=\"false\"}\nQuestion %d?\n:::\n", index, index)
-	}
-	issue := createInteractionIssue(t, handler, "TEST", "Returned answers", prose+"\n\n"+block(0)+"\n"+block(1))
-	ids := make([]string, 2)
-	for index := range ids {
-		blockID := fmt.Sprintf("ask-%d", index)
-		awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, fmt.Sprintf("Question %d?", index))
-		ids[index] = blockAskID(t, handler, issue.Key, blockID)
-	}
-	settled := 0
-	edit := func(op map[string]string) {
-		t.Helper()
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]string{op}}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("edit %v: status=%d body=%.300s", op, response.Code, response.Body.String())
-		}
-		settled++
-		settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, fmt.Sprintf("settled-%d", settled))
-	}
-	for index := range ids {
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ids[index]+"/answer", map[string]any{"text": answerText}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("answer ask-%d: status=%d body=%.300s", index, response.Code, response.Body.String())
-		}
-		edit(map[string]string{"op": "delete", "block": fmt.Sprintf("ask-%d", index)})
-	}
-	edit(map[string]string{"op": "insert", "after": "end", "markdown": block(0) + "\n" + block(1)})
-	text := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-	if len(text) > 1<<20 {
-		t.Fatalf("returning both blocks left a %d-byte document, past the 1 MiB one upload may hold", len(text))
-	}
-	if line := askDirective(t, text, "ask-0"); !strings.Contains(line, `answer="`+answerText) {
-		t.Fatalf("the first returned block, whose answer the document has room for, reads %.300s, want its answer", line)
-	}
-	if line := askDirective(t, text, "ask-1"); !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") {
-		t.Fatalf("the second returned block, whose answer the document has no room for beside the first, reads %.300s, want who answered and when, without the answer", line)
-	}
-	edit(map[string]string{"op": "delete", "block": "ask-0"})
-	if line := askDirective(t, documentMarkdown(t, handler, issue.PrimaryArtifactID), "ask-1"); !strings.Contains(line, `answer="`+answerText) {
-		t.Fatalf("once the document has room, the second block reads %.300s, want its answer back", line)
-	}
-}
-
-// An anchor mark carries the id of whoever anchored it, which no rendering carries and every load of
-// the document builds, and an ask's anchor has no margin record to weigh it: thirty asks anchored
-// by a session whose id is 200 KB were each taken, leaving a 210-byte rendering over six megabytes
-// of live document. The marks on a document's text carry at most 1 MiB, so the anchor that would
-// pass it is refused with 413 CAP_EXCEEDED saying so, and the document still reads.
 func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)

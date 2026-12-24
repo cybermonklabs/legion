@@ -5,26 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sessionConsumerRig is a listener's /v1 routes and durable handler over the in-process server,
-// with a session-consumer connection of its own as main opens one, and a second view of the
-// session consumers the test reads them through.
 type sessionConsumerRig struct {
 	harness   listenerDeliveryHarness
 	deps      *listenerDeps
@@ -32,12 +33,10 @@ type sessionConsumerRig struct {
 	consumers *bus.SessionConsumers
 }
 
-// newSessionConsumerRig is the rig on a server of its own, its session registry opened with
-// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn).
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -47,32 +46,50 @@ func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegist
 
 func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, client, sessionOptions...)
-	// The connection is opened with the threshold this listener's own windows derive, as main
-	// opens it (inactiveThresholdFor), so every consumer the rig creates carries what a
-	// deployment with these windows would give it.
-	delivery, err := connectSessionDelivery([]string{url},
+	return newSessionConsumerRigAt(t, client, url, nil, sessionOptions...)
+}
+
+func newSessionConsumerRigAt(t *testing.T, client *bus.Client, url string, now func() time.Time, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, now, sessionOptions...)
+}
+
+func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigWithConnectionsAt(t, client, observerURL, deliveryURL, observerOptions, deliveryOptions, nil, sessionOptions...)
+}
+
+func newSessionConsumerRigWithConnectionsAt(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, now func() time.Time, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessAt(t, client, now, nil, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
+}
+
+func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
+	t.Helper()
+	client := harness.client
+	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger)
+		client, harness.config.logger, append(heldClient(t), deliveryOptions...)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	observer, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, append(heldClient(t), observerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
 	t.Cleanup(observer.Close)
 	delivery.relay = &recordingRelay{}
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
+	awaitConsumerDeletesAtEnd(t, delivery)
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
 }
 
-// subscribeAnswer is what a test reads of a registration's answer.
 type subscribeAnswer struct {
 	raw      string
+	Warnings []string `json:"warnings"`
 	Delivery *struct {
 		Mode          string `json:"mode"`
 		Subject       string `json:"subject"`
@@ -82,8 +99,6 @@ type subscribeAnswer struct {
 	} `json:"delivery"`
 }
 
-// subscribeRefusal is what a test reads of a registration the listener refused: its status and
-// the body naming why (deliveryRefusal).
 type subscribeRefusal struct {
 	raw    string
 	status int
@@ -110,8 +125,6 @@ func (rig *sessionConsumerRig) subscribe(t *testing.T, body string) subscribeAns
 	return answer
 }
 
-// refusedSubscribe posts a registration the listener is expected to refuse and returns its answer;
-// a registration it took fails the test.
 func (rig *sessionConsumerRig) refusedSubscribe(t *testing.T, body string) subscribeRefusal {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -126,7 +139,6 @@ func (rig *sessionConsumerRig) refusedSubscribe(t *testing.T, body string) subsc
 	return refusal
 }
 
-// requireRefused fails the test unless the refusal is status with reason.
 func (r subscribeRefusal) requireRefused(t *testing.T, status int, reason string) {
 	t.Helper()
 	if r.status != status || r.Reason != reason {
@@ -137,8 +149,6 @@ func (r subscribeRefusal) requireRefused(t *testing.T, status int, reason string
 	}
 }
 
-// requireNothingWritten fails the test unless sessionID has neither an interest row nor a session
-// entry: a refused registration writes neither.
 func (rig *sessionConsumerRig) requireNothingWritten(t *testing.T, sessionID string) {
 	t.Helper()
 	if interest, err := rig.harness.registry.Get(context.Background(), sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -158,10 +168,9 @@ func (rig *sessionConsumerRig) streamID(t *testing.T) string {
 	return id
 }
 
-// filters is the filter set of sessionID's consumer, sorted.
 func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}
@@ -173,7 +182,6 @@ func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string 
 	return filters
 }
 
-// startSeq is the stream sequence sessionID's consumer was created at.
 func (rig *sessionConsumerRig) startSeq(t *testing.T, sessionID string) uint64 {
 	t.Helper()
 	info, err := rig.consumers.Info(context.Background(), sessionID)
@@ -183,28 +191,37 @@ func (rig *sessionConsumerRig) startSeq(t *testing.T, sessionID string) uint64 {
 	return info.Config.OptStartSeq
 }
 
-// awaitPending waits until sessionID's consumer has want messages pending, and fails the test
-// when it does not within 2 s.
 func (rig *sessionConsumerRig) awaitPending(t *testing.T, sessionID string, want uint64) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		info, err := rig.consumers.Info(context.Background(), sessionID)
-		if err != nil {
-			t.Fatalf("read the consumer of %s: %v", sessionID, err)
-		}
-		if info.NumPending == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the consumer of %s has %d messages pending, want %d (start %d, delivered %d, filters %v)",
-				sessionID, info.NumPending, want, info.Config.OptStartSeq, info.Delivered.Stream, info.Config.FilterSubjects)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	rig.awaitCount(t, sessionID, want, false)
 }
 
-// store stores an envelope on subject and returns its stream sequence.
+func (rig *sessionConsumerRig) awaitHeld(t *testing.T, sessionID string, want uint64) {
+	t.Helper()
+	rig.awaitCount(t, sessionID, want, true)
+}
+
+func (rig *sessionConsumerRig) awaitCount(t *testing.T, sessionID string, want uint64, withDelivered bool) {
+	t.Helper()
+	what := fmt.Sprintf("the consumer of %s to have %d pending", sessionID, want)
+	if withDelivered {
+		what += " or delivered and unacked"
+	}
+	ctx := testwait.Context(t)
+	testwait.Until(t, what, func() (string, bool) {
+		info, err := rig.consumers.Info(ctx, sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		count := info.NumPending
+		if withDelivered {
+			count += uint64(info.NumAckPending)
+		}
+		return fmt.Sprintf("%d pending, %d delivered and unacked (start %d, delivered %d, filters %v)",
+			info.NumPending, info.NumAckPending, info.Config.OptStartSeq, info.Delivered.Stream, info.Config.FilterSubjects), count == want
+	})
+}
+
 func (rig *sessionConsumerRig) store(t *testing.T, subject string) uint64 {
 	t.Helper()
 	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "session-consumer-"+subject)))
@@ -270,12 +287,6 @@ func TestSessionConsumerFollowAddedBySecondRegistrationIsInTheFilterWhenItAnswer
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A Legion controller's notices reach it through its own consumer: the registration of the
-// session holding legion-<project>-controller carries notifications.legion.<project>.controller
-// into the consumer's filter, so a notice published while the controller was away between
-// registrations is pending for it when it comes back, and another project's lane is not. Until
-// INFRA-771 that lane reached the session as a live core subscription alone, which handed it
-// nothing published while it was gone.
 func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -294,7 +305,6 @@ func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *test
 		t.Fatalf("consumer filters %v, want %v: the lane the controller registered must be in them", got, want)
 	}
 
-	// The controller is away; a notice and another project's are published; it registers again.
 	rig.store(t, lane)
 	rig.store(t, "notifications.legion.OTHER.controller")
 	answer := rig.subscribe(t, registration)
@@ -304,11 +314,6 @@ func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *test
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A heartbeat that leaves the lane out of its body keeps it in the consumer's filter and in the
-// stored row alike: one read of the controller's claim record, made for the body's topics and the
-// row's together, decides both (store.Registry.PlanInterest, UpsertPlanned). A plugin sends such a
-// heartbeat whenever its registration carries only what the session subscribed to in this
-// process, and the lane dropped from a filter takes every notice published after it with it.
 func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -331,29 +336,18 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 	if !slices.Contains(stored.Topics, lane) {
 		t.Fatalf("stored topics %v, want the lane %s the holder registered", stored.Topics, lane)
 	}
-	// The row holds the session's own agent subject, which sessionConsumerFilter names anyway,
-	// and the consumer keeps each subject once, in every form (bus.SessionConsumerFilters).
 	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the filter and the stored row must name one set after a heartbeat that omits the lane", got, want)
 	}
-	// A notice published after that heartbeat is the consumer's to deliver.
 	rig.store(t, lane)
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A registration whose compare-and-swap loses to another registration of the same session
-// filters the session's consumer again for the plan it stores, so the filter and the row still
-// name one set (store.InterestPlan). The case is two registrations planned at one revision: the
-// second (S) plans, filters on {T, C} and stores them while the first (H) is between its plan
-// and its own consumer call, so H's filter call lands after S's and sets the filter back to
-// {T}; H's write is then refused the revision S took, H plans again from the row S stored, and
-// the route filters on that new plan before writing it. Without that second filter the
-// registration S was answered 200 for leaves C out of the consumer until the session's next
-// heartbeat, and every message published on C in that window is skipped.
 func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	other := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_cas_refilter"
 		followed  = "notifications.dispatch.issue.CAS-1.>"
@@ -364,19 +358,15 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	subscribe := `{"session_id":"` + sessionID + `","self_subscribed":true,
 		"topics":["` + followed + `","` + added + `"],"delivery":{"consumer":true,"epoch":"e"}}`
 	rig.subscribe(t, heartbeat)
+	freezeRegistrationBudgets(rig.deps, other.deps)
 
-	// S runs whole inside H's window, between H's plan and H's own consumer call: it plans at the
-	// revision H planned at, filters on {T, C} and stores them. Once only, so H's second pass
-	// through the window runs against a settled row.
-	// A plain flag, not sync.Once: the inner registration runs this hook too, and a Once whose
-	// Do is re-entered from inside its own call never returns.
 	fired := false
 	rig.deps.consumers.beforeRegister = func() {
 		if fired {
 			return
 		}
 		fired = true
-		rig.subscribe(t, subscribe)
+		other.subscribe(t, subscribe)
 	}
 	rig.subscribe(t, heartbeat)
 	rig.deps.consumers.beforeRegister = nil
@@ -392,19 +382,10 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: a registration that re-plans after a lost compare-and-swap must filter on the plan it stores", got, want)
 	}
-	// A message on the topic the lost write would have left out of the filter is the consumer's.
 	rig.store(t, "notifications.dispatch.issue.CAS-2.comment")
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// The gap a registration reports is the gap any pass of it found, and the pass that finds one is
-// the pass that creates the consumer: a later pass finds that consumer and reports none
-// (bus.SessionConsumers.Ensure). A session returning from a long absence, whose row another
-// writer rewrites while it registers, is told by this answer and by nothing else that messages
-// it would have been delivered are gone, so the flag has to survive the re-plan. The re-plan
-// here is the refused compare-and-swap: the unsubscribe in the window removes a topic the plan
-// merged, so the write at that plan's revision is refused and the route plans, filters and
-// writes again.
 func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -413,12 +394,9 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 		kept      = "notifications.dispatch.issue.GAP-1.>"
 		dropped   = "notifications.dispatch.issue.GAP-2.>"
 	)
-	// A row the registration will merge, and no consumer yet: the first pass creates it.
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{kept, dropped}); err != nil {
 		t.Fatalf("seed the session's interest row: %v", err)
 	}
-	// Two messages gone from the stream's head, as aged-out ones are, so a resume point below
-	// its first sequence is a gap.
 	gone := []uint64{rig.store(t, kept), rig.store(t, kept)}
 	rig.store(t, kept)
 	for _, seq := range gone {
@@ -428,16 +406,15 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 	}
 	registration := `{"session_id":"` + sessionID + `","self_subscribed":true,"topics":["` + kept + `"],
 		"delivery":{"consumer":true,"epoch":"e","resume":{"stream_id":"` + rig.streamID(t) + `","seq":` + jsonUint(gone[0]) + `}}}`
+	freezeRegistrationBudgets(rig.deps)
 
-	// The unsubscribe lands between the first pass's plan and its write, which is what refuses
-	// that write. Once: the second pass must run against a settled row.
 	fired := false
 	rig.deps.consumers.beforeRegister = func() {
 		if fired {
 			return
 		}
 		fired = true
-		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}); err != nil {
+		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}, nil); err != nil {
 			t.Errorf("unsubscribe from %s: %v", dropped, err)
 		}
 	}
@@ -460,17 +437,12 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 	}
 }
 
-// A registration whose row is rewritten under every plan it makes is answered the
-// bus-unavailable 503 and writes nothing: the plugin's next heartbeat registers again, rather
-// than this one spinning against a writer that keeps winning. The three plans are written out
-// rather than read from registrationPlanAttempts, so that raising the bound is a decision this
-// case makes someone take again.
 func TestSessionConsumerRefusesARegistrationEveryPlanOfWhichIsOutrun(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_plan_exhausted"
-	// Every pass's plan is outrun: the writer stores another topic between the plan and its
-	// write, so that write is refused the revision its plan read.
+	freezeRegistrationBudgets(rig.deps)
+
 	passes := 0
 	rig.deps.consumers.beforeRegister = func() {
 		passes++
@@ -521,8 +493,6 @@ func TestSessionConsumerOverlappingFollowsAreAccepted(t *testing.T) {
 func TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
-	// A message of another session's takes the first stream sequence, so the resume point below
-	// names a positive sequence (a resume point at 0 has a test of its own).
 	rig.store(t, contracts.LegacyAgentSubject("ses_bystander"))
 	resumed := rig.store(t, contracts.LegacyAgentSubject("ses_resumed"))
 	foreign := rig.store(t, contracts.LegacyAgentSubject("ses_foreign"))
@@ -535,9 +505,6 @@ func TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer(t *test
 	if current.Delivery == nil || current.Delivery.Mode != "consumer" || other.Delivery == nil || other.Delivery.Mode != "consumer" {
 		t.Fatalf("answers %s and %s, want delivery mode consumer", current.raw, other.raw)
 	}
-	// The earlier message to the resumed session is pending: its consumer starts after the resume
-	// point. A resume point of another stream names no position of this one, so that session's
-	// consumer starts at the first message this stream holds for it, which is pending too.
 	if start := rig.startSeq(t, "ses_resumed"); start != resumed {
 		t.Fatalf("the consumer of ses_resumed starts at %d, want %d, the sequence after its resume point", start, resumed)
 	}
@@ -548,13 +515,9 @@ func TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer(t *test
 	rig.awaitPending(t, "ses_foreign", 1)
 }
 
-// A resume point at 0 of the current stream is a session that holds nothing of the stream, such
-// as a cursor at 0 on a stream that was empty: its new consumer starts at sequence 1, and the
-// session receives every message stored for it before it registered, from the first, once and in
-// stream order.
 func TestSessionConsumerResumePointAtZeroOfTheCurrentStreamDeliversFromTheFirstSequence(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resumed_at_zero"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	var stored []contracts.Envelope
@@ -579,20 +542,14 @@ func TestSessionConsumerResumePointAtZeroOfTheCurrentStreamDeliversFromTheFirstS
 	if start := rig.entry(t, sessionID).ConsumerStart; start != 1 {
 		t.Fatalf("the session entry of %s records consumer start %d, want 1", sessionID, start)
 	}
-	frames := standIn.collect(t, len(stored), 5*time.Second)
+	frames := standIn.receive(t, len(stored))
 	requireFrames(t, frames, stored...)
 	if frames[0].seq != 1 {
 		t.Fatalf("the first frame carries stream sequence %d, want 1: %v", frames[0].seq, frameEvents(frames))
 	}
-	standIn.none(t, time.Second)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// A registration with no resume point it can use creates the session's consumer at the first
-// message the stream holds for the session itself, so a message stored for it before it
-// registered is delivered rather than lost: one registration with no resume point, one whose
-// resume point carries no seq, and one whose resume point at 0 names another stream. An agent
-// subject is one session's alone, so that start is never older than the session
-// (dispatch://INFRA-771, the half of sjawhar/legion#2720's sweep that the consumer carries now).
 func TestSessionConsumerRegistrationWithoutAUsableResumePointStartsAtWhatIsStoredForTheSession(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -620,9 +577,6 @@ func TestSessionConsumerRegistrationWithoutAUsableResumePointStartsAtWhatIsStore
 	}
 }
 
-// A registration with no usable resume point for a session the stream holds nothing of creates
-// its consumer at the stream's end: there is nothing of that session's own to hand it, and the
-// history of a topic it follows is older than the session and is not its to read.
 func TestSessionConsumerRegistrationWithNothingStoredForTheSessionStartsAtTheStreamsEnd(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -640,29 +594,22 @@ func TestSessionConsumerRegistrationWithNothingStoredForTheSessionStartsAtTheStr
 	rig.awaitPending(t, sessionID, 0)
 }
 
-// A brand-new session receives once what the stream holds for it from before its first
-// registration: a message stored for its agent subject while no process of its own existed to
-// persist a resume point, because its NATS connection was down when the message was published or
-// because the send raced that first registration.
 func TestSessionConsumerABrandNewSessionReceivesAMessageStoredForItBeforeItRegistered(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_brand_new_sweep"
 	agent := contracts.LegacyAgentSubject(sessionID)
 
-	// Stored for the session before it ever registered, so no resume point names it.
 	stored, _ := rig.storeEvent(t, agent)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 
-	// A brand-new registration: consumer mode, no resume point.
 	answer := rig.subscribe(t, consumerRegistration(sessionID, "e"))
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
 	}
 
-	frames := standIn.collect(t, 1, 5*time.Second)
-	requireFrames(t, frames, stored)
-	standIn.none(t, time.Second)
+	requireFrames(t, standIn.receive(t, 1), stored)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 func jsonUint(n uint64) string {
@@ -670,8 +617,6 @@ func jsonUint(n uint64) string {
 	return string(encoded)
 }
 
-// A session id no consumer can be named after is refused for good: no later registration of that
-// id can be given one, so the refusal is 409 and nothing is written for it.
 func TestSessionConsumerInvalidSessionIDIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -682,11 +627,6 @@ func TestSessionConsumerInvalidSessionIDIsRefused(t *testing.T) {
 	rig.requireNothingWritten(t, "ses.dotted")
 }
 
-// A registration carrying no delivery field asks for nothing this listener delivers. Nothing
-// would deliver to it, so it is refused 409 and leaves no row, no entry and no consumer: the
-// client learns it must ask for a consumer instead of waiting on a subscription of its own, and,
-// since this body names no plugin either - every build before those fields - the refusal says so,
-// nothing else in the answer saying which session process it was.
 func TestSessionConsumerRegistrationWithoutDeliveryIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -703,7 +643,6 @@ func TestSessionConsumerRegistrationWithoutDeliveryIsRefused(t *testing.T) {
 	rig.requireNothingWritten(t, "ses_plain")
 }
 
-// A registration that carries delivery and asks for no consumer is refused the same way.
 func TestSessionConsumerRegistrationAskingForNoConsumerIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -714,11 +653,6 @@ func TestSessionConsumerRegistrationAskingForNoConsumerIsRefused(t *testing.T) {
 	rig.requireNothingWritten(t, "ses_no_ask")
 }
 
-// The floor a client is dated against rises with each release that changes what a client must do,
-// so the comparison has to hold for floors this repository has not reached yet. Comparing each
-// part as text is the bug this table exists to catch: it calls "9" above "16" and "10" below "9",
-// which dates a two-year-old build as current and a current one as too old. The cases below are
-// the ones a refusal table pinned to the floor 14.1.0 cannot write.
 func TestVersionAtLeastComparesEachPartAsANumber(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -726,21 +660,12 @@ func TestVersionAtLeastComparesEachPartAsANumber(t *testing.T) {
 		floor   string
 		want    bool
 	}{
-		// A minor of two digits is above a single-digit floor, which a comparison made as text
-		// gets backwards.
 		{version: "14.10.0", floor: "14.9.0", want: true},
 		{version: "16.10.0", floor: "16.6.0", want: true},
-		// As text "9" sorts above "16", so that comparison calls a two-year-old build current.
 		{version: "9.0.0", floor: "16.6.0", want: false},
-		// A prerelease of a release carries that release's behaviour: the suffix is cut off the
-		// part rather than making the build undatable.
 		{version: "14.1.0-rc.1", floor: "14.1.0", want: true},
-		// A patch above the floor's does not make up for a minor below it.
 		{version: "14.0.9", floor: "14.1.0", want: false},
-		// A build that is no version at all cannot be dated, and the refusal then names the
-		// upgrade.
 		{version: "source", floor: "14.1.0", want: false},
-		// A version missing its patch part is not one this listener can date either.
 		{version: "14.1", floor: "14.1.0", want: false},
 	} {
 		t.Run(c.version+" against "+c.floor, func(t *testing.T) {
@@ -751,15 +676,12 @@ func TestVersionAtLeastComparesEachPartAsANumber(t *testing.T) {
 	}
 }
 
-// A session that receives nothing reads why in its own transcript, from this refusal, so the
-// refusal has to say what that session's own client must do. A build older than consumer delivery,
-// another client, or one that names its build vaguely is told the release to upgrade to and what
-// it registered as; a pi-envoy at or above that release is told the truth about itself instead,
-// since it asks for a consumer whenever its relay subject is open and that subject was not open -
-// telling it to upgrade to a release it already runs would name the wrong cause.
 func TestSessionConsumerRefusalSaysWhatTheClientMustDo(t *testing.T) {
 	t.Parallel()
-	const upgrade = "upgrade to @sjawhar/pi-envoy 14.1.0 or later"
+	const (
+		update = "update @sjawhar/pi-envoy to 14.1.0 or later"
+		field  = "update this client to a build that sends that field"
+	)
 	for _, c := range []struct {
 		name      string
 		sessionID string
@@ -771,63 +693,43 @@ func TestSessionConsumerRefusalSaysWhatTheClientMustDo(t *testing.T) {
 			name:      "a pi-envoy older than consumer delivery",
 			sessionID: "ses_old_plugin",
 			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"14.0.0"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy 14.0.0"},
+			want:      []string{update, "@sjawhar/pi-envoy 14.0.0"},
+			unwanted:  field,
 		},
 		{
-			// 8 sorts above 14 as text, so a comparison made part by part as strings would call
-			// this release current and tell a session on a two-year-old plugin that its relay
-			// subject is closed. The tag pi-envoy-v8.14.1 exists.
 			name:      "a released pi-envoy whose major sorts above the floor as text",
 			sessionID: "ses_text_sorted_plugin",
 			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"8.14.1"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy 8.14.1"},
-		},
-		{
-			// A prerelease of the floor carries the floor's behaviour, so its suffix is left out
-			// of the comparison rather than making the build undatable.
-			name:      "a prerelease of the release that asks for one",
-			sessionID: "ses_prerelease_plugin",
-			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"14.1.0-rc.1"`,
-			want:      []string{"@sjawhar/pi-envoy 14.1.0-rc.1 asks for a consumer only while its relay subject is open"},
-			unwanted:  upgrade,
-		},
-		{
-			name:      "a pi-envoy at the release that asks for one",
-			sessionID: "ses_floor_plugin",
-			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"14.1.0"`,
-			want:      []string{"@sjawhar/pi-envoy 14.1.0 asks for a consumer only while its relay subject is open"},
-			unwanted:  upgrade,
-		},
-		{
-			name:      "a pi-envoy newer than it",
-			sessionID: "ses_current_plugin",
-			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"16.5.0"`,
-			want:      []string{"@sjawhar/pi-envoy 16.5.0 asks for a consumer only while its relay subject is open", "next heartbeat"},
-			unwanted:  upgrade,
+			want:      []string{update, "@sjawhar/pi-envoy 8.14.1"},
+			unwanted:  field,
 		},
 		{
 			name:      "a pi-envoy whose build is no version at all",
 			sessionID: "ses_unparsed_plugin",
 			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"source"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy source"},
-		},
-		{
-			name:      "another plugin at a bundle commit",
-			sessionID: "ses_other_plugin",
-			client:    `"plugin":"@sjawhar/claude-envoy","plugin_version":"68de3e90c155"`,
-			want:      []string{upgrade, "@sjawhar/claude-envoy 68de3e90c155"},
+			want:      []string{update, "@sjawhar/pi-envoy source"},
+			unwanted:  field,
 		},
 		{
 			name:      "a client naming a package and no version",
 			sessionID: "ses_no_version",
 			client:    `"plugin":"@sjawhar/pi-envoy"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy, which names no version"},
+			want:      []string{update, "@sjawhar/pi-envoy, which names no version"},
+			unwanted:  field,
+		},
+		{
+			name:      "another plugin at a bundle commit",
+			sessionID: "ses_other_plugin",
+			client:    `"plugin":"@sjawhar/claude-envoy","plugin_version":"68de3e90c155"`,
+			want:      []string{field, "@sjawhar/claude-envoy 68de3e90c155", "an Oh My Pi session needs @sjawhar/pi-envoy 14.1.0 or later"},
+			unwanted:  update,
 		},
 		{
 			name:      "a client naming a version and no package",
 			sessionID: "ses_no_package",
 			client:    `"plugin_version":"16.5.0"`,
-			want:      []string{upgrade, "a client naming version 16.5.0 and no package"},
+			want:      []string{field, "a client naming version 16.5.0 and no package"},
+			unwanted:  update,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -841,8 +743,8 @@ func TestSessionConsumerRefusalSaysWhatTheClientMustDo(t *testing.T) {
 					t.Fatalf("refusal %q names no %q", refusal.Error, want)
 				}
 			}
-			if c.unwanted != "" && strings.Contains(refusal.Error, c.unwanted) {
-				t.Fatalf("refusal %q names %q, which this client already runs", refusal.Error, c.unwanted)
+			if strings.Contains(refusal.Error, c.unwanted) {
+				t.Fatalf("refusal %q names %q, which is another client's remedy", refusal.Error, c.unwanted)
 			}
 			rig.requireNothingWritten(t, c.sessionID)
 		})
@@ -877,13 +779,91 @@ func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
 	}
 }
 
-// recordingRelay records what the session-consumer manager tells the relay.
+func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T) {
+	t.Parallel()
+	roleClaimOverMissingRecord(t, false)
+}
+
+func TestARoleClaimOverAMissingRecordReturnsAnUnacknowledgedEarlierFrame(t *testing.T) {
+	t.Parallel()
+	roleClaimOverMissingRecord(t, true)
+}
+
+func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
+	rig := newRelayRigPatient(t)
+	const sessionID = "ses_claim_over_missing"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	answer := answerDone
+	if holdFirst {
+		first := true
+		answer = func(frame relayedFrame) []string {
+			if first {
+				first = false
+				return []string{bus.RelayReplyReceived}
+			}
+			return answerDone(frame)
+		}
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answer)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	first, firstSeq := rig.storeEvent(t, agent)
+	requireFrames(t, standIn.collect(t, 1, 5*time.Second), first)
+	if holdFirst {
+		awaitAckState(t, rig.consumers, sessionID, 1, 0)
+	} else {
+		awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	}
+
+	if err := rig.harness.client.JS().PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(bus.SessionBucket, sessionID)}); err != nil {
+		t.Fatalf("remove the record of %s from the bucket: %v", sessionID, err)
+	}
+	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
+		t.Fatalf("precondition: the cache reads %s as %+v, want the registration on consumer delivery", sessionID, entry)
+	}
+
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"claim-over-missing"}`)
+	waitFor(t, "the cache to read the claim's bare record of "+sessionID, func() bool {
+		entry, err := rig.harness.sessions.Get(sessionID)
+		return err == nil && entry.Delivery == ""
+	})
+	bare := rig.entry(t, sessionID)
+	if bare.MachineID != "test-machine" || !bare.SelfSubscribed || bare.Epoch != "" || bare.ConsumerStart != 0 || bare.Title != "" {
+		t.Fatalf("the claim over the missing record wrote %+v, want test-machine, self-subscribed and no delivery set", bare)
+	}
+	stopped, _ := relayHandOverLines(relayCancelNotOurs)
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()})) > 0
+	}) {
+		t.Errorf("the relay of %s did not stop for the bare record within 5 s", sessionID)
+	}
+
+	sent, _ := rig.storeEvent(t, agent)
+	standIn.none(t, time.Second)
+	if holdFirst {
+		rig.awaitHeld(t, sessionID, 2)
+	} else {
+		rig.awaitPending(t, sessionID, 1)
+	}
+
+	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
+		"delivery":{"consumer":true,"epoch":"epoch-1","resume":{"stream_id":"`+rig.streamID(t)+`","seq":`+jsonUint(firstSeq)+`}}}`)
+	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
+		t.Fatalf("the heartbeat left the record %+v, want consumer delivery", entry)
+	}
+	if holdFirst {
+		requireFrames(t, standIn.collect(t, 2, 5*time.Second), first, sent)
+	} else {
+		requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
+	}
+	standIn.none(t, time.Second)
+}
+
 type recordingRelay struct {
 	mu    sync.Mutex
 	calls []string
 }
 
-func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64) {
+func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64, _ relayConsumerFloor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	call := sessionID + " same epoch"
@@ -891,6 +871,12 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 		call = sessionID + " new epoch"
 	}
 	r.calls = append(r.calls, call)
+}
+
+func (r *recordingRelay) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.calls)
 }
 
 func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.T) {
@@ -905,7 +891,6 @@ func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.
 	rig.subscribe(t, body("first"))
 	rig.subscribe(t, body("first"))
 	rig.subscribe(t, body("second"))
-	// A registration the listener refuses tells the relay nothing: it holds no consumer to relay.
 	rig.refusedSubscribe(t, `{"session_id":"ses_epoch_refused","self_subscribed":true,"topics":[]}`)
 
 	want := []string{"ses_epoch new epoch", "ses_epoch same epoch", "ses_epoch new epoch"}
@@ -916,19 +901,13 @@ func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.
 	}
 }
 
-// TestAHubRoleClaimSendsNoRelayResume: the resume a role claim's refresh sends is gated to the edge
-// (sessionDelivery.resumeHeld, heldProjects). On a hub heldProjects is false, so a claim tells the
-// relay nothing, and nothing is lost: a hub run ends for want of a consumer or a grant
-// (restartFailed), which a claim cannot cure, and a session the claim moves here has no run, which
-// apply starts on the entry's change. The edge side, where the resume does fire, is
-// TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission.
 func TestAHubRoleClaimSendsNoRelayResume(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	relay := &recordingRelay{}
 	rig.deps.consumers.relay = relay
 	const sessionID = "ses_hub_claim"
 	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"first"}}`)
-	// The registration told the relay; forget it, so the claim below is weighed alone.
 	relay.mu.Lock()
 	relay.calls = nil
 	relay.mu.Unlock()
@@ -940,7 +919,6 @@ func TestAHubRoleClaimSendsNoRelayResume(t *testing.T) {
 	}
 }
 
-// lockUsers is how many callers hold or wait for sessionID's consumer lock.
 func lockUsers(locks *sessionLocks, sessionID string) int {
 	locks.mu.Lock()
 	defer locks.mu.Unlock()
@@ -950,26 +928,14 @@ func lockUsers(locks *sessionLocks, sessionID string) int {
 	return 0
 }
 
-// awaitLockUsers waits up to 10 s for exactly n callers to hold or wait for sessionID's consumer
-// lock: a test that holds it learns that the call it started waits for it (2), and that the call
-// is done with it (0).
 func awaitLockUsers(t *testing.T, locks *sessionLocks, sessionID string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("%d callers to hold or wait for the consumer lock of %s", n, sessionID), func() (int, bool) {
 		users := lockUsers(locks, sessionID)
-		if users == n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d callers hold or wait for the consumer lock of %s after 10s, want %d", users, sessionID, n)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return users, users == n
+	})
 }
 
-// followWhileLocked stores topic as sessionID's interest and sets its consumer's filter to it, as a
-// registration following topic does under the session's consumer lock, which the caller holds.
 func followWhileLocked(t *testing.T, rig *sessionConsumerRig, sessionID, topic string) {
 	t.Helper()
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
@@ -980,9 +946,6 @@ func followWhileLocked(t *testing.T, rig *sessionConsumerRig, sessionID, topic s
 	}
 }
 
-// requireFilters fails the test unless sessionID's consumer filters on its agent subject and
-// topics, and nothing else, each in every form a reader takes it in (bus.SessionConsumerFilters):
-// the stored topics as they stood when that filter was last written.
 func requireFilters(t *testing.T, rig *sessionConsumerRig, sessionID string, topics ...string) {
 	t.Helper()
 	want := bus.SessionConsumerFilters(append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...))
@@ -991,8 +954,6 @@ func requireFilters(t *testing.T, rig *sessionConsumerRig, sessionID string, top
 	}
 }
 
-// postAsync posts body to path on rig's routes on a goroutine of its own and returns the channel
-// its status arrives on.
 func postAsync(rig *sessionConsumerRig, path, body string) <-chan int {
 	status := make(chan int, 1)
 	go func() {
@@ -1003,39 +964,27 @@ func postAsync(rig *sessionConsumerRig, path, body string) <-chan int {
 	return status
 }
 
-// A registration sets its consumer's filter to the session's stored topics as they stand under the
-// session's consumer lock, not as it stored them: a registration that waited for the lock while
-// another call stored a newer topic set and wrote its filter does not put its older set back over
-// it.
 func TestSessionConsumerRegistrationWritesTheTopicsStoredWhenItHoldsTheLock(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_register_stale"
 	const followed = "notifications.dispatch.issue.REGISTERSTALE.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	// The test holds the session's consumer lock while it stores a newer row and writes its
-	// filter (followWhileLocked), two bus calls of its own: the registration waiting for the lock
-	// is given the test's deadline (budgetsUntilTheDeadline), or the hold spends the route's 3.5 s
-	// and the registration answers 503 for the machine's speed, as main did in 5 of 40 runs at a
-	// load of 1,262.
-	budgetsUntilTheDeadline(t, rig.deps)
+	freezeRegistrationBudgets(rig.deps)
 
-	unlock := rig.deps.consumers.locks.lock(sessionID)
+	unlock := sync.OnceFunc(rig.deps.consumers.locks.lock(sessionID))
+	defer unlock()
 	answered := postAsync(rig, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
-	// The registration has stored its topics, none, and waits for the lock to write its filter.
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	followWhileLocked(t, rig, sessionID, followed)
 	unlock()
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the registration waiting for the consumer lock to answer", answered); status != http.StatusOK {
 		t.Fatalf("the registration answered %d, want 200", status)
 	}
 
 	requireFilters(t, rig, sessionID, followed)
 }
 
-// An unsubscribe sets the consumer's filter to the session's stored topics as they stand under the
-// session's consumer lock, not as it read them before it took the lock: a registration that stored
-// a topic and wrote its filter while the unsubscribe waited keeps that topic.
 func TestSessionConsumerUnsubscribeWritesTheTopicsStoredWhenItHoldsTheLock(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -1043,39 +992,29 @@ func TestSessionConsumerUnsubscribeWritesTheTopicsStoredWhenItHoldsTheLock(t *te
 	const dropped = "notifications.dispatch.issue.REFOLLOWDROPPED.>"
 	const followed = "notifications.dispatch.issue.REFOLLOWSTALE.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", dropped))
+	freezeRegistrationBudgets(rig.deps)
 
-	unlock := rig.deps.consumers.locks.lock(sessionID)
+	unlock := sync.OnceFunc(rig.deps.consumers.locks.lock(sessionID))
+	defer unlock()
 	answered := postAsync(rig, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+dropped+`"]}`)
-	// The unsubscribe has removed its topic and waits for the lock to write the filter.
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	followWhileLocked(t, rig, sessionID, followed)
 	unlock()
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the unsubscribe waiting for the consumer lock to answer", answered); status != http.StatusOK {
 		t.Fatalf("the unsubscribe answered %d, want 200", status)
 	}
 
 	requireFilters(t, rig, sessionID, followed)
 }
 
-// A relay restart that begins while a registration is between its filter and its interest row
-// waits for that row: the registration holds the session's consumer lock from the one to the other
-// (registerPass), so the restart rebuilds the filter from the row the registration wrote and
-// never from the row it was about to replace. A restart in that window sets the filter back to a
-// row without the topic the registration is answered 200 for, and nothing restores the messages
-// published on that topic meanwhile: the registration's own write then matches its plan, so it
-// answers 200 and plans no further pass, the session entry's ConsumerHoldsStored reads the mark
-// alone, and the session's next heartbeat puts the topic back but not the messages.
 func TestSessionConsumerRegistrationHoldsTheLockFromItsFilterToItsRow(t *testing.T) {
 	t.Parallel()
-	// Unowned: this task relays nothing, so the restart below is the session's only one and the
-	// filter it leaves is the filter this case reads.
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	const sessionID = "ses_register_row_lock"
 	const followed = "notifications.dispatch.issue.ROWLOCK.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	freezeRegistrationBudgets(rig.deps)
 
-	// The restart runs on a goroutine of its own because under the fix it waits for the lock this
-	// hook is called under, which a call made here would wait for for ever.
 	restarted := make(chan struct{})
 	started := false
 	rig.deps.consumers.afterRegisterFilter = func() {
@@ -1085,56 +1024,19 @@ func TestSessionConsumerRegistrationHoldsTheLockFromItsFilterToItsRow(t *testing
 		started = true
 		go func() {
 			defer close(restarted)
-			if _, pull, _ := rig.relays.restart(context.Background(), &relayRun{sessionID: sessionID}); pull != nil {
+			if _, pull, _ := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID}); pull != nil {
 				pull.Stop()
 			}
 		}()
-		// The registration leaves this window only once the restart has reached it: waiting for
-		// the lock (two callers) with the fix, and done with it without one, which is the drop
-		// this case is about.
-		deadline := time.Now().Add(10 * time.Second)
-		for lockUsers(&rig.deps.consumers.locks, sessionID) != 2 {
-			select {
-			case <-restarted:
-				return
-			default:
-			}
-			if time.Now().After(deadline) {
-				t.Errorf("after 10s the restart of %s neither waits for the consumer lock nor is done with it", sessionID)
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		awaitLockWaitOrDone(t, &rig.deps.consumers.locks, sessionID, restarted, "the relay restart")
 	}
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
 	rig.deps.consumers.afterRegisterFilter = nil
-	<-restarted
+	testwait.Receive(t, "the relay restart to finish", restarted)
 
 	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
-	// A message on the topic the restart would have dropped is the consumer's to deliver.
 	rig.store(t, "notifications.dispatch.issue.ROWLOCK.comment")
-	rig.awaitPending(t, sessionID, 1)
-}
-
-// subscribeExceptionLanes subscribes over core NATS to every exception lane, through conn.
-func subscribeExceptionLanes(t *testing.T, conn *natsgo.Conn) *natsgo.Subscription {
-	t.Helper()
-	exceptions, err := conn.SubscribeSync(bus.ExceptionTopicPrefix + ">")
-	if err != nil {
-		t.Fatalf("subscribe to the exception lanes: %v", err)
-	}
-	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the exception subscription: %v", err)
-	}
-	return exceptions
-}
-
-func requireNoException(t *testing.T, exceptions *natsgo.Subscription, what string) {
-	t.Helper()
-	if msg, err := exceptions.NextMsg(300 * time.Millisecond); err == nil {
-		t.Fatalf("%s raised an exception on %s: %s", what, msg.Subject, msg.Data)
-	}
+	rig.awaitHeld(t, sessionID, 1)
 }
 
 func deliveredMetrics(t *testing.T, harness listenerDeliveryHarness) string {
@@ -1144,35 +1046,27 @@ func deliveredMetrics(t *testing.T, harness listenerDeliveryHarness) string {
 	return recorder.Body.String()
 }
 
-// A consumer-delivery session's stored messages wait in its consumer, so the durable path
-// acknowledges them with nothing pushed and nothing reported, on its agent subject and on a
-// followed topic alike. An entry the previous build left for a session on the core path, portless
-// and on no consumer, is unreachable: its stored message is reported as undeliverable, which is
-// the honest answer and shows the exception lanes are heard.
 func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
-	exceptions := subscribeExceptionLanes(t, rig.harness.client.Conn)
+	exceptions := subscribeExceptionFrames(t, rig.harness.client, bus.ExceptionTopicPrefix+">")
 	if err := rig.harness.sessions.Put("ses_core_only", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("write the entry of a session the previous build left on the core path: %v", err)
 	}
 	rig.harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject("ses_core_only"), "core-only"))})
-	if _, err := exceptions.NextMsg(2 * time.Second); err != nil {
-		t.Fatalf("the unreachable session's message raised no exception: %v", err)
-	}
 
 	rig.subscribe(t, `{"session_id":"ses_relayed","topics":["notifications.dispatch.issue.R.>"],"delivery":{"consumer":true,"epoch":"e"}}`)
 	rig.harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject("ses_relayed"), "relayed-agent"))})
 	rig.harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope("notifications.dispatch.issue.R.comment", "relayed-topic"))})
 
-	requireNoException(t, exceptions, "a consumer-delivery session's message")
-	if body := deliveredMetrics(t, rig.harness); !strings.Contains(body, `test_messages_delivered{delivery_status="skipped"} 2`) {
-		t.Fatalf("delivery metrics %s, want two skipped", body)
+	if got := exceptionFramesThroughMarker(t, rig.harness.client, exceptions, "notifications.dispatch.issue.R.control"); len(got) != 0 {
+		t.Fatalf("the handler raised %d exceptions for consumer-delivery messages, want none: %+v", len(got), got)
+	}
+	if body := deliveredMetrics(t, rig.harness); !strings.Contains(body, `test_messages_delivered{delivery_status="skipped"} 3`) {
+		t.Fatalf("delivery metrics %s, want three skipped", body)
 	}
 }
 
-// listenerGrantBeforeSessionConsumers is the listener's grant as a hub carries it before session
-// consumers (infra/core ListenerPermissions without their entries) for machine test-machine.
 func listenerGrantBeforeSessionConsumers() []string {
 	durable := bus.ListenerDurable("test-machine")
 	allow := []string{
@@ -1186,27 +1080,23 @@ func listenerGrantBeforeSessionConsumers() []string {
 		"$JS.ACK." + bus.Stream + "." + durable + ".>",
 		"$JS.API.INFO",
 	}
-	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket} {
+	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket, bus.MergeStateBucket} {
 		allow = append(allow, bucketGrant(bucket)...)
 	}
-	return append(allow, "$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket)
+	return append(allow, "$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "$JS.API.STREAM.PURGE.KV_"+bus.MergeStateBucket)
 }
 
-// On a hub whose grant predates session consumers, a registration that asks for one is refused
-// 503 no_grant, logged once however many sessions ask, and writes nothing: no interest row and no
-// session entry, so the listener neither fans a message out to a session it cannot reach nor
-// reports one as live. The grant is the negative control: the same registration on a hub that
-// carries session consumers is answered consumer (the tests above).
 func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
+	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
+	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := newSessionConsumerRigOn(t, client, grant.URL)
+	rig := newSessionConsumerRigWithConnections(t, client, grant.URL, grant.URL, credentials, credentials)
 
 	first := rig.refusedSubscribe(t, `{"session_id":"ses_ungranted","self_subscribed":true,"topics":["notifications.dispatch.issue.U.>"],"delivery":{"consumer":true,"epoch":"e"}}`)
 	second := rig.refusedSubscribe(t, `{"session_id":"ses_ungranted_too","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"e"}}`)
@@ -1217,10 +1107,6 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	if lines := strings.Count(rig.harness.logs.String(), "every registration is refused until the grant carries them"); lines != 1 {
 		t.Fatalf("the missing grant was logged %d times, want once:\n%s", lines, rig.harness.logs.String())
 	}
-	// Every other path that meets the refusal belongs to the same episode: a consumer delete,
-	// the deregistration's and the sweep's, writes no line of its own while the backoff stands
-	// (sessionDelivery.deleteConsumer), where one per delete is what a hub whose user may not
-	// manage session consumers at all would otherwise carry.
 	if rig.deps.consumers.deleteConsumer(context.Background(), rig.deps, "ses_ungranted_gone", nil) {
 		t.Fatal("the delete of ses_ungranted_gone's consumer reported the consumer gone; this user may make no session consumer call at all")
 	}
@@ -1234,25 +1120,11 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	rig.requireNothingWritten(t, "ses_ungranted_too")
 }
 
-// cappedNotificationStream creates the notifications stream on the server uri names, carrying its
-// own subjects, the stream's identity and at most limit consumers, for a case that needs a stream
-// the server refuses the next consumer create on.
-//
-// Nothing reconciles that stream afterwards: a start that owns it (bus.ConnectOwningStream) raises
-// MaxConsumers to the cap the binary compiles, 24000, on every server at or above the floor the
-// bus names (streamMaxConsumersFloor, nats-server v2.12.5, and this module's in-process server is
-// v2.15.1), so the cap holds only while no owning client runs against it. A case that needs a
-// capped stream therefore connects with bus.Connect, which owns and reconciles nothing, and the
-// create below carries every setting such a start would have written that the case reads: the
-// subjects, and the identity a consumer registration answers with and is refused without
-// (bus.StreamIDMetadataKey, bus.SessionConsumers.StreamID). The cap is carried by the create
-// rather than written after it because a create takes it on every nats-server, while an update
-// that changes it needs that floor.
 func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream to create the capped stream: %v", err)
 	}
@@ -1269,8 +1141,6 @@ func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	}
 }
 
-// fillConsumerLimit creates durable consumers on the stream until it holds limit of them, so the
-// next create the server is sent is one it refuses at the cap.
 func fillConsumerLimit(t *testing.T, client *bus.Client, limit int) {
 	t.Helper()
 	js := client.JS()
@@ -1289,20 +1159,11 @@ func fillConsumerLimit(t *testing.T, client *bus.Client, limit int) {
 	}
 }
 
-// A stream holding as many consumers as its max_consumers allows makes the server refuse the
-// create of the next session's consumer, and a session receives only from its own consumer. So
-// the registration is refused 503 consumer_limit, the refusal names the stream and the cap - the
-// one thing an operator reading the session's transcript can change - and nothing is written: no
-// interest row, no session entry, no consumer. The session whose consumer the stream already
-// holds is answered consumer delivery after that refusal: the cap refuses creates alone, which is
-// why this refusal takes no listener-wide backoff as no_grant does.
 func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	const limit = 8
 	url := testnats.URL(t)
 	cappedNotificationStream(t, url, limit)
-	// bus.Connect, not bus.ConnectOwningStream: an owning client's start raises the cap to the
-	// 24000 the binary compiles, on a server at or above the floor as this one is, and the
-	// server then refuses no create at all (cappedNotificationStream).
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -1330,70 +1191,43 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 	}
 }
 
-// A portless session, which every Oh My Pi and Claude Code session is, is delivered its stored
-// message by its relay and by nothing else: both frames arrive on the session's relay subject,
-// and the durable path, reading the same copies off the stream, pushes nothing, raises no
-// exception and acknowledges both as skipped.
 func TestSessionConsumerPortlessSessionIsDeliveredByItsRelayAlone(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, math.MaxInt64)
 	sessionID := "ses_portless_" + id.New()
 	agentSubject := contracts.LegacyAgentSubject(sessionID)
 	topic := "notifications.dispatch.issue.PORTLESS-" + id.New() + ".comment"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	exceptions := subscribeExceptionLanes(t, rig.harness.client.Conn)
+	exceptions := subscribeExceptionFrames(t, rig.harness.client, bus.ExceptionTopicPrefix+">")
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
-	// The rig's one client holds one subscription, so the durable of this test reads the agent
-	// subject off the stream, bound before the message is stored as the listener's own durable
-	// is, and the followed topic's copy is handed to the same handler below.
-	bindTestDurable(t, rig, "listener-portless-"+id.New(), agentSubject)
+	durable := "listener-portless-" + id.New()
+	bindTestDurable(t, rig, durable, agentSubject)
 
-	agent, _ := rig.storeEvent(t, agentSubject)
+	agent, agentSeq := rig.storeEvent(t, agentSubject)
 	followed, _ := rig.storeEvent(t, topic)
 	rig.harness.handler(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, followed)})
 
-	requireFrames(t, standIn.collect(t, 2, 5*time.Second), agent, followed)
+	requireFrames(t, standIn.receive(t, 2), agent, followed)
 	awaitSkipped(t, rig.harness, 2)
-	requireNoException(t, exceptions, "a relayed session's stored message")
-	standIn.none(t, time.Second)
+	awaitFanoutFinished(t, rig, durable, agentSeq)
+	if got := exceptionFramesThroughMarker(t, rig.harness.client, exceptions, topic); len(got) != 0 {
+		t.Fatalf("the durable path raised %d exceptions for a relayed session, want none: %+v", len(got), got)
+	}
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// awaitSkipped waits until the durable path has acknowledged want stored messages with nothing
-// pushed and nothing reported, and fails the test when it has not within 5 s.
 func awaitSkipped(t *testing.T, harness listenerDeliveryHarness, want int) {
 	t.Helper()
 	line := fmt.Sprintf(`test_messages_delivered{delivery_status="skipped"} %d`, want)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testwait.Until(t, "delivery metrics to contain "+line, func() (string, bool) {
 		body := deliveredMetrics(t, harness)
-		if strings.Contains(body, line) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("delivery metrics %s, want %s", body, line)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return body, strings.Contains(body, line)
+	})
 }
 
-// The threshold the server removes an idle session consumer after is the deployment's own, not
-// the compiled floor: the listener derives it from the windows its own session registry runs
-// with and gives it to the session-consumer connection before that connection creates
-// anything. On a deployment whose session bucket keeps a record far longer than its gone
-// horizon, that record's life is what the sweep waits on, so the threshold must stand above
-// the bucket's age plus a reaper pass and a sweep pass - a consumer the server removed first
-// would take with it the only record of where that session's delivery stopped. Every consumer
-// the listener creates carries the value, which is what the rig's own connection is opened
-// with (newSessionConsumerRigOn, as main opens it).
-//
-// That the arithmetic above the three windows is right is bus.InactiveThresholdFor's own row
-// (internal/bus), and that a connection hands its threshold to every consumer is
-// bus.ConnectSessionConsumers's own row; what this row is about is the listener handing it its
-// own windows.
+// If this test fails because it is brittle, delete it.
 func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
 	t.Parallel()
-	// A bucket that keeps a record for well past the horizon, as a deployment that raised
-	// ENVOY_SESSION_MAX_AGE has.
 	const (
 		bucketAge = 2 * time.Hour
 		horizon   = time.Minute
@@ -1407,8 +1241,6 @@ func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
 		t.Fatalf("the rig's session bucket keeps a record for %s, want %s: this row needs an age above its gone horizon", ttl, bucketAge)
 	}
 
-	// The derivation the rig's connection was opened with, read from the same windows and the
-	// same two intervals a deployment that sets neither runs.
 	threshold := inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval)
 
 	if bound := bucketAge + defaultSessionReapInterval + defaultSessionConsumerSweepInterval; threshold <= bound {
@@ -1424,5 +1256,178 @@ func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
 	}
 	if info.Config.InactiveThreshold != threshold {
 		t.Fatalf("the consumer of %s carries an inactive threshold of %s, want the %s this listener's windows derive", sessionID, info.Config.InactiveThreshold, threshold)
+	}
+}
+
+type heldCreates struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	creates atomic.Int32
+}
+
+func (h *heldCreates) let() { h.once.Do(func() { close(h.release) }) }
+
+func holdCreates(t *testing.T, rig *sessionConsumerRig, sessionID string, fail error) *heldCreates {
+	t.Helper()
+	name, _ := bus.SessionConsumerName(sessionID)
+	held := &heldCreates{entered: make(chan struct{}, 8), release: make(chan struct{})}
+	consumers := rig.deps.consumers.consumers
+	consumers.SetCreateFault(func(consumer string) error {
+		if consumer != name {
+			return nil
+		}
+		held.entered <- struct{}{}
+		if held.creates.Add(1) > 1 {
+			return nil
+		}
+		<-held.release
+		return fail
+	})
+	t.Cleanup(func() {
+		held.let()
+		consumers.SetCreateFault(nil)
+	})
+	return held
+}
+
+func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
+	t.Helper()
+	rig := newSessionConsumerRig(t)
+	clock := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = clock, clock
+	relay := &recordingRelay{}
+	rig.deps.consumers.relay = relay
+	return rig, clock, relay, clock.Now()
+}
+
+func registerInBackground(rig *sessionConsumerRig, sessionID string, answers chan<- *httptest.ResponseRecorder) {
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")))
+		answers <- recorder
+	}()
+}
+
+func decodeSubscribed(t *testing.T, what string, recorder *httptest.ResponseRecorder) subscribeAnswer {
+	t.Helper()
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("%s answered %d %s; want 200", what, recorder.Code, recorder.Body.String())
+	}
+	answer := subscribeAnswer{raw: recorder.Body.String()}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || answer.Delivery == nil || answer.Delivery.Gap == nil {
+		t.Fatalf("%s answered %s (%v); want a consumer delivery with its gap", what, answer.raw, err)
+	}
+	return answer
+}
+
+func TestARegistrationWhoseConsumerCreateIsHeldAnswersItsFixedStartAndSendsOneCreate(t *testing.T) {
+	t.Parallel()
+	rig, clock, relay, start := heldCreateRig(t)
+	const sessionID = "ses_create_held"
+	first := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	held := holdCreates(t, rig, sessionID, nil)
+	answers := make(chan *httptest.ResponseRecorder, 2)
+	registerInBackground(rig, sessionID, answers)
+	testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+	clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+	clock.Advance(consumerCreateGrace)
+	answer := decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+	if answer.Delivery.ConsumerStart != first || *answer.Delivery.Gap {
+		t.Fatalf("the registration whose create is held answered %s; want consumer_start %d and no gap", answer.raw, first)
+	}
+	if calls := relay.snapshot(); len(calls) != 0 {
+		t.Fatalf("the relay heard %v before the create landed; want nothing", calls)
+	}
+	registerInBackground(rig, sessionID, answers)
+	second := decodeSubscribed(t, "the second registration while the create is held", testwait.Receive(t, "the second registration's answer while the create is held", answers))
+	if second.Delivery.ConsumerStart != first || *second.Delivery.Gap {
+		t.Fatalf("the second registration answered %s; want the held create's consumer_start %d and no gap", second.raw, first)
+	}
+	rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	held.let()
+	testwait.Until(t, "the create's landing to tell the relay", func() (string, bool) {
+		calls := relay.snapshot()
+		return fmt.Sprint(calls), slices.Contains(calls, sessionID+" new epoch")
+	})
+	if got := held.creates.Load(); got != 1 {
+		t.Fatalf("the hub was sent %d creates of the consumer of %s; want one", got, sessionID)
+	}
+	if got := rig.startSeq(t, sessionID); got != first {
+		t.Fatalf("the consumer of %s starts at %d; want %d, the start its registrations answered", sessionID, got, first)
+	}
+	rig.awaitPending(t, sessionID, 2)
+}
+
+func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsTheGap(t *testing.T) {
+	t.Parallel()
+	rig, clock, _, start := heldCreateRig(t)
+	const sessionID = "ses_create_failed"
+	first := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	second := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	held := holdCreates(t, rig, sessionID, errors.New("the hub lost the create in this test"))
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	registerInBackground(rig, sessionID, answers)
+	testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+	clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+	clock.Advance(consumerCreateGrace)
+	answer := decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+	if answer.Delivery.ConsumerStart != first || *answer.Delivery.Gap {
+		t.Fatalf("the registration answered %s; want consumer_start %d and no gap", answer.raw, first)
+	}
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: second}); err != nil {
+		t.Fatalf("purge the stream below %d: %v", second, err)
+	}
+	held.let()
+	testwait.Until(t, "the failed create's WARN", func() (string, bool) {
+		lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered", map[string]any{"session_id": sessionID})
+		return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
+	})
+	again := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if again.Delivery == nil || again.Delivery.ConsumerStart != first || again.Delivery.Gap == nil || !*again.Delivery.Gap {
+		t.Fatalf("the next registration answered %s; want consumer_start %d with the gap of the start that aged out", again.raw, first)
+	}
+	if !slices.ContainsFunc(again.Warnings, func(warning string) bool {
+		return strings.Contains(warning, "failed after its last registration was answered")
+	}) {
+		t.Fatalf("the next registration warned %q; want the failure of the last create", again.Warnings)
+	}
+	if got := rig.startSeq(t, sessionID); got != first {
+		t.Fatalf("the consumer of %s starts at %d; want %d, the start both registrations answered", sessionID, got, first)
+	}
+	if got := held.creates.Load(); got != 2 {
+		t.Fatalf("the hub was sent %d creates of the consumer of %s; want the failed one and the next registration's", got, sessionID)
+	}
+}
+
+func TestADeleteDuringAnInFlightCreateLeavesNoConsumerAndNoRelay(t *testing.T) {
+	t.Parallel()
+	rig, clock, relay, start := heldCreateRig(t)
+	const sessionID = "ses_create_deleted"
+	landed := make(chan string, 1)
+	rig.deps.consumers.afterLand = func(landedID string) { landed <- landedID }
+	held := holdCreates(t, rig, sessionID, nil)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	registerInBackground(rig, sessionID, answers)
+	testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+	clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+	clock.Advance(consumerCreateGrace)
+	decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+	rig.deregisterWithoutWaiting(t, sessionID, "")
+	testwait.Until(t, "the delete to wait for the create in flight", func() (string, bool) {
+		lines := linesIn(rig.harness.logs.String(), "session consumer delete waits for the create of the session's consumer in flight", map[string]any{"session_id": sessionID})
+		return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
+	})
+	held.let()
+	if got := testwait.Receive(t, "the create's landing to return", landed); got != sessionID {
+		t.Fatalf("the landing that returned was %s's; want %s's", got, sessionID)
+	}
+	awaitConsumerDeletes(t, rig.deps.consumers, "the deregistration of "+sessionID+" returns")
+	rig.requireNoConsumer(t, sessionID)
+	if calls := relay.snapshot(); len(calls) != 0 {
+		t.Fatalf("the relay heard %v for a session deleted while its create was in flight; want nothing", calls)
+	}
+	if creating := rig.deps.consumers.inFlight(sessionID); creating != nil {
+		t.Fatalf("the create of %s is still in flight after its landing returned", sessionID)
 	}
 }

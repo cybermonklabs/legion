@@ -1,21 +1,9 @@
-// A failing test for #4140 at fde450dadf, found by the acceptance (AcceptE2-2): a session that
-// switches to a session whose pod registration is missing, then back, cannot take its own token
-// again. The forward merge brought #4153's rule into the trade: with nothing live in hand it waits
-// out a missing registration, trading again (15 s doubling to 5 minutes) until the registration
-// lands or its caller stops waiting (`BrokerTokenClient.token`). `brokerNatsCredential`'s
-// `renew` makes a caller that comes while a trade is in flight wait for that trade to settle, and
-// the NATS token source passes no signal (`brokerTokenFor`). So the renewal for the session the
-// host is back on waits for as long as the other session's registration is missing. On the real
-// stack (the acceptance's bin/stream-scenarios.sh, failed-switch), the host's queued rebind is
-// abandoned at 30 s, its reconcile pass stalls, and the first session's agent stream answers no
-// replay after the return; at 20babd9838 the same run answers it. Put it in
-// packages/envoy-client/src/__tests__/ and run `bun test src/__tests__/nats-switch-unregistered.test.ts`
-// in packages/envoy-client.
 import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { forgetBrokerClients } from "../broker-credential";
 import type { EnvoyEnvironment } from "../envoy-settings";
 import { brokerNatsCredential } from "../nats-credential";
@@ -29,12 +17,9 @@ afterEach(() => {
 
 const tempDir = temporaryDirectories("nats-switch-unregistered");
 
-/** The session whose pod registration is missing, and the one the host comes back to. */
 const UNREGISTERED = "ses_b_unregistered";
 const REGISTERED = "ses_a_registered";
 
-/** A broker that refuses every trade for {@link UNREGISTERED} as a missing registration and mints
- *  a random token for any other session, recording which session each token was minted for. */
 function registrationBroker() {
   const trades: string[] = [];
   const minted = new Map<string, string>();
@@ -67,7 +52,6 @@ function registrationBroker() {
   return { url: `http://127.0.0.1:${server.port}`, trades, minted };
 }
 
-/** The environment of a pod with an identity to trade at `brokerUrl`. */
 function podEnvironment(brokerUrl: string): EnvoyEnvironment {
   const tokenFile = path.join(tempDir(), "token");
   writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
@@ -84,26 +68,25 @@ test("a session back from a session whose registration is missing takes its own 
   const broker = registrationBroker();
   let session = UNREGISTERED;
   const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-  // The switch: the renewal for the session whose registration is missing goes into flight.
   const away = credential.renew().then(
     () => "renewed",
     () => "refused"
   );
-  while (!broker.trades.includes(UNREGISTERED)) await Bun.sleep(10);
-  // The host is back on its own session, which is registered, and renews for it.
+  await until("the renewal for the unregistered session in flight", () =>
+    broker.trades.includes(UNREGISTERED)
+  );
   session = REGISTERED;
-  const back = await Promise.race([
+  const back = await settled(
+    "the renewal for the session the host is back on",
     credential.renew().then(
       () => "renewed",
       (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`
-    ),
-    Bun.sleep(5_000).then(() => "still waiting after 5 s"),
-  ]);
-  // The row can fail for the defect: the broker was asked for the unregistered session first.
+    )
+  );
   expect(broker.trades[0]).toBe(UNREGISTERED);
   expect(back).toBe("renewed");
   expect(broker.trades).toContain(REGISTERED);
   const presented = (credential.authenticator("bm9uY2U") as { auth_token: string }).auth_token;
   expect(broker.minted.get(presented)).toBe(REGISTERED);
   void away;
-}, 20_000);
+});

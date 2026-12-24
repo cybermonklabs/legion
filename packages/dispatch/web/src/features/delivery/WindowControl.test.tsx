@@ -1,7 +1,9 @@
 import { expect, mock, test } from "bun:test";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { pickIn } from "../../__tests__/issue-picks";
+import { panelOf, rows, textBoxes } from "../../__tests__/list-picks";
 import { WindowControl } from "./WindowControl";
 
 test("a preset calls back with that preset", async () => {
@@ -9,8 +11,63 @@ test("a preset calls back with that preset", async () => {
   const onChange = mock();
   render(<WindowControl onChange={onChange} value={{ kind: "preset", preset: "28d" }} />);
   try {
-    await user.selectOptions(screen.getByLabelText("Window"), "7d");
+    await pickIn(user, () => screen.getByLabelText("Window"), "Last 7 days");
     expect(onChange).toHaveBeenCalledWith({ kind: "preset", preset: "7d" });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a pick of the window the list shows calls back with nothing", async () => {
+  const user = userEvent.setup();
+  const onChange = mock();
+  render(<WindowControl onChange={onChange} value={{ kind: "preset", preset: "28d" }} />);
+  try {
+    const trigger = screen.getByLabelText("Window");
+    await user.click(trigger);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(trigger).toHaveAccessibleName("Window Last 28 days");
+    expect(trigger).toHaveFocus();
+  } finally {
+    cleanup();
+  }
+});
+
+test("the Window list opens with a text box, a typed word narrows the windows, and a pick calls back or opens the range", async () => {
+  const user = userEvent.setup();
+  const onChange = mock();
+  render(<WindowControl onChange={onChange} value={{ kind: "preset", preset: "28d" }} />);
+  try {
+    const trigger = screen.getByLabelText("Window");
+    expect(trigger).toHaveAccessibleName("Window Last 28 days");
+    expect(textBoxes().length).toBe(0);
+    await user.click(trigger);
+    const panel = panelOf(trigger);
+    expect(textBoxes().length).toBe(1);
+    expect(within(panel).getByRole("combobox", { name: "Search windows" })).toHaveFocus();
+    expect(rows(panel)).toEqual([
+      "Last 7 days",
+      "Last 14 days",
+      "✓Last 28 days",
+      "Last 84 days",
+      "Custom range…",
+    ]);
+    await user.keyboard("14");
+    expect(rows(panel)).toEqual(["Last 14 days"]);
+    await user.keyboard("{Enter}");
+    expect(onChange).toHaveBeenCalledWith({ kind: "preset", preset: "14d" });
+    expect(trigger).toHaveFocus();
+
+    await user.click(trigger);
+    await user.keyboard("cust");
+    expect(rows(panelOf(trigger))).toEqual(["Custom range…"]);
+    await user.keyboard("{Enter}");
+    expect(trigger).toHaveAccessibleName("Window Custom range…");
+    expect(screen.getByLabelText("From")).toBeDefined();
+    expect(screen.getByLabelText("To")).toBeDefined();
+    expect(onChange).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();
   }
@@ -21,7 +78,7 @@ test("a custom range applies its whole UTC days", async () => {
   const onChange = mock();
   render(<WindowControl onChange={onChange} value={{ kind: "preset", preset: "28d" }} />);
   try {
-    await user.selectOptions(screen.getByLabelText("Window"), "custom");
+    await pickIn(user, () => screen.getByLabelText("Window"), "Custom range…");
     await user.click(screen.getByLabelText("From"));
     await user.paste("2026-01-01");
     await user.click(screen.getByLabelText("To"));
@@ -42,7 +99,7 @@ test("a custom range over 84 days is refused with the limit stated, and nothing 
   const onChange = mock();
   render(<WindowControl onChange={onChange} value={{ kind: "preset", preset: "28d" }} />);
   try {
-    await user.selectOptions(screen.getByLabelText("Window"), "custom");
+    await pickIn(user, () => screen.getByLabelText("Window"), "Custom range…");
     await user.click(screen.getByLabelText("From"));
     await user.paste("2026-01-01");
     await user.click(screen.getByLabelText("To"));
@@ -65,9 +122,45 @@ test("a custom window from the URL shows its own dates", () => {
     />
   );
   try {
-    expect((screen.getByLabelText("Window") as HTMLSelectElement).value).toBe("custom");
+    expect(screen.getByLabelText("Window")).toHaveAccessibleName("Window Custom range…");
     expect((screen.getByLabelText("From") as HTMLInputElement).value).toBe("2026-01-01");
     expect((screen.getByLabelText("To") as HTMLInputElement).value).toBe("2026-01-07");
+  } finally {
+    cleanup();
+  }
+});
+
+test("a new window starts the fields and the refusal again from it, on the same list", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <WindowControl onChange={() => {}} value={{ kind: "preset", preset: "28d" }} />
+  );
+  try {
+    const trigger = screen.getByLabelText("Window");
+    await pickIn(user, () => trigger, "Custom range…");
+    await user.click(screen.getByLabelText("From"));
+    await user.paste("2026-01-01");
+    await user.click(screen.getByLabelText("To"));
+    await user.paste("2026-04-30");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("alert")).toBeDefined();
+
+    view.rerender(
+      <WindowControl
+        onChange={() => {}}
+        value={{ kind: "custom", from: "2026-02-01T00:00:00.000Z", to: "2026-02-03T00:00:00.000Z" }}
+      />
+    );
+    expect(screen.getByLabelText("Window")).toBe(trigger);
+    expect(trigger).toHaveAccessibleName("Window Custom range…");
+    expect((screen.getByLabelText("From") as HTMLInputElement).value).toBe("2026-02-01");
+    expect((screen.getByLabelText("To") as HTMLInputElement).value).toBe("2026-02-02");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    view.rerender(<WindowControl onChange={() => {}} value={{ kind: "preset", preset: "7d" }} />);
+    expect(screen.getByLabelText("Window")).toBe(trigger);
+    expect(trigger).toHaveAccessibleName("Window Last 7 days");
+    expect(screen.queryByLabelText("From")).toBeNull();
   } finally {
     cleanup();
   }

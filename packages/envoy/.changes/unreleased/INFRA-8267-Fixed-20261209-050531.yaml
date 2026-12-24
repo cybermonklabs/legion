@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Listener test stand-ins accept reply-flush cancellation only after explicit shutdown.
+  Connection-closed errors remain accepted after shutdown.
+  Every error while live still fails the test.
+  Deadline and unrelated errors still fail after shutdown.
+time: 2026-12-09T05:05:31Z
+custom:
+    Issue: INFRA-8267

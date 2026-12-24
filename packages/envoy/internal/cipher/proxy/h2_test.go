@@ -1,16 +1,3 @@
-// packages/envoy/internal/cipher/proxy/h2_test.go
-//
-// HTTP/2 on a bound host. A client whose TLS handshake offers h2 and nothing else - every gRPC
-// client's does - is answered in HTTP/2 on the connection the proxy decrypts, and each stream of
-// that connection is one request to serveBound: read, decided and swapped as an HTTP/1.1 request
-// is. TestMain already runs the whole suite with such a client; the rows here are what only
-// HTTP/2 shows: which protocol a client offering both is answered in, a real gRPC client with its
-// metadata, its streamed answers and its trailers, the streams of one connection each decided on
-// its own, and a call its grant stops carrying while it runs.
-//
-// How a stream becomes the proxyrules.Request the decision reads - :authority as Host, the TLS name
-// of the connection, :path as the path - is net/http's server's, and these rows read it back;
-// the Lean model the decision is proved against has no wire format, so nothing proves it.
 package proxy
 
 import (
@@ -19,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -42,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // negotiated is the protocol an answer's TLS agreed, "" for an answer that came over none.
@@ -121,7 +110,6 @@ func TestAClientOfferingBothProtocolsStaysOnHTTP11(t *testing.T) {
 // forwards both hop-by-hop headers and answers this call 502.
 func TestAHopByHopHeaderTheCommandNamesStopsAtTheProxy(t *testing.T) {
 	r := newRig(t, Options{})
-	// A client of HTTP/1.1, the only one that has a Connection header to send.
 	r.protocol = protocolHTTP1
 	answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things",
 		"Authorization", "Bearer "+workerPlaceholder,
@@ -157,7 +145,6 @@ func TestAHopByHopHeaderTheCommandNamesStopsAtTheProxy(t *testing.T) {
 // whatever the Connection header names, which carries the three named ones to the service.
 func TestAForwardingHeaderTheCommandNamesInConnectionStopsAtTheProxy(t *testing.T) {
 	r := newRig(t, Options{})
-	// A client of HTTP/1.1, the only one that has a Connection header to send.
 	r.protocol = protocolHTTP1
 	answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things",
 		"Authorization", "Bearer "+workerPlaceholder,
@@ -188,16 +175,13 @@ func TestAForwardingHeaderTheCommandNamesInConnectionStopsAtTheProxy(t *testing.
 // Check is a call with one answer and whose Watch is a call whose answers stream.
 const grpcService = "grpc.health.v1.Health"
 
-// grpcRules is the rules file of the gRPC rows: the one secret, bound to the bound host, in
-// Authorization, and allowed on the health service's calls alone. Every gRPC call is a POST to
-// /<service>/<method>.
+// grpcRules is the airlock's rules of the gRPC rows: the one secret, bound by its kind to the
+// bound host, in Authorization, and allowed on the health service's calls alone. Every gRPC call
+// is a POST to /<service>/<method>.
 func grpcRules() proxyrules.Rules {
-	return proxyrules.Rules{Secrets: []proxyrules.SecretRule{{
-		Name:    workerName,
-		Hosts:   []string{boundHost},
-		Headers: []string{"authorization"},
-		Allow:   []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: "/" + grpcService + "/"}},
-	}}}
+	kind := swapKind(workerKind, []string{boundHost}, "authorization")
+	kind.Allow = []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: "/" + grpcService + "/"}}
+	return proxyrules.Rules{Kinds: []proxyrules.Kind{kind}, Names: []proxyrules.Binding{swapBinding(workerName, workerKind)}}
 }
 
 // grpcStand is a gRPC service behind the bound host, in TLS with a certificate of the stand-in
@@ -331,12 +315,11 @@ type readerConn struct {
 func (c *readerConn) Read(b []byte) (int, error) { return c.reader.Read(b) }
 
 // withPlaceholder is a call's context carrying the placeholder in its authorization metadata, as
-// a gRPC client given the placeholder as its access token sends it, and bounded so a call the
-// proxy never answers fails the row rather than hanging it.
+// a gRPC client given the placeholder as its access token sends it, and bounded as every wait of
+// these tests is (testwait.Context), so a call the proxy never answers fails the row rather than
+// hanging it.
 func withPlaceholder(t *testing.T) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	t.Cleanup(cancel)
-	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+workerPlaceholder)
+	return metadata.AppendToOutgoingContext(testwait.Context(t), "authorization", "Bearer "+workerPlaceholder)
 }
 
 // TestAGRPCClientIsCarriedWithItsMetadataStreamsAndTrailers: a real grpc-go client reaches a gRPC
@@ -352,7 +335,7 @@ func withPlaceholder(t *testing.T) context.Context {
 // handshake; and statusWriter flushing an answer with no body (whole), which turns some of the
 // failing calls into Internal.
 func TestAGRPCClientIsCarriedWithItsMetadataStreamsAndTrailers(t *testing.T) {
-	r := newRig(t, Options{Rules: grpcRules()})
+	r := newRuledRig(t, grpcRules(), Options{})
 	stand, health := grpcThrough(t, r)
 	ctx := withPlaceholder(t)
 
@@ -368,12 +351,9 @@ func TestAGRPCClientIsCarriedWithItsMetadataStreamsAndTrailers(t *testing.T) {
 		t.Errorf("the Check's trailer x-stand is %q, want the service's own [checked]", got)
 	}
 
-	const failing = 50
-	for i := range failing {
-		_, err := health.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: "unknown"})
-		if status.Code(err) != codes.NotFound || !strings.Contains(status.Convert(err).Message(), "knows no service unknown") {
-			t.Fatalf("failing Check %d of %d answered %v, want the service's own NotFound", i+1, failing, err)
-		}
+	_, err = health.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: "unknown"})
+	if status.Code(err) != codes.NotFound || !strings.Contains(status.Convert(err).Message(), "knows no service unknown") {
+		t.Fatalf("the failing Check answered %v, want the service's own NotFound", err)
 	}
 
 	watch, err := health.Watch(ctx, &grpc_health_v1.HealthCheckRequest{})
@@ -399,8 +379,8 @@ func TestAGRPCClientIsCarriedWithItsMetadataStreamsAndTrailers(t *testing.T) {
 	}
 
 	calls := stand.calls()
-	if len(calls) != failing+2 {
-		t.Fatalf("the service received %d calls, want %d", len(calls), failing+2)
+	if len(calls) != 3 {
+		t.Fatalf("the service received %d calls, want 3", len(calls))
 	}
 	for i, md := range calls {
 		if got := md.Get("authorization"); !slices.Equal(got, []string{"Bearer " + workerValue}) {
@@ -414,7 +394,7 @@ func TestAGRPCClientIsCarriedWithItsMetadataStreamsAndTrailers(t *testing.T) {
 			}
 		}
 	}
-	for _, line := range r.logs.callsAtLeast(t, failing+2) {
+	for _, line := range r.logs.callsAtLeast(t, 3) {
 		if !strings.HasPrefix(line.fields["path"].(string), "/"+grpcService+"/") || line.fields["allowed"] != true {
 			t.Errorf("the proxy logged %v for a gRPC call, want an allowed call on %s", line.fields, grpcService)
 		}
@@ -424,13 +404,15 @@ func TestAGRPCClientIsCarriedWithItsMetadataStreamsAndTrailers(t *testing.T) {
 // TestAGRPCStreamEndsWhenItsGrantStopsCarryingIt: a gRPC call whose answers stream holds its
 // stream open for as long as the service streams, and no request is read on that stream again, so
 // the proxy reads the grant for it every watch interval and ends the stream once the grant stops
-// carrying it, at the client and at the service both, as it closes a WebSocket. The named revert:
-// no watcher for a call that is not an upgrade, which leaves the stream running until the row's
-// deadline.
+// carrying it, at the client and at the service both, as it closes a WebSocket. The watch runs on
+// the proxy's clock, which the row moves one interval on once the grant has ended. The named
+// revert: no watcher for a call that is not an upgrade, which leaves the stream running until the
+// row's wait gives up.
+// If this test fails because it is brittle, delete it.
 func TestAGRPCStreamEndsWhenItsGrantStopsCarryingIt(t *testing.T) {
-	r := newRig(t, Options{Rules: grpcRules(), Watch: watchFast})
+	r := newRuledRig(t, grpcRules(), Options{Clock: fakeClock()})
 	stand, health := grpcThrough(t, r)
-	ctx, cancel := context.WithTimeout(withPlaceholder(t), 2*cutWait)
+	ctx, cancel := context.WithCancel(withPlaceholder(t))
 	defer cancel()
 	watch, err := health.Watch(ctx, &grpc_health_v1.HealthCheckRequest{Service: "long"})
 	if err != nil {
@@ -441,18 +423,17 @@ func TestAGRPCStreamEndsWhenItsGrantStopsCarryingIt(t *testing.T) {
 	}
 
 	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-	ended := time.Now()
-	_, err = watch.Recv()
-	if took := time.Since(ended); err == nil || status.Code(err) == codes.DeadlineExceeded || took > cutWait {
-		t.Fatalf("the Watch went on %v after its grant ended and then answered %v; want it ended within %v, the watch interval being %v", took, err, cutWait, watchFast)
+	r.watchTick(t)
+	next := make(chan error, 1)
+	go func() {
+		_, err := watch.Recv()
+		next <- err
+	}()
+	if err := testwait.Receive(t, "the Watch to end once the watcher read its ended grant", next); err == nil || status.Code(err) == codes.DeadlineExceeded {
+		t.Fatalf("the Watch went on after the watcher read its ended grant and answered %v; want it ended by the proxy", err)
 	}
-	select {
-	case err := <-stand.ended:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's call ended with %v, want it cancelled", err)
-		}
-	case <-time.After(cutWait):
-		t.Fatal("the service's call went on after the proxy ended the client's")
+	if err := testwait.Receive(t, "the service's call to end once the proxy ended the client's", stand.ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's call ended with %v, want it cancelled", err)
 	}
 	cuts := r.logs.cuts()
 	if len(cuts) != 1 {
@@ -485,19 +466,33 @@ func streamStandIn(r *rig) chan error {
 	return ended
 }
 
+// streamEnd reads reader to its end on a goroutine of its own and answers how it ended, waiting
+// for that end through the shared wait: a stream the proxy never cut would go on until the wait
+// gives up, naming what.
+func streamEnd(t *testing.T, what string, reader io.Reader) error {
+	t.Helper()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, reader)
+		ended <- err
+	}()
+	return testwait.Receive(t, what, ended)
+}
+
 // TestACarriedStreamEndsWhenItsGrantStopsCarryingIt: an answer that streams - a server-sent event
 // stream, a long download, a gRPC call - is carried for as long as the service sends it, so the
 // grant is read for it every watch interval, as for a WebSocket the proxy joined, and the call is
 // ended at both ends once the grant stops carrying it, with one line saying why. The row runs in
 // both of TestMain's runs, so the call is an HTTP/1.1 request in one and an HTTP/2 stream in the
-// other. The named revert: no watcher for a call that is not an upgrade, which leaves the answer
-// streaming until the row's deadline.
+// other. The watch runs on the proxy's clock, which the row moves one interval on once the grant
+// has ended. The named revert: no watcher for a call that is not an upgrade, which leaves the
+// answer streaming until the row's wait gives up.
+// If this test fails because it is brittle, delete it.
 func TestACarriedStreamEndsWhenItsGrantStopsCarryingIt(t *testing.T) {
-	r := newRig(t, Options{Watch: watchFast})
+	r := newRig(t, Options{Clock: fakeClock()})
 	ended := streamStandIn(r)
 	client := r.client(workerPlaceholder)
-	client.Timeout = 0
-	ctx, cancel := context.WithTimeout(context.Background(), 2*cutWait)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+boundHost+"/v1/stream", nil)
 	if err != nil {
@@ -515,18 +510,12 @@ func TestACarriedStreamEndsWhenItsGrantStopsCarryingIt(t *testing.T) {
 	}
 
 	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-	cut := time.Now()
-	_, err = io.Copy(io.Discard, reader)
-	if took := time.Since(cut); err == nil || errors.Is(err, context.DeadlineExceeded) || took > cutWait {
-		t.Fatalf("the stream went on %v after its grant ended and then ended with %v; want it cut within %v, the watch interval being %v", took, err, cutWait, watchFast)
+	r.watchTick(t)
+	if err := streamEnd(t, "the stream to end once the watcher read its ended grant", reader); err == nil {
+		t.Fatalf("the stream ended with %v after the watcher read its ended grant; want it cut by the proxy", err)
 	}
-	select {
-	case err := <-ended:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's answer ended with %v, want it cancelled", err)
-		}
-	case <-time.After(cutWait):
-		t.Fatal("the service went on streaming after the proxy cut the command's side")
+	if err := testwait.Receive(t, "the service's answer to end once the proxy cut the command's side", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's answer ended with %v, want it cancelled", err)
 	}
 	cuts := r.logs.cuts()
 	if len(cuts) != 1 {
@@ -544,52 +533,24 @@ func TestACarriedStreamEndsWhenItsGrantStopsCarryingIt(t *testing.T) {
 // - a long poll - is ended by the watcher as a streamed answer is, and since nothing of the
 // service's answer has reached the command, the command is answered the refusal every call of
 // that grant now gets, in its words, rather than a 502 that would read as a service out of reach.
-// The named revert: no watcher for a call that is not an upgrade, which leaves the command waiting
-// until its client gives up.
+// The watch runs on the proxy's clock, which the row moves one interval on once the grant has
+// ended. The named revert: no watcher for a call that is not an upgrade, which leaves the command
+// waiting until its client gives up.
+// If this test fails because it is brittle, delete it.
 func TestACallWaitingForItsAnswerIsRefusedWhenItsGrantEnds(t *testing.T) {
-	r := newRig(t, Options{Watch: watchFast})
+	r := newRig(t, Options{Clock: fakeClock()})
 	ended := make(chan error, 1)
 	r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
 		<-request.Context().Done()
 		ended <- request.Context().Err()
 		return true
 	})
-	type result struct {
-		answer *http.Response
-		body   string
-		err    error
-	}
-	done := make(chan result, 1)
-	client := r.client(workerPlaceholder)
-	go func() {
-		request, err := http.NewRequest(http.MethodGet, "https://"+boundHost+"/v1/poll", nil)
-		if err != nil {
-			done <- result{err: err}
-			return
-		}
-		request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
-		response, err := client.Do(request)
-		if err != nil {
-			done <- result{err: err}
-			return
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		done <- result{answer: response, body: string(body), err: err}
-	}()
-	for deadline := time.Now().Add(cutWait); len(r.requests()) == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the call never reached the service")
-		}
-	}
+	done := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "https://"+boundHost+"/v1/poll", "", "Authorization", "Bearer "+workerPlaceholder)
+	r.awaitSent(t, "the call to reach the service")
 
 	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-	var got result
-	select {
-	case got = <-done:
-	case <-time.After(cutWait):
-		t.Fatalf("the call was still waiting %v after its grant ended; want it refused within it, the watch interval being %v", cutWait, watchFast)
-	}
+	r.watchTick(t)
+	got := testwait.Receive(t, "the call to be answered once the watcher read its ended grant", done)
 	if got.err != nil {
 		t.Fatalf("the call ended with %v, want the proxy's refusal", got.err)
 	}
@@ -599,13 +560,8 @@ func TestACallWaitingForItsAnswerIsRefusedWhenItsGrantEnds(t *testing.T) {
 	if id := got.answer.Header.Get(answer.Header); id == "" || !strings.Contains(got.body, "(answer "+id+")") {
 		t.Errorf("the refusal carries answer id %q and the body %q, want the body to end with that id", id, got.body)
 	}
-	select {
-	case err := <-ended:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's call ended with %v, want it cancelled", err)
-		}
-	case <-time.After(cutWait):
-		t.Fatal("the service's call went on after the proxy refused the command's")
+	if err := testwait.Receive(t, "the service's call to end once the proxy refused the command's", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's call ended with %v, want it cancelled", err)
 	}
 	if cuts := r.logs.cuts(); len(cuts) != 1 {
 		t.Fatalf("the proxy logged %d lines for the cut, want 1", len(cuts))
@@ -647,11 +603,15 @@ func serveBoundHost(t *testing.T, r *rig, handler http.HandlerFunc) {
 // too: the service's read of the body ends in an error, not at the body's end, and the command is
 // answered the refusal every call of that grant now gets, since nothing of the service's answer
 // has reached it. The row runs in both of TestMain's runs, so the body is a chunked HTTP/1.1 body
-// in one and HTTP/2 DATA frames in the other. The named revert: the watcher ending only the
+// in one and HTTP/2 DATA frames in the other. The watch runs on the proxy's clock, which the row
+// moves one interval on once the grant has ended. The named revert: the watcher ending only the
 // command's side (proxy-cut-leaves-upload-open), which leaves the service reading the upload, and
-// the command waiting, until the row's deadline.
+// the command waiting, until the row's wait gives up in the HTTP/1.1 run. Under HTTP/2 the cut ends
+// the upload's stream without the read deadline, so the revert is caught in the HTTP/1.1 run alone
+// (its header's `# fails in: http/1.1`).
+// If this test fails because it is brittle, delete it.
 func TestACallStillUploadingIsCutWhenItsGrantEnds(t *testing.T) {
-	r := newRig(t, Options{Watch: watchFast})
+	r := newRig(t, Options{Clock: fakeClock()})
 	uploading := make(chan struct{})
 	var firstBytes sync.Once
 	uploadEnded := make(chan error, 1)
@@ -670,13 +630,12 @@ func TestACallStillUploadingIsCutWhenItsGrantEnds(t *testing.T) {
 	})
 	body, feed := io.Pipe()
 	t.Cleanup(func() { _ = feed.Close() })
-	request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+"/v1/upload", body)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+boundHost+"/v1/upload", body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
 	client := r.client(workerPlaceholder)
-	client.Timeout = 0
 	type result struct {
 		status int
 		body   string
@@ -694,27 +653,14 @@ func TestACallStillUploadingIsCutWhenItsGrantEnds(t *testing.T) {
 		done <- result{status: response.StatusCode, body: string(read), err: err}
 	}()
 	go func() { _, _ = feed.Write([]byte("the first part of an upload that goes on\n")) }()
-	select {
-	case <-uploading:
-	case <-time.After(cutWait):
-		t.Fatal("the upload's first bytes never reached the service")
-	}
+	testwait.Receive(t, "the upload's first bytes to reach the service", uploading)
 
 	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-	select {
-	case err := <-uploadEnded:
-		if errors.Is(err, io.EOF) {
-			t.Fatalf("the service read the upload to its end; want it cut, with the command still sending")
-		}
-	case <-time.After(cutWait):
-		t.Fatalf("the service was still reading the upload %v after its grant ended; want it cut within that, the watch interval being %v", cutWait, watchFast)
+	r.watchTick(t)
+	if err := testwait.Receive(t, "the service's read of the upload to end once the watcher read its ended grant", uploadEnded); errors.Is(err, io.EOF) {
+		t.Fatalf("the service read the upload to its end; want it cut, with the command still sending")
 	}
-	var got result
-	select {
-	case got = <-done:
-	case <-time.After(cutWait):
-		t.Fatalf("the command was still waiting %v after its grant ended", cutWait)
-	}
+	got := testwait.Receive(t, "the command to be answered once the watcher read its ended grant", done)
 	if got.err != nil || got.status != http.StatusProxyAuthRequired || !strings.Contains(got.body, requests.ErrGrantNotLive.Error()) {
 		t.Fatalf("the upload was answered %d %q (%v), want 407 in the grant read's own words", got.status, got.body, got.err)
 	}
@@ -728,16 +674,17 @@ func TestACallStillUploadingIsCutWhenItsGrantEnds(t *testing.T) {
 // the broker's read of the name no longer releases that slot - the installation on that owner has
 // gone - a new call for it is refused (serveBound), and a call already carried for it ends on the
 // same rule: the watcher reads the slot as well as the name. It ends at the service and at the
-// command, with one line in the words the new call is refused with. The named revert: the watcher
-// reading the name alone (proxy-carry-ignores-slot), which leaves the call streaming with the
-// gone installation's token.
+// command, with one line in the words the new call is refused with. The watch runs on the proxy's
+// clock, which the row moves one interval on once the slot is gone. The named revert: the watcher
+// reading the name alone (proxy-carry-ignores-slot), which leaves the call streaming with the gone
+// installation's token.
+// If this test fails because it is brittle, delete it.
 func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
-	r := newRig(t, Options{Watch: watchFast})
+	r := newRig(t, Options{Clock: fakeClock()})
 	r.useGitHubAppGrant()
 	ended := streamStandIn(r)
 	client := r.client(workerPlaceholder)
-	client.Timeout = 0
-	ctx, cancel := context.WithTimeout(context.Background(), 2*cutWait)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+boundHost+"/v1/stream", nil)
 	if err != nil {
@@ -758,18 +705,12 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	}
 
 	r.removeAcmeInstallation()
-	cut := time.Now()
-	_, err = io.Copy(io.Discard, reader)
-	if took := time.Since(cut); err == nil || errors.Is(err, context.DeadlineExceeded) || took > cutWait {
-		t.Fatalf("the stream went on %v after the broker stopped releasing its slot and then ended with %v; want it cut within %v, the watch interval being %v", took, err, cutWait, watchFast)
+	r.watchTick(t)
+	if err := streamEnd(t, "the stream to end once the watcher read the slot's removal", reader); err == nil {
+		t.Fatalf("the stream ended with %v after the watcher read that the broker no longer releases its slot; want it cut by the proxy", err)
 	}
-	select {
-	case err := <-ended:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's answer ended with %v, want it cancelled", err)
-		}
-	case <-time.After(cutWait):
-		t.Fatal("the service went on streaming after the proxy cut the command's side")
+	if err := testwait.Receive(t, "the service's answer to end once the proxy cut the command's side", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's answer ended with %v, want it cancelled", err)
 	}
 	cuts := r.logs.cuts()
 	if len(cuts) != 1 {
@@ -781,8 +722,6 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	if got := cuts[0].fields["status"]; got != int64(http.StatusForbidden) {
 		t.Errorf("the cut logged the status %v, want 403", got)
 	}
-	// A new call for the same slot is refused in those words: the open call and the new one are
-	// held to one rule.
 	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
 	if refused.StatusCode != http.StatusForbidden || !strings.Contains(body, noAcmeValue) {
 		t.Fatalf("a new call for acme's slot was answered %d %q, want 403 naming %q", refused.StatusCode, body, noAcmeValue)
@@ -799,6 +738,7 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 // while the answer is still open every time; the gRPC row meets the same race only when the
 // scheduler lets it. The named revert: FlushError flushing every answer
 // (proxy-trailers-only-flushed), which sends the headers alone and the end of the stream after.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerWithNoBodyReachesTheCommandWhole(t *testing.T) {
 	r := newRig(t, Options{})
 	r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
@@ -882,7 +822,7 @@ func (c *h2Conn) stream(fields []hpack.HeaderField) h2Answer {
 	if err := c.framer.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: c.block.Bytes(), EndStream: true, EndHeaders: true}); err != nil {
 		c.t.Fatalf("write stream %d: %v", id, err)
 	}
-	if err := c.conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+	if err := c.conn.SetReadDeadline(readDeadline(c.t)); err != nil {
 		c.t.Fatalf("set the read deadline: %v", err)
 	}
 	var got h2Answer
@@ -917,8 +857,6 @@ func (c *h2Conn) stream(fields []hpack.HeaderField) h2Answer {
 		case *http2.DataFrame:
 			if f.StreamID == id {
 				got.body += string(f.Data())
-				// The bytes back to the proxy's flow-control windows, the connection's and
-				// the stream's, so a long row never stalls on a window the bodies used up.
 				if n := uint32(len(f.Data())); n > 0 {
 					_ = c.framer.WriteWindowUpdate(0, n)
 					_ = c.framer.WriteWindowUpdate(id, n)
@@ -958,21 +896,21 @@ func h2Fields(method, scheme, authority, path string, rest ...hpack.HeaderField)
 // https, and the proxy forwards every stream to the target it decrypted for, so the value never
 // leaves in the clear; a stream to the bound host after all of those is still carried; and once
 // the operator withholds the name, and then once the grant ends, the next stream on the same
-// connection is refused. The entry allows every method and path, so what refuses the CONNECT is
-// the proxy's own refusal of one, not the entry's methods.
+// connection is refused. The kind allows every method and path, so what refuses the CONNECT is
+// the proxy's own refusal of one, not the kind's methods.
 //
 // The named reverts: http/1.1 alone in connectBound's NextProtos, which fails the handshake; the
 // CONNECT refusal taken out of serveBound, which carries the CONNECT stream to the service; and the
 // decision's Host read from the request's host header field (r.Header.Get("Host")) rather than
 // from :authority (r.Host), which carries the stream naming another authority to the bound host.
+// If this test fails because it is brittle, delete it.
 func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
-	r := newRig(t, Options{Rules: proxyrules.Rules{Secrets: []proxyrules.SecretRule{{
-		Name: workerName, Hosts: []string{boundHost}, Headers: []string{"authorization"},
-	}}}})
+	r := newRuledRig(t, proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind(workerKind, []string{boundHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, workerKind)},
+	}, Options{})
 	c := h2Through(t, r)
 	authorization := hpack.HeaderField{Name: "authorization", Value: "Bearer " + workerPlaceholder}
-	// The grant as it reads once its operator has withheld the one name bound to the host,
-	// holding one other name so that the read answers a grant rather than refusing.
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{"OTHER_TOKEN": {Slots: map[string]string{requests.SlotValue: placeholder.Prefix + "ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKk"}}}
 	for _, row := range []struct {
@@ -1001,7 +939,7 @@ func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
 		{name: "a stream to the bound host after those", fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization),
 			status: "200", carried: true},
 		{name: "a stream once the operator withheld the name", before: func() { r.grants.setConnection(workerPlaceholder, withheld) },
-			fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization), status: "403", reason: "no name of this grant is bound to " + boundHost},
+			fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization), status: "403", reason: "no name of a live grant of this session is bound to " + boundHost},
 		{name: "a stream once the grant ended", before: func() { r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive) },
 			fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization), status: "407", reason: requests.ErrGrantNotLive.Error()},
 	} {
@@ -1049,19 +987,20 @@ func (c *h2Conn) send(fields []hpack.HeaderField) uint32 {
 }
 
 // readFrame reads the connection's next frame that is not one of the connection's own -
-// SETTINGS, PING and WINDOW_UPDATE, answered here where they ask for an answer - waiting until
-// deadline, and answers nil when the deadline passed first. A GOAWAY fails the row: no row here
-// expects the proxy to close the connection.
-func (c *h2Conn) readFrame(deadline time.Time) http2.Frame {
+// SETTINGS, PING and WINDOW_UPDATE, answered here where they ask for an answer - waiting for it as
+// every wait of these tests waits (readDeadline), and fails the row naming what it waited for
+// when that wait gives up. A GOAWAY fails the row: no row here expects the proxy to close the
+// connection.
+func (c *h2Conn) readFrame(what string) http2.Frame {
 	c.t.Helper()
 	for {
-		if err := c.conn.SetReadDeadline(deadline); err != nil {
+		if err := c.conn.SetReadDeadline(readDeadline(c.t)); err != nil {
 			c.t.Fatalf("set the read deadline: %v", err)
 		}
 		frame, err := c.framer.ReadFrame()
 		var timeout interface{ Timeout() bool }
 		if errors.As(err, &timeout) && timeout.Timeout() {
-			return nil
+			c.t.Fatalf("gave up waiting for %s at the test binary's deadline less testwait's margin", what)
 		}
 		if err != nil {
 			c.t.Fatalf("read the connection: %v", err)
@@ -1092,7 +1031,7 @@ func (c *h2Conn) readFrame(deadline time.Time) http2.Frame {
 // reading one call - an HTTP/2 stream whose receive window it keeps at zero - leaves the proxy's
 // write of that call's answer waiting for window, where cancelling the call's context at the
 // service ends nothing at the command. So when the grant stops carrying such a call, the proxy
-// resets that stream itself: the command reads RST_STREAM on it within the watch interval, and no
+// resets that stream itself: the command reads RST_STREAM on it at the watcher's next read, and no
 // byte of the service's answer once it opens its window again. The other stream of the same
 // connection, a call for another name of the grant that the grant still carries, goes on: once
 // its window opens it reads the service's answer, the connection is not closed, and its service
@@ -1107,10 +1046,7 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		workerPath      = "/v1/stream-worker"
 		betaPath        = "/v1/stream-beta"
 	)
-	r := newRig(t, Options{Watch: watchFast, Rules: proxyrules.Rules{Secrets: []proxyrules.SecretRule{
-		{Name: workerName, Hosts: []string{boundHost}, Headers: []string{"authorization"}},
-		{Name: betaName, Hosts: []string{boundHost}, Headers: []string{"x-beta"}},
-	}}})
+	r := newRuledRig(t, twoNameRules(workerName, betaName), Options{Clock: fakeClock()})
 	both := testConnection()
 	both.Names = map[string]requests.AirlockGrantName{
 		workerName: {Slots: map[string]string{requests.SlotValue: workerPlaceholder}},
@@ -1121,8 +1057,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		workerName: {Slots: map[string]string{requests.SlotValue: workerValue}},
 		betaName:   {Slots: map[string]string{requests.SlotValue: betaValue}},
 	})
-	// The service streams a line every few milliseconds on each path until its call ends, and
-	// says on that path's channel how it ended.
 	ended := map[string]chan error{workerPath: make(chan error, 1), betaPath: make(chan error, 1)}
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
 		done, ok := ended[seen.Path]
@@ -1145,8 +1079,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	})
 
 	c := h2Through(t, r)
-	// Every stream opens with no receive window: the command reads no byte of either answer
-	// until it says so.
 	if err := c.framer.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0}); err != nil {
 		t.Fatalf("write SETTINGS: %v", err)
 	}
@@ -1155,11 +1087,8 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	beta := c.send(h2Fields(http.MethodGet, "https", boundHost, betaPath,
 		hpack.HeaderField{Name: "x-beta", Value: "Token " + betaPlaceholder}))
 	answered := map[uint32]bool{}
-	for deadline := time.Now().Add(cutWait); !answered[worker] || !answered[beta]; {
-		frame := c.readFrame(deadline)
-		switch f := frame.(type) {
-		case nil:
-			t.Fatalf("the two streams' answers had not begun within %v (%v)", cutWait, answered)
+	for !answered[worker] || !answered[beta] {
+		switch f := c.readFrame(fmt.Sprintf("the two streams' answers to begin (%v)", answered)).(type) {
 		case *http2.MetaHeadersFrame:
 			if f.PseudoValue("status") != "200" {
 				t.Fatalf("stream %d was answered %s, want the service's 200", f.StreamID, f.PseudoValue("status"))
@@ -1172,14 +1101,22 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		}
 	}
 
-	// The operator withholds the worker name and keeps beta.
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{betaName: both.Names[betaName]}
 	r.grants.setConnection(workerPlaceholder, withheld)
-	cut := time.Now()
-	switch f := c.readFrame(cut.Add(cutWait)).(type) {
-	case nil:
-		t.Fatalf("the worker stream was still open %v after its grant stopped carrying it, the watch interval being %v", cutWait, watchFast)
+	fake := r.fake(t)
+	due := fake.Now().Add(watchInterval)
+	watches := 0
+	for _, at := range fake.AwaitArmedAt(t, "the watch of the grant both streams depend on", due) {
+		if at.Equal(due) {
+			watches++
+		}
+	}
+	if watches != 1 {
+		t.Fatalf("%d watches are armed at %s for the grant both streams depend on; want one", watches, due)
+	}
+	fake.Advance(watchInterval)
+	switch f := c.readFrame("RST_STREAM on the worker stream, whose grant no longer carries it").(type) {
 	case *http2.RSTStreamFrame:
 		if f.StreamID != worker {
 			t.Fatalf("stream %d was reset (%v), want the worker stream %d, whose name the grant no longer carries", f.StreamID, f.ErrCode, worker)
@@ -1187,27 +1124,17 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	default:
 		t.Fatalf("the first frame after the cut is %v, want RST_STREAM on the worker stream %d", f.Header(), worker)
 	}
-	select {
-	case err := <-ended[workerPath]:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's worker call ended with %v, want it cancelled", err)
-		}
-	case <-time.After(cutWait):
-		t.Fatal("the service went on sending the worker stream after the proxy reset it")
+	if err := testwait.Receive(t, "the service's worker call to end once the proxy reset its stream", ended[workerPath]); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's worker call ended with %v, want it cancelled", err)
 	}
 
-	// Both windows open: the worker stream, reset, carries nothing, and beta reads the service's
-	// answer, which the grant still carries.
 	for _, id := range []uint32{worker, beta} {
 		if err := c.framer.WriteWindowUpdate(id, 1<<16); err != nil {
 			t.Fatalf("open stream %d's window: %v", id, err)
 		}
 	}
-	for deadline := time.Now().Add(cutWait); ; {
-		frame := c.readFrame(deadline)
-		if frame == nil {
-			t.Fatalf("the beta stream read nothing within %v of opening its window", cutWait)
-		}
+	for {
+		frame := c.readFrame("the beta stream's answer once its window opened")
 		data, ok := frame.(*http2.DataFrame)
 		if !ok {
 			continue

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch stops starting new CI verify requests after 30 seconds under its lease.
+  An in-progress request has its own 25-second limit. Unfinished requests stay queued,
+  and the next pass still checks open pull requests first.
+time: 2026-12-23T11:26:48Z
+custom:
+    Issue: pr12744

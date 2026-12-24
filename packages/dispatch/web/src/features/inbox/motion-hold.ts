@@ -1,44 +1,47 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { hearPresses } from "../issue-page/focus-keeper";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 
-/**
- * Holds list data while a pointer is travelling across the list. Adoption happens once the
- * pointer has been still for `settleMs`, leaves the list, or presses inside it.
- */
 export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, settleMs = 400): T {
-  const [adopted, setAdopted] = useState(data);
-  const [moving, setMoving] = useState(false);
+  const [held, setHeld] = useState<{ readonly data: T } | null>(null);
+  const shown = held === null ? data : held.data;
+  const drawn = useRef(shown);
   const movingNow = useRef(false);
+  const pressed = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const attached = useRef<HTMLElement | null>(null);
 
   const stopMoving = useCallback(() => {
     window.clearTimeout(timer.current);
     timer.current = undefined;
+    if (pressed.current) return;
     if (!movingNow.current) return;
     movingNow.current = false;
-    setMoving(false);
+    setHeld(null);
   }, []);
   const move = useCallback(() => {
     window.clearTimeout(timer.current);
+    if (pressed.current) return;
     if (!movingNow.current) {
       movingNow.current = true;
-      setMoving(true);
+      setHeld({ data: drawn.current });
     }
     timer.current = window.setTimeout(stopMoving, settleMs);
   }, [settleMs, stopMoving]);
-  /**
-   * The pointer crossed the list's edge. Moving onto the hover card the list's own content
-   * opened is not leaving it: a reference in a row opens a card that is `fixed` over the page
-   * and outside the list (`features/refs/RefPreview.tsx`), so a pointer at rest has the card
-   * appear under it and its next move lands inside the card, which the list hears as
-   * `pointerleave`. Dropping the hold there moves the row the reader is reading at the next
-   * refetch, and the reader left nothing. Nothing more is heard from a pointer over the card -
-   * the card is no child of this root - so the settle timer is what ends the hold then, exactly
-   * as it does for a pointer that simply stopped; a pointer leaving for anywhere else still
-   * ends it here and now.
-   */
+  const press = useCallback(() => {
+    if (!movingNow.current && drawn.current !== undefined) return;
+    pressed.current = true;
+    window.clearTimeout(timer.current);
+    if (movingNow.current) return;
+    movingNow.current = true;
+    setHeld({ data: drawn.current });
+  }, []);
+  const release = useCallback(() => {
+    if (!pressed.current) return;
+    pressed.current = false;
+    timer.current = window.setTimeout(stopMoving, 0);
+  }, [stopMoving]);
   const leave = useCallback(
     (event: PointerEvent) => {
       const node = event.currentTarget;
@@ -60,27 +63,40 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     if (node === previous) return;
     previous?.removeEventListener("pointermove", move);
     previous?.removeEventListener("pointerleave", leave);
-    previous?.removeEventListener("pointerdown", stopMoving);
+    previous?.removeEventListener("pointerdown", press);
+    if (previous !== null) {
+      pressed.current = false;
+      stopMoving();
+    }
     node?.addEventListener("pointermove", move);
     node?.addEventListener("pointerleave", leave);
-    node?.addEventListener("pointerdown", stopMoving);
+    node?.addEventListener("pointerdown", press);
     attached.current = node;
   });
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const stopHearing = hearPresses(
+      document,
+      () => undefined,
+      () => release()
+    );
+    const pointerUp = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") release();
+    };
+    window.addEventListener("pointerup", pointerUp);
+    return () => {
       window.clearTimeout(timer.current);
+      stopHearing();
+      window.removeEventListener("pointerup", pointerUp);
       attached.current?.removeEventListener("pointermove", move);
       attached.current?.removeEventListener("pointerleave", leave);
-      attached.current?.removeEventListener("pointerdown", stopMoving);
+      attached.current?.removeEventListener("pointerdown", press);
       attached.current = null;
-    },
-    [leave, move, stopMoving]
-  );
+    };
+  }, [leave, move, press, release]);
 
   useLayoutEffect(() => {
-    if (!moving && !Object.is(adopted, data)) setAdopted(data);
-  }, [adopted, data, moving]);
-
-  return moving ? adopted : data;
+    drawn.current = shown;
+  }, [shown]);
+  return shown;
 }

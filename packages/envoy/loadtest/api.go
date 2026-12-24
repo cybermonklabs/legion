@@ -4,20 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
-// api is a Dispatch HTTP client: agent requests use the stack's shared bearer and name a session
-// actor in a write's body; a person's request names the person in the trusted identity header
-// (DISPATCH_IDENTITY=header:X-Dispatch-User).
 type api struct {
 	base   string
 	token  string
@@ -34,34 +35,47 @@ func newAPI(base, token string, maxIdle int) *api {
 	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
 }
 
-// who is a request's identity: a person through the identity header when person is set, the
-// agent bearer otherwise.
 type who struct {
 	person string
 }
 
-// callResult is one request's outcome. Times are wall-clock Unix nanoseconds, so they compare
-// with receipt times and Postgres commit timestamps on the same box.
 type callResult struct {
-	status int
-	body   []byte
-	// etag is the answer's ETag header, empty when it carries none.
-	etag string
-	// replayed is whether the answer carried contracts.IdempotencyReplayedHeader: Dispatch
-	// answered it from the first request under its key rather than running it again.
-	replayed bool
-	// start is when the client began the request; wrote is when the whole request was in the
-	// socket (httptrace WroteRequest), 0 when it never got there; end is when the response body
-	// was read.
+	status            int
+	body              []byte
+	code              string
+	etag              string
+	replayed          bool
+	attachment        bool
 	start, wrote, end int64
-	// connWait is the client's own wait for a connection (httptrace GetConn to GotConn).
-	connWait time.Duration
-	err      error
+	connWait          time.Duration
+	conn              connInfo
+	err               error
+	connFailure       string
+}
+
+type connInfo struct {
+	got      bool
+	reused   bool
+	wasIdle  bool
+	idleTime time.Duration
+}
+
+// String names the connection for a log line and a record: a request that never got one, a
+// connection dialled for it, or one out of the idle pool with how long it had been idle.
+func (c connInfo) String() string {
+	switch {
+	case !c.got:
+		return "no connection"
+	case !c.reused:
+		return "a new connection"
+	case !c.wasIdle:
+		return "a reused connection that was not idle"
+	}
+	return "a reused connection idle for " + c.idleTime.Round(time.Millisecond).String()
 }
 
 func (r callResult) ok() bool { return r.err == nil && r.status/100 == 2 }
 
-// errorCode is the code a non-2xx answer's body names; "" for a 2xx answer or a transport error.
 func (r callResult) errorCode() string {
 	if r.err != nil || r.status/100 == 2 {
 		return ""
@@ -69,10 +83,6 @@ func (r callResult) errorCode() string {
 	return errorCode(r.body)
 }
 
-// landed says the keyed write this answers ran and Dispatch gives no copy of its answer: a 409
-// KEY_COMMITTED (it landed before its answer was lost) or a replayed 2xx whose body reads
-// ANSWER_NOT_KEPT (contracts.IdempotencyKeyCommitted, IdempotencyAnswerNotKept). What it made is
-// there, and is read back for anything its caller needs of it; it is no refusal.
 func (r callResult) landed() bool {
 	if r.err != nil {
 		return false
@@ -83,13 +93,10 @@ func (r callResult) landed() bool {
 	return r.replayed && r.status/100 == 2 && errorCode(r.body) == contracts.IdempotencyAnswerNotKept
 }
 
-// transient is a failure worth retrying: a transport error, 429 or 5xx.
 func (r callResult) transient() bool {
-	return r.err != nil || r.status == http.StatusTooManyRequests || r.status >= 500
+	return r.err != nil || httpoutage.Is(r.status)
 }
 
-// arrival is when the request reached Dispatch's socket, or its start when the trace never saw
-// the write complete.
 func (r callResult) arrival() int64 {
 	if r.wrote != 0 {
 		return r.wrote
@@ -97,15 +104,97 @@ func (r callResult) arrival() int64 {
 	return r.start
 }
 
-// call sends one request with a JSON body (none when body is nil) and reads the whole response.
+var refusalCodes = []string{"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL"}
+
+const (
+	connectTimeout  = "connect_timeout"
+	connectRefused  = "connect_refused"
+	connReset       = "reset"
+	responseTimeout = "response_timeout"
+)
+
+var connFailureClasses = []string{connectTimeout, connectRefused, connReset, responseTimeout}
+
+func connFailureOf(err, connectErr error, gotConn bool) string {
+	if !gotConn {
+		switch {
+		case errors.Is(connectErr, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNREFUSED):
+			return connectRefused
+		case isTimeout(connectErr) || isTimeout(err):
+			return connectTimeout
+		}
+		return connReset
+	}
+	if isTimeout(err) {
+		return responseTimeout
+	}
+	return connReset
+}
+
+func isTimeout(err error) bool {
+	return nettimeout.InChain(err)
+}
+
+func errorCode(body []byte) string {
+	var e struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	return e.Code
+}
+
+type refusalSummary struct {
+	Codes              map[string]int `json:"codes"`
+	OtherNon2xx        int            `json:"other_non_2xx"`
+	ConnectionFailures map[string]int `json:"connection_failures"`
+	RefusalMs          stat           `json:"refusal_ms"`
+}
+
+type refusalTally struct {
+	s  refusalSummary
+	ms []float64
+}
+
+func newRefusalTally() *refusalTally {
+	t := &refusalTally{s: refusalSummary{Codes: map[string]int{}, ConnectionFailures: map[string]int{}}}
+	for _, c := range refusalCodes {
+		t.s.Codes[c] = 0
+	}
+	for _, c := range connFailureClasses {
+		t.s.ConnectionFailures[c] = 0
+	}
+	return t
+}
+
+func (t *refusalTally) add(transport bool, connFailure string, status int, code string, latencyMs float64) {
+	switch {
+	case transport:
+		if connFailure != "" {
+			t.s.ConnectionFailures[connFailure]++
+		}
+	case status/100 != 2:
+		if _, ok := t.s.Codes[code]; ok {
+			t.s.Codes[code]++
+		} else {
+			t.s.OtherNon2xx++
+		}
+		if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+			t.ms = append(t.ms, latencyMs)
+		}
+	}
+}
+
+func (t *refusalTally) summary() refusalSummary {
+	t.s.RefusalMs = mkStat(t.ms)
+	return t.s
+}
+
 func (a *api) call(ctx context.Context, method, path string, w who, body any) callResult {
 	return a.callKeyed(ctx, method, path, w, body, "")
 }
 
-// callKeyed is call under an idempotency key (contracts.IdempotencyKeyHeader): Dispatch runs the
-// write of a key once and replays its stored answer to every later request under that key, so a
-// retry of a write whose answer was lost adds no second version. An empty key sends none, which
-// is what every unkeyed caller does.
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
 	if body == nil {
 		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
@@ -117,18 +206,25 @@ func (a *api) callKeyed(ctx context.Context, method, path string, w who, body an
 	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
 }
 
-// callRaw sends one request whose body is payload under contentType (a multipart upload, say);
-// a nil payload sends no body and no Content-Type.
 func (a *api) callRaw(ctx context.Context, method, path string, w who, contentType string, payload []byte) callResult {
 	return a.callRawKeyed(ctx, method, path, w, contentType, payload, "")
 }
 
-// callRawKeyed is callRaw under an idempotency key; an empty key sends none.
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
 	var getConn, gotConn, wrote atomic.Int64
+	var connectErr atomic.Pointer[error]
+	var conn atomic.Pointer[connInfo]
 	trace := &httptrace.ClientTrace{
 		GetConn: func(string) { getConn.Store(time.Now().UnixNano()) },
-		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(time.Now().UnixNano()) },
+		GotConn: func(info httptrace.GotConnInfo) {
+			gotConn.Store(time.Now().UnixNano())
+			conn.Store(&connInfo{got: true, reused: info.Reused, wasIdle: info.WasIdle, idleTime: info.IdleTime})
+		},
+		ConnectDone: func(_, _ string, err error) {
+			if err != nil {
+				connectErr.Store(&err)
+			}
+		},
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
 				wrote.Store(time.Now().UnixNano())
@@ -161,27 +257,41 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		res.status = resp.StatusCode
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
+		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
 		res.body, err = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()
 	res.err = err
 	res.wrote = wrote.Load()
+	if got := conn.Load(); got != nil {
+		res.conn = *got
+	}
 	if g, h := getConn.Load(), gotConn.Load(); g != 0 && h >= g {
 		res.connWait = time.Duration(h - g)
+	}
+	if res.status != 0 && res.status/100 != 2 {
+		res.code = errorCode(res.body)
+	}
+	if err != nil {
+		var dialErr error
+		if p := connectErr.Load(); p != nil {
+			dialErr = *p
+		}
+		res.connFailure = connFailureOf(err, dialErr, gotConn.Load() != 0)
 	}
 	return res
 }
 
-// callRetry retries a transient failure (a transport error, 429 or 5xx) once a second, up to six
-// times, as the seed always has; any other answer returns at once.
+func isAttachment(disposition string) bool {
+	kind, _, _ := strings.Cut(disposition, ";")
+	return strings.EqualFold(strings.TrimSpace(kind), "attachment")
+}
+
 func (a *api) callRetry(ctx context.Context, method, path string, w who, body any) callResult {
 	return a.callRetryKeyed(ctx, method, path, w, body, "")
 }
 
-// callRetryKeyed is callRetry under an idempotency key. A repeat that reaches Dispatch while the
-// key's first request still runs is 409 KEY_IN_FLIGHT, which this retries too: under a key that
-// answer says the write is running once, not that it must be sent again.
 func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
 	for attempt := 0; ; attempt++ {
 		res := a.callKeyed(ctx, method, path, w, body, key)
@@ -194,30 +304,8 @@ func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, bo
 	}
 }
 
-// errorCode is the code a Dispatch error body names (writeError writes {"error": ..., "code": ...});
-// "" when the body names none or is not JSON at all.
-func errorCode(body []byte) string {
-	var refusal struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(body, &refusal)
-	return refusal.Code
-}
-
-// sessionActor is a write's actor body field for a session id, the form a request body and
-// multipartFile's form both take.
 func sessionActor(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 
-// seedPerson is the person a seed creates its projects as, and so the person each seeded project
-// names as its default assignee: who an issue of that project nobody holds, and a question on
-// one, reaches. Every project names a person (internal/dispatch/store/migrations/
-// 20261111210103_projects_default_assignee_not_null.up.sql), and the create takes the login the
-// call names, else the person creating it, else the person its credential acts for
-// (internal/dispatch/api/projects.go). A seed writes as a session under the stack's shared
-// bearer, which acts for nobody, so its project create carries the identity header instead: that
-// person is the second step, and the header records them as somebody who has signed in
-// (internal/dispatch/identity.HeaderIdentity.Login), which a login named in the call would have
-// to be already (allowedLogin).
 const seedPerson = "person-seed"
 
 func trunc(b []byte) string {

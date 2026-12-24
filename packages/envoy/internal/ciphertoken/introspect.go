@@ -13,71 +13,48 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
-// IntrospectPath is the broker's RFC 7662 introspection route, which answers what the broker
-// knows about one of its access tokens.
 const IntrospectPath = "/v1/oauth/introspect"
 
-// introspectTimeout is the window one introspection gets, matching the window every other call
-// Dispatch makes to the broker gets (internal/dispatch/cipher). A request waiting on this
-// check waits no longer than that for the broker.
 const introspectTimeout = 5 * time.Second
 
-// maxIntrospectionBytes caps the answer read from the broker. The answer is a dozen short fields,
-// so anything larger is not the broker's own and is refused rather than held.
+const IntrospectTimeout = introspectTimeout
+
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
 const maxIntrospectionBytes = 64 << 10
 
-// Project scopes an Introspection's Projects is read under: the broker's own wire names, carried
-// here so a reader of a Caller this package decides reads one package (internal/dispatch/api).
 const (
-	// ProjectScopeNamed means Projects is the one project an operator's entry gave the token, or
-	// none for an account entry naming none.
-	ProjectScopeNamed = oauthwire.ProjectScopeNamed
-	// ProjectScopePerson means the token acts as its person, and Projects is what its trade
-	// asked for.
-	ProjectScopePerson = oauthwire.ProjectScopePerson
-	// ProjectScopeNone means the token writes no project and names none: a read-only token,
-	// which holds ScopeRead and nothing else beside it (shapeOf) and which a verifier accepts
-	// only under Options.ServesReadOnly.
-	ProjectScopeNone = oauthwire.ProjectScopeNone
+	ProjectScopeNamed     = oauthwire.ProjectScopeNamed
+	ProjectScopePerson    = oauthwire.ProjectScopePerson
+	ProjectScopeNone      = oauthwire.ProjectScopeNone
+	ProjectScopeResults   = oauthwire.ProjectScopeResults
+	ProjectScopePublic    = oauthwire.ProjectScopePublic
+	ProjectScopeConsented = oauthwire.ProjectScopeConsented
+	ProjectScopeDelegated = oauthwire.ProjectScopeDelegated
 )
 
-// ScopeRead is the one OAuth scope every read-only token holds, in the answer's space-separated
-// Scope: the broker's own wire name, carried here for the reason the project scopes are. Beside
-// ProjectScopeNone or a narrowed project scope it is a read-only token, and beside the project
-// scope named or person it is no session's credential (ErrNotASession).
 const ScopeRead = oauthwire.ScopeRead
 
-// ScopeLegionStatus is the OAuth scope the broker grants a Legion daemon's own token, in the
-// answer's space-separated Scope: the broker's own wire name, carried here for the reason
-// ScopeRead is. callerOf reads it into Caller.LegionStatus. Beside the project scope named or
-// person, shapeOf reads a token that holds it as it reads one that does not.
+const ScopeResults = oauthwire.ScopeResults
+
+type CIRun = oauthwire.CIRun
+
+const ScopeApprove = oauthwire.ScopeApprove
+
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
-// LegionDaemonSessionPrefix starts the session a Legion daemon writes its project's issues under,
-// legion-daemon:<PROJECT>: the broker's own spelling (oauthwire), carried here for the reason
-// ScopeLegionStatus is.
+const ScopeIssueCreate = oauthwire.ScopeIssueCreate
+
 const LegionDaemonSessionPrefix = oauthwire.LegionDaemonSessionPrefix
 
-// ExchangeClientID is the OAuth client every token issued for acting as a session is issued to:
-// the RFC 8693 exchange a pod, a workflow run or a dev box session asks for a Dispatch access
-// token through (internal/cipher/oauthwire). It is carried here for the same reason the project
-// scopes are: a reader of a Caller this package decides reads one package.
 const ExchangeClientID = oauthwire.ExchangeClientID
 
-// Introspection is what the broker knows about one of its access tokens, the RFC 7662 answer this
-// package reads a presented token back through: the broker's own declaration of that answer,
-// which its route serialises (internal/cipher/oauthwire). The two ends share one struct rather
-// than a copy each, so a field added to the answer reaches this check and the compiler holds the
-// names and the JSON tags together. It is named here because this package's callers decode and
-// read it without the broker's storage, as this package itself does: oauthwire imports nothing of
-// the broker.
 type Introspection = oauthwire.Introspection
 
-// expiryOf is when the token an answer describes stops being live, or the zero time when the
-// broker named no 'exp'. It, cutOf and callerOf are functions rather than methods because the
-// answer is the broker's own type, which this package may add no method to.
 func expiryOf(answer Introspection) time.Time {
 	if answer.ExpiresAt <= 0 {
 		return time.Time{}
@@ -85,9 +62,6 @@ func expiryOf(answer Introspection) time.Time {
 	return time.Unix(answer.ExpiresAt, 0)
 }
 
-// cutOf is the cut an answer names (Introspection.AsOf) in UTC, or the zero time when it names
-// none. A cut that is not an RFC 3339 time is an error, and so is one that reads as the zero
-// time, which would read as no cut at all.
 func cutOf(answer Introspection) (time.Time, error) {
 	if answer.AsOf == "" {
 		return time.Time{}, nil
@@ -102,97 +76,160 @@ func cutOf(answer Introspection) (time.Time, error) {
 	return cut.UTC(), nil
 }
 
-// callerOf is the Caller a live answer names, the one shape both checks hand back. The list of
-// projects is carried whole, under any scope, as the caller's own copy, and the scope beside it
-// as its base word (oauthwire.BaseProjectScope), because a reader deciding what the token may do
-// needs the scope itself and not only the list, and a narrowed token's projects mean what its
-// base word's do. The service is carried as the broker answered it, which is set exactly where
-// the person is not (sessionCaller refuses an answer naming neither). ReadOnly is shapeOf's
-// verdict on the answer, which sessionCaller reached and hands over as shape, and cut is the
-// answer's cut, which sessionCaller read (cutOf): callerOf runs only on an answer sessionCaller
-// accepted, and sessionCaller lets a read-only answer through only with its switch set, which
-// only a verifier that serves one sets, so a Caller marked read-only is one such a verifier
-// accepted.
-// LegionStatus is whether Scope holds the word ScopeLegionStatus, read one word at a time as
-// shapeOf reads it and with no slice built, since this too runs on every request a verifier
-// decides.
-func callerOf(answer Introspection, shape tokenShape, cut time.Time) Caller {
+func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
 		Session:      answer.Session,
 		Person:       answer.Person,
+		PersonPod:    answer.PersonPod,
 		Service:      answer.Service,
 		Projects:     slices.Clone(answer.Projects),
 		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
 		ReadOnly:     shape == shapeReadOnly,
+		ResultsOnly:  shape == shapeResults,
+		ApproveOnly:  shape == shapeApproveOnly,
+		CI:           run,
 		Cut:          cut,
+		Held:         answer.Held,
+	}
+	if answer.PersonPod {
+		caller.SandboxUID = answer.SandboxUID
+	} else if answer.Person != "" {
+		caller.BoxMachine = answer.Machine
+	}
+	if shape == shapeDelegated {
+		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
+	}
+	if answer.NotHeldUntil > 0 {
+		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()
+	}
+	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
+		caller.Consented, caller.SignIn = []string{}, answer.SignIn
+		for word := range strings.FieldsSeq(answer.Scope) {
+			caller.Consented = append(caller.Consented, word)
+		}
+		return caller
 	}
 	for word := range strings.FieldsSeq(answer.Scope) {
-		if word == ScopeLegionStatus {
+		switch word {
+		case ScopeLegionStatus:
 			caller.LegionStatus = true
-			break
+		case ScopeApprove:
+			caller.Approve = shape == shapeOrdinary
+		case ScopeIssueCreate:
+			caller.IssueCreate = true
 		}
 	}
 	return caller
 }
 
-// introspect asks the broker what token is, presenting Dispatch's own projected ServiceAccount
-// token as the bearer the broker resolves its caller from. Every failure to obtain an answer —
-// the account token Dispatch could not read, a transport failure, a status the broker does not
-// answer a sound request with, a body that does not decode — is ErrBrokerUnreachable, never a
-// refusal: a caller told its token was refused would discard a token that may be perfectly live,
-// while 503 asks it to come back.
-func (v *Verifier) introspect(ctx context.Context, token string) (Introspection, error) {
+// ValidFor is how long answer, a live answer of the broker, holds from the moment its
+// introspection was sent (Introspection.ValidFor): whole seconds from 0 to oauthwire.MaxValidFor.
+// An answer that names none, as every answer of a broker built before the member does, or that
+// names a count outside that range, holds for nothing a reader can stand behind: it is
+// ErrBrokerUnreachable, so its token is neither admitted nor refused and its caller comes back.
+// A count that is not a whole number never reaches here, since the answer that carries it does
+// not decode. A holder counts the validity from its own send of the introspection, on its own
+// monotonic clock, so the time the answer took to arrive is spent from it and no difference
+// between the broker's clock and the holder's moves the deadline.
+func ValidFor(answer Introspection) (time.Duration, error) {
+	if answer.ValidFor == nil {
+		return 0, errNoValidity
+	}
+	seconds := *answer.ValidFor
+	if seconds < 0 || seconds > int64(oauthwire.MaxValidFor/time.Second) {
+		return 0, fmt.Errorf("%w: its answer's valid_for %d is not a count of seconds from 0 to %s", ErrBrokerUnreachable, seconds, oauthwire.MaxValidFor)
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
+var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrokerUnreachable)
+
+var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
+
+// Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
+// introspection plus ValidFor, is not after the holder's clock: the answer admits nobody, not
+// even once. An answer that holds for no time at all (ValidFor 0) is one the broker counted none
+// for: ErrStandingLapsed where the person's not-held deadline bounded it (standingBound),
+// ErrExpiring where the token's expiry did, and ErrNotActive for an answer that names no expiry,
+// which no validity can be counted against. An answer that held for a while and ran out before
+// its caller was admitted — an introspection that took longer than its validity, a wait on
+// another request's introspection — is ErrBrokerUnreachable: the token may well be live, and its
+// caller comes back. Such an answer is never asked for again within the request, with one
+// exception: for an answer that ran out while Verify checked its proof, because the replay store
+// waited, or during a holder's own step after it (Verifier.Recheck), the broker is asked once
+// more, at most once a request, and the request is decided on that answer (Verifier.Verify,
+// Verifier.Recheck), so it is answered this error only where the fresh answer ran out too, or
+// where the answer Verify asked for again runs out during that step.
+func Exhausted(answer Introspection) error {
+	if answer.ValidFor == nil || *answer.ValidFor != 0 {
+		return errRanOut
+	}
+	switch {
+	case standingBound(answer):
+		return ErrStandingLapsed
+	case answer.ExpiresAt > 0:
+		return ErrExpiring
+	}
+	return ErrNotActive
+}
+
+func standingBound(answer Introspection) bool {
+	if answer.Held || answer.NotHeldUntil <= 0 {
+		return false
+	}
+	return answer.NotHeldUntil == oauthwire.NotHeldUntilPassed || (answer.ExpiresAt > 0 && answer.NotHeldUntil < answer.ExpiresAt)
+}
+
+func (v *Verifier) introspect(ctx context.Context, token string) (Introspection, time.Duration, error) {
 	account, err := v.account.Read()
 	if err != nil {
-		return Introspection{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
+	var cancel context.CancelFunc
+	if v.arm != nil {
+		ctx, cancel = v.arm(ctx, introspectTimeout)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
+	}
+	defer cancel()
 	form := url.Values{"token": []string{token}}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form))
 	if err != nil {
-		return Introspection{}, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {
-		// The error carries the request's URL, which is the broker's and never the token: the
-		// token is in the body, which http.Client puts in no error.
-		return Introspection{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxIntrospectionBytes))
 	if err != nil {
-		return Introspection{}, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
 	if response.StatusCode != http.StatusOK {
-		// A 429 is the broker's own account-class bucket, a 401 or 403 Dispatch's own account
-		// token, a 5xx the broker failing: none of them says anything about the token presented,
-		// so none of them refuses it.
-		return Introspection{}, fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
+		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
+		if response.StatusCode == http.StatusServiceUnavailable {
+			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
+				return Introspection{}, 0, &serverwait.Waited{Err: unreachable, Wait: wait}
+			}
+		}
+		return Introspection{}, 0, unreachable
 	}
 	var answer struct {
 		Introspection
-		// LegacyProject is the field a broker before the list answered a named token's one
-		// project under. This reader reads no such field, so an answer carrying it would pass as
-		// a named token naming no project — the public-session account's shape, which Dispatch
-		// holds to no project — and is refused instead, whatever else it says.
 		LegacyProject json.RawMessage `json:"project"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return Introspection{}, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
 	if answer.LegacyProject != nil {
-		return Introspection{}, ErrNotASession
+		return Introspection{}, 0, ErrNotASession
 	}
-	// The person is read in its canonical form (fold.Login, which Dispatch's model.CanonicalLogin
-	// reads) here, where it is first read, so sessionCaller's checks, the cache and every Caller
-	// see that form and no later reader canonicalises it again. The broker does not canonicalise
-	// every source it names a person from: it lowers a Google sign-in's login, a machine's
-	// approver and a pod's operator, but answers the person of a BROKER_EXCHANGE_ACCOUNTS or
-	// BROKER_EXCHANGE_WORKFLOWS entry as the entry writes it. Every login Dispatch stores is
-	// canonical, the owner of a row a session writes among them, so a person taken as the broker
-	// spells it would be a login no other row or read names. A person that is empty once trimmed
-	// names nobody, and sessionCaller reads it as it reads an absent one.
 	answer.Person = fold.Login(answer.Person)
-	return answer.Introspection, nil
+	return answer.Introspection, sent, nil
 }
+
+func RetryAfter(err error) (time.Duration, bool) { return serverwait.WaitIn(err) }

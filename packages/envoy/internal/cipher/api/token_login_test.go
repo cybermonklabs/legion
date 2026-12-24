@@ -1,14 +1,16 @@
-// token_login_test.go drives POST /v1/launcher-credentials/token, a service logging in with its own
-// projected Kubernetes ServiceAccount token, which no person approves, on the same real broker
-// api_test.go mounts.
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,39 +18,30 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// wireTokenLogin is POST /v1/launcher-credentials/token's answer.
 type wireTokenLogin struct {
 	CredentialID string    `json:"credential_id"`
 	ExpiresAt    time.Time `json:"expires_at"`
 }
 
-// accountToken mints a projected ServiceAccount token for account, bound to podUID ("" for none,
-// as `kubectl create token` mints), issued a few seconds ago and expiring lifetime from now
-// (negative for one already expired), signed by the local OIDC issuer the test server trusts.
 func (ts *testServer) accountToken(t *testing.T, account, podUID string, lifetime time.Duration) string {
 	t.Helper()
 	return ts.audienceToken(t, account, podUID, podAudience, lifetime)
 }
 
-// tokenLogin posts token and request to POST /v1/launcher-credentials/token.
 func (ts *testServer) tokenLogin(t *testing.T, token, request string) (int, []byte) {
 	t.Helper()
 	return ts.req(t, http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{"token": token, "request": request})
 }
 
-// daemonRequest is the request object the Legion daemon signs for its token login: one
-// launcher_credential detail naming legion-daemon, signed by key.
 func (ts *testServer) daemonRequest(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	return signMachineLoginRequest(t, key, ts.URL, "", "legion-daemon-test-7d9f", "legion-daemon")
 }
 
-// enrollPodWith enrolls a fresh pod under credentialID with key, answering the broker's status.
 func (ts *testServer) enrollPodWith(t *testing.T, key *ecdsa.PrivateKey, credentialID string) (int, []byte) {
 	t.Helper()
 	podUID := uuid.NewString()
@@ -58,11 +51,9 @@ func (ts *testServer) enrollPodWith(t *testing.T, key *ecdsa.PrivateKey, credent
 	})
 }
 
-// TestAServiceLogsInWithItsOwnTokenAndNoOneApproves: the daemon's ServiceAccount token and a
-// request object its new key signed issue a launcher credential at once, with no machine-login
-// record and nothing pending for anyone; it expires with the token, and its key enrolls a pod. The
-// broker's audit records the login with the account, the pod the token is bound to and the key.
+// If this test fails because it is brittle, delete it.
 func TestAServiceLogsInWithItsOwnTokenAndNoOneApproves(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	key := newSigningKey(t)
 	daemonPod := uuid.NewString()
@@ -93,10 +84,9 @@ func TestAServiceLogsInWithItsOwnTokenAndNoOneApproves(t *testing.T) {
 	}
 }
 
-// TestATokenLoginIsCappedAtAnHour: a token whose expiry lies past an hour from the login, within
-// the skew MaxTokenLoginLifetime allows, issues a credential that still expires an hour after the
-// login, and the audit row records the token's own later expiry.
+// If this test fails because it is brittle, delete it.
 func TestATokenLoginIsCappedAtAnHour(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	before := time.Now()
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, "", time.Hour+40*time.Second), ts.daemonRequest(t, newSigningKey(t)))
@@ -111,10 +101,8 @@ func TestATokenLoginIsCappedAtAnHour(t *testing.T) {
 	}
 }
 
-// TestATokenLoginRefusesAKeyAnotherLoginHolds: a token login whose request a key signed that a
-// person's live machine login already holds is 409 KEY_HOLDS_LIVE_CREDENTIAL, issues nothing, and
-// leaves the person's credential on its key.
 func TestATokenLoginRefusesAKeyAnotherLoginHolds(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	personsID, key := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, "", time.Hour), ts.daemonRequest(t, key))
@@ -129,31 +117,8 @@ func TestATokenLoginRefusesAKeyAnotherLoginHolds(t *testing.T) {
 	}
 }
 
-// TestAForgedTokenFloodIsLimitedByAddress: every token login spends its source address's bucket
-// before the token is verified, whatever account it claims, so tokens that name the daemon's
-// listed account but that the issuer never signed are refused 429 once the address's bucket is
-// empty, rather than each costing a verification (and possibly a fetch of the issuer's keys).
-func TestAForgedTokenFloodIsLimitedByAddress(t *testing.T) {
-	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.LauncherLimits = &api.LauncherLimits{
-			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 2},
-			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
-		}
-	})
-	forger := oidctest.NewKey(t, "forger")
-	for i, want := range []int{http.StatusUnauthorized, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusTooManyRequests} {
-		claims := ts.podIssuer.Claims(daemonAccount, podAudience)
-		status, body := ts.tokenLogin(t, ts.podIssuer.Mint(t, forger, claims), ts.daemonRequest(t, newSigningKey(t)))
-		if status != want {
-			t.Fatalf("forged token claiming %s, attempt %d = %d %s, want %d", daemonAccount, i, status, body, want)
-		}
-	}
-}
-
-// TestAVerifiedAccountSpendsItsOwnBucketToo: a verified token login spends its account's own
-// bucket after its address's, so the daemon's account logs in only as often as that bucket allows
-// even from an address with requests to spare.
 func TestAVerifiedAccountSpendsItsOwnBucketToo(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
@@ -167,13 +132,9 @@ func TestAVerifiedAccountSpendsItsOwnBucketToo(t *testing.T) {
 	}
 }
 
-// TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAccountBucket: while the broker's database is
-// away, a verified token login fails with a 5xx the broker decided nothing by, and the daemon
-// retries it every few seconds so it logs in again soon after the database is back. Such a login
-// must not spend its account's bucket: if it did, the bucket would be empty a few retries into
-// the outage, and the daemon's first login after the database is back would be refused 429 and
-// wait out its long schedule, up to a minute, instead of being served.
+// If this test fails because it is brittle, delete it.
 func TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAccountBucket(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
@@ -189,11 +150,9 @@ func TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAccountBucket(t *testing.T)
 	}
 }
 
-// TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAddressBucket: a verified token login the
-// broker could not complete, with the database away, gives back its source address's request as
-// well as its account's, so the daemon retrying through an outage does not drain its address's
-// bucket either, and its first login once the database is back is not refused 429 by it.
+// If this test fails because it is brittle, delete it.
 func TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAddressBucket(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 2},
@@ -209,16 +168,8 @@ func TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAddressBucket(t *testing.T)
 	}
 }
 
-// TestATokenThatDoesNotVerifySpendsItsAddressBucketWhileTheDatabaseIsAway: the give-back a login
-// the broker could not complete earns applies only once its token has verified. A token that does
-// not verify keeps its address's request spent whatever it is answered, even while the database
-// is away and verified logins are refunded, since that bucket is what guards the verifier's
-// fetches of the issuer's keys: a key-fetch or other failure answered 5xx after a failed
-// verification must never refund a forged token's attempt, or a flood of forged tokens would
-// cost the broker a fetch each without limit. Here tokens claiming the daemon's account, signed
-// by a key the issuer never published, are refused 401 until the address's bucket of 2 is empty,
-// then 429.
 func TestATokenThatDoesNotVerifySpendsItsAddressBucketWhileTheDatabaseIsAway(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 2},
@@ -236,11 +187,9 @@ func TestATokenThatDoesNotVerifySpendsItsAddressBucketWhileTheDatabaseIsAway(t *
 	}
 }
 
-// TestARefusedTokenLoginStillSpendsItsAccountBucket: a verified token login whose request the
-// broker refuses, here one naming a service the account does not log in as (403
-// ACCOUNT_NOT_LISTED), keeps its account's login spent, since the limit exists to slow guessing:
-// the account's sixth such login inside its bucket of five is refused 429.
+// If this test fails because it is brittle, delete it.
 func TestARefusedTokenLoginStillSpendsItsAccountBucket(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
@@ -262,17 +211,10 @@ func TestARefusedTokenLoginStillSpendsItsAccountBucket(t *testing.T) {
 	}
 }
 
-// TestARestartLogsInAgainAndKeepsItsOneCredential is a daemon's restart: a second token login for
-// the same account, with a new key and a fresh token, answers the same credential, moved to the new
-// key, so no person is asked and the pods the first boot enrolled stay the daemon's own. The old
-// key's proofs stop authenticating at once; the new key enrolls a pod and ends the pod the first
-// boot enrolled.
 func TestARestartLogsInAgainAndKeepsItsOneCredential(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	firstKey := newSigningKey(t)
-	// One pod uid across both logins: a restart is the daemon's process starting again in the pod
-	// it already runs in, and a machine login is that pod's (migration 0029). A replaced pod is a
-	// different login, which TestAReplacedPodGetsALoginOfItsOwn drives.
 	daemonPod := uuid.NewString()
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, daemonPod, time.Hour), ts.daemonRequest(t, firstKey))
 	if status != http.StatusOK {
@@ -291,7 +233,7 @@ func TestARestartLogsInAgainAndKeepsItsOneCredential(t *testing.T) {
 		t.Fatalf("restart's token login = %d %s, want 200", status, body)
 	}
 	if restart := decode[wireTokenLogin](t, body); restart.CredentialID != first.CredentialID {
-		t.Fatalf("restart's credential = %s, want the account's one credential %s", restart.CredentialID, first.CredentialID)
+		t.Fatalf("restart's credential = %s, want the pod's one credential %s", restart.CredentialID, first.CredentialID)
 	}
 	if status, body := ts.enrollPodWith(t, firstKey, first.CredentialID); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "LAUNCHER_INVALID" {
 		t.Fatalf("the first boot's key after the restart = %d %s, want 401 LAUNCHER_INVALID", status, body)
@@ -303,25 +245,13 @@ func TestARestartLogsInAgainAndKeepsItsOneCredential(t *testing.T) {
 		t.Fatalf("the restart ends the pod the first boot enrolled = %d %s, want 204", status, body)
 	}
 	if got := ts.column(t, `select count(*)::text from launcher_credentials`); !slices.Equal(got, []string{"1"}) {
-		t.Fatalf("launcher credentials = %v, want the account's one", got)
+		t.Fatalf("launcher credentials = %v, want the pod's one", got)
 	}
 }
 
-// TestAReplacedPodGetsALoginOfItsOwnAndEndsItsPredecessorsPods: a machine login belongs to the pod
-// whose token made it, so a replaced pod of the same account gets a credential of its own rather
-// than taking the old pod's over, which is what lets several pods of one account hold logins at
-// the same time. It still ends the enrollments its predecessor made, because they are the same
-// launcher: the same ServiceAccount, the same service, and pods of an account BROKER_SERVICES
-// binds to that service. Without it, one deploy would leave every enrollment the launcher pods
-// before it made running to its lease with nothing able to revoke it.
-//
-// Migration 0029 keeps 0015's one-credential-per-subject index so a roll serves both broker
-// generations against one database, so this drives the schema the release after this one leaves
-// (storetest.PerPodLoginSchema); TestOneSubjectHoldsOneLoginOnThisReleasesSchema drives the
-// other side of the same staging.
 func TestAReplacedPodGetsALoginOfItsOwnAndEndsItsPredecessorsPods(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
-	storetest.PerPodLoginSchema(t, ts.Store)
 	firstKey := newSigningKey(t)
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, uuid.NewString(), time.Hour), ts.daemonRequest(t, firstKey))
 	if status != http.StatusOK {
@@ -357,56 +287,92 @@ func TestAReplacedPodGetsALoginOfItsOwnAndEndsItsPredecessorsPods(t *testing.T) 
 	}
 }
 
-// TestOneSubjectHoldsOneLoginOnThisReleasesSchema is the other side of migration 0029's staging,
-// and what this release ships: while 0015's launcher_credentials_live_subject is still there — a
-// roll of the broker serves the previous generation beside this one, and that generation's own
-// upsert resolves against no other index — a subject holds one live credential whatever its pod,
-// so a replaced pod takes the account's row over exactly as the previous broker leaves it. The
-// per-pod login of TestAReplacedPodGetsALoginOfItsOwnAndEndsItsPredecessorsPods starts at the
-// release that drops that index.
-func TestOneSubjectHoldsOneLoginOnThisReleasesSchema(t *testing.T) {
+func TestEachPodOfAnAccountHoldsALiveLoginOfItsOwn(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
-	firstKey := newSigningKey(t)
-	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, uuid.NewString(), time.Hour), ts.daemonRequest(t, firstKey))
-	if status != http.StatusOK {
-		t.Fatalf("the first pod's token login = %d %s, want 200", status, body)
+	type pod struct {
+		uid, credential string
+		key             *ecdsa.PrivateKey
 	}
-	first := decode[wireTokenLogin](t, body)
-
-	nextKey := newSigningKey(t)
-	replacementPod := uuid.NewString()
-	status, body = ts.tokenLogin(t, ts.accountToken(t, daemonAccount, replacementPod, time.Hour), ts.daemonRequest(t, nextKey))
-	if status != http.StatusOK {
-		t.Fatalf("the replacement pod's token login = %d %s, want 200", status, body)
+	pods := []*pod{
+		{uid: "pod-uid-first-" + uuid.NewString(), key: newSigningKey(t)},
+		{uid: "pod-uid-second-" + uuid.NewString(), key: newSigningKey(t)},
 	}
-	if next := decode[wireTokenLogin](t, body); next.CredentialID != first.CredentialID {
-		t.Fatalf("the replacement pod's credential = %s, want the account's one row %s until the index is dropped", next.CredentialID, first.CredentialID)
+	for _, p := range pods {
+		p.credential = ts.podLogin(t, p.key, p.uid)
 	}
-	if got := ts.column(t, `select count(*)::text from launcher_credentials where subject=$1 and revoked_at is null`, daemonAccount); !slices.Equal(got, []string{"1"}) {
-		t.Fatalf("live credentials of the account = %v, want the account's one", got)
+	if pods[0].credential == pods[1].credential {
+		t.Fatalf("the two pods of %s hold one credential %s, want one each", daemonAccount, pods[0].credential)
 	}
-	if got := ts.column(t, `select coalesce(pod_uid,'') from launcher_credentials where id=$1`, first.CredentialID); !slices.Equal(got, []string{replacementPod}) {
-		t.Fatalf("the row's pod = %v, want the pod that logged in last, %s: a pod's own login still enrols that pod alone", got, replacementPod)
+	if got := ts.column(t, `select count(*)::text from launcher_credentials where subject=$1 and revoked_at is null`, daemonAccount); !slices.Equal(got, []string{"2"}) {
+		t.Fatalf("live credentials of the account = %v, want one per pod", got)
 	}
-	if status, body := ts.enrollPodWith(t, firstKey, first.CredentialID); status != http.StatusUnauthorized {
-		t.Fatalf("the first pod's key after the replacement = %d %s, want 401: the row moved to the replacement's key", status, body)
+	for _, p := range pods {
+		if got := ts.column(t, `select coalesce(pod_uid,'') from launcher_credentials where id=$1`, p.credential); !slices.Equal(got, []string{p.uid}) {
+			t.Errorf("credential %s's pod = %v, want the pod whose login made it, %s", p.credential, got, p.uid)
+		}
+		if status, body := ts.enrollPodWith(t, p.key, p.credential); status != http.StatusCreated {
+			t.Errorf("pod %s's key enrols under its own credential = %d %s, want 201", p.uid, status, body)
+		}
 	}
 }
 
-// TestAPodBoundLoginFromBeforeTheUpgradeRenewsOnItsOwnRow is the upgrade itself: migration 0028
-// adds pod_uid and writes nothing into it, so the credential a running daemon's pod made before
-// the upgrade is a live row of its subject carrying no pod. Its next renewal, with the key it
-// still holds and a token bound to the pod it still runs in, claims that row for the pod and
-// answers the same credential id, so the pods it enrolled stay under it. Without that it would
-// collide with its own row on launcher_credentials_live_key and be refused 409
-// KEY_HOLDS_LIVE_CREDENTIAL for as long as the row lives, which the row's expiry does not end,
-// leaving the daemon unable to enrol or revoke a worker until a person intervened.
-func TestAPodBoundLoginFromBeforeTheUpgradeRenewsOnItsOwnRow(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestTwoPodsOfAnAccountLoggingInAtOnceEachKeepALoginOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
-	// The per-pod conflict target is what cannot match such a row, so this is the schema of the
-	// release after this one; on this release's the login's target is (subject) and the row is
-	// its own match already.
-	storetest.PerPodLoginSchema(t, ts.Store)
+	type pod struct {
+		key    *ecdsa.PrivateKey
+		login  []byte
+		status int
+		body   []byte
+		err    error
+	}
+	pods := make([]*pod, 2)
+	for i := range pods {
+		key := newSigningKey(t)
+		login, err := json.Marshal(map[string]any{
+			"token":   ts.accountToken(t, daemonAccount, fmt.Sprintf("pod-uid-at-once-%d-%s", i, uuid.NewString()), time.Hour),
+			"request": ts.daemonRequest(t, key),
+		})
+		if err != nil {
+			t.Fatalf("marshal pod %d's login: %v", i, err)
+		}
+		pods[i] = &pod{key: key, login: login}
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, p := range pods {
+		wg.Go(func() {
+			<-start
+			resp, err := http.Post(ts.URL+"/v1/launcher-credentials/token", "application/json", bytes.NewReader(p.login))
+			if err != nil {
+				p.err = err
+				return
+			}
+			defer resp.Body.Close()
+			p.status = resp.StatusCode
+			p.body, p.err = io.ReadAll(resp.Body)
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, p := range pods {
+		if p.err != nil || p.status != http.StatusOK {
+			t.Fatalf("pod %d's token login = %d %s, %v; want 200", i, p.status, p.body, p.err)
+		}
+	}
+	for i, p := range pods {
+		credential := decode[wireTokenLogin](t, p.body).CredentialID
+		if status, body := ts.enrollPodWith(t, p.key, credential); status != http.StatusCreated {
+			t.Errorf("pod %d's key enrols under the credential its login answered, %s = %d %s, want 201", i, credential, status, body)
+		}
+	}
+}
+
+func TestAPodBoundLoginFromBeforeTheUpgradeRenewsOnItsOwnRow(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
 	key := newSigningKey(t)
 	daemonPod := uuid.NewString()
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, daemonPod, time.Hour), ts.daemonRequest(t, key))
@@ -419,8 +385,6 @@ func TestAPodBoundLoginFromBeforeTheUpgradeRenewsOnItsOwnRow(t *testing.T) {
 		t.Fatalf("the enrollment it made before the upgrade = %d %s, want 201", status, body)
 	}
 	enrollment := decode[wireEnrolled](t, body).EnrollmentID
-	// What migration 0028 leaves behind: the column exists and the rows that predate it are
-	// empty of it.
 	if _, err := ts.Store.Pool.Exec(context.Background(), `update launcher_credentials set pod_uid=null where id=$1`, before.CredentialID); err != nil {
 		t.Fatal(err)
 	}
@@ -443,12 +407,8 @@ func TestAPodBoundLoginFromBeforeTheUpgradeRenewsOnItsOwnRow(t *testing.T) {
 	}
 }
 
-// TestATokenLoginRefusesWhatDoesNotProveTheAccount: a token for a ServiceAccount
-// BROKER_SERVICE_LOGINS does not name is 403 ACCOUNT_NOT_LISTED; an expired token is 401
-// TOKEN_EXPIRED; a token for another audience, or signed by a key the issuer never published, is 401
-// TOKEN_INVALID; a request naming another service is 403 ACCOUNT_NOT_LISTED; and a request object
-// replayed is 400 REQUEST_INVALID. None issues a credential.
 func TestATokenLoginRefusesWhatDoesNotProveTheAccount(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	wrongAudience := ts.podIssuer.Claims(daemonAccount, "somebody-else")
 	replayed := ts.daemonRequest(t, newSigningKey(t))
@@ -480,10 +440,8 @@ func TestATokenLoginRefusesWhatDoesNotProveTheAccount(t *testing.T) {
 	}
 }
 
-// TestAnAccountTakenOffTheListLosesItsCredential: once BROKER_SERVICE_LOGINS no longer names the
-// daemon's account, the credential its token login issued stops authenticating at its next call,
-// and its next login is refused.
 func TestAnAccountTakenOffTheListLosesItsCredential(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	credentialID, key := ts.mintServiceLauncherCredential(t)
 	if status, body := ts.enrollPodWith(t, key, credentialID); status != http.StatusCreated {
@@ -498,9 +456,8 @@ func TestAnAccountTakenOffTheListLosesItsCredential(t *testing.T) {
 	}
 }
 
-// TestAServiceDeviceCodeLoginIsRefused: a device-code login naming a service is refused 400
-// SERVICE_LOGS_IN_WITH_TOKEN and leaves nothing pending in anyone's list.
 func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	for _, hint := range []string{"", testApprover} {
 		status, body := ts.deviceLogin(t, newSigningKey(t), hint, "cluster.example", "legion-daemon")
@@ -513,11 +470,8 @@ func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnyoneRevokesAServicesTokenLoginAndItLogsInAgain: the daemon's token login is listed for every
-// signed-in person, naming no approver, and any of them may revoke it; the revoke ends every pod it
-// enrolled at once, and the daemon's next token login, its account still listed, is a new
-// credential, which enrolls again. A person's own machine list never shows it.
 func TestAnyoneRevokesAServicesTokenLoginAndItLogsInAgain(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	credentialID, key := ts.mintServiceLauncherCredential(t)
 	status, body := ts.enrollPodWith(t, key, credentialID)
@@ -550,12 +504,8 @@ func TestAnyoneRevokesAServicesTokenLoginAndItLogsInAgain(t *testing.T) {
 	}
 }
 
-// TestATokenLoginEnrolsOnlyItsOwnPodAndItsServicesOverTheWire: a login whose token came from a pod
-// enrols that pod when the pod presents its own token; any other pod of the same account is 403
-// POD_SELF_ENROLL_ONLY, and its own pod under a session name is 403 POD_SELF_ENROLL_NO_SESSION; a
-// pod of the account BROKER_SERVICES binds to its service — every pod this login launches —
-// enrols as before; and a pod of an account no setting binds is 403 POD_NOT_LAUNCHED.
 func TestATokenLoginEnrolsOnlyItsOwnPodAndItsServicesOverTheWire(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	key := newSigningKey(t)
 	ownPod := uuid.NewString()

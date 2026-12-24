@@ -1,16 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/printer"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
-// checkHelperRefusals refuses a helper refusal whose code the error page cannot list: every
-// Response literal in the helper package that is not OK: true and sets any field must name its
-// fields and set Code to one of the documented Code constants in codes. (An OK reply may carry a
-// login's confirmation code in Code, and the empty Response is no reply at all.)
 func checkHelperRefusals(root string, codes []docConst) error {
 	src, err := parseDir(root, helperDir)
 	if err != nil {
@@ -60,10 +60,6 @@ func checkHelperRefusals(root string, codes []docConst) error {
 	return refusedAt(problems)
 }
 
-// checkExitCodes refuses an agent-secrets exit code the error page cannot list: every function in
-// the CLI's package that returns one int, which is what run and each command it dispatches to
-// return as the process's exit code, may return only 0, 1, one of the documented exit constants in
-// codes, or what another such function returns; so may os.Exit be called only with one of those.
 func checkExitCodes(root string, codes []docConst) error {
 	src, err := parseDir(root, cliDir)
 	if err != nil {
@@ -113,8 +109,6 @@ func checkExitCodes(root string, codes []docConst) error {
 		}
 		problems = append(problems, fmt.Sprintf("%s: exit code %s is not 0, 1 or one of the documented exit constants", src.at(e), src.text(e)))
 	}
-	// checkBody checks the returns of one int-returning function body, leaving each function
-	// literal inside it to its own check.
 	var checkBody func(body *ast.BlockStmt)
 	checkBody = func(body *ast.BlockStmt) {
 		ast.Inspect(body, func(n ast.Node) bool {
@@ -157,12 +151,72 @@ func checkExitCodes(root string, codes []docConst) error {
 			return true
 		})
 	}
+	storeExits, err := storeExitCalls(root)
+	if err != nil {
+		return err
+	}
+	problems = append(problems, storeExits...)
 	return refusedAt(problems)
 }
 
-// secretFormExitCalls follows the CLI's secret-form table rather than accepting
-// arbitrary callback results as exit codes. Every registered handler must be one
-// of the local functions whose returns checkExitCodes checks.
+func storeExitCalls(root string) ([]string, error) {
+	var problems []string
+	err := filepath.WalkDir(filepath.Join(root, storesDir), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && path == filepath.Join(root, storesDir) {
+				return fs.SkipDir
+			}
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if d.Name() == "testdata" {
+			return fs.SkipDir
+		}
+		if !hasGoSource(path) {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		src, err := parseDir(root, rel)
+		if err != nil {
+			return err
+		}
+		for _, f := range src.files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Exit" {
+					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" {
+						problems = append(problems, fmt.Sprintf("%s: os.Exit in a store package, whose code runs in agent-secrets and cipherd alike; answer an error, which the binary's own code turns into a documented exit code", src.at(call)))
+					}
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	return problems, err
+}
+
+func hasGoSource(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if name := e.Name(); !e.IsDir() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			return true
+		}
+	}
+	return false
+}
+
 func secretFormExitCalls(src *source, exitFuncs map[string]bool) (map[*ast.CallExpr]bool, error) {
 	calls := map[*ast.CallExpr]bool{}
 	var table *ast.CompositeLit
@@ -251,7 +305,6 @@ func secretFormExitCalls(src *source, exitFuncs map[string]bool) (map[*ast.CallE
 	return calls, refusedAt(problems)
 }
 
-// refusedAt is one error listing every problem, or nil when there is none.
 func refusedAt(problems []string) error {
 	if len(problems) == 0 {
 		return nil
@@ -259,7 +312,6 @@ func refusedAt(problems []string) error {
 	return fmt.Errorf("%s", strings.Join(problems, "\n"))
 }
 
-// text is the source text of e, as gofmt would print it.
 func (s *source) text(e ast.Expr) string {
 	var b strings.Builder
 	if err := printer.Fprint(&b, s.fset, e); err != nil {

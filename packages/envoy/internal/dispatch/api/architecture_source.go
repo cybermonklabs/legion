@@ -3,41 +3,33 @@ package api
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// A project imports its component model from any number of sources, one per repository, and a
-// source is addressed by its project and repository. Every route here is authAny: agents save,
-// remove and refresh sources as people do, and a bearer save or removal names its session in
-// actor.
-
-// listArchitectureSources answers every source of every project, by project and then in the
-// order each project's sources were added.
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `order by project_key, id`)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
+	}
+	for _, source := range sources {
+		successorValue(r, "key", source.Project)
 	}
 	WriteJSON(w, http.StatusOK, sources)
 }
 
-// listProjectArchitectureSources answers the project's sources in the order they were added. A
-// project with none answers [], since whether a project has a model is a question with an
-// ordinary negative answer; a project that does not exist is still a 404, so a mistyped key is
-// reported rather than read as "no model".
 func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -45,37 +37,32 @@ func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 	key := r.PathValue("key")
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if len(sources) == 0 {
 		if err := s.deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	WriteJSON(w, http.StatusOK, sources)
 }
 
-// getArchitectureSource answers the singular read that dispatch clients older than this release
-// make on every issue create: the project's first source in id order, or null when it has none
-// (they read only whether it is null), and 404 for a project that does not exist. The CLI and the
-// server ship separately, so a removed route turned every create into false "Could not check"
-// advice (#1522 fixed the same skew); it stays until no such client is left.
 func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
-	slog.Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
+	s.log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if len(sources) == 0 {
 		if err := s.deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		WriteJSON(w, http.StatusOK, nil)
@@ -84,7 +71,6 @@ func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, sources[0])
 }
 
-// querySources reads the source rows the tail (a where and order by clause) selects.
 func querySources(ctx context.Context, q queryer, tail string, args ...any) ([]model.ArchitectureSource, error) {
 	rows, err := q.Query(ctx, `select `+architecture.SourceColumns+` from architecture_sources `+tail, args...)
 	if err != nil {
@@ -93,64 +79,66 @@ func querySources(ctx context.Context, q queryer, tail string, args ...any) ([]m
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) { return architecture.ScanSource(row) })
 }
 
-// putArchitectureSourceInput is the body of PUT
-// /api/v1/projects/{key}/architecture-sources/{owner}/{repo}.
 type putArchitectureSourceInput struct {
 	Branch string       `json:"branch" required:"true"`
 	Actor  *model.Actor `json:"actor"`
 }
 
-// putArchitectureSource adds the repository in the path as a source of the project, or changes
-// the branch of the source it already is. A re-save keeps the source's id and its components and
-// resets its sync bookkeeping, so the next sync re-imports from the new branch.
 func (s *server) putArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
 	var input putArchitectureSourceInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.putArchitectureSourceFrom(w, r, input, nil)
+}
+
+func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Request, input putArchitectureSourceInput, unchanged func(stored model.ArchitectureSource, input putArchitectureSourceInput) bool) {
+	key := r.PathValue("key")
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	branch := strings.TrimSpace(input.Branch)
-	if branch == "" {
-		writeError(w, "SOURCE_INPUT", http.StatusBadRequest, "branch is required")
+	input.Branch = strings.TrimSpace(input.Branch)
+	if input.Branch == "" {
+		writeError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-
-	// The access check, of the repository and of the branch, runs before any write: a value that
-	// is not exactly the name of a branch the repository has (a commit SHA, a relative ref such as
-	// main~1, HEAD, a refs/ path) is refused like a missing branch, and a failed re-PUT leaves the
-	// stored source untouched.
-	installationID, err := s.checkArchitectureSource(r.Context(), owner, name, branch)
-	if err != nil {
-		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-			writeError(w, "SOURCE_ACCESS", http.StatusConflict, err.Error())
+	if unchanged != nil {
+		stored, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
-		s.writeHandlerError(w, err)
+		if len(stored) == 1 && unchanged(stored[0], input) {
+			WriteJSON(w, http.StatusOK, stored[0])
+			return
+		}
+	}
+
+	installationID, err := s.checkSourceAccess(r.Context(), owner, name, input.Branch)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -167,51 +155,48 @@ func (s *server) putArchitectureSource(w http.ResponseWriter, r *http.Request) {
 			last_tree_sha = null,
 			last_error = null
 		returning `+architecture.SourceColumns,
-		key, owner+"/"+name, branch, installationID, actorJSON))
+		key, owner+"/"+name, input.Branch, installationID, actorJSON))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
 		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": false},
 	))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), event)
 	WriteJSON(w, http.StatusOK, source)
 }
 
-// checkArchitectureSource proves the GitHub App can read owner/name and that branch is the name of
-// a branch it has, and answers the installation that reads it. The sync refuses a missing branch
-// the same way, so a save that skipped the branch would store a source no sync can import. It
-// reads the branch's exact ref (githubapp.Client.Branch), not the commit the sync's Ref resolves:
-// GitHub's commits read takes any commit-ish, so a SHA or main~1 would pass it and be stored as
-// the source's branch.
-func (s *server) checkArchitectureSource(ctx context.Context, owner, name, branch string) (int64, error) {
+func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	return check.InstallationID, nil
 }
 
-// deleteArchitectureSource removes the source and, in the same transaction, the model it
-// projected: its components (by the components foreign key's cascade), their dependency
-// edges (graph_edges loses their component arms with them) and the times recorded for them
-// (component_facts). Every other source's components stay, and snapshots stay as history.
+func sourceAccessError(err error) error {
+	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
+		return errorf(apicode.SourceAccess, "%s", err.Error())
+	}
+	return err
+}
+
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
@@ -221,16 +206,20 @@ func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	s.deleteArchitectureSourceAs(w, r, actor)
+}
+
+func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	repo := owner + "/" + name
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -240,44 +229,39 @@ func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request
 		key, repo))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeSourceNotFound(w, key, repo)
+			writeSourceNotFound(w, r, key, repo)
 			return
 		}
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := architecture.DeleteOrphanComponentFacts(r.Context(), tx, source.Project); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
 		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": true},
 	))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), event)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// syncArchitectureSource imports one source's model now, inline, and answers its updated row. A
-// model or upstream failure is a 200 whose row carries last_error: the HTTP call itself succeeded
-// and the source's previous projection is still up. Only a credential- or configuration-shaped
-// failure — no App key, no installation, no Contents: read, no such branch — is a 409 the caller
-// must act on.
 func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	repo := owner + "/" + name
@@ -286,23 +270,16 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	case err == nil:
 		WriteJSON(w, http.StatusOK, source)
 	case errors.Is(err, architecture.ErrNoSource):
-		writeSourceNotFound(w, key, repo)
+		writeSourceNotFound(w, r, key, repo)
 	case source.Project == "":
-		// Sync could not even record the failure on the row: the database, not
-		// the model or GitHub, is what broke.
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		writeError(w, "SOURCE_ACCESS", http.StatusConflict, err.Error())
+		writeError(w, r, apicode.SourceAccess, err.Error())
 	default:
 		WriteJSON(w, http.StatusOK, source)
 	}
 }
 
-// syncArchitectureSources imports every source of the project now, inline, each attempted
-// whatever an earlier one did, and answers every row in the order the sources were added. Each
-// failure, an access failure included, is on its own row's last_error; the call answers 200
-// because the import was attempted and recorded. Only a failure that could not be recorded on its
-// row is a 500.
 func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -314,20 +291,11 @@ func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, sources)
 }
 
-// syncSingularArchitectureSource answers the singular sync that `dispatch architecture-sync`
-// from dispatch clients older than this release makes. It imports every source as
-// syncArchitectureSources does and answers one row in the shape those clients read: the first
-// row in id order whose last_error is set, or the first row when none failed, so a failure on any
-// source reaches them. A project with no source is a 404 SOURCE_NOT_FOUND, and a failure that
-// could not be recorded is a 500, as before. An access failure (no installation, no Contents:
-// read, no such branch) was a 409 SOURCE_ACCESS; it is now recorded on its row, so it answers
-// 200 with that row's last_error, which those clients print as "Sync failed for ...". It stays
-// until no such client is left.
 func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	slog.Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
+	s.log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
 		return
@@ -342,25 +310,21 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// syncProjectSources imports every source of the request's project and answers the rows in id
-// order, at least one. When there is nothing to answer it writes the error itself and reports
-// false: 404 SOURCE_NOT_FOUND for a project with no source, and the handler error for a failure
-// that could not be recorded on its row.
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
 	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
-		writeError(w, "SOURCE_NOT_FOUND", http.StatusNotFound, "no architecture source configured for "+key)
+		writeError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
 		return nil, false
 	}
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
 	sources := make([]model.ArchitectureSource, 0, len(results))
 	for _, result := range results {
 		if result.Err != nil && result.Source.Project == "" {
-			s.writeHandlerError(w, result.Err)
+			s.writeHandlerError(w, r, result.Err)
 			return nil, false
 		}
 		sources = append(sources, result.Source)
@@ -368,42 +332,18 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	return sources, true
 }
 
-func writeSourceNotFound(w http.ResponseWriter, key, repo string) {
-	writeError(w, "SOURCE_NOT_FOUND", http.StatusNotFound, "no architecture source from "+repo+" configured for "+key)
+func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
+	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
 }
 
-// sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository,
-// and names the repository by its new name where a rename pair renames it away
-// (renamedOwnerName). So a save stores no old name, its access check reads the repository by
-// the name GitHub answers for, and a removal or a sync under the old name reaches the source the
-// boot's pass moved to the new name.
-func (s *server) sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	owner, name, err = parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
-	if err != nil {
-		return "", "", err
-	}
-	owner, name = s.renamedOwnerName(owner, name)
-	return owner, name, nil
+func sourcePathRepo(r *http.Request) (owner, name string, err error) {
+	return parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }
 
-// renamedOwnerName is owner/name under its new name where a rename pair renames it away
-// (refs.Renames.Canonical), split again into owner and name. Every name of a pair is an
-// `owner/name`, so the new name splits as the old one does.
-func (s *server) renamedOwnerName(owner, name string) (string, string) {
-	renamedOwner, renamedName, _ := strings.Cut(s.deps.Renames.Canonical(owner+"/"+name), "/")
-	return renamedOwner, renamedName
-}
-
-// parseSourceRepo reads raw, trimmed of the space around it, as a repository GitHub could hold, in
-// the form an issue's own repository is stored, and answers that form's halves:
-// refs.ParseGitHubRepo, which lower-cases it, trims one trailing `.git` and holds the result to
-// GitHub's names, so a stored name puts no `..` into a GitHub path. Any other raw is 400
-// SOURCE_INPUT. A source's repository, the App installation read's path (githubRepoPath) and the
-// delivery settings' deploy repository are each read through it.
 func parseSourceRepo(raw string) (owner, name string, err error) {
 	owner, name, err = refs.ParseGitHubRepo(strings.TrimSpace(raw))
 	if err != nil {
-		return "", "", errorf(http.StatusBadRequest, "SOURCE_INPUT", "repository must be owner/name, got %q", raw)
+		return "", "", errorf(apicode.SourceInput, "repository must be owner/name, got %q", raw)
 	}
 	return owner, name, nil
 }

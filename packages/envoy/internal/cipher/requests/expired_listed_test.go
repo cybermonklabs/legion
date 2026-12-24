@@ -14,9 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -32,11 +32,7 @@ func listedStates(t *testing.T, m *Machine, login string, states PendingStates) 
 	if err != nil {
 		t.Fatalf("PendingForApprover(%s, %+v): %v", login, states, err)
 	}
-	out := make([]string, len(rows))
-	for i, row := range rows {
-		out[i] = listing(row.RecordID, row.State)
-	}
-	return out
+	return listings(rows)
 }
 
 // listedRow is login's row for recordID in the states asked; ok is false when the list does not
@@ -57,6 +53,15 @@ func listedRow(t *testing.T, m *Machine, login string, states PendingStates, rec
 
 // listing is one "<record id>=<state>" row as listedStates writes it.
 func listing(recordID, state string) string { return recordID + "=" + state }
+
+// listings is rows as listedStates writes them: each "<record id>=<state>", in the list's order.
+func listings(rows []PendingSummary) []string {
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = listing(row.RecordID, row.State)
+	}
+	return out
+}
 
 // pastDeadline moves request requestID's pending_expires_at an hour into the past, as though its
 // deadline had passed with no sweep run since, and answers the deadline it now has.
@@ -97,7 +102,7 @@ func decisionTrail(t *testing.T, m *Machine, recordID, requestID string) (events
 func newSecretRequest(t *testing.T, m *Machine, box string) Request {
 	t.Helper()
 	enr, key := newEnrollment(t, m.Store, "session", box+"-"+t.Name(), new(fixtureOperator), nil)
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it on "+box, "DEEL_API_KEY"), "")
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it on "+box, "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create on %s = %+v, %v; want it pending on a record", box, req, err)
 	}
@@ -141,9 +146,14 @@ func insertLoginRecord(t *testing.T, m *Machine, approver, loginHint string, det
 }
 
 // machineLogins is the machine-login service over m's store, as the broker wires it for decisions
-// and for the sweep.
-func machineLogins(m *Machine) *machine.Service {
-	return &machine.Service{Store: m.Store, Audience: m.Audience, Skew: m.Skew}
+// and for the sweep: it writes each record through this package's RecordWriter.
+func machineLogins(t testing.TB, m *Machine) *machine.Service {
+	t.Helper()
+	logins, err := machine.New(machine.Service{Store: m.Store, Audience: m.Audience, Skew: m.Skew}, RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
+	}
+	return logins
 }
 
 // linesOf are the lines capture holds whose message is message, each as its attributes and its
@@ -168,11 +178,12 @@ func linesOf(capture *logtest.Recorder, message string) []map[string]string {
 // ErrExpired and changes nothing. After the sweep both are still listed as they were, and the other
 // request is untouched. The approver's dismissal takes the moved one out, and a second dismissal
 // answers the first one's values and writes nothing; each is logged once. The list that asks for
-// no state holds the overdue request before the sweep and not after it, as it always did.
+// no state holds the overdue request before the sweep and not after it.
+// If this test fails because it is brittle, delete it.
 func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	t.Parallel()
 	m, _, _, approver := newFixture(t)
+	capture := captureRecords(m)
 	ctx := context.Background()
 	moved := newSecretRequest(t, m, "box-a")
 	other := newSecretRequest(t, m, "box-b")
@@ -253,17 +264,30 @@ func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 	}
 }
 
-// TestExpiredMachineLoginStaysListedUntilDismissed is the same sequence for a machine login, as
-// Verification v2 asks: two machine logins wait on one approver, one written with a deadline
-// already passed. Its decisions are machine.ErrLoginExpired, the machine-login form of the refusal
-// the check calls ErrExpired, and write no event; the sweep is machine.Service.ExpirePending.
+// TestExpiredMachineLoginStaysListedUntilDismissed is the same sequence for a machine login: two
+// machine logins wait on one approver, one written with a deadline already passed. Its decisions
+// are machine.ErrLoginExpired, the machine-login form of the refusal the check calls ErrExpired,
+// and write no event; the sweep is machine.Service.ExpirePending.
+// If this test fails because it is brittle, delete it.
 func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
+	t.Parallel()
 	m, _, _, approver := newFixture(t)
 	ctx := context.Background()
 	deadline := time.Now().Add(-time.Hour)
 	expiredID := insertMachineLogin(t, m, approver, "example-host-a", "BCDF-GHJK", deadline)
 	liveID := insertMachineLogin(t, m, approver, "example-host-b", "LMNP-QRST", time.Now().Add(time.Hour))
-	logins := machineLogins(m)
+	for _, terminal := range []struct{ event, code string }{
+		{"approved", "BCDF-BCDF"},
+		{"denied", "BCDF-LMNP"},
+		{"cancelled", "BCDF-QRST"},
+	} {
+		id := insertMachineLogin(t, m, approver, "terminal-host-"+terminal.event, terminal.code, time.Now().Add(time.Hour))
+		if _, err := m.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor)
+			values ($1, $2, $3, $4)`, id, terminal.event, approver, record.HumanActor(approver)); err != nil {
+			t.Fatalf("seed the machine login's %s event: %v", terminal.event, err)
+		}
+	}
+	logins := machineLogins(t, m)
 
 	want := []string{listing(liveID, "pending"), listing(expiredID, "expired")}
 	if got := listedStates(t, m, approver, bothStates); !slices.Equal(got, want) {
@@ -278,7 +302,7 @@ func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	}
 
 	for _, approve := range []bool{true, false} {
-		if state, credential, err := logins.ApplyDecision(ctx, expiredID, approve, approver, "BCDF-GHJK"); !errors.Is(err, machine.ErrLoginExpired) {
+		if state, credential, err := logins.ApplyDecision(ctx, expiredID, approve, approver, "BCDF-GHJK", store.IssuerSubject{}, nil, nil); !errors.Is(err, machine.ErrLoginExpired) {
 			t.Fatalf("ApplyDecision(approve=%v) of the overdue login = %q, %q, %v; want machine.ErrLoginExpired", approve, state, credential, err)
 		}
 	}
@@ -324,7 +348,9 @@ func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 // their times, and each newest first, so a page cut from the front never pushes a record a person
 // can decide off it. The records are written pending, expired, pending, expired, so the order by
 // time alone would interleave them.
+// If this test fails because it is brittle, delete it.
 func TestExpiredRowsAreListedAfterThePendingOnesEachNewestFirst(t *testing.T) {
+	t.Parallel()
 	m, _, _, approver := newFixture(t)
 	olderPending := newSecretRequest(t, m, "box-a")
 	olderExpired := newSecretRequest(t, m, "box-b")
@@ -352,6 +378,7 @@ func TestExpiredRowsAreListedAfterThePendingOnesEachNewestFirst(t *testing.T) {
 // ErrNotExpired; and a decided record is ErrTerminal, whether its deadline has passed since or
 // not. None of them writes a dismissal.
 func TestExpiredDismissRefusesWhatIsNotAnExpiredRecordOfTheLogin(t *testing.T) {
+	t.Parallel()
 	m, _, _, approver := newFixture(t)
 	ctx := context.Background()
 
@@ -402,6 +429,7 @@ func TestExpiredDismissRefusesWhatIsNotAnExpiredRecordOfTheLogin(t *testing.T) {
 // dismiss it either way, and the first person's dismissal takes it out of every list; a second
 // person's dismissal answers the first one's.
 func TestExpiredSharedRequestOneLoginDismissesLeavesEveryList(t *testing.T) {
+	t.Parallel()
 	const bob, carol = "bob@example.com", "carol@example.com"
 	t.Run("nobody is responsible: every list", func(t *testing.T) {
 		m, _, _, _ := newFixture(t)
@@ -431,7 +459,7 @@ func TestExpiredSharedRequestOneLoginDismissesLeavesEveryList(t *testing.T) {
 	t.Run("a responsible person: that person's list, and anyone dismisses", func(t *testing.T) {
 		m, enr, key, operator := newFixture(t)
 		ctx := context.Background()
-		shared, err := m.Create(ctx, enr, signRequest(t, m, key, "need the shared one", "SHARED_KEY"), "")
+		shared, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need the shared one", "SHARED_KEY"), "")
 		if err != nil || shared.State != "pending" || shared.RecordID == nil {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending on a record", shared, err)
 		}
@@ -457,9 +485,10 @@ func TestExpiredSharedRequestOneLoginDismissesLeavesEveryList(t *testing.T) {
 // A request cancelled after its deadline had passed is still listed expired, a decision of it
 // is ErrTerminal, its record reads cancelled, and the approver dismisses it like any other.
 func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
+	t.Parallel()
 	ends := map[string]func(t *testing.T, m *Machine, enrollmentID, requestID string){
 		"Cancel": func(t *testing.T, m *Machine, enrollmentID, requestID string) {
-			if err := m.Cancel(context.Background(), requestID, enrollmentID); err != nil {
+			if err := m.Cancel(context.Background(), requestID, enrollmentID, nil); err != nil {
 				t.Fatalf("Cancel: %v", err)
 			}
 		},
@@ -468,7 +497,7 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 second' where id=$1`, enrollmentID); err != nil {
 				t.Fatalf("lapse the lease: %v", err)
 			}
-			if ended, err := (&enroll.Service{Store: m.Store}).EndLapsed(ctx); err != nil || len(ended) != 1 {
+			if ended, err := enrollments(t, m.Store).EndLapsed(ctx); err != nil || len(ended) != 1 {
 				t.Fatalf("EndLapsed = %+v, %v; want the one lapsed enrollment ended", ended, err)
 			}
 		},
@@ -477,7 +506,7 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, approver := newFixture(t)
 			ctx := context.Background()
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 			if err != nil || req.RecordID == nil {
 				t.Fatalf("Create = %+v, %v; want it pending on a record", req, err)
 			}
@@ -516,13 +545,14 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 // its session cancelled while its deadline was still ahead never reached the deadline, so no list
 // holds it and it has nothing to dismiss.
 func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record", req, err)
 	}
-	if err := m.Cancel(ctx, req.ID, enr); err != nil {
+	if err := m.Cancel(ctx, req.ID, enr, nil); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	for _, states := range []PendingStates{bothStates, {Expired: true}, {}} {
@@ -540,15 +570,16 @@ func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
 // record no list shows, so an expired record whose signed request does not verify for this broker
 // is left out with no line, list after list. A pending record left out is logged once, as it
 // always was.
+// If this test fails because it is brittle, delete it.
 func TestExpiredRecordLeftOutOfAStatesListIsNotLogged(t *testing.T) {
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
+	capture := captureRecords(m)
 	ctx := context.Background()
 
 	current := m.Audience
 	m.Audience = "https://the-old-public-url.example"
-	live, err := m.Create(ctx, enr, signRequest(t, m, key, "asked before the URL moved", "DEEL_API_KEY"), "")
+	live, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked before the URL changed", "DEEL_API_KEY"), "")
 	if err != nil || live.RecordID == nil {
 		t.Fatalf("Create under the old audience = %+v, %v", live, err)
 	}
@@ -575,6 +606,7 @@ func TestExpiredRecordLeftOutOfAStatesListIsNotLogged(t *testing.T) {
 // ExpiresAt is its request's pending_expires_at, the deadline its decision compares. Once the
 // sweep has run, the secret request's expired event says the same.
 func TestReadRecordReadsAnOverdueRecordExpiredBeforeTheSweep(t *testing.T) {
+	t.Parallel()
 	m, _, _, approver := newFixture(t)
 	ctx := context.Background()
 	overdue := newSecretRequest(t, m, "box-a")
@@ -612,14 +644,15 @@ func TestReadRecordReadsAnOverdueRecordExpiredBeforeTheSweep(t *testing.T) {
 // than joining one every decision refuses, and the approver's list holds it pending beside the
 // expired one.
 func TestCoalescingSkipsARequestPastItsDeadline(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	first, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	first, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || first.RecordID == nil {
 		t.Fatalf("Create(first) = %+v, %v", first, err)
 	}
 	pastDeadline(t, m, first.ID)
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || again.Coalesced || again.State != "pending" || again.RecordID == nil || again.ID == first.ID || *again.RecordID == *first.RecordID {
 		t.Fatalf("Create(again) past the first one's deadline = %+v, %v; want a new pending request on a record of its own, not %s", again, err, *first.RecordID)
 	}

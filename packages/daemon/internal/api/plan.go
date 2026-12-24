@@ -1,21 +1,24 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// PlanRegisterRequest is register_plan: the owner of an issue, an architect of the issue's tree,
-// gives Legion the plan in one version of a document of the issue.
 type PlanRegisterRequest struct {
 	GrantID    string `json:"grantId"`
 	Issue      string `json:"issue"`
@@ -23,64 +26,43 @@ type PlanRegisterRequest struct {
 	Version    int    `json:"version"`
 }
 
-// PlanRegisterResponse is the plan register_plan took: the version given and each of its tasks.
 type PlanRegisterResponse struct {
 	Plan RegisteredPlan `json:"plan"`
 }
 
-// RegisteredPlan is one version of a plan as register_plan read it.
 type RegisteredPlan struct {
 	Version int              `json:"version"`
+	Added   *[]string        `json:"added,omitempty"`
 	Tasks   []RegisteredTask `json:"tasks"`
 }
 
-// RegisteredTask is one task of a plan register_plan took: its id and the steps its block names,
-// each as the plan writes it (`role` or `role:key`). A task whose block names none has no step
-// here, never null: it runs the project's default steps, which the workflow reads when the task's
-// work starts, so the answer names none rather than guessing what the project will run then.
 type RegisteredTask struct {
-	ID    string   `json:"id"`
-	Steps []string `json:"steps"`
+	ID      string        `json:"id"`
+	Steps   []string      `json:"steps"`
+	Needs   *[]string     `json:"needs,omitempty"`
+	Running []RunningStep `json:"running,omitempty"`
 }
 
-// PlanRefusal is the answer to a plan whose content Legion does not take, 409 PLAN_REFUSED: the
-// code and the sentence every refusal carries (Failure), and one reason for each cause
-// (intake.PlanRefused). A plan of an issue whose experiment's group takes no plan from its owner
-// is no such answer: it is the workflow's 409 PLAN_NOT_TAKEN (intake.PlanNotTaken), a Failure
-// with no reasons. `reasons` arrived with register_plan at OwnerPlanContract, and a caller below
-// it is served the Failure alone (shaping.go's refusal row), as a PauseFailure is below
-// pauseContract.
+type RunningStep struct {
+	Kind  string `json:"kind"`
+	Place int    `json:"place"`
+	Role  string `json:"role"`
+}
+
 type PlanRefusal struct {
 	Failure
 	Reasons []PlanReason `json:"reasons"`
 }
 
-// PlanReason is one cause of a refused plan: the task it names, "" for a cause of the whole plan.
 type PlanReason struct {
 	Task   string `json:"task"`
 	Reason string `json:"reason"`
 }
 
-// registerPlanRoute is register_plan as a refusal names it, the operation the caller retries.
 const registerPlanRoute = "register_plan"
 
-// OwnerPlanContract is the daemon contract that added the owner's plan (version.go's 219): the
-// routes register_plan and stop_task with register_plan's answer (answers.go's
-// AnswerPlanRegister) and the `reasons` of its refusal (PlanRefusal), a failed step's returnTo on
-// handoff_complete, the hold reasons task-stopped and children of an issue's holdReason, and the
-// words of those two holds in `admission.held` (children_before_retro and task_stopped). The
-// declared table records the four values at it (answers.go's holdReasons and heldReasons), and
-// the value strips hold each back from a caller below it (shaping.go's valueStrips).
-//
-// It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
-// that constant, and the contract these keys and values arrived at stays where it is. It moves
-// only with this change's own number, and it is a number of SupportedContracts, which names the
-// constant rather than its number for that reason.
 const OwnerPlanContract = 219
 
-// writeRefusal writes a committed refusal: a refused plan with its reasons beside the code
-// (PlanRefusal), and every other refusal as its code and its sentence (writeFailure). Both are
-// the refusal answer, written through the one writer every answer goes through.
 func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *intake.Refusal) {
 	if refusal.Reasons == nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -99,16 +81,6 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 	})
 }
 
-// registerPlan is register_plan. It authorizes the owner (planOwner), reads the
-// document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
-// reads the plan's blocks at the version given (planAt), and refuses with one reason for each
-// cause of a plan this release does not carry out (plan.Supported) or no release can
-// (plan.Validate); each of those answers records nothing. A plan both take is recorded as
-// intake.PlanGiven, whose rules of a later version are the workflow's.
-//
-// The fact's id is the issue, the generation the plan is given at, the document and the version:
-// a retry of a registration taken is that fact, answered the same, and the same version given at
-// a later generation of the issue is a new one.
 func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	var req PlanRegisterRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -131,7 +103,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID := strings.ToLower(req.ArtifactID)
-	grant, generation, ok := s.planOwner(w, r, req.GrantID, req.Issue)
+	grant, generation, adopting, ok := s.planOwner(w, r, req.GrantID, req.Issue)
 	if !ok {
 		return
 	}
@@ -139,85 +111,267 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The version is the caller's; only Dispatch's read says the document has it.
 	if req.Version > approval.LatestVersion {
 		s.writeFailure(w, r, http.StatusConflict, "VERSION_NOT_IN_DISPATCH", fmt.Sprintf(
 			"Dispatch shows %s at version %d, not %d; give register_plan a version that Dispatch has", artifactID, approval.LatestVersion, req.Version))
 		return
 	}
-	given, ok := s.planAt(w, r, artifactID, req.Version, req.Issue)
+	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
+	given, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
 	if !ok {
 		return
 	}
-	// Both checks run, so a plan with two causes gets two reasons: what this release does not
-	// carry out yet, then what no release can.
-	refusals := append(plan.Supported(given), plan.Validate(given, plan.Deployment{Roles: plan.BuiltinRoles()})...)
-	if len(refusals) > 0 {
+	held, pinned, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
+	if !ok {
+		return
+	}
+	given, unread := withPinnedRoles(given, pinned)
+	if s.repositoryRoles == nil {
+		unread = nil
+	}
+	unreadJudged := s.deployment
+	unreadJudged.Unread = unread
+	if refusals := plan.Refusals(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	s.applyFactAnswering(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim},
-		AnswerPlanRegister, PlanRegisterResponse{Plan: registeredPlan(given)})
+	if len(unread) != 0 {
+		var roleFiles []plan.Refusal
+		var unresolved []string
+		given, roleFiles, unresolved, ok = s.withRepositoryRoles(w, r, req.Issue, given, unread)
+		if !ok {
+			return
+		}
+		readJudged := s.deployment
+		readJudged.Unread = unresolved
+		if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
+			s.writeRefusal(w, r, intake.PlanRefused(refusals))
+			return
+		}
+	}
+	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
+		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
+		return
+	}
+	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
+			"Legion took version %d of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them", req.Version))
+		return
+	}
+	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
 }
 
-// planOwner authorizes register_plan for an architect of the issue's tree, and answers the
-// generation the plan is given at. A recorded issue is its tree's architects', the root's or a
-// sub-architect's (architectOfRecord, by record.ArchitectOfTree, the rule every architect
-// operation holds it to), and its plan is given at its generation. One the daemon has not
-// recorded — a child before release_children records it — is the tree's when Dispatch's parent
-// chain reaches the tree (treeChain) and it has not entered the workflow, triage, backlog, icebox
-// or todo, and its plan is given at generation 0, where it waits for the issue's first step. These
-// reads come before the fact lock, so each refusal here is an early one: the workflow judges the
-// giver and the generation again on the record its fact reads (workflow's planGiven).
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, bool) {
-	grant, recorded, ok := s.architectOfRecord(w, r, grantID, issue)
+func withPinnedRoles(given plan.Plan, pinned map[string]plan.PlanRole) (plan.Plan, []string) {
+	defined := make(map[string]bool, len(given.Roles))
+	for _, role := range given.Roles {
+		defined[role.Name] = true
+	}
+	var unread []string
+	for _, task := range given.Tasks {
+		for _, step := range task.Steps {
+			if defined[step.Role] || plan.IsLegionName(step.Role) {
+				continue
+			}
+			defined[step.Role] = true
+			if role, ok := pinned[step.Role]; ok {
+				given.Roles = append(given.Roles, role)
+				continue
+			}
+			unread = append(unread, step.Role)
+		}
+	}
+	return given, unread
+}
+
+func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan, names []string) (plan.Plan, []plan.Refusal, []string, bool) {
+	roles, refused, err := s.repositoryRoles(r.Context(), issue, names)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the role files of an issue's repository", "issue", issue, "roles", names)
+		s.writeFailure(w, r, http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf(
+			"could not read the role files of %s's repository (%v); nothing was recorded: retry register_plan", issue, err))
+		return plan.Plan{}, nil, nil, false
+	}
+	var roleFiles []plan.Refusal
+	var unresolved []string
+	for _, name := range names {
+		if refusal, ok := refused[name]; ok {
+			roleFiles = append(roleFiles, refusal)
+			unresolved = append(unresolved, name)
+		}
+	}
+	given.Roles = append(given.Roles, roles...)
+	return given, roleFiles, unresolved, true
+}
+
+func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, map[string]plan.PlanRole, bool) {
+	stored, err := s.planInForce(r.Context(), issue, generation)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
+			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
+		return intake.HeldPlan{}, nil, false
+	}
+	if stored == nil || stored.Version.ArtifactID == "" {
+		return intake.HeldPlan{}, nil, true
+	}
+	inForce := stored.Version
+	held := intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}
+	switch {
+	case inForce.ArtifactID != given.ArtifactID || inForce.Version > given.Version:
+		return held, nil, true
+	case inForce.Version == given.Version:
+		return held, filePinned(record.PlanRoles(stored.Roles), given.Roles), true
+	}
+	read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)
 	if !ok {
-		return credential.Grant{}, 0, false
+		return intake.HeldPlan{}, nil, false
+	}
+	return intake.HeldPlanOf(read), filePinned(record.PlanRoles(stored.Roles), read.Roles), true
+}
+
+func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
+	if len(recorded) == 0 {
+		return nil
+	}
+	blockNames := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		blockNames[block.Name] = true
+	}
+	var pinned map[string]plan.PlanRole
+	for _, role := range recorded {
+		if blockNames[role.Name] {
+			continue
+		}
+		if pinned == nil {
+			pinned = make(map[string]plan.PlanRole)
+		}
+		pinned[role.Name] = role
+	}
+	return pinned
+}
+
+func (s *server) planInForce(ctx context.Context, issue string, generation uint64) (*record.StoredPlan, error) {
+	if s.pool == nil || s.records == nil {
+		return nil, errors.New("record dependencies are unavailable")
+	}
+	return store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
+		func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
+			return s.records.Plan(ctx, tx, issue, generation)
+		})
+}
+
+func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, error) {
+	if s.pool == nil || s.records == nil {
+		return nil, nil, errors.New("record dependencies are unavailable")
+	}
+	var running []record.RunningStep
+	var added []string
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if added, err = s.records.PlanAdded(ctx, tx, issue, generation, artifactID, version); err != nil {
+			return err
+		}
+		stored, err := s.records.Plan(ctx, tx, issue, generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		running, err = stored.Running()
+		return err
+	})
+	return running, added, err
+}
+
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, string, bool) {
+	grant, ok := s.architectGrant(w, r, grantID)
+	if !ok {
+		return credential.Grant{}, 0, "", false
+	}
+	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
+		return credential.Grant{}, 0, "", false
+	}
+	if recorded != nil && owned {
+		var reenters bool
+		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			reenters, err = record.ReentersAtFirstStep(ctx, s.records, tx, *recorded)
+			return err
+		})
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether a child parked at done runs again at a first step", "issue", issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
+			return credential.Grant{}, 0, "", false
+		}
+		if reenters {
+			return grant, 0, "", true
+		}
+		return grant, recorded.Generation, "", true
 	}
 	if recorded != nil {
-		return grant, recorded.Generation, true
+		if s.releaseWouldTake(w, r, grant, issue) {
+			return grant, 0, grant.Tree, true
+		}
+		return credential.Grant{}, 0, "", false
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return credential.Grant{}, 0, false
+		return credential.Grant{}, 0, "", false
 	}
 	read := s.cachedIssueReader(registerPlanRoute)
-	unrecorded, found := read(w, r, issue)
+	shown, found := read(w, r, issue)
 	if !found {
-		return credential.Grant{}, 0, false
+		return credential.Grant{}, 0, "", false
 	}
-	if _, ok := s.treeChain(w, r, issue, unrecorded, grant.Tree, read); !ok {
-		return credential.Grant{}, 0, false
+	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
+		return credential.Grant{}, 0, "", false
 	}
-	switch unrecorded.Status {
+	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		return grant, 0, true
+		return grant, 0, "", true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
-		issue, unrecorded.Status))
-	return credential.Grant{}, 0, false
+		issue, shown.Status))
+	return credential.Grant{}, 0, "", false
 }
 
-// TaskStopRequest is stop_task: the owner of a recorded issue stops one task of the plan Legion
-// runs for it, so that a later version of the plan may change that task.
+func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) bool {
+	outside := func() bool {
+		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
+		return false
+	}
+	if s.dispatch == nil {
+		return outside()
+	}
+	held := &heldAnswer{header: w.Header()}
+	read := s.cachedIssueReader(registerPlanRoute)
+	shown, found := read(held, r, issue)
+	if found {
+		if _, found = s.treeChain(held, r, issue, shown, grant.Tree, read); found {
+			if shown.Status == record.DoneStatus {
+				s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
+					"%s is done in Dispatch, and release_children releases no child Dispatch shows done, so no release would run a plan given for it now",
+					issue))
+				return false
+			}
+			return true
+		}
+	}
+	if held.status == http.StatusNotFound || held.status == http.StatusForbidden {
+		return outside()
+	}
+	w.WriteHeader(held.status)
+	_, _ = w.Write(held.body.Bytes())
+	return false
+}
+
 type TaskStopRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task"`
 }
 
-// stopTask is stop_task: an architect of the tree of an issue the daemon has recorded
-// (architectForIssue) stops one task of it, answered 200 with no body. The stop is the
-// workflow's (intake.TaskStopped), at the generation the route read: the workflow judges the
-// owner and the generation again under the fact lock, since an adoption or a new run can commit
-// between this read and the fact, and it answers a task the plan does not hold (TaskNotFound), one
-// that is done (TaskDone), and every task of an issue whose experiment's group takes no plan from
-// its owner (intake.TaskNotStopped, PLAN_NOT_TAKEN). This route's own refusals are the early ones.
-// Each request is its own fact (requestFactID): a task the owner stops, starts again with a later
-// version and stops once more is stopped twice, and a retry of a stop already applied finds the
-// task stopped, which changes nothing.
 func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	var req TaskStopRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -238,12 +392,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 }
 
-// planAt is the plan in version of the document artifactID, which documentOfIssue already held
-// to issue: its blocks as Dispatch gives them for that version (dispatch.Client.PlanDocument),
-// read as a plan (plan.FromBlocks). A block the plan's grammar cannot read is a refused plan
-// whose one reason names the block; a Dispatch that gives no blocks cannot show Legion a plan at
-// all. Every refusal records nothing.
-func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID string, version int, issue string) (plan.Plan, bool) {
+func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {
 	document, err := s.dispatch.PlanDocument(r.Context(), artifactID, version)
 	switch {
 	case errors.Is(err, dispatch.ErrNoBlocks):
@@ -254,15 +403,20 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID strin
 	case dispatch.Missing(err), err == nil && document.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
 		return plan.Plan{}, false
+	case errors.Is(err, dispatch.ErrStoredFile):
+		s.writeFailure(w, r, http.StatusConflict, "PLAN_VERSION_STORED_FILE", fmt.Sprintf(
+			"Dispatch serves version %d of %s as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown",
+			version, artifactID))
+		return plan.Plan{}, false
 	case err != nil:
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s at version %d failed; retry %s", artifactID, version, registerPlanRoute))
+		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
-		blocks[i] = plan.Block{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
+		blocks[i] = plan.Block(block)
 	}
-	given, err := plan.FromBlocks(artifactID, version, blocks)
+	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
 	if err != nil {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}}))
 		return plan.Plan{}, false
@@ -270,11 +424,22 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID strin
 	return given, true
 }
 
-// registeredPlan is given as register_plan answers it.
-func registeredPlan(given plan.Plan) RegisteredPlan {
+func registeredPlan(given plan.Plan, running []record.RunningStep, added []string) RegisteredPlan {
 	tasks := make([]RegisteredTask, len(given.Tasks))
 	for i, task := range given.Tasks {
-		tasks[i] = RegisteredTask{ID: task.ID, Steps: plan.Words(task.Steps)}
+		needs := task.Needs
+		if needs == nil {
+			needs = []string{}
+		}
+		tasks[i] = RegisteredTask{ID: task.ID, Steps: plan.Words(task.Steps), Needs: &needs}
+		for _, step := range running {
+			if step.Task == task.ID {
+				tasks[i].Running = append(tasks[i].Running, RunningStep{Kind: step.Place.Kind, Place: step.Place.Position, Role: string(step.Role)})
+			}
+		}
 	}
-	return RegisteredPlan{Version: given.Version, Tasks: tasks}
+	if added == nil {
+		added = []string{}
+	}
+	return RegisteredPlan{Version: given.Version, Added: &added, Tasks: tasks}
 }

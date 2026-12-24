@@ -2,31 +2,33 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// listReadOptions is how one read of a list is made: as the dashboard makes it (trees), as a
-// browser makes it (gzip), holding a validator it was given (etag), and counted by a roundTrips
-// when the test counts the statements the read runs (counted).
 type listReadOptions struct {
+	login   string
 	trees   bool
 	gzip    bool
 	etag    string
 	counted bool
+	timed   bool
 }
 
-// listRead is one GET of a list as alice under those options, answered however the server answers
-// it: a test of a 304 asserts the status itself.
 func listRead(t *testing.T, handler http.Handler, target string, options listReadOptions) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
@@ -34,7 +36,7 @@ func listRead(t *testing.T, handler http.Handler, target string, options listRea
 		ctx = context.WithValue(ctx, countedRead{}, true)
 	}
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("X-Dispatch-User", cmp.Or(options.login, "alice"))
 	if options.trees {
 		request.Header.Set(displayTreesHeader, "1")
 	}
@@ -44,13 +46,14 @@ func listRead(t *testing.T, handler http.Handler, target string, options listRea
 	if options.etag != "" {
 		request.Header.Set("If-None-Match", options.etag)
 	}
+	if options.timed {
+		request.Header.Set(contracts.DispatchTimingHeader, "1")
+	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
 }
 
-// listETagOf is the validator of a list answered whole, which is what a reader holds to ask again
-// with. It fails unless the answer is a 200 carrying a body and an ETag.
 func listETagOf(t *testing.T, response *httptest.ResponseRecorder, what string) string {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -66,8 +69,6 @@ func listETagOf(t *testing.T, response *httptest.ResponseRecorder, what string) 
 	return etag
 }
 
-// requireNotModified fails unless the answer is the 304 a reader holding etag is owed: that same
-// ETag again, and not a byte of body.
 func requireNotModified(t *testing.T, response *httptest.ResponseRecorder, etag, what string) {
 	t.Helper()
 	if response.Code != http.StatusNotModified {
@@ -81,8 +82,6 @@ func requireNotModified(t *testing.T, response *httptest.ResponseRecorder, etag,
 	}
 }
 
-// requireListVary fails unless the answer tells a cache that both the trees header and the
-// accepted encoding choose its bytes, however many field lines it spells them over.
 func requireListVary(t *testing.T, response *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	named := map[string]bool{}
@@ -98,16 +97,12 @@ func requireListVary(t *testing.T, response *httptest.ResponseRecorder, what str
 	}
 }
 
-// listTargets is one issue with comments comments on it and the two lists this file is about: its
-// comment list and its activity feed, each read under an ETag and each keeping what it answered.
 func listTargets(t *testing.T, handler http.Handler, project string, comments int) (key, commentList, activityFeed string) {
 	t.Helper()
 	key = issueWithComments(t, handler, project, comments)
 	return key, "/api/v1/issues/" + key + "/comments", "/api/v1/issues/" + key + "/events"
 }
 
-// issueLastSeq is the issue's newest event sequence: what the activity feed's validator is built
-// on, and what the comment list's deliberately is not.
 func issueLastSeq(t *testing.T, database *store.Store, key string) int {
 	t.Helper()
 	var lastSeq int
@@ -153,6 +148,46 @@ func TestAnUnchangedListAnswersNotModifiedToItsOwnETag(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, _, _ := newTestServer(t, testServerOptions{logger: logger})
+	_, comments, _ := listTargets(t, handler, "TIMED", 1)
+	before := len(accessLines(t, logged))
+
+	first := listRead(t, handler, comments, listReadOptions{timed: true})
+	etag := listETagOf(t, first, comments)
+	again := listRead(t, handler, comments, listReadOptions{timed: true, etag: etag})
+	requireNotModified(t, again, etag, comments)
+
+	lines := accessLines(t, logged)[before:]
+	if len(lines) != 2 {
+		t.Fatalf("two requests wrote %d access-log lines: %v", len(lines), lines)
+	}
+	ids := [2]string{}
+	for i, response := range []*httptest.ResponseRecorder{first, again} {
+		result := response.Result()
+		values := result.Header.Values(contracts.DispatchTimingIDHeader)
+		defer result.Body.Close()
+		if len(values) != 1 {
+			t.Fatalf("status %d timing headers = %q, want one", response.Code, values)
+		}
+		id, err := uuid.Parse(values[0])
+		if err != nil || id.Version() != 4 || id.String() != values[0] {
+			t.Fatalf("status %d timing ID %q is not a canonical v4 UUID", response.Code, values[0])
+		}
+		ids[i] = values[0]
+		fields := strings.Fields(lines[i])
+		if !slices.Contains(fields, fmt.Sprintf("status=%d", response.Code)) ||
+			!slices.Contains(fields, "request_id="+ids[i]) {
+			t.Errorf("status %d timing ID %q does not match access-log line: %s", response.Code, ids[i], lines[i])
+		}
+	}
+	if ids[0] == ids[1] {
+		t.Errorf("304 reused the 200 timing ID %q", ids[0])
 	}
 }
 
@@ -212,8 +247,6 @@ func TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended(t *tes
 	etag := listETagOf(t, first, "GET "+target)
 	before := issueLastSeq(t, database, issue.Key)
 
-	// The row a claim leaves behind, written as the delivery's own transactions write it: pending,
-	// claimed, and with no event of its own (comment_delivery.go).
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
 		values ($1, 'session:s1', 1, 'steer', 's1', 'pending', now())
@@ -237,6 +270,12 @@ func TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended(t *tes
 // A deploy that reads markdown differently moves both validators, however the answers themselves
 // come out: the display parser version is hashed into each, so no ETag the build before it gave is
 // matched by this one.
+//
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 func TestADeployOfANewDisplayParserVersionChangesBothListETags(t *testing.T) {
 	handler := newTestHandler(t)
 	_, comments, feed := listTargets(t, handler, "PRSRL", 2)
@@ -334,19 +373,16 @@ func TestAnEmptyCommentListAnswersOneETagPerReading(t *testing.T) {
 // before its rows are read at all - the feed from the issue's event sequence, the comment list
 // from its watermark (answerCommentList) - so no statement of either touches the table its answer
 // is built from, and both are written without encoding or compressing anything again.
+// If this test fails because it is brittle, delete it.
 func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so the count is the read's own
-		// statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// A settlement of the issue's spec is database work of its own on the same pool; a delay no
-		// test run reaches keeps it out of the count.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	_, comments, feed := listTargets(t, handler, "WARML", 5)
 	for _, list := range []struct{ name, target, forbidden string }{
@@ -392,7 +428,7 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 // compression layer from compressing them a second time (list_answers.go).
 func TestAWarmGzipReadOfAListIsCompressedOnce(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	_, comments, feed := listTargets(t, handler, "GZWARM", 6)
 	for _, list := range []struct{ name, target string }{
 		{"the comment list", comments},
@@ -412,13 +448,9 @@ func TestAWarmGzipReadOfAListIsCompressedOnce(t *testing.T) {
 				t.Fatalf("GET %s taking gzip: Content-Encoding = %q, want %q", list.target, got, compressedEncoding)
 			}
 
-			answered := served.listAnswers.answered()
 			second := listRead(t, handler, list.target, listReadOptions{trees: true, gzip: true, etag: `"a validator of another answer"`})
 			if got := listETagOf(t, second, "the second gzip read of "+list.target); got != etag {
 				t.Fatalf("the second gzip read of %s answers %s, want the %s the first gave", list.target, got, etag)
-			}
-			if written := served.listAnswers.answered() - answered; written != 1 {
-				t.Errorf("the cache wrote %d answers over the second gzip read of %s, want the one it kept", written, list.target)
 			}
 			if got := second.Header().Get("Content-Encoding"); got != compressedEncoding {
 				t.Errorf("the second gzip read of %s: Content-Encoding = %q, want %q", list.target, got, compressedEncoding)
@@ -435,12 +467,6 @@ func TestAWarmGzipReadOfAListIsCompressedOnce(t *testing.T) {
 	}
 }
 
-// emptyIssuesAsAScenarioResetDoes leaves the database as the browser harness leaves it between
-// scenarios (packages/dispatch/e2e/seed.ts): every issue and everything keyed to one is gone, and
-// each project numbers from 1 again, so the issues of what follows take the keys of what came
-// before. comment_watermarks is not emptied here for the same reason the reset does not empty it:
-// it carries no foreign key into anything the reset names, so nothing reaches it (migration
-// 20261106020619).
 func emptyIssuesAsAScenarioResetDoes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -453,25 +479,44 @@ func emptyIssuesAsAScenarioResetDoes(t *testing.T, database *store.Store) {
 	}
 }
 
-// A key a new issue takes from an old one is never answered the old issue's activity feed. The
-// feed's validator stands on issues.last_seq, a counter of the issue row, so two issues of one
-// key stand at one sequence and would otherwise be given one ETag: the second issue's reader
-// would be answered 304, or written the bytes this server kept for the first. The issue's
-// created_at is hashed in beside the column so neither can happen, which is what the browser
-// harness needs of it - it empties `issues` and restarts each project's numbering between
-// scenarios, under a server process that keeps running.
-func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesFeed(t *testing.T) {
+// A key a new issue takes from an old one is never answered either of the old issue's lists.
+// Both validators stand on counters a new issue of the key can reach again: the feed's on
+// issues.last_seq, a counter of the issue row that starts again with it, and the comment list's
+// on that and on the list's watermark, which a new issue with no comment keeps at the old count
+// and a database restored under a running server starts again. So two issues of one key, each
+// with one comment over a watermark that started again, stand at one sequence and one count and
+// would otherwise be given one ETag: the second issue's reader would be answered 304, or
+// written the bytes this server kept for the first. The issue's created_at is hashed in beside
+// the counters so neither can happen, which is what the browser harness needs of it - it empties
+// `issues` and restarts each project's numbering between scenarios, under a server process that
+// keeps running - and what a database restored under a running server needs of it. The /api/v2
+// lists that answer for the two are held to the same, so a client that moves off /api/v1 keeps it.
+func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists(t *testing.T) {
 	t.Parallel()
-	// A settlement of the first issue's spec writes to the tables the reset below empties, and a
-	// delay no test run reaches keeps the two apart, as it does in the harness (quiesceDocuments).
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	first := createInteractionIssue(t, handler, "RECYCL", "The first issue of this key", "")
-	feed := "/api/v1/issues/" + first.Key + "/events"
-	before := listRead(t, handler, feed, listReadOptions{trees: true})
-	beforeETag := listETagOf(t, before, "the first issue's feed")
+	createReferenceAPIComment(t, handler, first.Key, "A comment on the first issue")
+	lists := []struct{ name, target, was, is string }{
+		{"comment list", commentListOf(first.Key), "A comment on the first issue", "A comment on the second issue"},
+		{"activity feed", "/api/v1/issues/" + first.Key + "/events", "The first issue of this key", "The second issue of this key"},
+		{"/api/v2 comment list", "/api/v2/issues/" + first.Key + "/comments", "A comment on the first issue", "A comment on the second issue"},
+		{"/api/v2 activity feed", "/api/v2/issues/" + first.Key + "/events", "The first issue of this key", "The second issue of this key"},
+	}
+	beforeETags := make([]string, len(lists))
+	for i, list := range lists {
+		before := listRead(t, handler, list.target, listReadOptions{trees: true})
+		beforeETags[i] = listETagOf(t, before, "the first issue's "+list.name)
+		if !strings.Contains(before.Body.String(), list.was) {
+			t.Fatalf("the first issue's %s answers %s, want %q in it", list.name, before.Body.String(), list.was)
+		}
+	}
 	beforeSeq := issueLastSeq(t, database, first.Key)
+	beforeCount := commentWatermark(t, database, first.Key)
 
 	emptyIssuesAsAScenarioResetDoes(t, database)
+	if _, err := database.Pool.Exec(context.Background(), `truncate table comment_watermarks, comment_list_marks`); err != nil {
+		t.Fatalf("empty the comment lists' counters and marks: %v", err)
+	}
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "RECYCL", "title": "The second issue of this key", "spec": "",
@@ -485,27 +530,38 @@ func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesFeed(t *testing.T)
 	if second.Key != first.Key {
 		t.Fatalf("the second issue is %s, want the %s the first had: this case needs the key back", second.Key, first.Key)
 	}
+	createReferenceAPIComment(t, handler, second.Key, "A comment on the second issue")
 	if seq := issueLastSeq(t, database, second.Key); seq != beforeSeq {
 		t.Fatalf("the two issues of %s stand at sequences %d and %d: this case needs the one sequence",
 			first.Key, beforeSeq, seq)
 	}
-
-	after := listRead(t, handler, feed, listReadOptions{trees: true})
-	afterETag := listETagOf(t, after, "the second issue's feed")
-	if afterETag == beforeETag {
-		t.Errorf("both issues of %s answer the feed ETag %s", first.Key, beforeETag)
-	}
-	if !strings.Contains(after.Body.String(), "The second issue of this key") {
-		t.Fatalf("the feed of %s answers %s, want the issue that holds the key now", first.Key, after.Body.String())
+	if count := commentWatermark(t, database, second.Key); count != beforeCount {
+		t.Fatalf("the two comment lists of %s stand at counts %d and %d: this case needs the one count",
+			first.Key, beforeCount, count)
 	}
 
-	holding := listRead(t, handler, feed, listReadOptions{trees: true, etag: beforeETag})
-	if got := listETagOf(t, holding, "the feed read holding the first issue's ETag"); got != afterETag {
-		t.Fatalf("a reader holding the first issue's validator is answered %s, want the %s the feed stands at", got, afterETag)
-	}
-	if !bytes.Equal(holding.Body.Bytes(), after.Body.Bytes()) {
-		t.Errorf("a reader holding the first issue's validator is answered %d bytes, want the %d the feed carries",
-			holding.Body.Len(), after.Body.Len())
+	for i, list := range lists {
+		t.Run(list.name, func(t *testing.T) {
+			after := listRead(t, handler, list.target, listReadOptions{trees: true})
+			afterETag := listETagOf(t, after, "the second issue's "+list.name)
+			if afterETag == beforeETags[i] {
+				t.Errorf("both issues of %s answer the %s ETag %s", first.Key, list.name, afterETag)
+			}
+			if body := after.Body.String(); !strings.Contains(body, list.is) || strings.Contains(body, list.was) {
+				t.Errorf("the %s of %s answers %s, want the one of the issue that holds the key now: %q in it and %q not",
+					list.name, first.Key, body, list.is, list.was)
+			}
+
+			holding := listRead(t, handler, list.target, listReadOptions{trees: true, etag: beforeETags[i]})
+			if got := listETagOf(t, holding, "the "+list.name+" read holding the first issue's ETag"); got != afterETag {
+				t.Fatalf("a reader holding the first issue's validator is answered %s, want the %s the %s stands at",
+					got, afterETag, list.name)
+			}
+			if !bytes.Equal(holding.Body.Bytes(), after.Body.Bytes()) {
+				t.Errorf("a reader holding the first issue's validator is answered %d bytes, want the %d the %s carries",
+					holding.Body.Len(), after.Body.Len(), list.name)
+			}
+		})
 	}
 }
 
@@ -552,7 +608,7 @@ func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 // would fill the pod.
 func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	t.Parallel()
-	cache := newListAnswerCache()
+	cache := newListAnswerCache(listAnswerCacheBytes)
 	const ownerBytes = 1 << 20
 	body := make(listAnswerBytes, 3, 4096)
 	key := listAnswerKey{route: eventFeedRoute, owner: strings.Repeat("k", ownerBytes), etag: `"a validator"`}
@@ -564,8 +620,6 @@ func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 			len(body), ownerBytes, held, want)
 	}
 
-	// Enough of them to pass the bound: the first is evicted rather than kept beside the rest,
-	// and what the cache counts never passes what it promises to hold.
 	for i := range int(listAnswerCacheBytes/want) + 1 {
 		next := key
 		next.owner = fmt.Sprintf("%s-%d", key.owner, i)

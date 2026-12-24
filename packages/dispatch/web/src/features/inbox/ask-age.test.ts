@@ -14,3 +14,11 @@ test("formatAskAge changes to hours at one hour and days at two days", () => {
   expect(formatAskAge("2026-09-10T12:01:00Z", now)).toBe("47h");
   expect(formatAskAge("2026-09-10T12:00:00Z", now)).toBe("2d");
 });
+
+test("formatAskAge keeps unreadable text", () => {
+  expect(formatAskAge("not a date", now)).toBe("not a date");
+});
+
+test("formatAskAge shows zero minutes for a future time", () => {
+  expect(formatAskAge("2026-09-12T12:30:00Z", now)).toBe("0m");
+});

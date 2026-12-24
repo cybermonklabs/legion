@@ -10,14 +10,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// formsOwedRows is every row of the forms queue as "kind id", with the enqueued_at each holds.
 func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from refs_forms_owed`)
+	return owedRowsOf(t, database, "refs_forms_owed")
+}
+
+func owedRowsOf(t *testing.T, database *store.Store, queue string) map[string]time.Time {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from `+queue)
 	if err != nil {
-		t.Fatalf("read refs_forms_owed: %v", err)
+		t.Fatalf("read %s: %v", queue, err)
 	}
 	defer rows.Close()
 	owed := map[string]time.Time{}
@@ -25,28 +30,25 @@ func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 		var row string
 		var at time.Time
 		if err := rows.Scan(&row, &at); err != nil {
-			t.Fatalf("scan refs_forms_owed: %v", err)
+			t.Fatalf("scan %s: %v", queue, err)
 		}
 		owed[row] = at
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs_forms_owed: %v", err)
+		t.Fatalf("iterate %s: %v", queue, err)
 	}
 	return owed
 }
 
-// reconcileRefsForms runs one pass of a forms drain from the start of the queue, as a loop that
-// has found no document live ahead before runs its first.
 func reconcileRefsForms(t *testing.T, service *Service) RefsFormsTick {
 	t.Helper()
-	tick, err := service.ReconcileRefsForms(context.Background(), refs.Owed{}, newFormsLiveAhead())
+	tick, err := service.ReconcileRefsForms(context.Background(), refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
 	if err != nil {
 		t.Fatalf("forms drain pass: %v", err)
 	}
 	return tick
 }
 
-// citesIssue reports whether the source holds an edge to the issue key.
 func citesIssue(t *testing.T, database *store.Store, fromKind, fromID, key string) bool {
 	t.Helper()
 	return slices.ContainsFunc(refsFrom(t, database, fromKind, fromID), func(ref refRow) bool {
@@ -54,17 +56,11 @@ func citesIssue(t *testing.T, database *store.Store, fromKind, fromID, key strin
 	})
 }
 
-// createIndexedNotes writes document notes of CORE-1 as a build that predates the forms writes and
-// indexes it (createIndexedDocument).
 func createIndexedNotes(t *testing.T, database *store.Store, service *Service, markdown string) string {
 	t.Helper()
 	return createIndexedDocument(t, database, service, "notes", markdown)
 }
 
-// createIndexedDocument writes document slug of CORE-1 as a build that predates the forms writes
-// and indexes it: the live text the server serves, version 1 holding that text, its settlement done
-// and its block index recorded at version 1, with no edge of the tab address it writes, since that
-// build's grammar reads none. Its version's own trigger owes it to the forms queue.
 func createIndexedDocument(t *testing.T, database *store.Store, service *Service, slug, markdown string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -94,12 +90,8 @@ func createIndexedDocument(t *testing.T, database *store.Store, service *Service
 	return document
 }
 
-// Every text a build that predates an issue's tab addresses and a document's dashboard URLs
-// stored is re-indexed by one pass of the forms drain, with no edit and no command run: a comment,
-// an ask's question and an issue message through refs.ReindexOwed, and a document indexed by the
-// drain itself at its latest version, its own edge and its block's mention both, each settled in
-// the transaction that indexed it. The queue is empty after it.
 func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	comment := createRawComment(t, database, "The plan: dispatch://CORE-2/plan.")
@@ -140,14 +132,8 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	}
 }
 
-// A document's row is settled only by this drain's own index of it. The drain owes the document a
-// block index and indexes it in the same pass, and any build's block-index pass may take a
-// document owed one in between: here another process of this build's protocol takes it under its
-// owner row and records it indexed at its version, clearing the mark the drain's debt wrote (as
-// refs.RevisionFenceStatement does for a pass that wins), with no edge of the tab address. The
-// drain then finds the document no longer owed and leaves its row owed, with the enqueued_at it
-// listed; the next pass indexes it and settles the row.
 func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
 	listed := formsOwedRows(t, database)
@@ -155,8 +141,6 @@ func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T
 		t.Fatalf("the forms queue holds %v, want the notes alone", listed)
 	}
 
-	// The other process speaks this build's protocol: its index clears the mark beside the
-	// version, as the fence's own statement does.
 	tick := raceAnotherBlockIndex(t, database, service, notes,
 		refs.RevisionFenceStatement, notes, 1, refs.BlockIndexMarkingRule)
 
@@ -179,21 +163,14 @@ func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 }
 
-// An older build's index cannot settle the debt the drain owes a document. The other process here
-// predates the block index's mark (#3178): under the owner row it records the document indexed at
-// its version and leaves the mark the drain's debt wrote, store_owed_at at this build's rule, with
-// no edge of the tab address, which that build's grammar does not read. The row still reads owed
-// at this build's rule (refs.OwedMarkListed, refs/block_stand.go), so the drain indexes the
-// document itself, which the revision fence admits at that version for the mark, writes the edge
-// and settles the forms row with its own index.
 func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
 	if listed := formsOwedRows(t, database); len(listed) != 1 {
 		t.Fatalf("the forms queue holds %v, want the notes alone", listed)
 	}
 
-	// The other process speaks an older build's protocol: its index writes the version alone.
 	tick := raceAnotherBlockIndex(t, database, service, notes,
 		`update document_block_versions set version = 1 where artifact_id = $1`, notes)
 
@@ -206,63 +183,45 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 }
 
-// raceAnotherBlockIndex runs a forms drain pass while another process indexes document first. A
-// build before the owner lock protocol serialises on the owner's row, so it holds the document's
-// owner row, the issue's, for the length of its index. While a process of such a build is in the
-// fleet, this build takes that row too, beside its advisory lock (store.LockOwner), so the drain's
-// index waits on it. The fleet holds one here: a server_processes row with no
-// owner_lock_protocol, as api.registerEarlierBuildProcess writes one. Once the drain has owed the
-// document its block index and waits on that row, the other process records its index with
-// record and its arguments and commits, and the drain's pass goes on. It answers the drain's tick.
 func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service, document, record string, arguments ...any) RefsFormsTick {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into server_processes (instance, commit, signing_keys)
-		values (gen_random_uuid(), 'earlier0build', '{fingerprint}')`); err != nil {
-		t.Fatalf("register a process of an earlier build: %v", err)
-	}
 	other, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the other process's index: %v", err)
 	}
 	defer other.Rollback(ctx)
-	if _, err := other.Exec(ctx, `select 1 from issues where key = 'CORE-1' for no key update`); err != nil {
-		t.Fatalf("take the document's owner row as the other process's block index does: %v", err)
+	if err := store.LockOwner(ctx, other, store.IssueOwner("CORE-1")); err != nil {
+		t.Fatalf("take the document's owner lock as the other process's block index does: %v", err)
 	}
 	var blocker int32
 	if err := other.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
 		t.Fatalf("read the other index's backend: %v", err)
 	}
-	passed := make(chan RefsFormsTick, 1)
-	failed := make(chan error, 1)
+	type passResult struct {
+		tick RefsFormsTick
+		err  error
+	}
+	passed := make(chan passResult, 1)
 	go func() {
-		tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, newFormsLiveAhead())
-		if err != nil {
-			failed <- err
-			return
-		}
-		passed <- tick
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
+		passed <- passResult{tick: tick, err: err}
 	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var owedIndex bool
-		var waiting int
+	type progress struct {
+		owedIndex bool
+		waiting   int
+	}
+	testwait.Until(t, "the drain to owe the document a block index and wait on its owner's lock", func() (progress, bool) {
+		var read progress
 		if err := database.Pool.QueryRow(ctx, `
 			select (select version is null from document_block_versions where artifact_id = $1),
 			       (select count(*) from pg_stat_activity where datname = current_database()
 			          and $2 = any(pg_blocking_pids(pid)))
-		`, document, blocker).Scan(&owedIndex, &waiting); err != nil {
+		`, document, blocker).Scan(&read.owedIndex, &read.waiting); err != nil {
 			t.Fatalf("read the drain's progress: %v", err)
 		}
-		if owedIndex && waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the drain never owed the document a block index and waited on its owner row (owed %v, waiting %d)", owedIndex, waiting)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return read, read.owedIndex && read.waiting > 0
+	})
 	written, err := other.Exec(ctx, record, arguments...)
 	if err != nil {
 		t.Fatalf("record the document indexed as the other process does: %v", err)
@@ -273,22 +232,15 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other process's index: %v", err)
 	}
-	select {
-	case tick := <-passed:
-		return tick
-	case err := <-failed:
-		t.Fatalf("forms drain pass: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the forms drain pass did not end once the owner row was free")
+	result := testwait.Receive(t, "the forms drain pass to finish once the owner's lock is free", passed)
+	if result.err != nil {
+		t.Fatalf("forms drain pass: %v", result.err)
 	}
-	return RefsFormsTick{}
+	return result.tick
 }
 
-// A document whose live text is ahead of its latest version, and differs from it, is not indexed
-// at that version, which would date the edit's blocks to it: its row stays owed, and the
-// settlement that writes its next version indexes it (a version of this build) or owes it again
-// (one of an older build).
 func TestTheFormsDrainLeavesALiveAheadDocumentOwed(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	notes := createOwedDocument(t, database, service, "CORE-1", "", "notes", "The plan: dispatch://CORE-2/plan.\n", "Old text.\n")
 	if owed := formsOwedRows(t, database); len(owed) != 1 {
@@ -308,9 +260,8 @@ func TestTheFormsDrainLeavesALiveAheadDocumentOwed(t *testing.T) {
 	}
 }
 
-// A document that is gone owes no text: its row, which an older build's removal leaves behind when
-// its delete of the document's edges owes the forms queue, is settled.
 func TestTheFormsDrainSettlesAGoneDocument(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	var gone string
@@ -336,10 +287,8 @@ func TestTheFormsDrainSettlesAGoneDocument(t *testing.T) {
 	}
 }
 
-// The forms drain's own index of a document settles every queue the document is in, after its own
-// delete from refs: a document this drain indexes once leaves nothing owed, even where its index
-// deletes an edge an older build wrote that the text no longer holds.
 func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -369,31 +318,32 @@ func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 	}
 }
 
-// A row the drain leaves owed never holds back the rows past it: more documents than one pass
-// indexes (blockIndexDocumentBatch), each holding an element this build cannot read
-// (ErrDocNewerContent) and so left owed by every pass, were owed before a document the drain can
-// index, and that document is indexed by the second pass. Each pass starts past the last row the
-// one before it took (refs.ListOwedAfter), so the first ends at the document past its bound and
-// the second starts there, and a pass that reaches the end of the queue starts the next walk at its
-// start, where the stuck documents are listed, and left owed, again.
+// If this test fails because it is brittle, delete it.
 func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	stuck := make([]string, blockIndexDocumentBatch+1)
-	for index := range stuck {
-		stuck[index] = createIndexedDocument(t, database, service, fmt.Sprintf("stuck-%d", index), "The plan: dispatch://CORE-2/plan.\n")
-		if err := service.InjectUnknownElementForTest(ctx, stuck[index]); err != nil {
-			t.Fatalf("write an element this build does not know into %s: %v", stuck[index], err)
+	if !t.Run("stuck documents", func(t *testing.T) {
+		for index := range stuck {
+			slug := fmt.Sprintf("stuck-%d", index)
+			t.Run(slug, func(t *testing.T) {
+				stuck[index] = createIndexedDocument(t, database, service, slug, "The plan: dispatch://CORE-2/plan.\n")
+				if err := service.InjectUnknownElementForTest(ctx, stuck[index]); err != nil {
+					t.Fatalf("write an element this build does not know into %s: %v", stuck[index], err)
+				}
+				if err := service.Evict(ctx, stuck[index]); err != nil {
+					t.Fatalf("evict %s: %v", stuck[index], err)
+				}
+				if _, _, err := service.TextWithBlocks(ctx, stuck[index]); !errors.Is(err, ErrDocNewerContent) {
+					t.Fatalf("read %s: %v, want ErrDocNewerContent", stuck[index], err)
+				}
+			})
 		}
-		if err := service.Evict(ctx, stuck[index]); err != nil {
-			t.Fatalf("evict %s: %v", stuck[index], err)
-		}
-		if _, _, err := service.TextWithBlocks(ctx, stuck[index]); !errors.Is(err, ErrDocNewerContent) {
-			t.Fatalf("read %s: %v, want ErrDocNewerContent", stuck[index], err)
-		}
+	}) {
+		return
 	}
 	readable := createIndexedDocument(t, database, service, "readable", "The plan: dispatch://CORE-2/plan.\n")
-	// The stuck documents were owed first, one second apart, and the readable one after them all.
 	owedFrom := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for index, document := range append(slices.Clone(stuck), readable) {
 		if _, err := database.Pool.Exec(ctx, `update refs_forms_owed set enqueued_at = $2 where kind = 'artifact' and id = $1::uuid`,
@@ -404,7 +354,7 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 	liveAhead := newFormsLiveAhead()
 	pass := func(after refs.Owed) RefsFormsTick {
 		t.Helper()
-		tick, err := service.ReconcileRefsForms(ctx, after, liveAhead)
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, after, liveAhead)
 		if err != nil {
 			t.Fatalf("forms drain pass: %v", err)
 		}
@@ -432,12 +382,9 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 	}
 }
 
-// The drain remembers the documents it found live ahead, as the block index does: one listed again
-// at the same version, with the same pending-settlement mark and no room resident, is counted live
-// ahead without being read, so it is not indexed at the version its live text is ahead of even
-// once that version holds the live text. A new version has the next pass read it again, index it
-// and settle its row, and the memo forgets it.
+// If this test fails because it is brittle, delete it.
 func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	notes := createOwedDocument(t, database, service, "CORE-1", "", "notes", "The plan: dispatch://CORE-2/plan.\n", "Old text.\n")
@@ -445,7 +392,7 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	liveAhead := newFormsLiveAhead()
 	pass := func() RefsFormsTick {
 		t.Helper()
-		tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, liveAhead)
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, liveAhead)
 		if err != nil {
 			t.Fatalf("forms drain pass: %v", err)
 		}
@@ -459,7 +406,6 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	if first := pass(); first.LiveAhead != 1 || first.Documents != 0 || len(liveAhead.documents) != 1 {
 		t.Fatalf("first pass = %#v remembering %v, want the notes live ahead and remembered", first, liveAhead.documents)
 	}
-	// Version 1 now holds the live text, which a read would index.
 	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, notes, live); err != nil {
 		t.Fatalf("store the live text as version 1: %v", err)
 	}
@@ -487,14 +433,65 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	}
 }
 
-// A version's index whose block pass loses the revision fence writes no block of the version
-// (refs.BlockIndexing.Queue queues nothing for it), so its reconciliation settles nothing of the
-// forms queue either: the document's row stays owed for the next pass, as the block index's own
-// mark stays. The pass here runs at version 1, the version the document's blocks already stand
-// at with no mark, which the fence refuses. The control is the same index one version above the
-// stored one: it wins, writes its blocks and settles the row, so what kept the row owed was the
-// fence and not an index that settles nothing.
+func TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	notes := createOwedDocument(t, database, service, "CORE-1", "", "notes", "The plan: dispatch://CORE-2/plan.\n", "Old text.\n")
+	closeDocumentRoom(t, service, notes)
+	liveAhead := newFormsLiveAhead()
+	pass := func() RefsFormsTick {
+		t.Helper()
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, liveAhead)
+		if err != nil {
+			t.Fatalf("forms drain pass: %v", err)
+		}
+		return tick
+	}
+	row := "artifact " + notes
+
+	if first := pass(); first.LiveAhead != 1 || first.Documents != 0 || len(liveAhead.documents) != 1 {
+		t.Fatalf("first pass = %#v remembering %v, want the notes live ahead and remembered", first, liveAhead.documents)
+	}
+	retireAsItStands(t, database, notes, "the notes")
+	listed, retired, err := service.latestDocumentVersion(ctx, notes)
+	if err != nil || !retired || !service.stillLiveAhead(liveAhead.documents, listed) {
+		t.Fatalf("after the retirement the notes read as %+v, retired %t (%v), against the memo %v; want them retired and as the memo found them: this test proves nothing of the memo",
+			listed, retired, err, liveAhead.documents)
+	}
+	stand := blockStandRow(t, database, notes)
+	held := indexHeldOf(t, database, notes)
+	assertNothingElseChanged := func(what string) {
+		t.Helper()
+		if after := blockStandRow(t, database, notes); after != stand {
+			t.Errorf("%s moved the notes' document_block_versions row from %s to %s, want it as the retirement left it", what, stand, after)
+		}
+		assertIndexHeldAsBefore(t, database, notes, held, what, "the notes'")
+	}
+
+	second := pass()
+	if second.Gone != 1 || second.LiveAhead != 0 || second.Documents != 0 || second.Unindexed != 0 || second.OwedTexts != 0 {
+		t.Errorf("the pass after the retirement = %#v, want the notes counted gone, not live ahead, and their row settled", second)
+	}
+	if _, owed := formsOwedRows(t, database)[row]; owed {
+		t.Errorf("after the pass that followed the retirement the forms queue still owes the notes")
+	}
+	if len(liveAhead.documents) != 0 || len(liveAhead.rows) != 0 {
+		t.Errorf("after the pass that followed the retirement the drain still remembers %v, want nothing", liveAhead.documents)
+	}
+	assertNothingElseChanged("the pass after the retirement")
+
+	if later := pass(); later.Gone != 0 || later.LiveAhead != 0 || later.Documents != 0 || later.Unindexed != 0 || later.OwedTexts != 0 {
+		t.Errorf("the later pass = %#v, want nothing owed and nothing drained", later)
+	}
+	if _, owed := formsOwedRows(t, database)[row]; owed {
+		t.Errorf("after the later pass the forms queue owes the notes again, want their row still settled")
+	}
+	assertNothingElseChanged("the later pass")
+}
+
 func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	const markdown = "# Fenced\n\nThe plan is dispatch://CORE-1/plan.\n"
@@ -533,7 +530,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil)
+		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

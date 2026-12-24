@@ -6,13 +6,10 @@ import (
 	"time"
 )
 
-// document_edit_notices holds one pending notice per document: a row reads back as it was written,
-// a held row names no last editor and has no due time, the two together, and deleting its document
-// takes the row with it, so an artifact delete of either release keeps working.
 func TestDocumentEditNotices(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openMigratedTestStore(t, latestVersion)
 	var artifactID string
 	if err := store.Pool.QueryRow(ctx, `
 		with p as (insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example') returning key),

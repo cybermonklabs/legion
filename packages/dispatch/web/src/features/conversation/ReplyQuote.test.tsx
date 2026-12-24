@@ -7,14 +7,10 @@ import { MemoryRouter } from "react-router-dom";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** A user author, drawn as plain text, so a quote reads `Replying to Planner` with no registry
- *  read. */
 const planner = { id: "Planner", kind: "user" } as const;
 
 const passage: ReplyBlock = {
@@ -25,7 +21,6 @@ const passage: ReplyBlock = {
   text: "Beta.",
 };
 
-/** Waits for the quote to read `text` whole once its Markdown has rendered. */
 async function expectQuote(props: ComponentProps<typeof ReplyQuote>, text: string): Promise<void> {
   const view = render(
     <MemoryRouter>
@@ -46,12 +41,10 @@ test("a reply that names a passage quotes the passage as its author's, not the w
     { author: planner, block: passage, excerpt: "Alpha.\n\nBeta." },
     "Replying to Planner's passage — Beta."
   );
-  // Without the parent loaded the author is unknown, and the quote still names a passage.
   await expectQuote(
     { author: undefined, block: passage, excerpt: "" },
     "Replying to a passage — Beta."
   );
-  // A reply that names no block quotes its parent as before.
   await expectQuote(
     { author: planner, block: null, excerpt: "Alpha." },
     "Replying to Planner — Alpha."

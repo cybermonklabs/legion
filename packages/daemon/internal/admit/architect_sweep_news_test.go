@@ -11,22 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// News of the approved design alone is no work a root architect holds (dispatch://INFRA-175
-// meeting dispatch://INFRA-2614): a start queued for it (record.SuperviseRequest.News) or a task
-// of it the claim has not taken (supervise.Delivery.NewsOnly) carries no entry, raises none and
-// hands the architect none of the work its phases row names. So the sweep sends a root's architect
-// the work of the entry its row names while the architect holds only news, as it does for an
-// architect holding nothing (workflow.ArchitectStartPending), and the entry's task then takes the
-// untaken news task's place in the claim's hands, carrying that news itself (supervise's
-// Machine.supersedes). Held back by the news, the sweep would write nothing for as long as the
-// news waited behind a turn of the architect's own, and the architect's owed entry would wait
-// behind the news.
-//
-// Each case is the sweep's base fixture (architectSweepRoot): a root at admitted holding its slot,
-// its architect's row at seededEntry, and an idle architect claim given the entry before it. The
-// control holds a queued start that brings the architect work, a wake's, which holds the sweep's
-// start back, so the case that sends is sending for the reason it names.
 func TestTheArchitectSweepSendsTheOwedEntryWhileTheArchitectHoldsOnlyNews(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-840"
 	queue := func(t *testing.T, pool *pgxpool.Pool, request record.SuperviseRequest) {
 		t.Helper()

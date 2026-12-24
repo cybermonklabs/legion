@@ -2,24 +2,26 @@ package oidc
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/natsurl"
 )
 
-// DiscoveryTimeout bounds an issuer's discovery read at boot, for a binary that reads its issuer
-// before it binds its port (the broker's issuerKeys): an issuer that accepts the connection and
-// never answers has to refuse the boot rather than hang it, since a hung boot serves no health
-// endpoint and reports nothing. Dispatch and the Envoy listener read nothing at boot and discover
-// in the background instead (LazyVerifier, discovery.go).
 const DiscoveryTimeout = 30 * time.Second
 
-// ConfigFromEnv reads the both-or-neither issuer/audience pair named by
-// issuerVar and audienceVar. Half a pair is a refusal naming the variable that
-// is missing; neither set returns two empty strings and no error, which is
-// "run no verifier". It reads getenv and returns errors and nothing else, so a
-// binary can call it from wherever it validates the rest of its configuration
-// — the discovery read is the verifier's own job, never this one's.
 func ConfigFromEnv(getenv func(string) string, issuerVar, audienceVar string) (issuer, audience string, err error) {
+	if issuer, audience, err = PairFromEnv(getenv, issuerVar, audienceVar); err != nil {
+		return "", "", err
+	}
+	if err := IssuerRefusal(issuerVar, issuer); err != nil {
+		return "", "", err
+	}
+	return issuer, audience, nil
+}
+
+func PairFromEnv(getenv func(string) string, issuerVar, audienceVar string) (issuer, audience string, err error) {
 	issuer = strings.TrimSpace(getenv(issuerVar))
 	audience = strings.TrimSpace(getenv(audienceVar))
 	switch {
@@ -31,4 +33,22 @@ func ConfigFromEnv(getenv func(string) string, issuerVar, audienceVar string) (i
 		return "", "", fmt.Errorf("%s is required when %s is set", audienceVar, issuerVar)
 	}
 	return issuer, audience, nil
+}
+
+func IssuerRefusal(setting, issuer string) error {
+	if issuer == "" {
+		return nil
+	}
+	parsed, err := url.Parse(issuer)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s does not parse as a URL", setting)
+	case parsed.User != nil:
+		return fmt.Errorf("%s cannot be read: it holds a user name or a password, which no issuer URL has", setting)
+	case natsurl.UserinfoPastHost(parsed):
+		return fmt.Errorf("%s cannot be read: %s", setting, natsurl.UserinfoPastHostReason)
+	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(issuer, "#"):
+		return fmt.Errorf("%s cannot be read: it holds a query or a fragment, which no issuer identifier has", setting)
+	}
+	return nil
 }

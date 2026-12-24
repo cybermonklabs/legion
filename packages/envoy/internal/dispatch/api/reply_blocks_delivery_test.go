@@ -5,13 +5,12 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// oweCommentIndex marks the comment's blocks owed, as rebuild-refs and an older build's write
-// leave them: the reply that names one of its blocks has to index it before it can answer.
 func oweCommentIndex(t *testing.T, database *store.Store, commentID string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -25,7 +24,6 @@ func oweCommentIndex(t *testing.T, database *store.Store, commentID string) {
 	}
 }
 
-// oweMessageIndex is oweCommentIndex for a message.
 func oweMessageIndex(t *testing.T, database *store.Store, messageID string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -39,8 +37,6 @@ func oweMessageIndex(t *testing.T, database *store.Store, messageID string) {
 	}
 }
 
-// requireItemIndexed fails unless the item's block state is settled at body: owed_at cleared and
-// the body the index was read from the stored one, which is what the repair leaves behind.
 func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID, body string) {
 	t.Helper()
 	var sum string
@@ -64,12 +60,13 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A callback reply to an owed comment", "before")
 	body := "Can this ship?\n\nOr should it wait?"
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	awaitIntentsSettled(t, database, mentioned.ID)
 	oweCommentIndex(t, database, mentioned.ID)
 
 	answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{

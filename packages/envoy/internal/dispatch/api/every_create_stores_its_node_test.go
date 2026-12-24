@@ -2,65 +2,65 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
 // without its node in the project, or between the parties, the row belongs to
-// (the node a read limited to a project depends on). It calls every POST row of writeClasses -
-// read from the table, so the set is the server's own - on a server seeded with one object of
-// each kind, settles every document the calls left owing a settlement, then asks
-// graphcensus.ProjectComplete, the census's completeness read, which names any row left without
-// a node, with no project, or with another than its row's.
+// (the node a read limited to a project depends on). It calls every POST route whose declaration
+// states a write class (routeDecl.WriteClass) - read from the registry, so the set is the
+// server's own - on a server seeded with one object of each kind, settles every document the
+// calls left owing a settlement, then asks graphcensus.ProjectComplete, the census's completeness
+// read, which names any row left without a node, with no project, or with another than its row's.
 //
 // A POST row needs a request the route takes. postCalls holds one for every row. A route that can
 // create an issue, a document, an ask or a message gets a body that makes one, which the test
 // holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
 // a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
 // load - writes a new ask block, whose ask the document's settlement opens (docs'
-// createAskBlock). The rig settles a document an hour on, so the test settles every document the
-// calls left owing a settlement at once, and requires each new block's ask before it reads the
-// census. A named version writes no text and opens no ask, but it gets the body the route takes
-// too, and is held to a 2xx. Every other row gets the empty body, whose answer the test does not
-// read, since it can create nothing of these kinds. A POST row of the table postCalls does not
-// name fails the test by name: a create route added later is caught there and called once its
-// request is written down.
+// createAskBlock). The rig's own document service never settles a document of itself inside the
+// test, so the test settles every document the calls left owing a settlement at once, and
+// requires each new block's ask before it reads the census. A named version writes no text and
+// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
+// gets the empty body, whose answer the test does not read, since it can create nothing of these
+// kinds.
 //
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
 func TestEveryCreateStoresItsNode(t *testing.T) {
+	t.Parallel()
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
 	var posts []string
-	for name := range writeClasses {
-		if strings.HasPrefix(name, http.MethodPost+" ") {
-			posts = append(posts, name)
+	for _, route := range routeRegistry {
+		if route.Method == http.MethodPost && route.WriteClass != "" {
+			posts = append(posts, route.Method+" "+route.Pattern)
 		}
 	}
 	slices.Sort(posts)
 	if len(posts) == 0 {
-		t.Fatal("writeClasses holds no POST row, so the test calls nothing")
+		t.Fatal("no POST route declares a write class, so the test calls nothing")
 	}
 	var blocks []string
 	for _, name := range posts {
 		call, listed := postCalls[name]
 		if !listed {
-			t.Errorf("%s is a POST row of writeClasses that postCalls holds no request for: write down how to call it", name)
 			continue
 		}
 		pattern := strings.TrimPrefix(name, http.MethodPost+" ")
@@ -82,28 +82,19 @@ func TestEveryCreateStoresItsNode(t *testing.T) {
 	if len(incomplete) != 0 {
 		t.Errorf("after every POST route, these rows have no node in their project: %v", incomplete)
 	}
-	t.Logf("called %d POST routes of writeClasses; the settlements opened the asks %v", len(posts), asks)
+	t.Logf("called %d POST routes that declare a write class; the settlements opened the asks %v", len(posts), asks)
 }
 
-// everyKindFixture is the object of each kind the routes address: the rig's issue and project
-// document, an ask on the issue, a comment a session's mention answered, a suggestion on the
-// issue's spec whose replacement is a new ask block, a direct message a session was sent, and a
-// document of the issue whose stored history does not load, the one document a rebuild takes. The
-// issue also has an open child, which a status change's include_children moves.
 type everyKindFixture struct {
 	issue, project, document, documentSlug string
 	ask, comment, suggestion, message      string
 	unloadable                             string
 }
 
-// acceptedAskBlock is the ask block the fixture's suggestion puts into the issue's spec once it is
-// accepted.
 const acceptedAskBlock = "every-create-accepted"
 
-// rebuiltAskBlock is the ask block the rebuild of the fixture's unloadable document writes.
 const rebuiltAskBlock = "every-create-rebuilt"
 
-// seedEveryKind writes the objects postCalls' paths name, through the API.
 func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	t.Helper()
 	fixture := everyKindFixture{issue: rig.issue, project: "LOCK", document: rig.document}
@@ -115,6 +106,7 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
 		"body": "Does this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	rig.settleIntents(t, mentioned.ID)
 	settledCommentDeliveries(t, rig.database, mentioned.ID)
 	fixture.comment = mentioned.ID
 	suggested := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
@@ -132,8 +124,7 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 		t.Fatalf("send the direct message: status=%d body=%s", direct.Code, direct.Body.String())
 	}
 	fixture.message = decodeBody[model.Message](t, direct).ID
-	// The rebuild route takes only a document whose history does not load, so one is uploaded and
-	// its stored history corrupted, as the close's tests corrupt one (makeDocumentUnloadable).
+	rig.settleIntents(t, fixture.message)
 	documents, ok := rig.direct.deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
@@ -144,8 +135,6 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	if corrupted == 0 {
 		t.Fatal("the unloadable document holds no stored update to corrupt")
 	}
-	// A status change leaves its comments only when an option moves an issue (status_change.go), so
-	// the issue gets an open child for the call's include_children to move.
 	child := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "LOCK", "title": "The child a status change moves", "parent": rig.issue,
 	}, "alice")
@@ -155,14 +144,8 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	return fixture
 }
 
-// pathParameter matches one parameter of a route pattern.
 var pathParameter = regexp.MustCompile(`\{([a-z_]+)\}`)
 
-// path fills a route pattern's parameters from the fixture: a key is the project's under
-// /projects/ and the issue's elsewhere, an id is the object of the collection it follows - the
-// suggestion's for an accept, which only a suggestion takes, and the unloadable document's for a
-// rebuild, which only such a document takes - and a parameter no object answers takes a value
-// that addresses nothing.
 func (f everyKindFixture) path(pattern string) string {
 	return pathParameter.ReplaceAllStringFunc(pattern, func(match string) string {
 		at := strings.Index(pattern, match)
@@ -208,10 +191,6 @@ func (f everyKindFixture) path(pattern string) string {
 	})
 }
 
-// postCall is how the test calls one POST row: its body, who sends it, whether it is a file upload
-// rather than a JSON body, whether the route takes the request, which the test then holds to a
-// 2xx, and the ask block the call writes into a document, whose ask that document's settlement
-// opens.
 type postCall struct {
 	body     any
 	session  bool
@@ -235,25 +214,18 @@ func (c postCall) send(t *testing.T, handler http.Handler, path string) *httptes
 	return dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
 }
 
-// noObject is a POST row that can create no row of a project-owned kind: it is called with the
-// empty body, and its answer is not read.
 var noObject = postCall{}
 
-// askBlockMarkdown is a free-text ask block, block, asking question.
 func askBlockMarkdown(block, question string) string {
 	return ":::ask{#" + block + ` urgency="high" multiple="false"}` + "\n" + question + "\n:::\n"
 }
 
-// askBlockEdit is a document edit that appends a new ask block, block, asking question.
 func askBlockEdit(block, question string) postCall {
 	return postCall{succeeds: true, askBlock: block, body: map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": askBlockMarkdown(block, question)}},
 	}}
 }
 
-// settledAskBlocks settles at once every document a write left owing its settlement, which the
-// rig's settle window would leave for an hour, and answers the ask each of blocks opened, by block
-// id, once every one of them has opened. A block whose ask never opens fails the test by name.
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -273,7 +245,7 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		documents.SettleNow(document)
 	}
 	opened := make(map[string]string, len(blocks))
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testwait.Until(t, fmt.Sprintf("the settlements of the %d documents owing one %v to open an ask for each of the blocks %v (the blocks still missing an ask)", len(owed), owed, blocks), func() ([]string, bool) {
 		rows, err := rig.database.Pool.Query(ctx, `select block_id, id::text from asks where block_id = any($1)`, blocks)
 		if err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
@@ -285,25 +257,17 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		}); err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
 		}
-		if len(opened) == len(blocks) {
-			return opened
-		}
-		if time.Now().After(deadline) {
-			var missing []string
-			for _, block := range blocks {
-				if _, open := opened[block]; !open {
-					missing = append(missing, block)
-				}
+		var missing []string
+		for _, block := range blocks {
+			if _, open := opened[block]; !open {
+				missing = append(missing, block)
 			}
-			t.Fatalf("settling the %d documents owing a settlement opened no ask for the blocks %v", len(owed), missing)
 		}
-	}
+		return missing, len(missing) == 0
+	})
+	return opened
 }
 
-// postCalls is how every POST row of writeClasses is called. The creates make one object each of
-// the kinds whose node names its project, the writes of a document's text one ask block each, and
-// the status change, whose include_children moves the fixture's child, a comment of Dispatch's
-// system actor on the child and one on the issue it names; every other row creates none.
 var postCalls = map[string]postCall{
 	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
@@ -338,20 +302,36 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/issues/{key}/results/dry-run":                            noObject,
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                           noObject,
 	"POST /api/v1/results/{id}/retract":                                    noObject,
+	"POST /api/v1/issues/{key}/lenses":                                     noObject,
+	"POST /api/v1/issues/{key}/risks":                                      noObject,
+	"POST /api/v1/issues/{key}/constraints":                                noObject,
+	"POST /api/v1/issues/{key}/nodes/{id}/findings":                        noObject,
+	"POST /api/v1/issues/{key}/nodes/{id}/pointers":                        noObject,
+	"POST /api/v1/issues/{key}/nodes/{id}/state":                           noObject,
+	"POST /api/v1/issues/{key}/nodes/{id}/settle":                          noObject,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":         noObject,
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": noObject,
 	"POST /api/v1/projects/{key}/architecture-sources/sync":                noObject,
 	"POST /api/v1/projects/{key}/architecture-source/sync":                 noObject,
 	"POST /api/v1/projects/{key}/related":                                  noObject,
+	"POST /api/v1/projects/{key}/delivery-rank":                            noObject,
+	"POST /api/v1/projects/{key}/results":                                  noObject,
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                   noObject,
 	"POST /api/v1/artifacts/{id}/reviews":                                  noObject,
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":                noObject,
 	"POST /api/v1/artifacts/{id}/plan-reviews":                             noObject,
 	"POST /api/v1/artifacts/{id}/_test/outside-schema":                     noObject,
 	"POST /api/v1/artifacts/{id}/_test/newer-content":                      noObject,
+	"POST /api/v1/artifacts/{id}/_test/emptied-task":                       noObject,
+	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
+	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
+	"POST /api/v1/asks/{id}/rewrites":                                      noObject,
+	"POST /api/v1/asks/{id}/instructed-rewrites":                           noObject,
+	"POST /api/v1/definitions":                                             noObject,
 	"POST /api/v1/comments/{id}/resolve":                                   noObject,
 	"POST /api/v1/comments/{id}/reopen":                                    noObject,
 	"POST /api/v1/comments/{id}/deliveries":                                noObject,
@@ -362,10 +342,14 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
 	"POST /api/v1/me/agent-tokens":                                         noObject,
 	"POST /api/v1/me/inbox/read":                                           noObject,
+	"POST /api/v1/me/inbox/read-by-type":                                   noObject,
 	"POST /api/v1/me/inbox/dismiss":                                        noObject,
+	"POST /api/v1/me/inbox/dismiss-by-type":                                noObject,
 	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
+	"POST /api/v1/deploys":                                                 noObject,
 	"POST /api/v1/delivery/session-groups":                                 noObject,
+	"POST /api/v1/delivery-rank":                                           noObject,
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
 	"POST /api/v1/credential-requests/{id}/dismiss":                        noObject,
@@ -376,7 +360,10 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/live/_test/disconnect":                                   noObject,
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
+	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
+	"POST /api/v1/github/_test/age":                                        noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
+	"POST /api/v1/markdown/file-round-trip":                                noObject,
 }

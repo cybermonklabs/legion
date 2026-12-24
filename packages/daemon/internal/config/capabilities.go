@@ -1,6 +1,3 @@
-// Package config: this file holds the `capabilities` block (Capabilities) and its reading from
-// the `legion.yaml` mapping (readCapabilities), with the prose helper a decision's error names the
-// open choices with (orList).
 package config
 
 import (
@@ -13,20 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 )
 
-// Capabilities is the `capabilities` block: the deployment capabilities the operator has decided
-// (`capabilities.decided`, each with the reason), which the daemon's report shows as decided
-// rather than open (capabilities.Deployment). A decision records why the deployment leaves a
-// capability out; it closes nothing.
 type Capabilities struct {
 	Decided map[capabilities.Name]string
 }
 
-// readCapabilities reads `capabilities`: a mapping whose one member, `decided`, maps a deployment
-// capability (capabilities.Decidable) to the reason the operator decided it. A name the daemon
-// does not measure from its deployment is refused naming the ones it does — nothing else can be
-// decided here, since every other row is the image's, a live check's, or a cited issue's — and so is a
-// blank reason: the reason is what the report shows in the gap's place, and a blank one records
-// nothing.
 func readCapabilities(value *yaml.Node, key string) (*Capabilities, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -51,6 +38,9 @@ func readCapabilities(value *yaml.Node, key string) (*Capabilities, error) {
 		name, reason := capabilities.Name(decided.Content[i].Value), decided.Content[i+1]
 		field := decidedKey + "." + string(name)
 		if !slices.Contains(names, name) {
+			if !keyShape(string(name)) {
+				return nil, fmt.Errorf("%s: a decision may name %s", unknownKeyAt(decided.Content[i], decidedKey), orList(names))
+			}
 			return nil, fmt.Errorf("unknown key %s: a decision may name %s", field, orList(names))
 		}
 		if _, twice := block.Decided[name]; twice {
@@ -71,7 +61,6 @@ func readCapabilities(value *yaml.Node, key string) (*Capabilities, error) {
 	return block, nil
 }
 
-// orList is names as prose: "a, b or c".
 func orList(names []capabilities.Name) string {
 	words := make([]string, len(names))
 	for i, name := range names {

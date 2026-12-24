@@ -1,44 +1,29 @@
-/-!
-# Airlock core model
-
-The broker swaps placeholder `P` of grant `G` (for secret `S`) with `S`'s real value,
-only in the request headers the rules name for `S`, only on a CONNECT host the rules
-bind to `S`, and only when the TLS name and the Host header equal that host. The query
-and the body are never touched.
-
-Strings are Lean `String`s (valid UTF-8); the Go side refuses to send anything else.
-Basic credentials are decoded in the model itself (base64, Go `StdEncoding` semantics:
-CR/LF ignored, padding required, non-zero trailing bits accepted); the decoded
-`user:pass` must be valid UTF-8 to count as a Basic credential.
-
-This file is the model of `packages/envoy/internal/cipher/proxyrules/airlock.go`: every
-definition here has a Go function of the same name, and the differential fuzz test drives
-the two against each other. A change on one side is a change on the other.
--/
 namespace Airlock
-
-/-! ## Data -/
 
 structure Allow where
   method : String
   pathPrefix : String
+  host : Option String := none
   deriving Repr, BEq
 
-structure SecretRule where
+structure Kind where
   name : String
   hosts : List String
-  /-- `none` means the default `["authorization"]`. Compared ASCII-case-insensitively. -/
   headers : Option (List String) := none
   allow : Option (List Allow) := none
-  /-- `""`, `"aws"`, `"azure"` or `"dpop"`. A plain `String`, not an `Option`, because the Go
-  side sends the empty string for an entry with no kind. -/
-  kind : String := ""
-  /-- Judge lifetime in seconds. -/
-  judge : Option Nat := none
+  deriving Repr
+
+structure Binding where
+  name : String
+  kind : String
+  way : String
+  allow : Option (List Allow) := none
+  inline : Option Kind := none
   deriving Repr
 
 structure Rules where
-  secrets : List SecretRule
+  kinds : List Kind
+  names : List Binding
   deriving Repr
 
 structure Grant where
@@ -48,14 +33,12 @@ structure Grant where
 
 structure Request where
   connectHost : String
-  /-- The port the CONNECT named. Only 443 may carry a value: the three names the decision
-  compares carry no port, so 443 is the only port the rules speak about, and another port of
-  one name is another service. -/
   connectPort : Nat
   sni : String
   hostHeader : String
   method : String
   path : String
+  rawPath : String
   headers : List (String × String)
   query : String
   body : String
@@ -66,21 +49,14 @@ inductive Decision where
   | refuse (reason : String)
   deriving Repr, BEq
 
-/-! ## String helpers (on `List Char`, so they are total and plain to reason about) -/
-
-/-- ASCII-only lower-casing (`Char.toLower` touches only `A`–`Z`). Its Go function is
-`fold.ASCII` (`packages/envoy/internal/fold`), which `airlock.go` and the proxy port share. -/
 def lowerAscii (s : String) : String := s.map Char.toLower
 
-/-- `pat` occurs in `s` as a contiguous run. -/
 def containsL : List Char → List Char → Bool
   | [], pat => pat.isEmpty
   | c :: cs, pat => pat.isPrefixOf (c :: cs) || containsL cs pat
 
 def contains (s pat : String) : Bool := containsL s.toList pat.toList
 
-/-- Replace each leftmost, non-overlapping occurrence of a non-empty `pat` by `rep`.
-`fuel` ≥ length of the input suffices: every step consumes at least one char. -/
 def replaceL (pat rep : List Char) : Nat → List Char → List Char
   | 0, s => s
   | _ + 1, [] => []
@@ -92,12 +68,9 @@ def replaceL (pat rep : List Char) : Nat → List Char → List Char
 def replaceAll (s pat rep : String) : String :=
   String.ofList (replaceL pat.toList rep.toList s.length s.toList)
 
-/-- Trim HTTP optional whitespace (SP, HTAB) at both ends. -/
 def trimOWS (cs : List Char) : List Char :=
   let ows : Char → Bool := fun c => c == ' ' || c == '\t'
   ((cs.dropWhile ows).reverse.dropWhile ows).reverse
-
-/-! ## Base64 (standard alphabet, padded) -/
 
 def b64Val (c : Char) : Option Nat :=
   if 'A' ≤ c ∧ c ≤ 'Z' then some (c.toNat - 'A'.toNat)
@@ -145,10 +118,6 @@ def encodeL : List UInt8 → List Char
 
 def b64Encode (s : String) : String := String.ofList (encodeL s.toUTF8.toList)
 
-/-! ## Basic credentials -/
-
-/-- If `v` is `Basic <base64>` (scheme case-insensitive) whose payload decodes to valid
-UTF-8, the decoded `user:pass`. -/
 def basicPayload (v : String) : Option String :=
   let cs := v.toList
   if cs.length > 6 && lowerAscii (String.ofList (cs.take 6)) == "basic " then
@@ -157,18 +126,13 @@ def basicPayload (v : String) : Option String :=
     | none => none
   else none
 
-/-- `value` appears in a header value, directly or inside a Basic credential. -/
 def mentions (value v : String) : Bool :=
   contains v value || match basicPayload v with
     | some d => contains d value
     | none => false
 
-/-- The request already carries the real value in a header, directly or inside a decoded
-Basic credential. The empty value carries nowhere: every string contains it. -/
 def carries (value v : String) : Bool := !value.isEmpty && mentions value v
 
-/-- Swap placeholder `p` with `value` in one header value. Inside a Basic credential the
-placeholder may be the user or the password; the credential is re-encoded. -/
 def substitute (p value v : String) : String :=
   match basicPayload v with
   | some d =>
@@ -176,16 +140,17 @@ def substitute (p value v : String) : String :=
     else replaceAll v p value
   | none => replaceAll v p value
 
-/-! ## Rules -/
+def lookup (rules : Rules) (name : String) : Option Binding :=
+  rules.names.find? (·.name == name)
 
-def lookup (rules : Rules) (name : String) : Option SecretRule :=
-  rules.secrets.find? (·.name == name)
+def kindOf (rules : Rules) (b : Binding) : Option Kind :=
+  match b.inline with
+  | some k => some k
+  | none => rules.kinds.find? (·.name == b.kind)
 
-def allowedHeaders (sr : SecretRule) : List String :=
-  (sr.headers.getD ["authorization"]).map lowerAscii
+def allowedHeaders (k : Kind) : List String :=
+  (k.headers.getD ["authorization"]).map lowerAscii
 
-/-- Exact names, or `*.suffix` patterns matching one or more labels before `suffix`.
-Both sides are compared ASCII-lower-cased. -/
 def hostBound (hosts : List String) (host : String) : Bool :=
   let pats := hosts.map lowerAscii
   let rec go : List Char → Bool
@@ -195,57 +160,87 @@ def hostBound (hosts : List String) (host : String) : Bool :=
   let h := lowerAscii host
   pats.contains h || go h.toList
 
+def prefixOK (pre path : String) : Bool :=
+  let p := pre.toList
+  let s := path.toList
+  p.isPrefixOf s && (s.length == p.length || p.getLast? == some '/' || (s.drop p.length).head? == some '/')
+
+def rowOK (a : Allow) (r : Request) : Bool :=
+  let h := a.host.getD ""
+  a.method == r.method && (h.isEmpty || lowerAscii h == r.connectHost) && prefixOK a.pathPrefix r.path
+
 def allowOK : Option (List Allow) → Request → Bool
   | none, _ => true
-  | some l, r => l.any fun a => a.method == r.method && a.pathPrefix.toList.isPrefixOf r.path.toList
+  | some l, r => l.any fun a => rowOK a r
 
-/-- The header names a service may read the request's method from instead of the method on
-the request line: `X-HTTP-Method-Override` is the one Google's APIs honour, and
-`X-HTTP-Method` and `X-Method-Override` are the two other spellings in the wild. They are
-held ASCII-lower-cased, which is how every header name here is compared. -/
 def methodOverrideHeaders : List String :=
   ["x-http-method-override", "x-http-method", "x-method-override"]
 
-/-- The request carries one of those headers, whatever its value: the value is the service's
-to read, so the airlock refuses the header rather than deciding which methods one of them
-could have named. -/
 def hasMethodOverride (r : Request) : Bool :=
   r.headers.any fun h => methodOverrideHeaders.contains (lowerAscii h.1)
 
-/-- The path holds a segment that is `.` or `..`: the path split on `"/"`, each segment
-compared whole, so `"/v1/../admin"` and `"/a/./b"` hold one while `"/v1/..foo"` and
-`"/v1/.../x"` hold none.
+def hexVal (c : Nat) : Option Nat :=
+  if 48 ≤ c ∧ c ≤ 57 then some (c - 48)
+  else if 97 ≤ c ∧ c ≤ 102 then some (c - 87)
+  else if 65 ≤ c ∧ c ≤ 70 then some (c - 55)
+  else none
 
-`String.splitOn "/"` and Go's `strings.Split(path, "/")` answer alike on every input - the
-empty path is one empty segment on both sides, and a leading or trailing slash is an empty
-segment at that end on both - so the two sides refuse the same paths. -/
+def queryUnescape : List Nat → Option (List Nat)
+  | [] => some []
+  | 37 :: a :: b :: rest => do
+    let x ← hexVal a
+    let y ← hexVal b
+    let tail ← queryUnescape rest
+    pure ((x * 16 + y) :: tail)
+  | 37 :: _ => none
+  | 43 :: rest => (32 :: ·) <$> queryUnescape rest
+  | c :: rest => (c :: ·) <$> queryUnescape rest
+
+def parameterName (bs : List Nat) : List Nat :=
+  ((bs.takeWhile (· != 0)).dropWhile (· == 32)).map fun c =>
+    if c == 46 || c == 32 || c == 91 then 95
+    else if 65 ≤ c && c ≤ 90 then c + 32 else c
+
+def methodOverrideParameter : List Nat := "_method".toUTF8.toList.map (·.toNat)
+
+def hasMethodOverrideParameter (query : String) : Bool :=
+  ((query.map fun c => if c == ';' then '&' else c).splitOn "&").any fun part =>
+    match queryUnescape ((String.ofList (part.toList.takeWhile (· != '='))).toUTF8.toList.map (·.toNat)) with
+    | none => true
+    | some name => parameterName name == methodOverrideParameter
+
 def hasDotSegment (path : String) : Bool :=
   (path.splitOn "/").any fun s => s == "." || s == ".."
+
+def hasEmptySegment (path : String) : Bool := contains path "//"
+
+def hasEncodedSlash (rawPath : String) : Bool := contains (lowerAscii rawPath) "%2f"
+
+def hasBackslash (rawPath : String) : Bool :=
+  contains rawPath "\\" || contains (lowerAscii rawPath) "%5c"
+
+def hasDotSegmentParameter (path : String) : Bool :=
+  (path.splitOn "/").any fun s =>
+    let before := String.ofList (s.toList.takeWhile (· != ';'))
+    before == "." || before == ".."
+
+def hasDoubleEncoding (path : String) : Bool :=
+  let folded := lowerAscii path
+  contains folded "%2f" || contains folded "%2e" || contains folded "%5c" || contains folded "%25"
 
 def namesUnique : List String → Bool
   | [] => true
   | n :: ns => !ns.contains n && namesUnique ns
 
-/-- A judge asks for at most 900 seconds; an entry with no judge asks for nothing. -/
-def judgeOK : Option Nat → Bool
-  | none => true
-  | some l => decide (l ≤ 900)
+def kindNameOK (n : String) : Bool := !n.isEmpty && n.toList.all Char.isLower
 
-/-- The four kinds an entry may name. -/
-def kindOK (k : String) : Bool := k == "" || k == "aws" || k == "azure" || k == "dpop"
-
-/-- A character a host label may hold: a letter, a digit or a hyphen. -/
 def hostCharOK (c : Char) : Bool :=
   ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z') || ('0' ≤ c && c ≤ '9') || c == '-'
 
-/-- A label of a host: never empty, never starting or ending with a hyphen, and every
-character one `hostCharOK` takes. -/
 def labelOK : List Char → Bool
   | [] => false
   | c :: cs => c != '-' && (c :: cs).getLast? != some '-' && (c :: cs).all hostCharOK
 
-/-- The labels of a host, splitting on `'.'`: an empty host has one empty label, and a
-leading, doubled or trailing dot leaves an empty label, which `labelOK` refuses. -/
 def splitDots : List Char → List (List Char)
   | [] => [[]]
   | '.' :: rest => [] :: splitDots rest
@@ -254,98 +249,74 @@ def splitDots : List Char → List (List Char)
     | [] => [[c]]
     | l :: ls => (c :: l) :: ls
 
-/-- A host the airlock can bind a request to: a host name `hostBound` holds exactly, or
-`"*."` and one, a suffix it looks up. Every label passes `labelOK`, and the last is not all
-digits. A host written with a scheme, a path, a port, or `"*"` without the `"*."` that
-`hostBound` looks up, matches no request ever and binds the secret nowhere. An IPv4 address
-matches the CONNECT host of a request to it, but `check` refuses every such request
-`"sni mismatch"`, because a TLS client names no address in its SNI (RFC 6066 section 3). A
-host name is told from a dotted-decimal address by its last label, which in a host name is
-never all digits (RFC 1123 section 2.1), and that is the test here. The characters are read
-as a list, as `hostBound` reads them, so the two cannot drift. -/
 def hostShapeOK (h : String) : Bool :=
   let cs := h.toList
   let name := if cs.take 2 == ['*', '.'] then cs.drop 2 else cs
   let labels := splitDots name
   !name.isEmpty && labels.all labelOK && !(labels.getLast?.getD []).all Char.isDigit
 
-/-- Rules-file validation. This is the same answer as Go's `Validate` returning `nil`:
-the names are distinct, a judge lifetime is at most 900 s, a kind is `""`, `"aws"`, `"azure"` or `"dpop"`,
-every entry names a host, and every host is one the airlock can bind. An entry is a proxy block,
-and one that binds its value to no host would hold the value back and carry it nowhere, so it is
-refused here (theorem `T4`); `check` still refuses every request for one
-("secret not behind airlock"), since a decision does not assume a validated file. -/
+def hostsOK (hosts : List String) : Bool := !hosts.isEmpty && hosts.all hostShapeOK
+
 def validate (rules : Rules) : Bool :=
-  namesUnique (rules.secrets.map (·.name)) &&
-  rules.secrets.all fun s =>
-    judgeOK s.judge && kindOK s.kind && !s.hosts.isEmpty && s.hosts.all hostShapeOK
+  let declared := rules.kinds.map (·.name)
+  namesUnique declared &&
+  rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hosts) &&
+  namesUnique (rules.names.map (·.name)) &&
+  rules.names.all fun b =>
+    match b.inline with
+    | some k => b.kind.isEmpty && hostsOK k.hosts
+    | none => declared.contains b.kind
 
-/-! ## Decision and rewrite -/
+def listed (k : Kind) (b : Binding) : Bool := k.allow.isSome || b.allow.isSome
 
-/-- The one decision both `decideReq` and `rewriteReq` take: the entry the request may
-carry, or the reason it may not. The reasons and the order they are reported in are the
-contract with Go's `check`.
-
-Two of the eleven refusals are about the request rather than about the entry. The CONNECT
-port must be 443: every name the decision compares - the CONNECT host, the TLS name and the
-Host header - carries no port, so 443 is the only port the rules speak about, and another
-port of one name is another service. It is read above the two name comparisons because the
-port is part of what the CONNECT named.
-
-A path that holds a dot segment is refused whatever the entry's `allow` says, an entry with
-no `allow` included: an entry's path prefix bounds the path the service will read, and a
-reader that resolves dot segments first - which is what RFC 3986 section 5.2.4 says a path
-means - reads `"/v1/../admin"` as `"/admin"`, outside a `"/v1/"` prefix the literal path is
-inside. A path two readers resolve differently is a path neither can be held to, so it is
-refused rather than resolved here, which keeps one path in the decision and in what is
-forwarded, and lets this model prove the bound in a line where `remove_dot_segments` would
-be a page. It is read directly above the `allow` test because it is what makes that rule
-mean what it says.
-
-A request carrying a method override header is refused when, and only when, the entry has an
-`allow` list. `allowOK` compares the method on the request line, while a service that reads
-`X-HTTP-Method-Override` (Google's APIs do) or one of its two other spellings acts on the
-method that header names, so an entry allowing `{POST, /prefix}` would carry the value on a
-PATCH or a DELETE under that prefix. The header is refused rather than the method it names,
-because which services read it, and which of them read which spelling, is not something the
-rules file says. An entry with no `allow` list allows every method already, so such a header
-takes nothing away from it and is not refused. It is read directly below the `allow` test,
-for the same reason the dot segment is read directly above it: it is what makes that rule
-mean what it says.
-
-The last test reads **every** header of the request, not only the ones the entry names,
-and an entry with a `kind` is not exempt: a request that already carries the real value
-learnt it somewhere other than this swap, so the airlock refuses it. -/
 def check (rules : Rules) (g : Grant) (value : String) (r : Request) :
-    Except String SecretRule :=
+    Except String (Binding × Kind) :=
   if g.placeholder.isEmpty then .error "empty placeholder" else
   match lookup rules g.secret with
   | none => .error "unknown secret"
-  | some sr =>
-    if sr.hosts.isEmpty then .error "secret not behind airlock"
-    else if !hostBound sr.hosts r.connectHost then .error "host not bound"
-    else if r.connectPort != 443 then .error "connect port is not 443"
-    else if r.sni != r.connectHost then .error "sni mismatch"
-    else if r.hostHeader != r.connectHost then .error "host header mismatch"
-    else if hasDotSegment r.path then .error "path has a dot segment"
-    else if !allowOK sr.allow r then .error "not allowed by rule"
-    else if sr.allow.isSome && hasMethodOverride r then
-      .error "request carries a method override header"
-    else if r.headers.any (fun h => carries value h.2) then
-      .error "request already carries the value"
-    else .ok sr
+  | some b =>
+    match kindOf rules b with
+    | none => .error "secret not behind airlock"
+    | some k =>
+      if k.hosts.isEmpty then .error "secret not behind airlock"
+      else if !hostBound k.hosts r.connectHost then .error "host not bound"
+      else if r.connectPort != 443 then .error "connect port is not 443"
+      else if r.sni != r.connectHost then .error "sni mismatch"
+      else if r.hostHeader != r.connectHost then .error "host header mismatch"
+      else if hasDotSegment r.path then .error "path has a dot segment"
+      else if listed k b && hasEmptySegment r.path then .error "path has an empty segment"
+      else if listed k b && hasEncodedSlash r.rawPath then .error "path has an encoded slash"
+      else if listed k b && hasBackslash r.rawPath then .error "path has a backslash"
+      else if listed k b && hasDotSegmentParameter r.path then
+        .error "path has a parameter on a dot segment"
+      else if listed k b && hasDoubleEncoding r.path then
+        .error "path has a double-encoded character"
+      else if !allowOK k.allow r then .error "not allowed by rule"
+      else if !allowOK b.allow r then .error "not allowed by the profile's rule"
+      else if listed k b && hasMethodOverride r then
+        .error "request carries a method override header"
+      else if listed k b && hasMethodOverrideParameter r.query then
+        .error "request carries a method override parameter"
+      else if r.headers.any (fun h => carries value h.2) then
+        .error "request already carries the value"
+      else .ok (b, k)
 
 def decideReq (rules : Rules) (g : Grant) (value : String) (r : Request) : Decision :=
   match check rules g value r with
   | .ok _ => .allow
   | .error e => .refuse e
 
+def cipherRepositoryHeader : String := "cipher-repository"
+
+def keepHeader (h : String × String) : Bool := lowerAscii h.1 != cipherRepositoryHeader
+
 def swapHeader (allowed : List String) (p value : String) (h : String × String) : String × String :=
   if allowed.contains (lowerAscii h.1) then (h.1, substitute p value h.2) else h
 
 def rewriteReq (rules : Rules) (g : Grant) (value : String) (r : Request) : Option Request :=
   match check rules g value r with
-  | .ok sr => some { r with headers := r.headers.map (swapHeader (allowedHeaders sr) g.placeholder value) }
+  | .ok bk =>
+    some { r with headers := (r.headers.filter keepHeader).map (swapHeader (allowedHeaders bk.2) g.placeholder value) }
   | .error _ => none
 
 end Airlock

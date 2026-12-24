@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // createEnrollmentBody is POST /v1/enrollments's body (the shared broker contract's
@@ -32,7 +33,7 @@ type createEnrollmentBody struct {
 	Slot string `json:"slot"`
 	// Optional: the operator the session runs for. The broker records the machine credential's own
 	// operator whatever is sent, and refuses any other login. Absent or null for a service's pod.
-	// A pod that a person's pod login (enroll.PersonPodLogin) enrols records that person, sent or
+	// A pod that a person's pod login (enroll.Service.PersonPodLogin) enrols records that person, sent or
 	// not.
 	Operator *string `json:"operator"`
 	// The RFC 7638 JWK thumbprint of the session's P-256 signing key.
@@ -43,7 +44,7 @@ type createEnrollmentBody struct {
 	// A pod only: its projected service-account token, which proves the runtime id is its UID.
 	PodToken *string `json:"pod_token"`
 	// Optional, a session or a pod acting for a person only (a person's pod,
-	// enroll.PersonPodLogin): the Dispatch projects the session names, at most 16 project keys,
+	// enroll.Service.PersonPodLogin): the Dispatch projects the session names, at most 16 project keys,
 	// each once, in any order. The broker takes the list only when Dispatch says the session's
 	// person may see every project on it, and releases a private project's secret only to a
 	// session whose list names that project. Absent or empty names none.
@@ -52,7 +53,7 @@ type createEnrollmentBody struct {
 	// it states again (the Legion daemon sends the role claim token, legion-<project>-<issue>-<role>,
 	// matching ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM). A request the pod makes belongs to
 	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
-	// pod of it left (enroll.ownerKey).
+	// pod of it left (enroll.Service.ownerKey).
 	Claim string `json:"claim"`
 }
 
@@ -88,12 +89,14 @@ type selfResponse struct {
 	EnrollmentID string `json:"enrollment_id"`
 	// The session's live grants, soonest to expire first.
 	Grants []requests.Grant `json:"grants"`
+	// The enrollment's pending requests, oldest first.
+	PendingRequests []requests.PendingRequestSummary `json:"pending_requests"`
 	// "session" or "pod".
 	Kind string `json:"kind"`
 	// When the session's lease lapses unless it is renewed.
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	// The person the session runs for, as its enrollment row recorded it. For a pod it is the
-	// person that a person's pod login (enroll.PersonPodLogin) carried when it enrolled the pod,
+	// person that a person's pod login (enroll.Service.PersonPodLogin) carried when it enrolled the pod,
 	// and null for any other pod. The row keeps that person after BROKER_POD_OPERATORS stops
 	// mapping the pod's account, while the pod then acts for no person
 	// (requests.Machine.requester).
@@ -131,6 +134,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		Projects:   body.Projects,
 		Claim:      body.Claim,
 	})
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		return
+	}
 	switch {
 	case errors.Is(err, enroll.ErrUnauthenticated):
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
@@ -141,22 +147,18 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrInvalidClaim):
 		writeError(w, http.StatusBadRequest, "INVALID_CLAIM", err.Error())
 		return
+	case errors.Is(err, enroll.ErrSessionReserved):
+		writeError(w, http.StatusBadRequest, "SESSION_RESERVED", err.Error())
+		return
+	case errors.Is(err, enroll.ErrSessionInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_INVALID", err.Error())
+		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
 		return
-	// A session name another principal holds and the enrollment's own principal may not take,
-	// which the enrollment's own bind refuses (enroll.ErrSessionHeld; an account
-	// BROKER_SESSION_ACCOUNT_PAIRS pairs with the holder takes the name instead): the launcher
-	// enrols under a name of its own, as the refusal's own text says and as POST /v1/pod-sessions
-	// answers a name the configuration has fixed (SESSION_FIXED).
 	case errors.Is(err, enroll.ErrSessionHeld):
 		writeError(w, http.StatusForbidden, "SESSION_HELD", err.Error())
 		return
-	// The session's projects (enroll.Service.Create's project checks): a list that is no list, one
-	// named by an enrollment that acts for no person (a service's pod, a machine's own session),
-	// one naming a project its person cannot see, a restricted member's session or person's pod
-	// naming none, and a list the broker could not check with Dispatch, which is the one of the
-	// five a retry can change.
 	case errors.Is(err, enroll.ErrProjectsInvalid):
 		writeError(w, http.StatusBadRequest, "PROJECTS_INVALID", err.Error())
 		return
@@ -178,24 +180,21 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrPodTokenExpired):
 		writeError(w, http.StatusForbidden, "POD_TOKEN_EXPIRED", err.Error())
 		return
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the pod's token", err)
+		return
 	case errors.Is(err, enroll.ErrPodIdentity):
 		writeError(w, http.StatusForbidden, "POD_IDENTITY_MISMATCH", err.Error())
 		return
 	case errors.Is(err, enroll.ErrPodSelfEnrollOnly):
 		writeError(w, http.StatusForbidden, "POD_SELF_ENROLL_ONLY", err.Error())
 		return
-	// A pod enrolling itself under a session name (enroll.ErrPodSelfEnrollNoSession, whose own
-	// doc says why a name such a pod picked would be a sibling pod's).
 	case errors.Is(err, enroll.ErrPodSelfEnrollNoSession):
 		writeError(w, http.StatusForbidden, "POD_SELF_ENROLL_NO_SESSION", err.Error())
 		return
 	case errors.Is(err, enroll.ErrPodNotLaunched):
 		writeError(w, http.StatusForbidden, "POD_NOT_LAUNCHED", err.Error())
 		return
-	// A machine login whose person Dispatch calls a restricted member enrolls nothing, whichever
-	// route reached this one (enroll.ErrRestrictedMember), and while the broker cannot learn
-	// whether it is one nothing that acts for a person is enrolled: 503, and the launcher enrols
-	// again (writeMemberKindUncheckable).
 	case errors.Is(err, enroll.ErrRestrictedMember):
 		writeError(w, http.StatusForbidden, "RESTRICTED_MEMBER_ENROLLS_NOTHING", err.Error())
 		return
@@ -224,7 +223,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 // Ownership is checked first: a launcher credential may only revoke an enrollment of its own
 // operator, and a pod enrollment only when it is the credential that enrolled the pod. A service's
 // pod enrollment carries no operator. A pod enrollment that a person's pod login made
-// (enroll.PersonPodLogin) carries that person, and the same rule holds it (enroll.Service.Revoke
+// (enroll.Service.PersonPodLogin) carries that person, and the same rule holds it (enroll.Service.Revoke
 // says why, and what that leaves a restarted Legion daemon). So a mismatch is always 403
 // (OPERATOR_MISMATCH, or NOT_ENROLLING_CREDENTIAL for a pod enrollment that another credential or
 // another pod made), never a no-op 204, regardless of whether the target enrollment is live.
@@ -296,9 +295,6 @@ type carriedEnrollment struct {
 // launched nothing it could be answered for (403 SERVICE_LOGIN_REQUIRED), and is refused before
 // its body is read; any other is answered with the rows its own login launched.
 func (s *server) carriedEnrollments(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
-	// The caller is checked first, by the sentinel it answers, so the reference generator
-	// (cmd/cipher-refgen) reads the refusal's text from it; Carried's own check of the caller
-	// then never refuses, and its answer needs no case of its own.
 	switch err := enroll.CheckCarriedCaller(cred); {
 	case errors.Is(err, enroll.ErrServiceLoginRequired):
 		writeError(w, http.StatusForbidden, "SERVICE_LOGIN_REQUIRED", err.Error())
@@ -420,15 +416,19 @@ func wantDelim(d *json.Decoder, delim json.Delim) error {
 // removed (Renew says when).
 //
 // A machine's own session whose launcher credential has ended (enroll.ErrMachineLoginEnded: the
-// machine login was revoked, lapsed, or its account was dropped from BROKER_VM_SERVICES) is
-// answered ENROLLMENT_NOT_LIVE, which is what the enrollment now is, rather than a code of its
-// own, which would read as a retryable failure to a renewer that has not heard of it. Every
-// renewer treats it as terminal, and what each does then is its own: a session the helper holds
-// is enrolled again by the helper's own loop, under whatever credential it holds then
-// (helper.Server.enrollLoop); `agent-secrets renew` stops, exit 76 naming the enrollment, and
-// leaves the enrolling again to whatever enrolled the box or pod in the first place, which for
-// a box enrolled through `enroll-session-key` is a person running that command again. The WARN
-// beside it is the only record naming which of the two refusals an operator is looking at.
+// machine login was revoked, lapsed, or its account was dropped from BROKER_VM_SERVICES), and a
+// person's sign-in session whose sign-in credential has ended (enroll.ErrSignInCredentialEnded:
+// no trade of the person's identity renewed it before its expiry, or its machine's account was
+// dropped from BROKER_VM_SERVICES), are answered ENROLLMENT_NOT_LIVE, which
+// is what the enrollment now is, rather than a code of their own, which would read as a retryable
+// failure to a renewer that has not heard of it. Every renewer treats it as terminal, and what
+// each does then is its own: a session the helper holds is enrolled again by the helper's own
+// loop, under whatever credential it holds then (helper.Server.enrollLoop); `agent-secrets renew`
+// stops, exit 76 naming the enrollment, and leaves the enrolling again to whatever enrolled the
+// box or pod in the first place, which for a sign-in is the next command that signs as it
+// (registerSignInSession) and for a box enrolled through `enroll-session-key` is a person running
+// that command again. The WARN beside each is the only record naming which refusal an operator
+// is looking at.
 func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id string) {
 	urlID, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
 	if !ok {
@@ -443,6 +443,10 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	renewal, err := s.deps.Enroll.Renew(r.Context(), id, derefOr(body.PodToken, ""))
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		slog.Warn("broker: person's pod renewal refused", "enrollment", id, "reason", err.Error())
+		return
+	}
 	switch {
 	case errors.Is(err, enroll.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
@@ -451,8 +455,15 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 		slog.Warn("broker: machine session renewal refused: its machine login has ended", "enrollment", id)
 		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", err.Error())
 		return
+	case errors.Is(err, enroll.ErrSignInCredentialEnded):
+		slog.Warn("broker: sign-in session renewal refused: its sign-in credential has ended", "enrollment", id)
+		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", err.Error())
+		return
 	case errors.Is(err, enroll.ErrPodTokenExpired):
 		writeError(w, http.StatusForbidden, "POD_TOKEN_EXPIRED", err.Error())
+		return
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the pod's token on its renewal", err)
 		return
 	case errors.Is(err, enroll.ErrPodIdentity):
 		writeError(w, http.StatusForbidden, "POD_IDENTITY_MISMATCH", err.Error())
@@ -471,7 +482,8 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 	writeJSON(w, http.StatusOK, leaseResponse{LeaseExpiresAt: renewal.LeaseExpires})
 }
 
-func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
+func (s *server) readSelf(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
+	id := principal.Enrollment
 	ctx := r.Context()
 	enr, err := s.deps.Enroll.Get(ctx, id)
 	if errors.Is(err, enroll.ErrNotLive) {
@@ -482,22 +494,23 @@ func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
 		writeInternal(w, "read enrollment", err)
 		return
 	}
-	grants, err := s.deps.Machine.LiveGrants(ctx, id)
+	if s.deps.beforeLiveGrants != nil {
+		s.deps.beforeLiveGrants(ctx, id)
+	}
+	grants, pending, err := s.deps.Machine.EnrollmentRequests(ctx, id)
 	if err != nil {
-		writeInternal(w, "read live grants", err)
+		writeInternal(w, "read enrollment requests and grants", err)
 		return
 	}
-	if grants == nil {
-		grants = []requests.Grant{}
-	}
 	writeJSON(w, http.StatusOK, selfResponse{
-		EnrollmentID:   enr.ID.String(),
-		Grants:         grants,
-		Kind:           enr.Kind,
-		LeaseExpiresAt: enr.LeaseExpires,
-		Operator:       enr.Operator,
-		Slot:           strPtr(enr.Slot),
-		Projects:       nonNilProjects(enr.Projects),
+		EnrollmentID:    enr.ID.String(),
+		Grants:          grants,
+		PendingRequests: pending,
+		Kind:            enr.Kind,
+		LeaseExpiresAt:  enr.LeaseExpires,
+		Operator:        enr.Operator,
+		Slot:            strPtr(enr.Slot),
+		Projects:        nonNilProjects(enr.Projects),
 	})
 }
 

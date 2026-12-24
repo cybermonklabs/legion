@@ -14,8 +14,6 @@ import type {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -23,8 +21,6 @@ beforeAll(async () => {
 const commit = "0123456789abcdef0123456789abcdef01234567";
 const otherCommit = "89abcdef0123456789abcdef0123456789abcdef";
 
-/** The head of the pull request the server compared the results with, which is the commit the
- *  results below were recorded at. */
 const head: CheckBasis = { commit, kind: "pull_request", pull_request: 7 };
 
 function result(overrides: Partial<CheckResult> = {}): CheckResult {
@@ -76,10 +72,6 @@ function check(blockId: string, results: CheckResult[], overrides: Partial<Check
   } satisfies CheckBlock;
 }
 
-/** A check CI proves, as the server answers one: `ci_check` names the CI run, it carries no `run`
- *  of its own, and `ci` is what the server read of that run at the issue's pull request head.
- *  The server gives `ci` only to such a check, and its one result, where it has one, is the one
- *  derived from that run (`ciResult`). */
 function ciCheck(blockId: string, ci: NonNullable<CheckBlock["ci"]>, results: CheckResult[]) {
   return check(blockId, results, {
     ci,
@@ -89,8 +81,6 @@ function ciCheck(blockId: string, ci: NonNullable<CheckBlock["ci"]>, results: Ch
   });
 }
 
-/** The result the server derives from a CI run that concluded success: its role is `ci`, its run
- *  the CI run's name, and what it observed the run's conclusion, output and address. */
 function ciResult(): CheckResult {
   return result({
     actor: { id: "github-actions", kind: "github_app" },
@@ -141,8 +131,6 @@ afterEach(() => {
   restore = undefined;
 });
 
-// The gate's question for each check, which the server answers over every result of it: a
-// pass stands, no pass stands, or Dispatch could not read the repository to say.
 test("each check reads the server's answer over every result of it", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c-yes", [result()]),
@@ -173,23 +161,25 @@ test("each check reads the server's answer over every result of it", async () =>
     "Dispatch cannot say whether a pass stands",
     "No pass stands",
   ]);
-  // Only a check whose pass stands names the roles it stands from.
   expect(screen.getAllByTestId("verification-check-roles").map((row) => row.textContent)).toEqual([
     "from tester",
   ]);
-  // The check with no result says so where its results would be.
   expect(screen.getByTestId("verification-check-no-results").textContent).toBe(
     "No result recorded against this check."
   );
 });
 
-// R9: no state of a check is read from its newest result alone. The newest result of this
-// check is a fail, and the pass recorded before it still stands at the head, so the check
-// reads that a pass stands and names the role whose pass it is.
 test("a check whose newest result failed still reads the pass that stands", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c1", [
-      result({ failed: 2, id: "result-new", role: "reviewer", verdict: "fail" }),
+      result({
+        commit_sha: otherCommit,
+        commit_stands: { answer: "other_commit" },
+        failed: 2,
+        id: "result-new",
+        role: "reviewer",
+        verdict: "fail",
+      }),
       result({ id: "result-old" }),
     ]),
   ]);
@@ -201,7 +191,6 @@ test("a check whose newest result failed still reads the pass that stands", asyn
   await screen.findByTestId("verification-checks");
   expect(screen.getByTestId("verification-check-pass-stands").textContent).toBe("A pass stands");
   expect(screen.getByTestId("verification-check-roles").textContent).toBe("from tester");
-  // Both results are drawn, in the order the server served them, each with its own role.
   const rows = screen.getAllByTestId("verification-result");
   expect(
     rows.map((row) => within(row).getByTestId("verification-result-role").textContent)
@@ -211,8 +200,79 @@ test("a check whose newest result failed still reads the pass that stands", asyn
   ).toEqual(["Fail", "Pass"]);
 });
 
-// The two facts of R4, kept apart: where the result's commit stands, and whether the check's
-// words moved after it was recorded, with both versions as the reader's handles.
+test("each open head has a row in the words of the command, and the merged ones one count", async () => {
+  const second: CheckBasis = { commit: otherCommit, kind: "pull_request", pull_request: 8 };
+  const third: CheckBasis = { commit: "c".repeat(40), kind: "pull_request", pull_request: 9 };
+  const merged: CheckBasis = {
+    commit: "f".repeat(40),
+    kind: "pull_request",
+    merged: true,
+    pull_request: 5,
+  };
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c1",
+      [result({ id: "result-pass" }), result({ id: "result-none", role: "", session: "ses-none" })],
+      {
+        compared_with: [head, second, third, merged],
+        pass_stands: {
+          answer: "no",
+          subjects: [
+            { answer: "yes", basis: head, results: ["result-pass"], roles: ["tester"] },
+            { answer: "no", basis: second, reason: "no_result" },
+            { answer: "yes", basis: third, no_role: true, results: ["result-none"] },
+          ],
+        },
+      }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(screen.getByTestId("verification-check-pass-stands").textContent).toBe("No pass stands");
+  expect(screen.getAllByTestId("verification-check-head").map((row) => row.textContent)).toEqual([
+    `#7 at ${commit}: yes, from tester. Pass result-pass decides it.`,
+    `#8 at ${otherCommit}: no, as it holds no result.`,
+    `#9 at ${"c".repeat(40)}: yes, from a session with no role of the issue. Pass result-none decides it.`,
+  ]);
+  expect(screen.getByTestId("verification-check-merged").textContent).toBe(
+    "The 1 merged pull request decides nothing while one is open."
+  );
+});
+
+test("a pass of a session with no role reads as such, beside the roles and alone", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-both",
+      [result({ id: "result-1", role: "", session: "ses-none" }), result({ id: "result-2" })],
+      {
+        pass_stands: { answer: "yes", no_role: true, roles: ["tester"] },
+      }
+    ),
+    check(
+      "c-alone",
+      [result({ id: "result-3", issue_key: "CORE-9", role: "", session: "ses-none" })],
+      { pass_stands: { answer: "yes", no_role: true } }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(screen.getAllByTestId("verification-check-roles").map((row) => row.textContent)).toEqual([
+    "from tester and from a session with no role of the issue",
+    "from a session with no role of the issue",
+  ]);
+  expect(screen.getAllByTestId("verification-result-role").map((cell) => cell.textContent)).toEqual(
+    ["no role of this issue", "tester", "no role of CORE-9"]
+  );
+});
+
 test("a result says where its commit stands and which words it was recorded against", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c1", [
@@ -251,7 +311,6 @@ test("a result says where its commit stands and which words it was recorded agai
     "An older wording of this check (version 1, the check is at 2)",
     "This check's words (version 2)",
   ]);
-  // The commit itself is whole: 40 characters, never cut.
   expect(
     rows.map((row) => within(row).getByTestId("verification-result-commit").textContent)
   ).toEqual([commit, otherCommit, commit]);
@@ -283,7 +342,6 @@ test("a retracted result shows as retracted with its reason", async () => {
   expect(within(row).getByTestId("verification-result-retraction").textContent).toContain(
     "Retracted: The run was against the wrong branch."
   );
-  // The result itself is unchanged: it still says it passed, at the commit it ran at.
   expect(within(row).getByTestId("verification-result-verdict").textContent).toBe("Pass");
   expect(screen.getByTestId("verification-check-pass-stands").textContent).toBe("No pass stands");
 });
@@ -317,16 +375,65 @@ test("a check names what the server compared its results with", async () => {
     .getAllByTestId("verification-check-compared-with")
     .map((row) => row.textContent);
   expect(compared[0]).toContain(`branch main, the head of pull request 7 ${commit}`);
-  // A head carries when Dispatch learned it, so a comparison older than a push reads as one.
   expect(compared[0]).toContain("Dispatch read it");
-  // A check that compared with nothing says why instead of showing a blank.
   expect(compared[1]).toBe("This issue holds no pull request and no branch.");
 });
 
-// A basis in a repository the issue links a pull request in and does not resolve to carries that
-// repository, so the tab names it: the linked pull request as GitHub names it, owner/repo#7, and a
-// branch of that repository as branch main of owner/repo, beside the issue's own repository's pull
-// request and branch of the same number and name, which name none.
+test("a check no pull request applies to says why, and a scoped check names its branches", async () => {
+  const branches = ["legion/ACME-1-p1", "legion/ACME-1-p2"];
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-unscoped", [], {
+      compared_nothing: "no_pull_request_on_branches",
+      compared_with: [],
+      pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+    }),
+    check("c-missing-head", [], {
+      branches,
+      compared_nothing: "no_pull_request_on_branches",
+      compared_with: [],
+      pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  await screen.findByTestId("verification-checks");
+  const [unscoped, scoped] = screen
+    .getAllByTestId("verification-check")
+    .map((card) => within(card));
+  if (unscoped === undefined || scoped === undefined) {
+    throw new Error("Expected both verification checks to render");
+  }
+  expect(unscoped.getByTestId("verification-check-compared-with").textContent).toBe(
+    "No pull request of the issue is on a branch the check applies to."
+  );
+  expect(unscoped.queryByTestId("verification-check-branches")).toBeNull();
+  const branchesFact = scoped.getByTestId("verification-check-branches").textContent;
+  for (const branch of branches) {
+    expect(branchesFact).toContain(branch);
+  }
+});
+
+test("an after-merge check with no default-branch merge says so", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-unmerged", [], {
+      when: "after_merge",
+      compared_nothing: "not_merged",
+      compared_with: [],
+      pass_stands: { answer: "no", reason: "no_result" },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  await screen.findByTestId("verification-checks");
+  expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
+    "Dispatch knows of no merge into a default branch."
+  );
+});
+
 test("a basis in a linked repository names that repository", async () => {
   const linkedHead: CheckBasis = {
     commit,
@@ -371,10 +478,64 @@ test("a basis in a linked repository names that repository", async () => {
   expect(stands).toEqual([`At the head of acme/tools#7 ${commit}`, "At branch main of acme/tools"]);
 });
 
-// A result whose commit is taken to be of a linked repository is decided by that repository, and
-// the server names it in commit_stands.repo, so the tab says which repository Dispatch could not
-// read, or whose commit the result is at, rather than reading as the issue's own repository. An
-// answer that names no repository reads as it always did.
+test("a merged pull request basis names its commit as the final head of a merged pull request", async () => {
+  const linkedCommit = "fedcba9876543210fedcba9876543210fedcba98";
+  const mergedHead: CheckBasis = {
+    commit,
+    kind: "pull_request",
+    merged: true,
+    pull_request: 7,
+  };
+  const linkedMergedHead: CheckBasis = {
+    commit: linkedCommit,
+    kind: "pull_request",
+    merged: true,
+    pull_request: 9,
+    repo: "acme/tools",
+  };
+  const openHead: CheckBasis = {
+    commit: otherCommit,
+    kind: "pull_request",
+    pull_request: 8,
+  };
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-merged",
+      [
+        result({ commit_stands: { answer: "at_basis", basis: mergedHead }, id: "result-merged" }),
+        result({
+          commit_sha: linkedCommit,
+          commit_stands: { answer: "at_basis", basis: linkedMergedHead },
+          id: "result-linked-merged",
+        }),
+        result({
+          commit_sha: otherCommit,
+          commit_stands: { answer: "at_basis", basis: openHead },
+          id: "result-open",
+        }),
+      ],
+      { compared_with: [openHead, mergedHead, linkedMergedHead] }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
+    `the head of pull request 8 ${otherCommit}, the final head of merged pull request 7 ${commit}, the final head of merged acme/tools#9 ${linkedCommit}`
+  );
+  const stands = screen
+    .getAllByTestId("verification-result-commit-stands")
+    .map((field) => field.textContent);
+  expect(stands).toEqual([
+    `At the final head of merged pull request 7 ${commit}`,
+    `At the final head of merged acme/tools#9 ${linkedCommit}`,
+    `At the head of pull request 8 ${otherCommit}`,
+  ]);
+});
+
 test("a linked result's other_commit and unknown answers name that repository", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c1", [
@@ -409,14 +570,6 @@ test("a linked result's other_commit and unknown answers name that repository", 
   ]);
 });
 
-// A reason is the server's to add, so a newer Dispatch can give one this build has no words for.
-// The tab then shows that reason by its own code, for a result's commit and for a check that
-// compared with nothing alike, rather than showing "undefined" or a blank, or failing to draw;
-// and where the server names the repository the answer is about, the repository in parentheses
-// beside it, as a reason the tab words names it.
-//
-// The negative control is the code alone, which shows "Not known. rate_limited" for the result
-// whose answer names acme/tools.
 test("a reason the tab has no words for shows as the reason's own code, with its repository", async () => {
   const later = "rate_limited" as NonNullable<ResultCommitStands["reason"]>;
   const { getIssueResults, view } = renderTab(verification, [
@@ -481,8 +634,29 @@ test("a result shows how it ran, what was seen, its counts, its role and its scr
   expect(within(row).queryByTestId("verification-result-retracted")).toBeNull();
 });
 
-// The reading is the record this page exists for, so a result that carries none says so
-// rather than drawing a blank.
+test("a result that counts for nothing says why, and a result that counts says nothing of it", async () => {
+  const reason = "it was recorded before the current deploy of the program this check reads";
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c1", [
+      result({ id: "result-counts" }),
+      result({ id: "result-stale", not_counted: reason }),
+    ]),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const [counted, stale] = await screen.findAllByTestId("verification-result");
+  expect(
+    within(stale as HTMLElement).getByTestId("verification-result-not-counted").textContent
+  ).toBe(`It counts for nothing: ${reason}`);
+  expect(
+    within(counted as HTMLElement).queryByTestId("verification-result-not-counted")
+  ).toBeNull();
+  expect(counted?.textContent).not.toContain("It counts for nothing");
+});
+
 test("a result with no reading says it carries none", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c1", [result({ observed: "" })]),
@@ -498,9 +672,6 @@ test("a result with no reading says it carries none", async () => {
   );
 });
 
-// A check CI proves names the CI run that proves it, and the result the server derives from that
-// run is drawn as a recorded one is: its role, its verdict, where its commit stands, the run, what
-// it observed and its commit.
 test("a check CI proves names its run and draws the result derived from it", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     ciCheck(
@@ -537,8 +708,6 @@ test("a check CI proves names its run and draws the result derived from it", asy
   expect(within(card).queryByTestId("verification-check-ci-unproved")).toBeNull();
 });
 
-// A check CI proves whose run proved nothing holds no result at all, and in place of the sentence
-// an ordinary check shows, it shows the server's own sentence saying why.
 test("a check CI proves with no derived result shows why its run proved nothing", async () => {
   const detail = `CI run contracts concluded skipped at ${commit}, the head of acme/widgets#7, which proves nothing.`;
   const { getIssueResults, view } = renderTab(verification, [
@@ -566,8 +735,79 @@ test("a check CI proves with no derived result shows why its run proved nothing"
   expect(within(card).queryByTestId("verification-result")).toBeNull();
 });
 
-// A block that carries `ci_check` and also holds a recorded result is no check CI proves, so the
-// server gives it no `ci`: it reads as the ordinary check it is, with no CI check fact.
+test("a check CI proves whose read derived nothing says why beside a result derived at another head", async () => {
+  const eight: CheckBasis = { commit: otherCommit, kind: "pull_request", pull_request: 8 };
+  const detail = `CI run contracts is in_progress at ${otherCommit}, the head of acme/widgets#8, and has not concluded.`;
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-first", [result({ ...ciResult(), id: "ci-run:701" })], {
+      ci: {
+        case: "not_completed",
+        commit: otherCommit,
+        detail,
+        line: "- Check c-first (before_merge): CI run contracts has no result (not_completed)",
+        repo: "acme/widgets",
+        run: "contracts",
+        state: "no_result",
+      },
+      ci_check: "contracts",
+      compared_with: [head, eight],
+      pass_stands: {
+        answer: "no",
+        subjects: [
+          { answer: "yes", basis: head, results: ["ci-run:701"], roles: ["ci"] },
+          { answer: "no", basis: eight, reason: "no_result" },
+        ],
+      },
+      run: "",
+    }),
+    check(
+      "c-second",
+      [
+        result({
+          ...ciResult(),
+          commit_sha: otherCommit,
+          commit_stands: { answer: "at_basis", basis: eight },
+          id: "ci-run:802",
+        }),
+      ],
+      {
+        ci: {
+          case: "success",
+          commit: otherCommit,
+          detail: `CI run contracts concluded success at ${otherCommit}, the head of acme/widgets#8.`,
+          line: `- Check c-second (before_merge): pass at ${otherCommit}, from CI run contracts. Check c-second`,
+          repo: "acme/widgets",
+          result: "ci-run:802",
+          run: "contracts",
+          state: "pass",
+        },
+        ci_check: "contracts",
+        compared_with: [head, eight],
+        pass_stands: {
+          answer: "no",
+          subjects: [
+            { answer: "no", basis: head, reason: "no_result" },
+            { answer: "yes", basis: eight, results: ["ci-run:802"], roles: ["ci"] },
+          ],
+        },
+        run: "",
+      }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const [first, second] = await screen.findAllByTestId("verification-check");
+  const firstCard = within(first as HTMLElement);
+  const secondCard = within(second as HTMLElement);
+  expect(firstCard.getByTestId("verification-check-ci-unproved").textContent).toBe(detail);
+  expect(firstCard.getByTestId("verification-result-commit").textContent).toBe(commit);
+  expect(secondCard.queryByTestId("verification-check-ci-unproved")).toBeNull();
+  expect(secondCard.getByTestId("verification-result-commit").textContent).toBe(otherCommit);
+});
+
 test("a check the server gives no ci reads as an ordinary check", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c-recorded", [result()], { ci_check: "contracts", run: "" }),
@@ -599,9 +839,6 @@ test("an issue with no Verification document shows the command that makes one", 
   const empty = screen.getByTestId("verification-empty");
   expect(empty.textContent).toContain("CORE-1 has no Verification document.");
   expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name verification.md");
-  // The note's words are asserted once, in `ArtifactUpload.test.tsx`, where they live: this
-  // case asks only that the tab shows the note.
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
-  // Nothing is read for an issue that has no such document.
   expect(getIssueResults).not.toHaveBeenCalled();
 });

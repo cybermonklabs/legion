@@ -1,30 +1,32 @@
 package startup
 
-// The server.started envelope packages/daemon's intake decodes, which this package's
-// TestTheBuiltEnvelopeIsTheSharedFixture holds its own build to: the one read here of a file
-// of another module, and the one the envoy_go filter had to grow a pattern for, since it
-// matched no file under packages/daemon and a change to that fixture alone therefore ran the
-// daemon's jobs and not this one (dispatch://INFRA-1413).
-//ci:reads packages/daemon/internal/intake/testdata/dispatch/server-started.json TestTheBuiltEnvelopeIsTheSharedFixture
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.MainEager.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.MainEager(m))
+}
 
 // The two builds the fleet rolls between, and the relation kinds each writes as tuples: the two
 // lists differ, so an announcement naming one build with the other's kinds is told apart.
@@ -38,10 +40,20 @@ var buildKinds = map[string][]string{
 	c2: {"anchored_to", "in_document", "mentions", "owned_by"},
 }
 
+// buildLists is what each build says it emits: C1 stands for a build of an earlier release, which
+// writes neither list, and C2 for a later build that publishes the kinds model.RecordEventTypes
+// lists and, unlike this release, adds a field to an existing event, so both of its lists are
+// non-empty. An announcement naming one build with the other's lists is told apart, and so is one
+// whose payload and row disagree.
+var buildLists = map[string]BuildLists{
+	c1: {},
+	c2: {Emits: model.RecordEventTypes, EmitsFields: []string{"result.recorded:observed"}},
+}
+
 // serving is the Deps of a process of build commit: it announces only that commit, with that
-// build's kinds.
+// build's kinds and that build's lists.
 func serving(pool *store.Pool, publisher Publisher, commit string) Deps {
-	return Deps{Pool: pool, Publisher: publisher, Commit: commit, TupleKinds: func() []string { return buildKinds[commit] }}
+	return Deps{Pool: pool, Publisher: publisher, Commit: commit, TupleKinds: func() []string { return buildKinds[commit] }, Lists: buildLists[commit]}
 }
 
 // recordingPublisher stands in for the bus client: it records every envelope it is asked to
@@ -49,10 +61,13 @@ func serving(pool *store.Pool, publisher Publisher, commit string) Deps {
 // publishes answer only once release is called, as a stream's acknowledgement takes what time it
 // takes; a publish whose ctx ends first records nothing and returns ctx's error, as the bus client
 // sends nothing once its ctx has ended. A hanging publisher's publish never answers before its ctx
-// ends.
+// ends. A publisher made with entered closes it once its first publish has begun, counted as
+// running, so a test waits for that publish itself rather than for a span.
 type recordingPublisher struct {
 	// held, when set, holds every publish until release closes it.
-	held         chan struct{}
+	held chan struct{}
+	// entered, when set, is closed by the next publish once running counts it, and then cleared.
+	entered      chan struct{}
 	mu           sync.Mutex
 	disconnected bool
 	hanging      bool
@@ -72,6 +87,10 @@ func (p *recordingPublisher) PublishReportingDuplicateWithin(ctx context.Context
 	p.mu.Lock()
 	p.running++
 	hanging, answered := p.hanging, p.held
+	if p.entered != nil {
+		close(p.entered)
+		p.entered = nil
+	}
 	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
@@ -128,17 +147,41 @@ func (p *recordingPublisher) envelopes() []contracts.Envelope {
 	return append([]contracts.Envelope(nil), p.published...)
 }
 
+// connect sets whether the publisher reports a live connection.
+func (p *recordingPublisher) connect(connected bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disconnected = !connected
+}
+
 // register registers a server process serving commit, and deregisters it when the test ends
 // unless the test has.
 func register(t *testing.T, database *store.Store, commit string) *processes.Registration {
+	t.Helper()
+	return registerOn(t, database, commit, nil)
+}
+
+// registerStopped registers a process serving commit whose heartbeat ticks on a clock nothing
+// moves, so its row stays as the registration wrote it, as a process killed without
+// deregistering leaves its row.
+func registerStopped(t *testing.T, database *store.Store, commit string) *processes.Registration {
+	t.Helper()
+	return registerOn(t, database, commit, clocktest.New(time.Now()))
+}
+
+// registerOn is register with the registration's heartbeat on heartbeats, the real clock where
+// it is nil.
+func registerOn(t *testing.T, database *store.Store, commit string, heartbeats *clocktest.Fake) *processes.Registration {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys("startup-test-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
-		Commit: commit, SigningKeys: keys.Fingerprints(),
-	})
+	instance := processes.Instance{Commit: commit, SigningKeys: keys.Fingerprints()}
+	if heartbeats != nil {
+		instance.Clock = heartbeats
+	}
+	registration, err := processes.Register(context.Background(), database.Pool, instance, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %q: %v", commit, err)
 	}
@@ -162,12 +205,13 @@ type announcement struct {
 	announcedAt time.Time
 	published   bool
 	tupleKinds  []string
+	lists       BuildLists
 }
 
 func announcements(t *testing.T, database *store.Store) []announcement {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select seq, commit, announced_at, published_at is not null, tuple_kinds from server_build_announcements order by seq`)
+		`select seq, commit, announced_at, published_at is not null, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +219,7 @@ func announcements(t *testing.T, database *store.Store) []announcement {
 	var all []announcement
 	for rows.Next() {
 		var a announcement
-		if err := rows.Scan(&a.seq, &a.commit, &a.announcedAt, &a.published, &a.tupleKinds); err != nil {
+		if err := rows.Scan(&a.seq, &a.commit, &a.announcedAt, &a.published, &a.tupleKinds, &a.lists.Emits, &a.lists.EmitsFields); err != nil {
 			t.Fatal(err)
 		}
 		all = append(all, a)
@@ -187,8 +231,10 @@ func announcements(t *testing.T, database *store.Store) []announcement {
 }
 
 // requireEnvelopes requires one announcement row per commit of commits, in that order, each
-// published and listing the kinds of the build it names, and the publisher to hold exactly their
-// envelopes, each the one Envelope builds from its row.
+// published and listing the kinds and the lists of the build it names, and the publisher to hold
+// exactly their envelopes, each the one Envelope builds from its row, whose payload carries the
+// row's lists: what a reader holds a build to is in the table and on the bus alike, and a row of a
+// build that writes no list leaves the member out of its payload.
 func requireEnvelopes(t *testing.T, database *store.Store, publisher *recordingPublisher, commits ...string) {
 	t.Helper()
 	got := publisher.envelopes()
@@ -197,7 +243,7 @@ func requireEnvelopes(t *testing.T, database *store.Store, publisher *recordingP
 		t.Fatalf("published %d envelopes from %d announcements %+v, want %d naming %v: %+v", len(got), len(rows), rows, len(commits), commits, got)
 	}
 	for i, row := range rows {
-		want, err := Envelope(row.commit, row.seq, row.announcedAt)
+		want, err := Envelope(row.commit, row.seq, row.announcedAt, row.lists)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,6 +252,28 @@ func requireEnvelopes(t *testing.T, database *store.Store, publisher *recordingP
 		}
 		if !reflect.DeepEqual(row.tupleKinds, buildKinds[row.commit]) {
 			t.Fatalf("announcement %d names %s with the kinds %v, want that build's own %v", i, row.commit, row.tupleKinds, buildKinds[row.commit])
+		}
+		if !reflect.DeepEqual(row.lists, buildLists[row.commit]) {
+			t.Fatalf("announcement %d names %s with the lists %+v, want that build's own %+v", i, row.commit, row.lists, buildLists[row.commit])
+		}
+		var payload struct {
+			Emits       *[]string `json:"emits"`
+			EmitsFields *[]string `json:"emits_fields"`
+		}
+		if err := json.Unmarshal([]byte(got[i].Payload), &payload); err != nil {
+			t.Fatalf("decode announcement %d's payload: %v", i, err)
+		}
+		for _, list := range []struct {
+			name    string
+			row     []string
+			carried *[]string
+		}{{"emits", row.lists.Emits, payload.Emits}, {"emits_fields", row.lists.EmitsFields, payload.EmitsFields}} {
+			switch {
+			case list.row == nil && list.carried != nil:
+				t.Fatalf("announcement %d's payload carries %s %v, its row none: the bus and the table disagree", i, list.name, *list.carried)
+			case list.row != nil && (list.carried == nil || !slices.Equal(*list.carried, list.row)):
+				t.Fatalf("announcement %d's payload carries %s %v, its row %v: the bus and the table disagree", i, list.name, list.carried, list.row)
+			}
 		}
 	}
 }
@@ -232,6 +300,7 @@ func requireFleetCommit(t *testing.T, a *Announcer, want string) {
 // fleet comes to agree on C2, as a C1 process whose heartbeat lapsed would, still running but no
 // live process: it announces nothing, and the C2 process announces C2 with C2's kinds.
 func TestTheFleetsBuildIsAnnouncedOnceEachTimeItChanges(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	onC1 := New(serving(database.Pool, publisher, c1))
@@ -272,6 +341,7 @@ func TestTheFleetsBuildIsAnnouncedOnceEachTimeItChanges(t *testing.T) {
 // A build nothing stamped names nothing, so a fleet any of whose live processes carries no commit
 // is never announced: not alone, and not beside a stamped one.
 func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	announcer := New(serving(database.Pool, publisher, c1))
@@ -294,47 +364,62 @@ func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
 // other's publish of it is in flight: the publish answers only once a process has passed
 // meanwhile, and that pass finds the lock held, reads the announcement and leaves the publish to
 // the lock's holder. Each then names the build as the fleet's.
+//
+// The test orders the passes by what each has done, never by a span or a count of passes. Both
+// processes make their first pass at once, and the one that takes the publishing lock enters the
+// held publish (entered). The other's first pass ends without that lock, whether it read the
+// announcement or ran before the row committed, so the other makes one more pass: it begins once
+// the row has committed, since the held publish read it, and while that publish is in flight. Only
+// then is the publish released and the holder's pass awaited. Each process then passes once more,
+// as Run would at its next wake, with the lock free and the announcement published, so a later
+// pass that announces the build again or publishes it a second time fails requireEnvelopes, which
+// wants one row and one envelope.
 func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	register(t, database, c1)
-	publisher := &recordingPublisher{held: make(chan struct{})}
+	entered := make(chan struct{})
+	publisher := &recordingPublisher{held: make(chan struct{}), entered: entered}
 	announcers := []*Announcer{
 		New(serving(database.Pool, publisher, c1)),
 		New(serving(storetest.SecondProcess(t, database).Pool, publisher, c1)),
 	}
-	// Ends the passes only if a regression keeps them from ever overlapping the publish: a pass
-	// takes milliseconds, and the overlap comes within a few of them.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	// Ends a pass only if a regression keeps it from ever returning. It ends at GiveUpAt, the
+	// moment at which every Receive and Returns below gives up too, so no wait is sure to fail
+	// first: where the context ends first, the pass returns, and the ctx.Err check once every pass
+	// has returned reports it.
+	ctx := testwait.Context(t)
 	start := make(chan struct{})
-	finished := make(chan struct{}, len(announcers))
-	var passes sync.WaitGroup
-	for _, a := range announcers {
-		passes.Go(func() {
+	finished := make(chan int, len(announcers))
+	for i, a := range announcers {
+		go func() {
 			<-start
-			// A count of passes alone does not reach the publish. A pass that misses the lock and
-			// finds nothing announced ends in a fraction of a millisecond, so the process that
-			// misses it can spend twenty passes inside the other's announcing transaction, before
-			// the announcement commits, and never read it. So each process passes until one of its
-			// passes began while the other's publish was in flight, or the publish has answered.
-			overlapped := false
-			done := func() bool { return overlapped || len(publisher.envelopes()) > 0 }
-			for i := 0; ctx.Err() == nil && (i < 20 || !done()); i++ {
-				inFlight := publisher.inFlight() > 0
-				a.pass(ctx)
-				overlapped = overlapped || inFlight
-			}
-			finished <- struct{}{}
-		})
+			a.pass(ctx)
+			finished <- i
+		}()
 	}
 	close(start)
-	// The first process to finish is not the one whose publish is held, so it has passed while
-	// that publish was in flight.
-	<-finished
+	testwait.Receive(t, "one process's publish of the announcement", entered)
+	// The holder's pass waits in its held publish, so the first pass to end is the other's.
+	other := announcers[testwait.Receive(t, "the first pass of the process whose publish is not held", finished)]
+	if running := publisher.inFlight(); running != 1 {
+		t.Fatalf("%d publishes in flight once the other process's first pass ended, want the held one", running)
+	}
+	testwait.Returns(t, "a pass of the other process made while the holder's publish is held", func() { other.pass(ctx) })
+	if rows := announcements(t, database); len(rows) != 1 || rows[0].published {
+		t.Fatalf("announcements while the holder's publish is held = %+v, want one unpublished", rows)
+	}
+	if got := publisher.envelopes(); len(got) != 0 {
+		t.Fatalf("published %+v before the held publish was released", got)
+	}
+	requireFleetCommit(t, other, c1)
 	publisher.release()
-	passes.Wait()
+	testwait.Receive(t, "the pass of the process whose publish was held", finished)
+	for _, a := range announcers {
+		a.pass(ctx)
+	}
 	if err := ctx.Err(); err != nil {
-		t.Errorf("the passes ran until the bound ended them, so no process finished passing while the other's publish was held: %v", err)
+		t.Errorf("the passes ran until the bound ended them: %v", err)
 	}
 	requireEnvelopes(t, database, publisher, c1)
 	for _, a := range announcers {
@@ -346,6 +431,7 @@ func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 // unpublished, and is published once by the first pass whose publish succeeds, this process's
 // or another's.
 func TestAnAnnouncementIsPublishedOnceAPublishSucceeds(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	register(t, database, c1)
 	ctx := context.Background()
@@ -375,21 +461,37 @@ func TestAnAnnouncementIsPublishedOnceAPublishSucceeds(t *testing.T) {
 	}
 }
 
-// A publish that does not answer within publishTimeout is abandoned with its context, so nothing
-// of it runs on once its pass has given up and moved on: the announcement stays unpublished, and
-// a later pass whose publish answers publishes it.
+// A publish that does not answer within defaultPublishTimeout, production's ten seconds,
+// is abandoned with its context, so nothing of it runs on once its pass has given up and moved
+// on: the announcement stays unpublished, and a later pass whose publish answers publishes it.
+// The bound is armed on this Announcer's own clock, a fake: the pass runs on a goroutine of its
+// own, and once its publish has begun and armed the bound the test moves the fake to the bound's
+// deadline, which ends the publish's context with context.DeadlineExceeded at no moment of the
+// wall clock. The later pass's bound, armed on the fake nothing moves again, never ends, so that
+// pass is judged on the publish's answer alone.
 func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
-	before := publishTimeout
-	publishTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { publishTimeout = before })
+	t.Parallel()
 	database := storetest.Open(t)
 	register(t, database, c1)
-	ctx := context.Background()
+	// Ends the hanging publish if a failure leaves it waiting for a bound the test never reached.
+	ctx := testwait.Context(t)
 
-	publisher := &recordingPublisher{}
+	entered := make(chan struct{})
+	publisher := &recordingPublisher{entered: entered}
 	publisher.hang(true)
 	announcer := New(serving(database.Pool, publisher, c1))
-	announcer.pass(ctx)
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	bound := clocktest.New(start)
+	announcer.clock = bound
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		announcer.pass(ctx)
+	}()
+	testwait.Receive(t, "the pass's publish of the announcement", entered)
+	bound.AwaitArmedAt(t, "the publish's bound, production's ten seconds", start.Add(10*time.Second))
+	bound.Advance(10 * time.Second)
+	testwait.Receive(t, "the pass whose publish outlived its bound", passed)
 	if running := publisher.inFlight(); running != 0 {
 		t.Fatalf("%d publishes still running after the pass that gave up on them", running)
 	}
@@ -405,13 +507,15 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 	requireEnvelopes(t, database, publisher, c1)
 }
 
-// fixturePath is the server.started envelope the Legion daemon's intake decodes, shared with it
-// and with packages/contracts: the build this package publishes is the one the daemon reads.
+// fixturePath is the server.started envelope this package's build publishes, shared with
+// packages/contracts, whose schema test reads it; the Legion daemon reads none of it.
 const fixturePath = "../../../../daemon/internal/intake/testdata/dispatch/server-started.json"
 
-// The envelope of announcement 7 of commit 0f1e2d3… at a fixed time is, field for field, the
-// shared fixture.
+// The envelope of announcement 7 of commit 0f1e2d3… at a fixed time, of a build that says what this
+// one says it emits (the step and plan events, and handoff.recorded's waits_for), is, field for
+// field, the shared fixture.
 func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(fixturePath)
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +524,8 @@ func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	built, err := Envelope("0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c", 7, time.Date(2026, 10, 27, 12, 0, 0, 345_000_000, time.UTC))
+	built, err := Envelope("0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c", 7, time.Date(2026, 10, 27, 12, 0, 0, 345_000_000, time.UTC),
+		BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields})
 	if err != nil {
 		t.Fatal(err)
 	}

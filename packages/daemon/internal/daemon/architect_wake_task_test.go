@@ -19,13 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// release suspends the architect's claim with the source an idle release's role stop gives it
-// (supervise.SuspendedByReleased), and does nothing else of a release: no idle pass decides it,
-// and no release mark, role-stop row or pod_releases row is written, so a wake taken after it
-// pairs with release 0 (store.LatestPodRelease). The claim keeps its session and the task it
-// holds, and only a wake or a start brings it back.
 func (r *mainPathRig) release() {
 	r.t.Helper()
 	machine := r.machine()
@@ -39,11 +35,6 @@ func (r *mainPathRig) release() {
 	}
 }
 
-// wakeByRoleMessage is the Envoy listener's report of a message published to the architect's role
-// topic while its claim is released (intake.ListenerWake), applied as the daemon applies it: the
-// rig's own engine carries no pod tables, so the report goes through an engine handed the store's
-// (store.Store.PodRecordsOf), as the daemon's engine is, which takes the wake and writes its start
-// row (workflow's listenerWake, wakeReleased and wakeRow). It returns the task that row carries.
 func (r *mainPathRig) wakeByRoleMessage(report string) string {
 	r.t.Helper()
 	tables, err := r.trees.PodRecordsOf(mainPathProject)
@@ -51,7 +42,7 @@ func (r *mainPathRig) wakeByRoleMessage(report string) string {
 		r.t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: mainPathProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(r.ctx, r.pool, "wake", report, intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(r.token), At: time.Now().UTC(), Report: report}, engine)
 	if err != nil || result.Refusal != nil {
@@ -60,14 +51,12 @@ func (r *mainPathRig) wakeByRoleMessage(report string) string {
 	return workflow.WakeTask(pods.WakeRoleMessage, string(r.token), workflow.StoppedByRelease)
 }
 
-// queueReleaseResume queues the resume a cancelled idle release writes for the architect's claim:
-// the row the daemon's own builder makes (outbox.releaseResume) at the root's generation, inserted
-// with the statement store.CancelIssueRelease uses. No release is marked and none is cancelled:
-// the row is written alone, outside the cancel's transaction. It returns that row as the outbox
-// holds it.
 func (r *mainPathRig) queueReleaseResume() entryStartRow {
 	r.t.Helper()
-	row, err := r.runner.releaseResume(r.key, r.key)(claim.RoleArchitect, r.issue().Generation)
+	root := r.issue()
+	token := mustClaimToken(r.t, r.key, claim.RoleArchitect)
+	row, err := r.runner.releaseResume(r.key, r.key)(token, claim.RoleArchitect,
+		store.IssueRun{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeGeneration}, store.DroppedWake{})
 	if err != nil {
 		r.t.Fatalf("build the release's resume: %v", err)
 	}
@@ -81,6 +70,7 @@ func (r *mainPathRig) queueReleaseResume() entryStartRow {
 			if got := start.request; got.Task != "" || got.Entry != 0 || got.Phase != "" {
 				r.t.Fatalf("the release's resume = %+v, want a start of no task, no entry and no phase", got)
 			}
+			assertClaimTarget(r.t, r.key, start.request, "", token)
 			return start
 		}
 	}
@@ -88,9 +78,6 @@ func (r *mainPathRig) queueReleaseResume() entryStartRow {
 	return entryStartRow{}
 }
 
-// architectStartPending is what the sweep reads of the architect's start now
-// (workflow.ArchitectStartPending): the root as the record holds it, the entry its architect's
-// phases row names, and the run the store reads (record.Store.RoleRun).
 func (r *mainPathRig) architectStartPending() (string, bool) {
 	r.t.Helper()
 	root := r.issue()
@@ -98,7 +85,7 @@ func (r *mainPathRig) architectStartPending() (string, bool) {
 	var reason string
 	var pending bool
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := r.records.RoleRun(r.ctx, tx, r.token, r.key, claim.RoleArchitect, root.Generation)
+		run, err := r.records.RoleRun(r.ctx, tx, r.token, root, claim.RoleArchitect)
 		reason, pending = workflow.ArchitectStartPending(root, entry, run)
 		return err
 	}); err != nil {
@@ -107,32 +94,6 @@ func (r *mainPathRig) architectStartPending() (string, bool) {
 	return reason, pending
 }
 
-// A wake's task reaches the architect even when the resume of a person's answer raises its entry
-// while that task is still on its claim: a task of no entry is superseded by nothing
-// (supervise.Delivery.SupersededBy). Before dispatch://INFRA-2614 no held task was superseded,
-// and its R2 keeps that for every task the change does not name. These steps put the two on one
-// claim in the order the daemon gives them:
-//
-//  1. the root runs with a child in a phase; its architect takes the root's first task and hands
-//     a question to a person, and the child's phase keeps the root from waiting on them. The root
-//     is admitted and started by the daemon's own pass; the child is put in its phase directly;
-//  2. the claim is suspended as released. This step is a fixture (release): the role stop's
-//     suspend alone, with no idle pass, release mark, role-stop row or pod_releases row. The idle
-//     rule's one hold of a root's own, a root that waits on a person (IdleHoldAwaitingPerson),
-//     does not hold here, since the root does not wait yet;
-//  3. the child leaves the workflow, and that fact's pass puts the root in awaiting_person: the
-//     released claim holds no task and no start is queued, so its architect owes nothing;
-//  4. a message is published to the architect's role topic, and the listener's report wakes the
-//     released pod: the wake's start row carries the wake's task and no entry. With no
-//     pod_releases row, the wake's resume pairs with release 0;
-//  5. that row resumes the claim and queues the wake's task, and the relaunch is not ready yet;
-//  6. the person answers, and the pass resumes the root: it raises the architect's entry with the
-//     answer's task and queues that entry's start (workflow.Engine.ResumeAwaitedRoot);
-//  7. that start reaches the claim before the relaunched agent is ready.
-//
-// The wake's task is the relaunched agent's first prompt. The answer's task waits behind it, its
-// row left for the lane to run again, and is sent once the wake's turn is over. Read as superseded
-// by the entry's task, the wake's task was retired at the seventh step, never taken by a turn.
 func TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry(t *testing.T) {
 	t.Parallel()
 	const child, ask = "LEGION-452", "ask-a"
@@ -202,15 +163,6 @@ func TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry(t *testing.
 	}
 }
 
-// The resume of a cancelled idle release (the outbox's releaseResume) is a start that carries no
-// task and no entry. The start executor builds no delivery for a row with no task and hands the
-// claim's StartedBy nil, so the row brings the claim back and takes nothing's place: run against a
-// root architect's claim that holds the task of an entry unconfirmed, it leaves that task pending,
-// under its own delivery id, and the task is the relaunched agent's first prompt.
-//
-// Two steps are fixtures: the claim is suspended by the role stop's suspend alone (release), and
-// the resume is queued with no release marked or cancelled (queueReleaseResume). No idle pass is
-// run, so whether one releases a claim that holds its entry's task unconfirmed is not shown here.
 func TestAReleasesResumeLeavesTheTaskOfAnEntryTheClaimHolds(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -243,20 +195,6 @@ func TestAReleasesResumeLeavesTheTaskOfAnEntryTheClaimHolds(t *testing.T) {
 	}
 }
 
-// The sweep that would send a root architect the entry its phases row names holds that start back
-// while the resume of a cancelled idle release is queued for the claim: the resume is a start of
-// the role at the root's generation, so workflow.ArchitectStartPending answers "has a start still
-// queued" although it carries no task and no entry. No pass takes that row out, rewrites it or
-// retires it. It runs, brings the claim back and delivers nothing, and the pass after it sends the
-// entry's work.
-//
-// The root is one whose resume's start was lost after a person answered it (dispatch://INFRA-2614
-// R4), which is what leaves the sweep a start to write: its architect took entry 1's task, a
-// person answered its question, the resume raised entry 2, and that start is lost before any
-// lane runs it. Four steps are fixtures: the root's record is put in its wait directly, as
-// answeredResumePath puts it; the start is lost by deleting it (dropArchitectStarts); the claim is
-// suspended by the role stop's suspend alone (release); and the resume is queued with no release
-// marked or cancelled (queueReleaseResume).
 func TestTheSweepWaitsForAReleasesQueuedResumeAndRetiresNothingOfIt(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -297,9 +235,6 @@ func TestTheSweepWaitsForAReleasesQueuedResumeAndRetiresNothingOfIt(t *testing.T
 	if p := r.machine().Claim().Pending; p != nil {
 		t.Fatalf("the architect holds %#v after the release's resume, want nothing: the resume carries no task", p)
 	}
-	// The relaunched agent's ready gives a claim that holds nothing the daemon's own delivery of
-	// what the release's let-go ended (supervise's queueRelaunch), which is no entry's work; the
-	// agent takes it, and nothing else reaches it before the sweep sends the entry.
 	r.bringUp()
 	answered := fmt.Sprintf("A person answered your ask %s on %s", mainPathAsk, r.key)
 	for _, prompt := range r.prompts()[sent:] {
@@ -313,8 +248,9 @@ func TestTheSweepWaitsForAReleasesQueuedResumeAndRetiresNothingOfIt(t *testing.T
 
 	r.admitPass()
 	starts = roleStartRows(t, r.pool, r.key, claim.RoleArchitect)
-	if len(starts) != 1 || starts[0].request.Entry != 2 || starts[0].request.Task == "" {
-		t.Fatalf("the architect starts after the resume ran = %+v, want the one start of entry 2 the sweep writes", starts)
+	if len(starts) != 1 || starts[0].request.Entry != 2 || starts[0].request.Task != "" || starts[0].request.Awaiting == nil {
+		t.Fatalf("the architect starts after the resume ran = %+v, want the one start of entry 2 the sweep writes: the resume's own, "+
+			"the wait its row keeps and no text, which the send renders (workflow.Engine.SendArchitectStart)", starts)
 	}
 	r.runStarts()
 	if prompts := r.prompts()[sent:]; len(prompts) != 1 || !strings.Contains(prompts[0].Message, answered) {

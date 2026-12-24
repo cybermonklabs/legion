@@ -1,15 +1,3 @@
-// Oh My Pi's native modules for the tests that run the real binary under a fresh HOME
-// (omp-harness.ts's ompRoot). Oh My Pi extracts the one its CPU needs from its own binary into
-// .omp/natives/<version> under any HOME that lacks it, about 123 MiB at the pin. It reads that
-// directory from elsewhere only under a variable a test would have to set (getNativesDir,
-// @oh-my-pi/pi-natives native/loader-state.js, in this order): PI_NATIVES_DIR or
-// OMP_DOWNLOAD_ROOT, which no pod or pane sets, then an existing $XDG_DATA_HOME/omp, which moves
-// its whole profile, then OMP_CONFIG_ROOT, which moves its whole config root. Each HOME's natives
-// are instead hardlinks to one copy per binary under the user's cache directory.
-//
-// The copy is the one the Go tests keep (packages/daemon/internal/testbin/natives.go,
-// testbin.OMPHome): the same directory, name, layout, lock and fill, so a machine holds one copy per
-// pin for both languages and either fills it for the other. A change to one is a change to both.
 import {
   chmod,
   link,
@@ -17,62 +5,43 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  realpath,
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import * as path from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
-/** Each binary's one lookup in this process, since naming its cache reads the whole binary. */
 const caches = new Map<string, Promise<string>>();
 
-/**
- * Hardlinks `binary`'s natives into `home`'s .omp/natives from the shared copy, filling the copy
- * first if no process has. The test's environment must name no XDG_DATA_HOME, as none does here:
- * Oh My Pi keeps its natives under $XDG_DATA_HOME/omp when that directory exists.
- */
 export async function linkOmpNatives(binary: string, home: string): Promise<void> {
+  await linkTree(await nativesCache(binary), path.join(home, ".omp", "natives"));
+}
+
+export function nativesCache(binary: string): Promise<string> {
   let cache = caches.get(binary);
   if (cache === undefined) {
     cache = fillNativesCache(nativesCacheRoot(), binary);
     caches.set(binary, cache);
   }
-  await linkTree(await cache, path.join(home, ".omp", "natives"));
+  return cache;
 }
 
-/** Where the Go tests' os.UserCacheDir puts the cache on Linux, with its refusals. */
 function nativesCacheRoot(): string {
-  const xdg = process.env.XDG_CACHE_HOME;
+  const { XDG_CACHE_HOME: xdg } = process.env;
   if (xdg) {
     if (!path.isAbsolute(xdg)) throw new Error(`XDG_CACHE_HOME ${xdg} is relative`);
     return path.join(xdg, "legion", "test-omp-natives");
   }
-  const home = process.env.HOME;
+  const { HOME: home } = process.env;
   if (!home)
     throw new Error("neither XDG_CACHE_HOME nor HOME is set, so the natives have no cache");
   return path.join(home, ".cache", "legion", "test-omp-natives");
 }
 
-/**
- * Returns the directory under `root` holding the natives `binary` extracts, named for the binary's
- * content. The first process to ask fills it under an exclusive lock on its own lock file, so of
- * the processes that ask at once, Go test binaries included, one runs the binary and the rest wait
- * and find it filled. The binary extracts into a staging HOME, and its natives directory is renamed
- * into place whole once every file in it is one the binary embeds, at its embedded size, so a
- * directory that exists is complete. A staging directory the lock's holder finds is a dead
- * filler's, which it removes.
- *
- * Which natives a binary writes is its own choice: the pin writes only the variant its CPU
- * selects, and earlier binaries wrote every variant they embed. So the check reads what was
- * extracted rather than demanding each embedded name. What it refuses is a file that is not a
- * whole native of this binary: the binary writes each native to a `.tmp.<pid>.<ms>` file and
- * renames it only once it is whole, so a failed write leaves nothing (refused as an empty
- * extraction), or a leftover temporary file when the cleanup fails too (refused by its name), and
- * anything that is not a regular file, or not at its embedded size, is refused as well. Among the
- * fills a failed write can leave, one is accepted: a failed write of the selected variant whose
- * fallback variant was then written whole. That set loads, so it is a usable cache.
- */
 export async function fillNativesCache(root: string, binary: string): Promise<string> {
   const { digest, embedded } = await readBinary(binary);
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -88,10 +57,9 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
     const staging = await mkdtemp(path.join(root, `${digest}.fill-`));
     try {
       const home = path.join(staging, "home");
-      // Any command that loads the natives extracts them; this one reads a setting and calls nothing.
       const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
         cwd: staging,
-        env: { HOME: home, PATH: "/usr/bin:/bin" },
+        env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -145,26 +113,15 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
   }
 }
 
-/**
- * One native file the binary embeds, as pi-natives' scripts/embed-native.ts writes each into the
- * compiled binary: `{ variant: "modern", filename: "pi_natives.linux-x64-modern.node", size:
- * 185671184 },`. The scan finds each by its marker, since a regular expression over the whole
- * binary takes seconds.
- */
 const embeddedMarker = Buffer.from('filename: "pi_natives.');
 const embeddedNative = /^filename: "(pi_natives\.[^"/]+)", size: ([0-9]+)/;
 
-/**
- * The digest that names the binary's cache (the first 16 bytes of its sha256, in hex, as the Go
- * tests name it) and the native files it embeds, each with its size, which every extracted file
- * must match. A binary that lists none is refused, since then no file it extracted could be
- * checked. The binary is read, not mapped: while a Bun.mmap of it is live, spawning it fails with
- * ETXTBSY.
- */
 async function readBinary(
   binary: string
 ): Promise<{ digest: string; embedded: Map<string, number> }> {
-  const buffer = Buffer.from(await Bun.file(binary).arrayBuffer());
+  const file = await resolveBinary(binary);
+  const named = file === binary ? binary : `${binary} (read at ${file})`;
+  const buffer = Buffer.from(await Bun.file(file).arrayBuffer());
   const embedded = new Map<string, number>();
   for (
     let at = buffer.indexOf(embeddedMarker);
@@ -179,25 +136,46 @@ async function readBinary(
     const size = Number(listed);
     const earlier = embedded.get(name);
     if (earlier !== undefined && earlier !== size) {
-      throw new Error(`${binary} lists ${name} at ${earlier} bytes and at ${size}`);
+      throw new Error(`${named} lists ${name} at ${earlier} bytes and at ${size}`);
     }
     embedded.set(name, size);
   }
   if (embedded.size === 0) {
     throw new Error(
-      `${binary} lists no embedded natives (${embeddedNative.source}), so no file it extracted could be checked`
+      `${named} lists no embedded natives (${embeddedNative.source}), so no file it extracted could be checked`
     );
   }
   const digest = new Bun.CryptoHasher("sha256").update(buffer).digest("hex").slice(0, 32);
   return { digest, embedded };
 }
 
-/**
- * Holds the exclusive flock(2) lock the Go fill takes on `lockFile`, through util-linux `flock`:
- * the shell prints a line once flock holds the lock and blocks on its stdin, so the lock lasts
- * until the returned release closes that stdin, or until this process dies and the pipe closes.
- */
-async function holdLock(lockFile: string): Promise<() => Promise<void>> {
+const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
+
+async function resolveBinary(binary: string): Promise<string> {
+  const resolved = await realpath(binary);
+  if (path.basename(resolved) !== "omp") return resolved;
+  const wrapper = await stat(resolved);
+  if (!wrapper.isFile()) throw new Error(`OMP entry ${resolved} is not a regular file`);
+  const header = Buffer.from(await Bun.file(resolved).slice(0, wrapperMarker.length).arrayBuffer());
+  if (!header.equals(wrapperMarker)) return resolved;
+  const backing = `${resolved}.real`;
+  const refusal = `installed OMP wrapper ${resolved} must name a regular executable of the same owner at ${backing}`;
+  const real = await lstat(backing).catch((error: Error) => {
+    throw new Error(`${refusal}: ${error.message}`, { cause: error });
+  });
+  if (
+    wrapper.uid !== real.uid ||
+    (wrapper.mode & 0o022) !== 0 ||
+    (real.mode & 0o022) !== 0 ||
+    !real.isFile() ||
+    (real.mode & 0o111) === 0
+  ) {
+    throw new Error(`${refusal}; neither file may be group- or world-writable`);
+  }
+  return backing;
+}
+
+export async function holdLock(lockFile: string): Promise<() => Promise<void>> {
   const holder = Bun.spawn(["flock", "--exclusive", lockFile, "sh", "-c", "echo && read _"], {
     stdin: "pipe",
     stdout: "pipe",
@@ -222,11 +200,14 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/** Makes each directory under `source` at `destination` and hardlinks each file into it. */
-export async function linkTree(source: string, destination: string): Promise<void> {
+export async function linkTree(
+  source: string,
+  destination: string,
+  hardLink: (from: string, to: string) => Promise<void> = link
+): Promise<void> {
   await mkdir(destination, { recursive: true, mode: 0o755 });
   for (const relative of await readdir(source, { recursive: true })) {
-    const from = path.join(source, relative);
+    const from = path.resolve(source, relative);
     const to = path.join(destination, relative);
     if ((await stat(from)).isDirectory()) {
       await mkdir(to, { recursive: true, mode: 0o755 });
@@ -234,12 +215,10 @@ export async function linkTree(source: string, destination: string): Promise<voi
     }
     await mkdir(path.dirname(to), { recursive: true, mode: 0o755 });
     try {
-      await link(from, to);
+      await hardLink(from, to);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-      throw new Error(
-        `link ${from} ${to}: the cache and the test's temporary directory are on different filesystems; point XDG_CACHE_HOME or TMPDIR so they share one`
-      );
+      await symlink(from, to);
     }
   }
 }

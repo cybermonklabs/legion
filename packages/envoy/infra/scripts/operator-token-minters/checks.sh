@@ -1,12 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2153,SC2154 # globals set and read across the sourced files, in operator-token-minters.sh's order
-# operator-token-minters/checks.sh: the IAM checks, how a holder is judged, and the roles' permissions.
-# Sourced by operator-token-minters.sh, whose header says what each step checks.
-# --- The IAM checks: each a step, a resource, the permissions asked and a witness. ---
 
-# CHECK_RESIDUAL, for a check of the minters of a Google service account whose credited grant reaches
-# the broker's pod fence's residual (step-live-iam.sh): the account and that grant, which each
-# holder's ALLOWANCE names in place of a finding (live_iam).
 declare -A CHECK_STEP=() CHECK_RESOURCE=() CHECK_PERMS=() CHECK_WITNESS=() CHECK_MISSING=() CHECK_RESIDUAL=()
 CHECKS=(gke dm gsa broker sql dbsecret state signing fleet)
 PROJECT_RES="//cloudresourcemanager.googleapis.com/projects/$PROJECT"
@@ -20,13 +14,9 @@ project_name="the operator's project"
 CHECK_STEP[gke]="live: GKE IAM on $project_name"
 CHECK_RESOURCE[gke]="$PROJECT_RES"
 CHECK_PERMS[gke]="${CONTAINER_PERMISSIONS[*]} resourcemanager.projects.setIamPolicy iam.roles.update"
-# Deployment Manager acts as the project's Google APIs service agent, which holds roles/editor there,
-# whoever asks it to (DEPLOYMENT_MANAGER_PERMISSIONS, rights.sh).
 CHECK_STEP[dm]="live: Deployment Manager on $project_name"
 CHECK_RESOURCE[dm]="$PROJECT_RES"
 CHECK_PERMS[dm]="${DEPLOYMENT_MANAGER_PERMISSIONS[*]}"
-# The names steps print: a flag's value, or what it would name. A default holding an apostrophe
-# cannot be written as ${NAME:-...} inside double quotes, where bash reads the apostrophe as a quote.
 operator_account="the operator's Google service account" sql_name="the broker's instance"
 db_name="of the broker's database login" cluster_name="the operator's cluster"
 [ -z "$GSA" ] || operator_account="$GSA"
@@ -68,17 +58,12 @@ fi
 CHECK_STEP[fleet]="live: who can register a cluster to, or write namespaces and RBAC on, the fleet of project ${POOL_PROJECT:-?}"
 CHECK_RESOURCE[fleet]="//cloudresourcemanager.googleapis.com/projects/$POOL_PROJECT"
 CHECK_PERMS[fleet]="${FLEET_PERMISSIONS[*]}"
-# The pool project's own IAM writers, when it is not --project's, whose are the GKE IAM step's.
 [ -z "$POOL_PROJECT" ] || [ "$POOL_PROJECT" = "$PROJECT" ] || CHECK_PERMS[fleet]+=" resourcemanager.projects.setIamPolicy"
 if [ -z "$PROJECT" ]; then
   for check in "${CHECKS[@]}"; do CHECK_MISSING[$check]="no --project: the project that runs the operator's cluster is not named"; done
 fi
 [ -n "$BROKER" ] || CHECK_MISSING[broker]=skip
 
-# iam_verdict CHECK MEMBER ROLE ATTACHED HOW: sets VERDICT to ok (allowed), skip (a group judged by
-# its members) or finding, with NOTE beside a finding. ATTACHED is the resource the binding is
-# made on; HOW is `expanded` for a group the analysis lists the members of, `code` for a member a
-# preview declares (its group, if any, is the live steps' to expand) or empty.
 iam_verdict() {
   local check="$1" member="$2" role="$3" attached="$4" how="$5"
   VERDICT=finding NOTE=""
@@ -99,52 +84,121 @@ iam_verdict() {
         VERDICT=ok
       fi
       ;;
-    broker) if [ -n "$BROKER_WI_MEMBER" ] && [ "$member" = "$BROKER_WI_MEMBER" ]; then VERDICT=ok; fi ;;
+    broker)
+      if [ -n "$BROKER_WI_MEMBER" ] && [ "$member" = "$BROKER_WI_MEMBER" ]; then
+        VERDICT=ok
+      else
+        broker_uid_verdict "$member" || true
+      fi
+      ;;
     signing) if [ "$member" = "serviceAccount:$GSA" ]; then VERDICT=ok; fi ;;
     dm) NOTE="$NOTE, by which Deployment Manager creates a deployment's resources as the project's Google APIs service agent, which holds roles/editor there" ;;
   esac
 }
-# held_text CHECK PERMISSIONS_CSV: the check's permissions among PERMISSIONS, in the check's order.
-held_text() {
-  local permission out=""
-  for permission in ${CHECK_PERMS[$1]}; do
-    case ",$2," in *",$permission,"*) out="${out:+$out, }$permission" ;; esac
-  done
-  printf '%s' "${out:-a permission of ${CHECK_PERMS[$1]// /, }}"
+broker_uid_verdict() {
+  broker_uid "$1"
+  case "$BROKER_UID_MATCH" in
+    yes) VERDICT=ok ;;
+    unread) VERDICT=unknown; uid_note "$1" ;;
+    *) return 1 ;;
+  esac
 }
-# held_list CHECK PERMISSIONS_CSV: the same, separated by $US, for the report: every permission the
-# check asks about where the answer names none of them.
-held_list() {
-  local permission out=""
+uid_note() { NOTE=", and whether $1 names the broker's ServiceAccount $BROKER_WORKLOAD by its UID cannot be told: $BROKER_UID_UNREAD"; }
+held() {
+  local permission
+  HELD_TEXT="" HELD_LIST=""
   for permission in ${CHECK_PERMS[$1]}; do
-    case ",$2," in *",$permission,"*) out="${out:+$out$US}$permission" ;; esac
+    case ",$2," in *",$permission,"*) HELD_TEXT="${HELD_TEXT:+$HELD_TEXT, }$permission" HELD_LIST="${HELD_LIST:+$HELD_LIST$US}$permission" ;; esac
   done
-  [ -n "$out" ] || out="${CHECK_PERMS[$1]// /$US}"
-  printf '%s' "$out"
+  [ -n "$HELD_TEXT" ] || HELD_TEXT="a permission of ${CHECK_PERMS[$1]// /, }"
+  [ -n "$HELD_LIST" ] || HELD_LIST="${CHECK_PERMS[$1]// /$US}"
 }
 
-# --- Roles. ---
 
-# role_perms ROLE: sets ROLE_FILE to a file listing the role's permissions, from the previews'
-# custom roles or `gcloud iam roles describe`; returns 1 with ROLE_ERROR.
+role_file() { ROLE_FILE="$WORK/roles/${1//[^A-Za-z0-9._-]/_}"; }
+role_perms_parse() {
+  if ! jq -r '[.includedPermissions[]?] | unique[]' "$WORK/role.json" >"$ROLE_FILE" 2>"$WORK/role.err"; then
+    ROLE_ERROR="gcloud iam roles describe $1 answered no JSON role: $(first_line "$WORK/role.err")"
+    rm -f "$ROLE_FILE"
+    printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+    return 1
+  fi
+}
 role_perms() {
-  ROLE_FILE="$WORK/roles/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+  role_file "$1"
   ROLE_ERROR=""
   if [ -e "$ROLE_FILE.error" ]; then
-    ROLE_ERROR="$(cat "$ROLE_FILE.error")"
+    ROLE_ERROR="$(<"$ROLE_FILE.error")"
     return 1
   fi
   [ ! -e "$ROLE_FILE" ] || return 0
   if ! have gcloud; then
     ROLE_ERROR="gcloud is not on PATH, so the role $1 cannot be described"
   elif ! gcloud iam roles describe "$1" --format=json --quiet >"$WORK/role.json" 2>"$WORK/role.err"; then
-    ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"
-  elif ! jq -r '.includedPermissions[]?' "$WORK/role.json" >"$WORK/role.list" 2>"$WORK/role.err"; then
-    ROLE_ERROR="gcloud iam roles describe $1 answered no JSON role: $(first_line "$WORK/role.err")"
+    role_refused "$1"
+  else
+    role_perms_parse "$1"
+    return
   fi
-  if [ -n "$ROLE_ERROR" ]; then
-    printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
-    return 1
-  fi
-  sort -u "$WORK/role.list" >"$ROLE_FILE"
+  printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+  return 1
 }
+role_perms_batch() {
+  have gcloud || return 0
+  local role json i batch_st=0
+  local -a ok_roles=() ok_files=() raw_args=() parts=()
+  local -A batch_seen=()
+  for role in "$@"; do
+    [ -z "${batch_seen[$role]:-}" ] || continue
+    batch_seen[$role]=1
+    role_file "$role"
+    [ ! -e "$ROLE_FILE.error" ] && [ ! -e "$ROLE_FILE" ] || continue
+    json="$WORK/role-batch-${#ok_roles[@]}.json"
+    if ! gcloud iam roles describe "$role" --format=json --quiet >"$json" 2>"$WORK/role.err"; then
+      role_refused "$role" || true
+      printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+      continue
+    fi
+    raw_args+=(--rawfile "r${#ok_roles[@]}" "$json")
+    ok_roles+=("$role")
+    ok_files+=("$json")
+  done
+  [ "${#ok_roles[@]}" -gt 0 ] || return 0
+  # shellcheck disable=SC2016 # $n and $ARGS are jq variables
+  { jq -r -n --argjson n "${#ok_roles[@]}" "${raw_args[@]}" "$PART_JQ"'
+      (range($n) | $ARGS.named["r\(.)"]
+        | part(fromjson | [.includedPermissions[]?] | unique[]
+            | if type == "string" and (index("\n") | not) and (index("\u0000") | not) then . else error("-") end)),
+      ("" | halt_error('"$MERGED_OK"'))' >"$WORK/role-batch.out"; } 2>/dev/null || batch_st=$?
+  [ "$batch_st" -ne "$MERGED_OK" ] || mapfile -t parts <"$WORK/role-batch.out"
+  for ((i = 0; i < ${#ok_roles[@]}; i++)); do
+    role="${ok_roles[i]}"
+    role_file "$role"
+    if part_at parts "$i"; then
+      part_lines parts >"$ROLE_FILE"
+    else
+      cp "${ok_files[i]}" "$WORK/role.json"
+      role_perms_parse "$role" || true
+    fi
+  done
+}
+declare -A ROLE_READ=() ROLE_LISTED=()
+role_listed() {
+  local permission
+  if [ -z "${ROLE_READ[$ROLE_FILE]:-}" ]; then
+    { while IFS= read -r permission || [ -n "$permission" ]; do ROLE_LISTED["$ROLE_FILE $permission"]=1; done <"$ROLE_FILE"; } || {
+      echo "operator-token-minters: the role file $ROLE_FILE could not be read" >&2
+      exit 2
+    }
+    ROLE_READ[$ROLE_FILE]=1
+  fi
+  [ -n "${ROLE_LISTED["$ROLE_FILE $1"]:-}" ]
+}
+role_granted() {
+  local permission
+  GRANTED=""
+  for permission in ${CHECK_PERMS[$1]}; do
+    ! role_listed "$permission" || GRANTED="${GRANTED:+$GRANTED,}$permission"
+  done
+}
+role_refused() { ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"; }

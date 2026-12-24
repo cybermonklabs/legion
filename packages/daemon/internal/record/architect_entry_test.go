@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,18 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A root's architect holds a row of the phases record carrying the entry its work stands at,
-// that entry's task and the moment it was raised (PhaseRow.Entry, EntryTask, EntryRaisedAt), and
-// its claim carries the entry it was queued a task of and the entry its worker took
-// (supervise.Claim.GivenEntry and ServedEntry) — all of it exactly as a phase worker's row and
-// claim do, read back through the same statements. So what the architect was handed, what that
-// work is and how long it has stood are facts of the record, and a reader asks the architect's
-// standing the same question it asks a tester's: is the entry the row names above the entry the
-// claim was given?
-func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) {
+func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -30,14 +25,12 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 	const testerTask = "Continue LEGION-288. Phase: testing."
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: architectToken,
 			Entry: 3, EntryTask: architectTask, EntryRaisedAt: raised}))
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: testerToken,
-			Entry: 2, EntryTask: testerTask, EntryRaisedAt: raised}))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: testerToken}))
+		seedEntry(t, tx, issue.Key, claim.RoleTester, RunEntry{Entry: 2, Task: testerTask}, raised)
 	})
-	// The architect was queued the work of entry 2 and its turn took it; the tester holds the
-	// work of the entry its own row names. Both claims are read the same way.
 	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateReady,
 		GivenEntry: 2, ServedEntry: 2}))
@@ -46,11 +39,18 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 		GivenEntry: 2, ServedEntry: 2}))
 
 	rows := map[claim.Role]PhaseRow{}
+	var tester Run
 	inTx(t, st, func(tx pgx.Tx) {
 		read, err := records.Phases(ctx, tx, issue.Key)
 		must(t, err)
 		for _, row := range read {
 			rows[row.Role] = row
+		}
+		runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
+		must(t, err)
+		var ran bool
+		if tester, ran = RoleEntryRun(runs, issue.Key, claim.RoleTester); !ran {
+			t.Fatalf("%s holds no run of the tester whose start raised an entry, want the one the fixture started", issue.Key)
 		}
 	})
 	architect, held := rows[claim.RoleArchitect]
@@ -61,15 +61,17 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 		t.Fatalf("the architect's row = entry %d, task %q, raised at %s; want entry 3 carrying %q, raised at %s",
 			architect.Entry, architect.EntryTask, architect.EntryRaisedAt, architectTask, raised)
 	}
+	if tester.Entry.Entry != 2 || tester.Entry.Task != testerTask || !tester.StartedAt.Equal(raised) {
+		t.Fatalf("the tester's run = entry %d, task %q, started at %s; want entry 2 carrying %q, started at %s",
+			tester.Entry.Entry, tester.Entry.Task, tester.StartedAt, testerTask, raised)
+	}
+	standsOn := map[claim.Role]int64{claim.RoleArchitect: architect.Entry, claim.RoleTester: tester.Entry.Entry}
 
-	// The two roles are read through one statement, and the architect's run answers as the
-	// tester's does: its claim, and the entry that claim was queued a task of.
 	assertOwed := func(what string, wantArchitect, wantTester bool) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
 			runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{
-				{Token: architectToken, Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation},
-				{Token: testerToken, Issue: issue.Key, Role: claim.RoleTester, Generation: issue.Generation}})
+				RunKey(architectToken, issue, claim.RoleArchitect), RunKey(testerToken, issue, claim.RoleTester)})
 			must(t, err)
 			for _, role := range []struct {
 				role  claim.Role
@@ -83,26 +85,22 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 				if run.Claim == nil {
 					t.Fatalf("the run of the %s carries no claim %s, want the one the fixture wrote", role.role, what)
 				}
-				row := rows[role.role]
-				if owed := row.Entry > run.Claim.GivenEntry; owed != role.want {
+				entry := standsOn[role.role]
+				if owed := entry > run.Claim.GivenEntry; owed != role.want {
 					t.Fatalf("%s the %s is owed = %t on entry %d against the entry %d its claim was given, want owed = %t",
-						what, role.role, owed, row.Entry, run.Claim.GivenEntry, role.want)
+						what, role.role, owed, entry, run.Claim.GivenEntry, role.want)
 				}
 			}
 		})
 	}
 	assertOwed("as the fixture wrote them", true, false)
 
-	// The entry the architect's claim is queued is what closes that difference, as it is for a
-	// phase worker: queue it the work of the entry its row names and it holds its work.
 	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateWorking,
 		GivenEntry: 3, ServedEntry: 2}))
 	assertOwed("once the architect's claim was queued entry 3's task", false, false)
 
-	// The entry its worker took is the claim's own record of the turn that confirmed that task,
-	// and it is read back for the architect as for the tester.
-	claims, err := st.Claims(ctx)
+	claims, err := testpg.ClaimSnapshot(ctx, st, issue.Project)
 	must(t, err)
 	served := map[claim.Token]supervise.Claim{}
 	for _, held := range claims {
@@ -117,14 +115,8 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 	}
 }
 
-// A root architect's row says whether the sweep's send of its entry again sends the entry's task
-// as written (PhaseRow.EntryVerbatim), which only the resume of an answered root sets. The record
-// holds that fact as it holds the task: written with the row and read back with it, both ways,
-// and cleared with the task by a re-admission, whose promotion raises a new entry with work of
-// its own. Both clears a re-admission makes are read: of one issue (ClearGeneration) and of a
-// whole tree (ClearTreeGeneration). The entry and the moment it was raised stay, as they do for
-// every role.
-func TestTheArchitectEntryMarkToSendAsWrittenRoundTripsAndGoesWithTheGeneration(t *testing.T) {
+func TestTheArchitectEntryWaitRoundTrips(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -136,53 +128,33 @@ func TestTheArchitectEntryMarkToSendAsWrittenRoundTripsAndGoesWithTheGeneration(
 		inTx(t, st, func(tx pgx.Tx) {
 			rows, err := records.Phases(ctx, tx, key)
 			must(t, err)
-			row = PhaseRowOf(rows, claim.RoleArchitect)
+			row = ArchitectRow(rows)
 		})
 		return row
 	}
-	for _, tc := range []struct {
-		name  string
-		key   string
-		clear func(tx pgx.Tx, issue Issue) error
-	}{
-		{name: "a re-admission of the issue", key: "LEGION-291", clear: func(tx pgx.Tx, issue Issue) error {
-			return records.ClearGeneration(ctx, tx, issue.Key, time.Now().UTC())
-		}},
-		{name: "a re-admission of the tree", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
-			return records.ClearTreeGeneration(ctx, tx, issue.Tree, time.Now().UTC())
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issue := issueFixture(tc.key)
-			row := PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3,
-				EntryTask: resumed, EntryVerbatim: true, EntryRaisedAt: raised}
-			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
-				must(t, records.PutPhase(ctx, tx, row))
-			})
-			if got := architectRow(issue.Key); got.EntryTask != resumed || !got.EntryVerbatim {
-				t.Fatalf("the architect's row = task %q, sent as written %t; want %q marked to be sent as written, as it was put",
-					got.EntryTask, got.EntryVerbatim, resumed)
-			}
-			row.EntryVerbatim = false
-			inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPhase(ctx, tx, row)) })
-			if got := architectRow(issue.Key); got.EntryVerbatim {
-				t.Fatal("the architect's row is still marked to be sent as written after a put that clears it, want the mark the put wrote")
-			}
-			row.EntryVerbatim = true
-			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutPhase(ctx, tx, row))
-				must(t, tc.clear(tx, issue))
-			})
-			got := architectRow(issue.Key)
-			if got.EntryTask != "" || got.EntryVerbatim {
-				t.Fatalf("the architect's row after %s = task %q, sent as written %t; want no task and no mark: both were the generation's that ended",
-					tc.name, got.EntryTask, got.EntryVerbatim)
-			}
-			if got.Entry != 3 || !got.EntryRaisedAt.Equal(raised) {
-				t.Fatalf("the architect's row after %s = entry %d raised at %s, want the entry 3 raised at %s it stood on",
-					tc.name, got.Entry, got.EntryRaisedAt, raised)
-			}
-		})
+	answered := raised.Add(-time.Minute)
+	wait := Awaiting{Ask: "ask-1", AnsweredAt: &answered, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-1",
+		Since: EventMark{Seq: 7, At: raised.Add(-time.Hour)}}
+	issue := issueFixture("LEGION-291")
+	row := PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3,
+		EntryTask: resumed, EntryAwaiting: &wait, EntryRaisedAt: raised}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		must(t, records.PutPhase(ctx, tx, row))
+	})
+	got := architectRow(issue.Key)
+	if got.EntryTask != resumed || got.EntryAwaiting == nil || !sameInstant(got.EntryAwaiting.AnsweredAt, &answered) ||
+		!got.EntryAwaiting.Since.At.Equal(wait.Since.At) {
+		t.Fatalf("the architect's row = task %q, wait %+v; want %q holding %+v, as it was put", got.EntryTask, got.EntryAwaiting, resumed, wait)
+	}
+	held, put := *got.EntryAwaiting, wait
+	held.AnsweredAt, held.Since.At, put.AnsweredAt, put.Since.At = nil, time.Time{}, nil, time.Time{}
+	if held != put {
+		t.Fatalf("the architect's row holds the wait %+v, want %+v, as it was put", *got.EntryAwaiting, wait)
+	}
+	row.EntryAwaiting = nil
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPhase(ctx, tx, row)) })
+	if got := architectRow(issue.Key); got.EntryAwaiting != nil {
+		t.Fatalf("the architect's row still holds the wait %+v after a put that carries none, want none", got.EntryAwaiting)
 	}
 }

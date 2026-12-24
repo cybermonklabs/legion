@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// lastBySubject is the bucket stream's last message on subject, read with STREAM.MSG.GET, which
-// the stream's leader answers (a direct get may be answered by a replica that has not applied the
-// write yet). It answers "" and a nil error when the stream holds no message on the subject.
 func lastBySubject(t *testing.T, conn *natsgo.Conn, stream, subject string) (string, error) {
 	t.Helper()
 	request, err := json.Marshal(map[string]string{"last_by_subj": subject})
@@ -47,15 +44,8 @@ func lastBySubject(t *testing.T, conn *natsgo.Conn, stream, subject string) (str
 	return string(answer.Message.Data), nil
 }
 
-// The barrier is an acknowledged put to the bucket's own barrier key: on a three-server cluster
-// Barrier returns once the bucket's three-copy stream has stored the put, so its leader holds it
-// for the next read, and a barrier on a bucket no stream holds fails, since no stream acknowledges
-// it. A barrier that published without waiting for its acknowledgement would return nil there,
-// and fail this test. A bucket or hold id that is not one subject token, whose put the held grant
-// would not cover, is refused before anything is sent.
 func TestTheBarrierIsAnAcknowledgedPut(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
-	cluster.AwaitReady(t)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: "envoy_sessions", Replicas: 3, Storage: natsgo.FileStorage})

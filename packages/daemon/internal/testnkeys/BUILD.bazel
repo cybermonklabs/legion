@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testnkeys",
+    srcs = ["nkeys.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testnkeys",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["@com_github_nats_io_nkeys//:nkeys"],
+)

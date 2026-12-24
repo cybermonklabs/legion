@@ -1,36 +1,25 @@
 // project_scope_test.go drives the real server with an access token the broker scoped to one
-// project, through the same stub broker and the same proof producer broker_token_test.go uses,
-// and walks the route table for a mutating row the check cannot decide.
+// project, through the same stub broker and the same proof producer broker_token_test.go uses.
 package api
 
 import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestEveryMutatingRouteIsClassed: every mutating row of the table declares what its write
-// belongs to, and every class names a row that is served. The sub-tests are the negative
-// control: the same walk over a fixture holding an unclassed mutating row, and over one classed
-// as a project's write whose address names no object, fails on each.
+// TestEveryMutatingRouteIsClassed: undecidableWrites, the walk register refuses a route table by,
+// names a mutating row with no class and a row classed as a project's write whose address names
+// no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
 	served := &server{deps: Deps{TestHooksEnabled: true}}
-	routes := served.routes()
-	if undecidable := served.undecidableWrites(routes); len(undecidable) > 0 {
-		t.Fatalf("%d mutating row(s) the project check cannot decide:\n%s", len(undecidable), strings.Join(undecidable, "\n"))
-	}
-	mounted := make(map[string]bool, len(routes))
-	for _, route := range routes {
-		mounted[route.Method+" "+route.Pattern] = true
-	}
-	for name := range writeClasses {
-		if !mounted[name] {
-			t.Errorf("writeClasses names %q, which the table does not serve", name)
-		}
-	}
 
 	t.Run("a mutating row with no class fails this walk", func(t *testing.T) {
 		undecidable := served.undecidableWrites([]apiRoute{
@@ -44,7 +33,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 
 	t.Run("a project row whose address names no object fails it too", func(t *testing.T) {
 		undecidable := served.undecidableWrites([]apiRoute{
-			{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint", Auth: authAny}, Scope: scopeProject},
+			{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint", Auth: authAny, Scope: scopeProject}},
 		})
 		if len(undecidable) != 1 || !strings.Contains(undecidable[0], "names no object") {
 			t.Fatalf("the walk answered %q, want the unresolvable project row named", undecidable)
@@ -52,7 +41,57 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	})
 }
 
-// projectFixture is one project with an object of every addressing kind the check resolves.
+// The controller rule stands in for the settings scope alone, on a write of the one project a row
+// addresses: register refuses a table where a route, or an authority rule, names it on a GET, on a
+// write of any other class, or beside scopes that are not exactly settings. The table as it
+// stands names it nowhere else, and each misplaced row below is named while the two placed rows
+// are not.
+func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
+	t.Parallel()
+	if faults := controllerRuleFaults((&server{deps: Deps{TestHooksEnabled: true}}).routes()); len(faults) > 0 {
+		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
+	}
+	project := func(method, pattern string, scopes routeScopeSet) routeRow {
+		return routeRow{Method: method, Pattern: pattern, Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: scopes}
+	}
+	routeLevel := func(row routeRow) apiRoute {
+		row.OAuthAlternative = controllerRule
+		return apiRoute{routeRow: row}
+	}
+	fieldLevel := func(row routeRow, scopes routeScopeSet) apiRoute {
+		row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "member"}, Scopes: scopes, Alternative: controllerRule}}
+		return apiRoute{routeRow: row}
+	}
+	deployment := project(http.MethodPut, "/api/v2/projects/{key}/deployment-wide", settingsScope)
+	deployment.Scope, deployment.ProjectOf = scopeDeployment, projectPathNone
+	routes := []apiRoute{
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/placed", settingsScope)),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/placed-member", nil), settingsScope),
+		routeLevel(project(http.MethodGet, "/api/v2/projects/{key}/a-read", settingsScope)),
+		routeLevel(deployment),
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/person", v2PersonScope)),
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/settings-and-person", routeScopeSet{model.ScopeSettings, model.ScopePerson})),
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/no-scope", nil)),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/person-member", nil), v2PersonScope),
+		fieldLevel(deployment, settingsScope),
+	}
+	var named []string
+	for _, fault := range controllerRuleFaults(routes) {
+		named = append(named, strings.SplitN(fault, ":", 2)[0])
+	}
+	if want := []string{
+		"GET /api/v2/projects/{key}/a-read",
+		"PUT /api/v2/projects/{key}/deployment-wide",
+		"PUT /api/v2/projects/{key}/person",
+		"PUT /api/v2/projects/{key}/settings-and-person",
+		"PUT /api/v2/projects/{key}/no-scope",
+		"PATCH /api/v2/projects/{key}/person-member member",
+		"PUT /api/v2/projects/{key}/deployment-wide member",
+	}; !slices.Equal(named, want) {
+		t.Fatalf("controllerRuleFaults named %q, want %q", named, want)
+	}
+}
+
 type projectFixture struct {
 	key      string
 	issue    string
@@ -60,18 +99,14 @@ type projectFixture struct {
 	ask      string
 	comment  string
 	message  string
+	result   string
 }
 
-// asPerson serves a request signed in as the test's person, the credential that carries no
-// project.
 func (r *brokerTokenRig) asPerson(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return r.serve(withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson))
 }
 
-// seedProject builds a project and, in it, an issue, a project document, an ask, a comment and
-// an issue message: one object of each kind a resolver reads. A person writes them all, since a
-// person's cookie carries no project and this check is a no-op for it.
 func seedProject(t *testing.T, rig *brokerTokenRig, key, name string) projectFixture {
 	t.Helper()
 	created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": name})
@@ -130,18 +165,21 @@ func seededID(t *testing.T, rig *brokerTokenRig, kind, path string, body any) st
 	return id
 }
 
-// addressedWrite is one write of one addressing kind, built against whichever project's objects
-// it is pointed at, each id written in whichever spelling the matrix is running.
+// retraction admits (refuseRetractionBy), so a retraction by a token proving that session is the
+func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) projectFixture {
+	t.Helper()
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+fixture.issue, "verification.md", twoChecks)
+	fixture.result = recordResultAsSession(t, rig.handler, fixture.issue, brokerTestSession,
+		resultBody("k1", "pass", headCommit, nil)).ID
+	return fixture
+}
+
 type addressedWrite struct {
-	kind   string
-	method string
-	path   func(p projectFixture, spell func(string) string) string
-	body   any
-	// handlerAnswer is the status the handler itself answers for the caller's own project, where
-	// this check lets the request through. 0 means any answer that is not this check's refusal.
+	kind          string
+	method        string
+	path          func(p projectFixture, spell func(string) string) string
+	body          any
 	handlerAnswer int
-	// uuidAddressed is whether the path names its object by uuid, which is what gives the
-	// matrix a second spelling to run (uuidSpellings).
 	uuidAddressed bool
 }
 
@@ -188,8 +226,6 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			// A message on an issue that targets nobody: the handler's own 404 proves the request
-			// reached it, where another project's message never does.
 			kind: "message id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/messages/" + spell(p.message) + "/deliveries"
@@ -198,31 +234,24 @@ func addressedWrites() []addressedWrite {
 			handlerAnswer: http.StatusNotFound,
 			uuidAddressed: true,
 		},
+		{
+			kind: "check result id", method: http.MethodPost,
+			path: func(p projectFixture, spell func(string) string) string {
+				return "/api/v1/results/" + spell(p.result) + "/retract"
+			},
+			body:          map[string]any{"reason": "The run was against the wrong commit."},
+			handlerAnswer: http.StatusCreated,
+			uuidAddressed: true,
+		},
 	}
 }
 
-// uuidSpelling is one way of writing a uuid in a path, and what the handler behind the check
-// answers for it where the write is the caller's own to make.
 type uuidSpelling struct {
-	name string
-	// spell writes the id as this spelling.
-	spell func(string) string
-	// handlerAnswered is whether the handler's own answer is the one the write declares. Only
-	// the canonical spelling is every handler's: a route that parses its id in Go before it
-	// reads the row (requireUUIDPath) refuses an alternate spelling 400, which is its answer to
-	// make and not this check's.
+	name            string
+	spell           func(string) string
 	handlerAnswered bool
 }
 
-// uuidSpellings are the spellings of one uuid a path may carry, which this check and the
-// handler behind it must read the same way: both read the value the prefix layer resolved
-// (resolveIDPrefixes), which for a spelling that is no id written short - every spelling here -
-// is the path value as written. Postgres's uuid parser takes a hyphen after any group of four
-// digits, so `a061-e3f2-…` is the same id as `a061e3f2-…` to every query a handler makes, while
-// Go's uuid.Parse refuses it: a check that read ids with the second admitted a write to an
-// object it had resolved to nothing (INFRA-264). The prefix layer reads neither parser and
-// resolves nothing for such a spelling - no uuid starts with a hyphen after four digits - so it
-// leaves the two reading one value, exactly as they did.
 func uuidSpellings(write addressedWrite) []uuidSpelling {
 	canonical := uuidSpelling{name: "canonical", spell: func(id string) string { return id }, handlerAnswered: true}
 	if !write.uuidAddressed {
@@ -231,8 +260,6 @@ func uuidSpellings(write addressedWrite) []uuidSpelling {
 	return []uuidSpelling{canonical, {name: "hyphens every four digits", spell: hyphenatedEveryFour}}
 }
 
-// hyphenatedEveryFour writes a uuid with a hyphen after each group of four digits, one of the
-// spellings Postgres reads as that uuid and Go's parser does not.
 func hyphenatedEveryFour(id string) string {
 	digits := strings.ReplaceAll(id, "-", "")
 	var spelled strings.Builder
@@ -245,46 +272,34 @@ func hyphenatedEveryFour(id string) string {
 	return spelled.String()
 }
 
-// TestAProjectScopedTokenWritesOnlyItsOwnProject: one real token, two projects. Every addressing
-// kind the check resolves is refused across projects, naming both, and the same call against the
-// token's own project is answered by the handler. Each id-addressed kind runs under both
+// TestAProjectScopedTokenWritesAnotherProjectsObjects: one real token, two projects. A credential
+// that names one project writes another project's objects as a credential that names none does
+// (INFRA-4799), so every addressing kind the check resolves reaches the handler in the other
+// project and gets the handler's own answer, the one the same write gets in the token's own
+// project, and never the project check's refusal. Each id-addressed kind runs under both
 // spellings of its uuid, since the check and the handler have to read a path the same way.
-func TestAProjectScopedTokenWritesOnlyItsOwnProject(t *testing.T) {
+func TestAProjectScopedTokenWritesAnotherProjectsObjects(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-scoped-to-one-project"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
-	own := seedProject(t, rig, brokerTestProject, "Broker")
-	other := seedProject(t, rig, "OTH", "Other")
+	own := seedCheckResult(t, rig, seedProject(t, rig, brokerTestProject, "Broker"))
+	other := seedCheckResult(t, rig, seedProject(t, rig, "OTH", "Other"))
 
 	for _, write := range addressedWrites() {
 		for _, spelling := range uuidSpellings(write) {
 			t.Run(write.kind+", "+spelling.name, func(t *testing.T) {
-				refused := rig.serve(caller.presenting(t, write.method, write.path(other, spelling.spell), token, write.body))
-				if refused.Code != http.StatusForbidden {
-					t.Fatalf("a write to %s: status=%d body=%s, want 403", other.key, refused.Code, refused.Body.String())
-				}
-				refusal := decodeBody[refusalAnswer](t, refused)
-				if refusal.Code != codeProjectScope {
-					t.Fatalf("refusal = %+v, want %s", refusal, codeProjectScope)
-				}
-				if !strings.Contains(refusal.Error, own.key) || !strings.Contains(refusal.Error, other.key) {
-					t.Fatalf("refusal %q names neither the project the credential covers (%s) nor the project the write belongs to (%s)",
-						refusal.Error, own.key, other.key)
-				}
-				if strings.Contains(refusal.Error, token) {
-					t.Fatalf("the refusal repeats the token: %q", refusal.Error)
-				}
-
-				answered := rig.serve(caller.presenting(t, write.method, write.path(own, spelling.spell), token, write.body))
-				if spelling.handlerAnswered && write.handlerAnswer != 0 && answered.Code != write.handlerAnswer {
-					t.Fatalf("the same write to %s: status=%d body=%s, want %d from the handler",
-						own.key, answered.Code, answered.Body.String(), write.handlerAnswer)
-				}
-				if answered.Code == http.StatusForbidden {
-					if blocked := decodeBody[refusalAnswer](t, answered); blocked.Code == codeProjectScope {
-						t.Fatalf("the token's own project was refused: %+v", blocked)
+				for _, project := range []projectFixture{other, own} {
+					answered := rig.serve(caller.presenting(t, write.method, write.path(project, spelling.spell), token, write.body))
+					if answered.Code == http.StatusForbidden {
+						if refusal := decodeBody[refusalAnswer](t, answered); refusal.Code == apicode.ProjectScope.V1Name() {
+							t.Fatalf("a write to %s was refused by the project check: %+v", project.key, refusal)
+						}
+					}
+					if spelling.handlerAnswered && write.handlerAnswer != 0 && answered.Code != write.handlerAnswer {
+						t.Fatalf("a write to %s: status=%d body=%s, want %d from the handler",
+							project.key, answered.Code, answered.Body.String(), write.handlerAnswer)
 					}
 				}
 			})
@@ -293,14 +308,13 @@ func TestAProjectScopedTokenWritesOnlyItsOwnProject(t *testing.T) {
 }
 
 // TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken: the check fails closed, so
-// a target it cannot resolve to the caller's own project is refused whether another project
-// holds it, no project does, or nothing does — an id nobody has, and an id that is no uuid in
-// any spelling. A refusal names the project the credential covers and no other, so it invents
-// no project this caller may not reach. It does not close the existence oracle: this refusal
-// and the one for another project's object still read differently, so a scoped caller can tell
-// an object of another project from an id nobody holds. Nothing is read out that way, since no
-// GET route is project-scoped; what it learns is which of its own refused writes addressed
-// something that exists.
+// a target it cannot resolve to a project is refused to a project-scoped token. No project holds
+// such a target, or nothing does — an id nobody has, and an id that is no uuid in any spelling.
+// A refusal does not repeat the token. It
+// does not close the existence oracle. A write to an object that exists reaches its handler,
+// and this refusal reads differently, so a scoped caller can tell an object that exists from an
+// id nobody holds. Nothing is read out that way, since no GET route is project-scoped. What it
+// learns is which of its own writes addressed something that exists.
 //
 // This replaces the assertion that such a target kept its handler's answer for every caller.
 // It still does for a caller that names no project, which is every credential but a
@@ -335,25 +349,20 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 				t.Fatalf("status=%d body=%s, want 403 from the project check", refused.Code, refused.Body.String())
 			}
 			refusal := decodeBody[refusalAnswer](t, refused)
-			if refusal.Code != codeProjectScope {
-				t.Fatalf("refusal = %+v, want %s", refusal, codeProjectScope)
-			}
-			if !strings.Contains(refusal.Error, brokerTestProject) {
-				t.Fatalf("refusal %q does not name the project the credential covers (%s)", refusal.Error, brokerTestProject)
+			if refusal.Code != apicode.ProjectScope.V1Name() {
+				t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScope.V1Name())
 			}
 			if strings.Contains(refusal.Error, token) {
 				t.Fatalf("the refusal repeats the token: %q", refusal.Error)
 			}
 
-			// A caller that names no project is untouched: the handler answers for itself, as it
-			// always has.
 			answered := rig.asPerson(t, request.method, request.path, request.body)
 			if answered.Code < http.StatusBadRequest {
 				t.Fatalf("a person's same call: status=%d body=%s, want the handler's own refusal",
 					answered.Code, answered.Body.String())
 			}
 			if answered.Code == http.StatusForbidden {
-				if blocked := decodeBody[refusalAnswer](t, answered); blocked.Code == codeProjectScope {
+				if blocked := decodeBody[refusalAnswer](t, answered); blocked.Code == apicode.ProjectScope.V1Name() {
 					t.Fatalf("a caller that names no project was refused by project scope: %+v", blocked)
 				}
 			}
@@ -361,9 +370,8 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 	}
 }
 
-// TestADeploymentWriteIsRefusedToAProjectScopedToken: a credential that may write one project
-// may not create another, and the refusal names the route rather than leaving the caller to
-// guess. The same write by a person and by a personal token, neither of which names a project,
+// TestADeploymentWriteIsRefusedToAProjectScopedToken: a credential that names one project
+// may not create another. The same write by a person and by a personal token, neither of which names a project,
 // is untouched.
 func TestADeploymentWriteIsRefusedToAProjectScopedToken(t *testing.T) {
 	t.Parallel()
@@ -379,11 +387,8 @@ func TestADeploymentWriteIsRefusedToAProjectScopedToken(t *testing.T) {
 		t.Fatalf("a project create under a project-scoped token: status=%d body=%s, want 403", refused.Code, refused.Body.String())
 	}
 	refusal := decodeBody[refusalAnswer](t, refused)
-	if refusal.Code != codeProjectScopeDeployment {
-		t.Fatalf("refusal = %+v, want %s", refusal, codeProjectScopeDeployment)
-	}
-	if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "POST /api/v1/projects") {
-		t.Fatalf("refusal %q names neither the project the credential covers nor the route", refusal.Error)
+	if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
+		t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScopeDeployment.V1Name())
 	}
 
 	person := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRS", "name": "Person"})
@@ -437,10 +442,11 @@ func TestCredentialsThatNameNoProjectAreUnaffected(t *testing.T) {
 	}
 }
 
-// TestAProjectScopedTokenCreatesIssuesOnlyInItsOwnProject: the one write whose project its
-// address does not name. Its handler makes the same check, with the same refusal, before the
-// create does any work.
-func TestAProjectScopedTokenCreatesIssuesOnlyInItsOwnProject(t *testing.T) {
+// TestAProjectScopedTokenCreatesAnIssueInAnotherProject: the one write whose project its address
+// does not name, so its handler reads the project from the body. A credential that names one
+// project creates an issue in another project as a credential that names none does
+// (INFRA-4799), and in its own project as before.
+func TestAProjectScopedTokenCreatesAnIssueInAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
@@ -449,19 +455,18 @@ func TestAProjectScopedTokenCreatesIssuesOnlyInItsOwnProject(t *testing.T) {
 	seedProject(t, rig, brokerTestProject, "Broker")
 	seedProject(t, rig, "OTH", "Other")
 
-	refused := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
-		"project": "OTH", "title": "Filed into another project", "spec": "# Spec",
-	}))
-	if refused.Code != http.StatusForbidden {
-		t.Fatalf("creating an issue in another project: status=%d body=%s, want 403", refused.Code, refused.Body.String())
-	}
-	refusal := decodeBody[refusalAnswer](t, refused)
-	if refusal.Code != codeProjectScope || !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "OTH") {
-		t.Fatalf("refusal = %+v, want %s naming %s and OTH", refusal, codeProjectScope, brokerTestProject)
+	for _, project := range []string{"OTH", brokerTestProject} {
+		created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+			"project": project, "title": "Filed into " + project, "spec": "# Spec",
+		}))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("creating an issue in %s: status=%d body=%s, want 201", project, created.Code, created.Body.String())
+		}
+		if issue := decodeBody[model.Issue](t, created); issue.Project != project || !strings.HasPrefix(issue.Key, project+"-") {
+			t.Fatalf("the created issue is %s of project %q, want an issue of %s", issue.Key, issue.Project, project)
+		}
 	}
 
-	// An import that names no project is refused for that before the scope check, since there
-	// is no project to compare with the token's.
 	unnamed := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"external": "owner/repo#1",
 	}))
@@ -471,11 +476,43 @@ func TestAProjectScopedTokenCreatesIssuesOnlyInItsOwnProject(t *testing.T) {
 	if refusal := decodeBody[refusalAnswer](t, unnamed); refusal.Code != "INVALID_ISSUE" || !strings.Contains(refusal.Error, "project is required when external is set") {
 		t.Fatalf("refusal = %+v, want INVALID_ISSUE naming project", refusal)
 	}
+}
 
-	created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
-		"project": brokerTestProject, "title": "Filed into its own project", "spec": "# Spec",
+// TestAProjectScopedTokenCommentsOnAnotherProjectsIssue: a comment on another project's issue is
+// written as a credential that names no project writes it (INFRA-4799). The answer is the
+// comment on that issue, and a person reading that issue's comments reads it, written by the
+// session the token proved.
+func TestAProjectScopedTokenCommentsOnAnotherProjectsIssue(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-token-commenting-across-projects"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	seedProject(t, rig, brokerTestProject, "Broker")
+	other := seedProject(t, rig, "OTH", "Other")
+
+	const body = "A remark from a token of the BRK project."
+	created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+other.issue+"/comments", token, map[string]any{
+		"body": body,
 	}))
 	if created.Code != http.StatusCreated {
-		t.Fatalf("creating an issue in its own project: status=%d body=%s", created.Code, created.Body.String())
+		t.Fatalf("a comment on %s: status=%d body=%s, want 201", other.issue, created.Code, created.Body.String())
+	}
+	comment := decodeBody[model.Comment](t, created)
+	if comment.IssueKey == nil || *comment.IssueKey != other.issue {
+		t.Fatalf("the comment answered is on %v, want %s", comment.IssueKey, other.issue)
+	}
+
+	listed := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+other.issue+"/comments", nil)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("read the comments of %s: status=%d body=%s", other.issue, listed.Code, listed.Body.String())
+	}
+	comments := decodeBody[[]model.Comment](t, listed)
+	index := slices.IndexFunc(comments, func(read model.Comment) bool { return read.ID == comment.ID })
+	if index < 0 {
+		t.Fatalf("the comments of %s do not list %s: %s", other.issue, comment.ID, listed.Body.String())
+	}
+	if read := comments[index]; read.Body != body || read.Author.Kind != "session" || read.Author.ID != brokerTestSession {
+		t.Fatalf("the comment read back is %q by %+v, want %q by session %s", read.Body, read.Author, body, brokerTestSession)
 	}
 }

@@ -2,33 +2,16 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// Budgets are a claim's retry counters, each a separate policy with its own reset point.
-//
-//   - LaunchFailures: launches that never became a working agent — a spawn or resume the runtime
-//     refused, a process that died, one whose agent never registered or registered and never said
-//     it was ready. Reset only by the agent's ready: a registration alone proves nothing about the
-//     next launch.
-//   - Deaths: processes that died after their agent was ready with work outstanding — a pending
-//     task, or a turn the agent had begun and not ended, whether or not a task was behind it
-//     (chargeDeath). The relaunch reaches ready again whatever killed the last process, so ready
-//     cannot bound these; an agent that dies in its turn each time it is woken would otherwise be
-//     relaunched for ever. The count ends with the work it was charged against: the task's retire
-//     (retirePending) or a turn that ends normally (turnEnded), either of which says the agent got
-//     through what it was doing. A death with no turn open and nothing pending is not counted: a
-//     parked agent — idle, holding no task — that the environment kills now and then is relaunched
-//     however often it happens. Bounded by the launch failure limit.
-//   - PromptFailures: prompts the agent refused, acknowledged prompts that started no turn, and
-//     prompts refused after their acknowledgement. A prompt lost to the transport, not sent for
-//     want of a connection, or refused because the agent is in a turn of its own (Oh My Pi's busy
-//     answer, before or after its acknowledgement), is re-queued at no charge. Reset by a started
-//     turn.
-//   - PromptRetires: processes retired because PromptFailures ran out. Reset by a started turn,
-//     never by the relaunch itself — a claim that keeps acknowledging and never turning runs out.
 type Budgets struct {
 	LaunchFailures int
 	Deaths         int
@@ -36,32 +19,19 @@ type Budgets struct {
 	PromptRetires  int
 }
 
-// Limits are where each budget runs out: three launch failures, three prompt failures, and two
-// prompt retirements in the shipped daemon. The caller reads them from its configuration.
-// LaunchFailures bounds Deaths as well: both count processes that did not survive.
 type Limits struct {
 	LaunchFailures int
 	PromptFailures int
 	PromptRetires  int
 }
 
-// Spent is whether a failure that left the claim's budgets at b spent any of them: one at or past
-// its limit in l, deaths measured against the launch failure limit as chargeDeath measures them. A
-// failure that spent none, a provider error's run of refused turns (turnOutcome) or a prompt
-// refused at launch (promptRefused), failed the claim on its own account.
 func (b Budgets) Spent(l Limits) bool {
 	return spentAt(b.LaunchFailures, l.LaunchFailures) || spentAt(b.Deaths, l.LaunchFailures) ||
 		spentAt(b.PromptFailures, l.PromptFailures) || spentAt(b.PromptRetires, l.PromptRetires)
 }
 
-// spentAt is whether count has reached limit, a limit of 0 being none.
 func spentAt(count, limit int) bool { return limit > 0 && count >= limit }
 
-// OneAttemptLeft is what b, the budgets a claim failed with, leaves the half-open retry of a
-// production check's look (RequestRetry.OneAttemptLeft): each budget the failure spent (Spent) set
-// one attempt short of its limit in l, and every other count as the failure left it, so one more
-// failure of the same kind fails the claim again. A failure that spent none of them leaves nothing
-// to keep, and the retry starts a fresh run, as every other retry does: the zero Budgets.
 func (b Budgets) OneAttemptLeft(l Limits) Budgets {
 	if !b.Spent(l) {
 		return Budgets{}
@@ -78,53 +48,20 @@ func (b Budgets) OneAttemptLeft(l Limits) Budgets {
 	return b
 }
 
-// FailureCause is the one word for what failed a claim, chosen by the site that fails it rather
-// than read back out of the sentence that site writes (Claim.Failure): one sentence covers four
-// different events today, and a reader of it cannot tell a dead process from an agent that never
-// came up. The set is closed, so an agent choosing between a retry and an escalation reads a word
-// it can decide on and the sentence stays for the person behind it.
 type FailureCause string
 
 const (
-	// CauseLaunchRefused: the runtime refused the launch until the launch budget ran out, or
-	// refused it in a way no try changes, a system prompt past the start frame (launchTries,
-	// promptRefused), with no other cause pending for the relaunch it refused.
-	CauseLaunchRefused FailureCause = "launch_refused"
-	// CauseDied: the process died until the deaths or the launch budget ran out (died, directly
-	// and through relaunchAfterFailure).
-	CauseDied FailureCause = "died"
-	// CauseNeverRegistered: the agent did not register before its deadline, or registered and
-	// never said it was ready, until the launch budget ran out (registrationDeadline). The one
-	// word covers both, which is what the deadline itself does.
-	CauseNeverRegistered FailureCause = "never_registered"
-	// CauseStalePlugin: a relaunch onto the daemon's own plugin contract that ran out
-	// (staleRegistration).
-	CauseStalePlugin FailureCause = "stale_plugin"
-	// CausePromptRetiresExhausted: the prompt retirements ran out (chargePrompt).
+	CauseLaunchRefused          FailureCause = "launch_refused"
+	CauseDied                   FailureCause = "died"
+	CauseNeverRegistered        FailureCause = "never_registered"
+	CauseStalePlugin            FailureCause = "stale_plugin"
 	CausePromptRetiresExhausted FailureCause = "prompt_retires_exhausted"
-	// CauseProviderError: a provider error that cannot clear ended the claim's turn, as the
-	// result of the prompt that turn ran says (providerErrored), or as the report of a turn that
-	// ran no prompt of the daemon's says (unpromptedTurnEnded), which is the provider refusing to
-	// run this session's turns: the one thing a reader of the word has to act on. A claim an
-	// earlier daemon failed can carry it for a run of refused turns that reached the launch failure
-	// limit, which fails no claim now (turnOutcome); the sentence beside the word says which it was.
-	CauseProviderError FailureCause = "provider_error"
-	// CauseUnrecorded: the claim failed before the daemon recorded a cause. No live path writes
-	// it; the migration that adds the column writes it for every stored failure whose sentence
-	// does not say which event wrote it.
-	CauseUnrecorded FailureCause = "unrecorded"
+	CauseProviderError          FailureCause = "provider_error"
+	CauseCyberPolicy            FailureCause = "cyber_policy"
+	CauseAssignedHeadMoved      FailureCause = "assigned_head_moved"
+	CauseUnrecorded             FailureCause = "unrecorded"
 )
 
-// FailureCauses is the closed set the constants above are, in the order they are declared: the
-// roster of the set, which nothing in Go can read off the constants themselves. A cause added
-// here with no word added to the `legion-api.ts` enum of the same set would make every strict
-// plugin refuse the whole state body, so the two are pinned to each other through one file both
-// suites read: `internal/api`'s TestFailureCausesGolden writes this list to
-// `packages/contracts/fixtures/daemon-api/failure-causes.json`, and
-// `packages/contracts/src/legion-api.test.ts` holds that file equal to `LEGION_FAILURE_CAUSES`.
-// The roster itself is kept by hand beside the constants: a constant added above and left out of
-// this list fails no test, so add every new cause here as well. What the fixture ties is this
-// list to the enum, so a word added to one of those two alone fails one of the suites.
 var FailureCauses = []FailureCause{
 	CauseLaunchRefused,
 	CauseDied,
@@ -132,81 +69,273 @@ var FailureCauses = []FailureCause{
 	CauseStalePlugin,
 	CausePromptRetiresExhausted,
 	CauseProviderError,
+	CauseCyberPolicy,
+	CauseAssignedHeadMoved,
 	CauseUnrecorded,
 }
 
-// relaunchAfterFailure charges one launch failure for a process that did not survive, and
-// relaunches the same session after it, once the backoff for the failures charged so far has
-// passed (backOff) and its turn in the wake pacing has come (reserveWake) — or fails the claim
-// when the budget is spent. A relaunch the tree lifecycle refuses (its cleanup reserved) is
-// checked before the charge, so it costs none; one whose process is already stopped is
-// relaunchRefused's. A death is charged once however often its relaunch is raised
-// (deathLaunchFailureCharged).
-//
-// cause is what failed the process this relaunch replaces, from the caller that saw it, and it is
-// recorded on the claim before the charge: it is what the claim fails under when this budget runs
-// out, and what a launch the runtime refuses on the way fails under too (launchTries,
-// Claim.PendingCause). The retry of a relaunch the lifecycle check refused carries the same
-// cause, which is why it is handed over in a closure rather than as the method value.
-//
-// ending is why the process the claim still records is let go, in the daemon's words, which the
-// launch records with what that process ended (launch, letGo); noEnd where the caller let it go
-// already (registrationDeadline).
-//
-// turn is the moment the caller already reserved for this relaunch in the wake pacing, as
-// launchAfter takes it, and the zero time for every caller but the boot's replay of a recorded
-// death (RecordedDeath.Turn). The retry of a refused relaunch passes the zero time: it is raised
-// anew, so it reserves afresh.
-func (m *Machine) relaunchAfterFailure(ctx context.Context, cause FailureCause, ending string, turn time.Time) error {
+func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
+	if !Charges(o) {
+		return m.launchAfter(ctx, false, false, false, place, ending)
+	}
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, func(ctx context.Context) error {
-			return m.relaunchAfterFailure(ctx, cause, ending, time.Time{})
+		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), func(ctx context.Context) error {
+			return m.relaunchAfterFailure(ctx, o, ending, nil)
 		}, err)
 	}
-	if !m.deathLaunchFailureCharged(cause) {
-		m.claim.PendingCause = cause
-		m.claim.Budgets.LaunchFailures++
+	charging := !m.deathLaunchFailureCharged(failureCause(o))
+	if failed, err := m.chargeRelaunch(ctx, o); failed {
+		return err
 	}
-	if m.claim.Budgets.LaunchFailures >= m.deps.Limits.LaunchFailures {
-		return m.fail(ctx, cause, "launch failures ran out")
+	if charging && Charges(o) && m.awaitingRecord.empty() {
+		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
 	}
-	return m.launchAfter(ctx, true, false, false, turn, ending)
+	return m.launchAfter(ctx, true, false, false, place, ending)
 }
 
-// deathLaunchFailureCharged is whether cause is a death whose launch failure an earlier raise of
-// the same relaunch has already charged. A death's relaunch is raised as often as that one death
-// is: by the report that decided it (died), by the sweep's next report of the same death, where
-// the lifecycle check refused the relaunch before (relaunchRefused keeps such a claim over its
-// dead process and arms no retry), and by the boot's replay of the death after a restart
-// (relaunchRecordedDeath). The first of them that passes the lifecycle check charges the launch
-// failure, and the others charge none. What says the charge was made is the cause it records
-// (Claim.PendingCause): died clears it in the decision that charges the death (DeathCharged), and
-// the charge sets it to died in the same claim write as the count. So a write the claim makes
-// while the relaunch waits — a task a start queues meanwhile — stores the two together, and a
-// restart reads either both or neither.
+func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
+	cause := failureCause(o)
+	spent := m.relaunchSpends(o)
+	if !m.deathLaunchFailureCharged(cause) {
+		m.claim.PendingCause = cause
+		m.chargeLaunch(o)
+	}
+	if !spent {
+		return false, nil
+	}
+	return true, m.fail(ctx, cause, "launch failures ran out")
+}
+
 func (m *Machine) deathLaunchFailureCharged(cause FailureCause) bool {
 	return cause == CauseDied && m.claim.DeathCharged && m.claim.PendingCause == CauseDied
 }
 
-// chargeDeath counts a process that died after its agent was ready with work outstanding, and
-// reports whether those deaths have reached the limit. Work is outstanding when the claim holds a
-// task, and also when a turn of the agent's was open at the death — the claim's last turn started
-// and has not ended — since a turn an Envoy message began does the issue's work with no task
-// behind it, and a root architect killed six times inside its turns was relaunched for ever
-// because each death found nothing pending. A death with no turn open and nothing pending is a
-// parked agent the environment killed, which is not counted however often it happens.
-//
-// The daemon's own delivery of a relaunch's record is no task (HoldsTask): it is the sentence of
-// what the last let-go ended, which a parked agent is given at every ready that finds it holding
-// nothing, so a parked agent killed again before it read it holds that and nothing else, and its
-// death is not counted either.
-//
-// The death ends the turn it interrupted (Claim.LastTurnEnd), which no other path does: a turn
-// records its end only when the agent ends it, so a turn whose agent died would otherwise stay
-// open for ever and every later death of the relaunched agent — idle, with nothing pending —
-// would be charged against it, failing a claim that is doing nothing wrong. Each death after
-// this one is judged on the turn it finds, as the first was.
-func (m *Machine) chargeDeath() bool {
+func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
+	if !Charges(o) {
+		return false
+	}
+	m.claim.Budgets.LaunchFailures++
+	m.recordLaunchFailure()
+	return m.launchBudgetSpent()
+}
+
+const launchFailureWindow = time.Hour
+
+func (m *Machine) recordLaunchFailure() {
+	now := m.deps.Clock.Now()
+	kept := append(launchFailuresWithin(m.claim.LaunchFailureTimes, now), now)
+	if limit := m.deps.Limits.LaunchFailures; limit > 0 && len(kept) > limit {
+		kept = kept[len(kept)-limit:]
+	}
+	m.claim.LaunchFailureTimes = kept
+}
+
+func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
+	since := now.Add(-launchFailureWindow)
+	var within []time.Time
+	for _, at := range times {
+		if at.After(since) {
+			within = append(within, at)
+		}
+	}
+	return within
+}
+
+func (m *Machine) launchFailuresFull() (time.Time, bool) {
+	return launchFailuresFullAt(m.claim.LaunchFailureTimes, m.deps.Limits.LaunchFailures, m.deps.Clock.Now())
+}
+
+func launchFailuresFullAt(times []time.Time, limit int, now time.Time) (time.Time, bool) {
+	if limit <= 0 {
+		return time.Time{}, false
+	}
+	within := launchFailuresWithin(times, now)
+	if len(within) < limit {
+		return time.Time{}, false
+	}
+	return within[len(within)-limit].Add(launchFailureWindow), true
+}
+
+func LaunchHeldForFailures(deps *Deps, c *Claim, charging bool) bool {
+	times, now := c.LaunchFailureTimes, deps.Clock.Now()
+	if charging {
+		times = append(slices.Clone(times), now)
+	}
+	_, full := launchFailuresFullAt(times, deps.Limits.LaunchFailures, now)
+	return full
+}
+
+const launchFailureHoldLine = "supervise: this claim's launches failed launch_failure_limit times within the hour; it takes no turn of the wake pacing and is launched again when the oldest of those failures is an hour old"
+
+func (c *Claim) lastLaunchFailureCause() string {
+	if c.LastStartFailure != "" && !c.LastStartFailureAt.Before(c.LastDeathAt) {
+		return c.LastStartFailure
+	}
+	return c.LastDeathCause
+}
+
+func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+	m.takePluginRelaunch()
+	loc := cloneLocator(m.claim.Locator)
+	after := m.letGo(ctx, cause)
+	if loc != nil {
+		after.stops = []processStop{{loc: loc}}
+	}
+	m.log.Warn(launchFailureHoldLine, "failedLaunches", len(launchFailuresWithin(m.claim.LaunchFailureTimes, m.deps.Clock.Now())),
+		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
+		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
+		"launchFailures", m.claim.Budgets.LaunchFailures)
+	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+	})
+	m.relaunch.until = until
+	m.awaitRecord(after)
+	return m.persist(ctx)
+}
+
+func (m *Machine) waitsOutLaunchFailures() bool {
+	return m.relaunch != nil && !m.relaunch.until.IsZero()
+}
+
+func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
+	if !m.waitsOutLaunchFailures() || m.claim.Locator != nil {
+		return false, nil
+	}
+	again := askedRetry
+	switch ev := ev.(type) {
+	case RequestAskedRetry:
+		m.log.Info("supervise: a retry a person or the controller asked reached a claim whose launch waits out its failed launches; the retry starts their count over",
+			"until", m.relaunch.until, "by", ev.By)
+	case RequestRetry:
+		if ev.Readmission.Issue == "" {
+			return false, nil
+		}
+		if !m.readmissionNew(ev.Readmission) {
+			m.log.Info("supervise: the start of a re-admission the claim took already reached its launch held for its failed launches; the hold stands",
+				"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedSeq", ev.Readmission.Seq)
+			return true, nil
+		}
+		m.log.Info("supervise: the start of a re-admission reached a claim whose launch waits out its failed launches; the re-admission starts their count over",
+			"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedSeq", ev.Readmission.Seq)
+		again = retry
+	default:
+		return false, nil
+	}
+	held := m.relaunch
+	m.relaunch = nil
+	m.disarm(TimerRelaunch)
+	err := again(m, ctx, ev)
+	if _, full := m.launchFailuresFull(); full && m.refusal == nil && m.relaunch == nil && m.wake == nil &&
+		m.claim.Locator == nil && m.claim.State == StateLaunching {
+		m.relaunch = held
+		m.arm(TimerRelaunch, held.until.Sub(m.deps.Clock.Now()), "")
+	}
+	return true, err
+}
+
+func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
+
+type Readmission struct {
+	Issue string
+	Seq   int64
+}
+
+type Readmissions map[string]int64
+
+func (t Readmissions) Took(r Readmission) bool {
+	taken, ok := t[r.Issue]
+	return ok && r.Seq <= taken
+}
+
+func (t Readmissions) With(r Readmission) Readmissions {
+	taken := make(Readmissions, len(t)+1)
+	maps.Copy(taken, t)
+	taken[r.Issue] = r.Seq
+	return taken
+}
+
+func (m *Machine) readmissionNew(r Readmission) bool {
+	return r.Issue != "" && !m.claim.Readmissions.Took(r)
+}
+
+func (m *Machine) takeReadmission(r Readmission) {
+	if !m.readmissionNew(r) {
+		return
+	}
+	m.log.Info("supervise: a re-admission starts the hour of the claim's failed launches over",
+		"readmittedIssue", r.Issue, "readmittedSeq", r.Seq, "failedLaunches", len(m.claim.LaunchFailureTimes),
+		"tookSeqBefore", m.claim.Readmissions[r.Issue])
+	m.claim.Readmissions = m.claim.Readmissions.With(r)
+	m.clearLaunchFailures()
+}
+
+func (m *Machine) takingReadmission(r Readmission) func() {
+	if r.Issue == "" {
+		return nil
+	}
+	return func() { m.takeReadmission(r) }
+}
+
+func (m *Machine) TakeReadmission(ctx context.Context, r Readmission) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "TakeReadmission"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if !m.readmissionNew(r) {
+		return nil
+	}
+	m.takeReadmission(r)
+	m.endLaunchFailureHold()
+	return m.persist(ctx)
+}
+
+func (m *Machine) endLaunchFailureHold() {
+	if !m.waitsOutLaunchFailures() {
+		return
+	}
+	m.relaunch.until = time.Time{}
+	m.disarm(TimerRelaunch)
+	m.arm(TimerRelaunch, 0, "")
+}
+
+func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ForgetLaunchFailures"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if len(m.claim.LaunchFailureTimes) == 0 {
+		return nil
+	}
+	m.log.Info("supervise: a retry asked outside the workflow starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+		"by", by, "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+	m.clearLaunchFailures()
+	m.endLaunchFailureHold()
+	return m.persist(ctx)
+}
+
+func (m *Machine) launchBudgetSpent() bool {
+	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures)
+}
+
+func (m *Machine) launchBudgetSpentAt(failures int) bool {
+	return failures >= m.deps.Limits.LaunchFailures
+}
+
+func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
+	if !Charges(o) {
+		return false
+	}
+	if m.deathLaunchFailureCharged(failureCause(o)) {
+		return m.launchBudgetSpent()
+	}
+	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures + 1)
+}
+
+func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	if slices.Contains(unready, m.claim.State) {
 		return false
 	}
@@ -215,36 +344,30 @@ func (m *Machine) chargeDeath() bool {
 	if !task && !open {
 		return false
 	}
+	if !Charges(o) {
+		return false
+	}
 	m.claim.Budgets.Deaths++
-	m.claim.LastTurnEnd = m.deps.Clock.Now()
-	m.log.Warn("supervise: the agent died with work outstanding", "deaths", m.claim.Budgets.Deaths,
+	m.closeEndedTurn()
+	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
 		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
 	return m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 
-// turnOpen is whether the agent began a turn it has not ended: the claim is working, which is the
-// state a turn's start puts it in and its end takes it out of, or the claim's recorded turn times
-// say so. Both are persisted, so the answer survives the restart that rebuilt the machine, and
-// the times answer for a claim whose state has already moved on.
 func (m *Machine) turnOpen() bool {
-	return m.claim.State == StateWorking || m.claim.LastTurnStart.After(m.claim.LastTurnEnd)
+	_, open := m.claim.OpenTurn()
+	return m.claim.State == StateWorking || open
 }
 
-// chargePrompt counts one prompt failure. At the limit the process is retired — suspended, the
-// session kept — and the same session relaunched, or, once retirements run out too, the claim
-// fails with its prompt count left at the limit. A suspension that fails charges nothing: the next
-// failure reaches the limit again and retries the retirement. So does a relaunch the tree lifecycle
-// refuses, checked before the suspension so the process is kept (checkLaunch). A retirement while a
-// suspension is held is that suspension's stop instead, charged nothing (suspendHeld).
-//
-// The retirement's stop is where the process is let go, so that is where what it ended is
-// recorded, under the retirement's own cause (endRetired, letGo): the last retirement as well,
-// whose failure then finds no process left to record. The launch that follows lets nothing go.
-func (m *Machine) chargePrompt(ctx context.Context, why string) error {
+func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
+	if !Charges(o) {
+		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))
+		return nil
+	}
 	failures := m.claim.Budgets.PromptFailures + 1
 	if failures < m.deps.Limits.PromptFailures {
 		m.claim.Budgets.PromptFailures = failures
-		m.log.Warn("supervise: prompt failure", "why", why, "promptFailures", failures,
+		m.log.Warn("supervise: prompt failure", "outcome", string(o), "promptFailures", failures,
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
@@ -253,17 +376,18 @@ func (m *Machine) chargePrompt(ctx context.Context, why string) error {
 	}
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
-	retirement := m.suspendProcess
 	if last {
-		retirement = m.endProcess // the last retirement fails the claim, which does not run again
-	} else if err := m.checkLaunch(ctx); err != nil {
-		return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
-	}
-	if err := retirement(ctx, endRetired); err != nil {
-		return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
+		m.recordEnd(ctx, endRetired, "", false, false, false)
+	} else {
+		if err := m.checkLaunch(ctx); err != nil {
+			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
+		}
+		if err := m.suspendProcess(ctx, endRetired); err != nil {
+			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
+		}
 	}
 	m.claim.Budgets.PromptRetires = retires
-	m.log.Warn("supervise: retired after prompt failures", "why", why, "promptFailures", failures,
+	m.log.Warn("supervise: retired after prompt failures", "outcome", string(o), "promptFailures", failures,
 		"relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
 	if last {
 		m.claim.Budgets.PromptFailures = failures

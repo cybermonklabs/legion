@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// sentStatements records every statement a pool's connections send (pgx.QueryTracer).
 type sentStatements struct {
 	mu  sync.Mutex
 	sql []string
@@ -27,31 +26,58 @@ func (s *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (*sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, query := range data.Batch.QueuedQueries {
+		s.sql = append(s.sql, query.SQL)
+	}
+	return ctx
+}
+
+func (*sentStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*sentStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (s *sentStatements) statements() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.sql)
 }
 
-// A read the store opens a transaction of its own for, which writes nothing and takes no row or
-// advisory lock, opens it read-only (TransactWith, pgx.ReadOnly): PostgreSQL then refuses a write
-// the read would make, and the commit costs no read of the transaction's id, which only a
-// transaction that may write needs. Each method runs the store on a pool whose connections record
-// what they send. Controller is the control: a read that opened read-only before the others were
-// held to it.
+func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
+	for _, sql := range s.statements() {
+		lower := strings.ToLower(strings.TrimSpace(sql))
+		if strings.HasPrefix(lower, "begin") {
+			begins++
+			if strings.Contains(lower, "read only") {
+				readOnly++
+			}
+		}
+		if strings.Contains(lower, "pg_current_xact_id") {
+			ids++
+		}
+		if strings.Contains(lower, "legion_take_exclusive") {
+			locks++
+		}
+	}
+	return begins, readOnly, ids, locks
+}
+
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 	t.Parallel()
 	seed := migratedStore(t)
 	for _, read := range []struct {
-		name string
-		run  func(ctx context.Context, s *Store) error
+		name  string
+		run   func(ctx context.Context, s *Store) error
+		locks int
 	}{
 		{name: "Controller", run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.Controller(ctx, "LEGION")
 			return err
 		}},
 		{name: "SessionConflicts", run: func(ctx context.Context, s *Store) error {
-			_, err := s.SessionConflicts(ctx, "legion")
+			_, err := s.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}},
 		{name: "IssueReleaseStop", run: func(ctx context.Context, s *Store) error {
@@ -62,17 +88,44 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.IssueReleaseCheck(ctx, "legion", "LEGION-208", 1)
 			return err
 		}},
-		// The reads that run through ReadOnly, the one form of a standalone read.
 		{name: "SchemaVersion", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SchemaVersion(ctx)
+			return err
+		}},
+		{name: "FleetAlertLines", run: func(ctx context.Context, s *Store) error {
+			_, err := s.FleetAlertLines(ctx, "legion")
 			return err
 		}},
 		{name: "Boots", run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.Boots(ctx, "legion")
 			return err
 		}},
-		{name: "Claims", run: func(ctx context.Context, s *Store) error {
-			_, err := s.Claims(ctx)
+		{name: "LiveClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.LiveClaims(ctx, "legion")
+			return err
+		}},
+		{name: "IssueClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssueClaims(ctx, "legion", "LEGION-208")
+			return err
+		}},
+		{name: "IssuesClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssuesClaims(ctx, "legion", []string{"LEGION-208"})
+			return err
+		}},
+		{name: "TreeLiveClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.TreeLiveClaims(ctx, "legion", "LEGION-208")
+			return err
+		}},
+		{name: "ClaimOfProject", run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.ClaimOfProject(ctx, "legion", "legion-legion-legion-208-implementer")
+			return err
+		}},
+		{name: "GrantClaim", run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.GrantClaim(ctx, "legion", "LEGION-208", "LEGION-208", "ses-1")
+			return err
+		}},
+		{name: "ShownClaimsPage", run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
 		}},
 		{name: "StuckPodResumes", run: func(ctx context.Context, s *Store) error {
@@ -91,6 +144,34 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
 			return err
 		}},
+		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
+			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
+			return err
+		}},
+		{name: "IssueSuspension", locks: 1, run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
+			return err
+		}},
+		{name: "PodReplacements", run: func(ctx context.Context, s *Store) error {
+			_, err := s.PodReplacements(ctx, "legion")
+			return err
+		}},
+		{name: "PodReleaseConfirmationNow", locks: 1, run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.PodReleaseConfirmationNow(ctx, "legion", "LEGION-1", "pod-1")
+			return err
+		}},
+		{name: "IssueRelease", locks: 1, run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
+			return err
+		}},
+		{name: "OpenPausePodHolds", run: func(ctx context.Context, s *Store) error {
+			_, err := s.OpenPausePodHolds(ctx, "LEGION")
+			return err
+		}},
+		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {
+			_, err := s.ProjectReleaseStopSet(ctx, "legion")
+			return err
+		}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -102,29 +183,18 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 				t.Fatalf("open the recording pool: %v", err)
 			}
 			t.Cleanup(traced.Close)
-			if err := read.run(ctx, &Store{pool: NewPool(traced)}); err != nil {
+			pool := NewPool(traced)
+			pool.UseProject("LEGION")
+			if err := read.run(ctx, &Store{pool: pool}); err != nil {
 				t.Fatalf("%s: %v", read.name, err)
 			}
 			statements := sent.statements()
 			if len(statements) == 0 {
 				t.Fatal("UNKNOWN: the pool sent no statement, so nothing says how the read opened its transaction")
 			}
-			begins, readOnly, ids := 0, 0, 0
-			for _, sql := range statements {
-				lower := strings.ToLower(strings.TrimSpace(sql))
-				if strings.HasPrefix(lower, "begin") {
-					begins++
-					if strings.Contains(lower, "read only") {
-						readOnly++
-					}
-				}
-				if strings.Contains(sql, "pg_current_xact_id_if_assigned") {
-					ids++
-				}
-			}
-			if begins != 1 || readOnly != 1 || ids != 0 {
-				t.Errorf("%s began %d transactions, %d of them read-only, and read the transaction's id %d times; want one read-only transaction and no id read; sent %q",
-					read.name, begins, readOnly, ids, statements)
+			if begins, readOnly, ids, locks := sent.opened(); begins != 1 || readOnly != 1 || ids != 0 || locks != read.locks {
+				t.Errorf("%s began %d transactions, %d of them read-only, read the transaction's id %d times and took %d advisory locks; want one read-only transaction, no id read and %d locks; sent %q",
+					read.name, begins, readOnly, ids, locks, read.locks, statements)
 			}
 		})
 	}

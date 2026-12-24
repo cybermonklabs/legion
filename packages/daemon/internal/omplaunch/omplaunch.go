@@ -1,8 +1,3 @@
-// Package omplaunch is how a Legion process launches a local Oh My Pi: the OMP invocation resolved
-// from omp_invocation or LEGION_OMP_PATH, the operator's launch prefix before it, and the one
-// --append-system-prompt word, the path of the file the prompt is written to. A tmux pane, the
-// daemon's boot gate on the plugin every pane loads, and `legion controller start` on the
-// operator's machine each launch it this way, so none of them depends on the tmux runtime to do it.
 package omplaunch
 
 import (
@@ -12,41 +7,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// miseInvocation is the one configured invocation shape the daemon launches through mise.
 var miseInvocation = regexp.MustCompile(`^mise x (\S+) -- omp$`)
 
-// keepPathHead is what `mise x` starts in OMP's place, OMP's path and arguments after it: a shell
-// that puts the first entry of the PATH the launch ran under back in front and then execs OMP.
-// Every launch runs the fragment under a PATH led by its launcher directory (workerbin.Path): a
-// pane's shell exports it, the boot gate runs under tmux.PaneEnvironment, and `legion controller
-// start` under controllerEnvironment. `mise x` puts the tool's directories and each `_.path` entry
-// of the mise config it reads ahead of that, and such an entry, a dotfiles shims directory say,
-// can hold a gh, git or jj that is not Legion's. The launch's shell expands "${PATH%%:*}" before
-// mise runs; the shell mise starts is /bin/sh by its absolute path, since a lookup would read
-// mise's PATH; and its exec leaves OMP in the process the launch started, as mise's own exec does,
-// so a pane's process, its marker and a search of /proc by name still find OMP. The rest of the
-// PATH stays as mise made it, the launcher directory in it again where mise left the launch's.
 const keepPathHead = `/bin/sh -c 'PATH=$1:$PATH && shift && exec "$@"' sh "${PATH%%:*}"`
 
-// ResolveInvocation is the OMP launch fragment every pane and boot probe runs, resolved from
-// the configured invocation and the daemon's own environment (resolveOmpInvocation, environment.ts).
-// `LEGION_OMP_PATH` names a binary directly — the worker image, a build under test — and is used
-// as its resolved real path: nothing runs between the launch and OMP, so OMP holds the launch's
-// PATH as it is. Otherwise the invocation must be `mise x <tool> -- omp`: mise resolves the
-// configured tool's own `bin/omp`, and the fragment still runs it through `mise x` so the tool's
-// declared environment is activated, with the launch's first PATH entry put back ahead of what
-// mise prepends (keepPathHead). The result is a shell fragment for a POSIX shell: each path is
-// quoted for the pane's shell.
-//
-// An empty invocation — the file set no omp_invocation — is refused by name unless LEGION_OMP_PATH
-// is set. The daemon holds no copy of the OMP fork pin, whose one home is the repository's
-// .omp-pin.
 func ResolveInvocation(invocation string, env func(string) string) (string, error) {
 	configured, err := configuredPath(env, "LEGION_OMP_PATH")
 	if err != nil {
@@ -77,10 +49,6 @@ func ResolveInvocation(invocation string, env func(string) string) (string, erro
 	return shellprefix.Word(mise) + " x " + match[1] + " -- " + keepPathHead + " " + shellprefix.Word(omp), nil
 }
 
-// resolveMiseOmp resolves the configured tool's own OMP executable before any pane exists. `mise
-// x <tool> -- omp` alone is not enough: an operator's PATH can put an OMP wrapper ahead of mise's
-// activated bin. The pane still runs through `mise x` for the tool's declared environment, but it
-// names this executable directly, so its binary and the boot probe's binary cannot diverge.
 func resolveMiseOmp(mise, tool string) (string, error) {
 	where := exec.Command(mise, "where", tool)
 	where.Env = runtime.WithoutNATSSeeds(os.Environ())
@@ -96,8 +64,6 @@ func resolveMiseOmp(mise, tool string) (string, error) {
 	return omp, nil
 }
 
-// configuredPath reads a `LEGION_<TOOL>_PATH` override: unset or empty is no override, and a set
-// one must be absolute (configuredPath, environment.ts).
 func configuredPath(env func(string) string, variable string) (string, error) {
 	configured := env(variable)
 	if configured == "" {
@@ -109,8 +75,6 @@ func configuredPath(env func(string) string, variable string) (string, error) {
 	return configured, nil
 }
 
-// resolveMise is mise's absolute path: `LEGION_MISE_PATH`, else the first executable `mise` on the
-// daemon's PATH (resolveConfiguredOrFound and tmuxDaemonEnvironment, environment.ts).
 func resolveMise(env func(string) string) (string, error) {
 	missing := errors.New("Missing required daemon tool: mise (set LEGION_MISE_PATH to an absolute executable path)")
 	configured, err := configuredPath(env, "LEGION_MISE_PATH")
@@ -134,8 +98,6 @@ func resolveMise(env func(string) string) (string, error) {
 	return "", missing
 }
 
-// resolveExecutable is path's real path when it names an executable file
-// (defaultResolveExecutable, environment.ts).
 func resolveExecutable(path string) (string, bool) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Mode().Perm()&0o111 == 0 {
@@ -148,22 +110,101 @@ func resolveExecutable(path string) (string, bool) {
 	return real, true
 }
 
-// SystemPromptArgument is the one `--append-system-prompt` word every pane's OMP receives, and
-// the operator-launched controller's (`legion controller start`): the path of the file the
-// launch's composed system prompt was written to (runtime.WriteSystemPrompt, which says why it is
-// a file and why it is written first), quoted for the pane's shell. OMP's flag is last-wins, so
-// the whole prompt rides that one file.
 func SystemPromptArgument(promptFile string) string {
 	return "--append-system-prompt " + shellprefix.Word(promptFile)
 }
 
-// WithPrefix prepends the configured launch prefix, each element quoted on its own
-// (shellprefix.Command), to the OMP invocation — a fragment already fit for the shell
-// (withOmpLaunchPrefix, runtime-tmux.ts). Every pane runs it, and so does the daemon's boot gate,
-// which must launch Oh My Pi exactly as a pane will.
 func WithPrefix(prefix []string, invocation string) string {
 	if len(prefix) == 0 {
 		return invocation
 	}
 	return shellprefix.Command(prefix) + " " + invocation
+}
+
+func PrefixShown(prefix []string) []string {
+	if len(prefix) == 0 {
+		return nil
+	}
+	program := programShown(prefix[0])
+	switch rest := len(prefix) - 1; rest {
+	case 0:
+		return []string{program}
+	case 1:
+		return []string{program, "(1 argument, not shown)"}
+	default:
+		return []string{program, fmt.Sprintf("(%d arguments, not shown)", rest)}
+	}
+}
+
+func WithPrefixShown(prefix []string, invocation string) string {
+	if len(prefix) == 0 {
+		return invocation
+	}
+	return strings.Join(PrefixShown(prefix), " ") + " " + invocation
+}
+
+const ProgramNotShown = "(a first word that is not shown)"
+
+func programShown(word string) string {
+	if _, ok := assignment(word); ok {
+		return "(a NAME=value word)"
+	}
+	if base := filepath.Base(word); commandShaped(base) {
+		return base
+	}
+	return ProgramNotShown
+}
+
+var commandName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+
+func commandShaped(name string) bool {
+	if !commandName.MatchString(name) || redact.TokenShaped(name) {
+		return false
+	}
+	segments := strings.Split(name, "-")
+	return len(segments) < 3 || slices.ContainsFunc(segments, func(segment string) bool { return !strings.ContainsAny(segment, "0123456789") })
+}
+
+const MaskedPrefixWord = 8
+
+func PrefixMasked(text string, prefix []string) string {
+	var words []redact.Word
+	for place, word := range prefix {
+		shown := fmt.Sprintf("<prefix word %d>", place)
+		value, assigns := assignment(word)
+		switch {
+		case place == 0 && !assigns:
+			base := filepath.Base(word)
+			if len(word) >= MaskedPrefixWord {
+				words = append(words, redact.Word{Text: word, Shown: shown, Exact: true})
+			}
+			if len(base) >= MaskedPrefixWord {
+				words = append(words, redact.Word{Text: base, Shown: shown, Exact: commandShaped(base)})
+			}
+		case len(word) >= MaskedPrefixWord:
+			words = append(words, redact.Word{Text: word, Shown: shown, Exact: assigns})
+		}
+		if assigns && len(value) >= MaskedPrefixWord {
+			words = append(words, redact.Word{Text: value, Shown: shown})
+		}
+	}
+	if len(words) == 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if shown, ok := redact.Withheld(line, words); ok {
+			lines[i] = shown
+		} else {
+			lines[i] = fmt.Sprintf("(a line of %d bytes that holds part of the launch prefix, not printed)", len(line))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func assignment(word string) (value string, ok bool) {
+	name, value, found := strings.Cut(word, "=")
+	return value, found && variableName.MatchString(name) && strings.Trim(value, "=") != ""
 }

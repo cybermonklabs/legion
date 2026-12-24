@@ -13,21 +13,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // limitGitHub is a GitHub App API that records every request it is sent ("METHOD path
 // Authorization"): one repository (acme/web) and the installation covering it, token mints, the
 // App's installation list, and any other path answered as a read. A request to limitPath is
 // answered as GitHub answers an exhausted rate limit: 403, X-RateLimit-Remaining: 0 and a
-// Retry-After of a minute.
+// Retry-After of 3,600 seconds, chosen to keep the hold in force during the test, or as
+// limitAnswer writes when a row sets one (limitWith).
+// The limit it leaves is staged state for the database's clock, not a wait, and is still in force
+// when the row reads another request under it however slow the row is: no `go test -timeout` CI
+// gives this package reaches an hour.
 type limitGitHub struct {
 	server *httptest.Server
 
@@ -35,6 +42,7 @@ type limitGitHub struct {
 	installationID int64
 	mints          int
 	limitPath      string
+	limitAnswer    func(http.ResponseWriter)
 	requests       []string
 	// mintsAwaited and mintsArrived, set by holdMints, hold each mint's answer until that many
 	// mints have arrived.
@@ -52,6 +60,7 @@ type graphQLAnswer struct {
 	status int
 	header map[string]string
 	body   string
+	write  func(http.ResponseWriter)
 }
 
 // answerGraphQL makes every later query answer this.
@@ -71,7 +80,7 @@ func startLimitGitHub(t *testing.T) *limitGitHub {
 func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
-	limited := r.URL.Path == f.limitPath
+	limited, answer := r.URL.Path == f.limitPath, f.limitAnswer
 	installationID := f.installationID
 	var held chan struct{}
 	if !limited && strings.HasSuffix(r.URL.Path, "/access_tokens") {
@@ -88,20 +97,33 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	query := f.graphQL
 	f.mu.Unlock()
 	if held != nil {
-		// A client that sends fewer mints than awaited is answered anyway, a little later.
+		// The mint waits for the last of the mints awaited, or for its request to end. A row that
+		// holds mints builds its client with each call's end at the shared wait's give-up
+		// (githubtest.RequestDeadlineAtTheGiveUp), so that give-up ends a held mint, and not the
+		// client's RequestTimeout: a client that sends fewer mints than awaited is held until the
+		// test's wait for their answers gives up, which names it.
 		select {
 		case <-held:
-		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+			return
 		}
+	}
+	if limited && answer != nil {
+		answer(w)
+		return
 	}
 	if limited {
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("Retry-After", "60")
+		w.Header().Set("Retry-After", stagedRetryAfter)
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
 	}
 	if query != nil && r.URL.Path == "/graphql" {
+		if query.write != nil {
+			query.write(w)
+			return
+		}
 		for name, value := range query.header {
 			w.Header().Set(name, value)
 		}
@@ -112,6 +134,8 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/installation":
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": installationID, "app_slug": "dispatch-test", "permissions": map[string]string{"contents": "read"}})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": installationID, "permissions": map[string]string{"contents": "read", "metadata": "read"}})
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
 		w.WriteHeader(http.StatusCreated)
@@ -125,13 +149,19 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 // limit makes every later request to path answer an exhausted rate limit; "" stops it.
 func (f *limitGitHub) limit(path string) {
+	f.limitWith(path, nil)
+}
+
+// limitWith makes every later request to path answer as answer writes, a limit GitHub answers.
+func (f *limitGitHub) limitWith(path string, answer func(http.ResponseWriter)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.limitPath = path
+	f.limitPath, f.limitAnswer = path, answer
 }
 
 // holdMints holds each later mint's answer until n mints have arrived, so n callers that each
-// found no token mint at once.
+// found no token mint at once. The client that sends them ends each call at the shared wait's
+// give-up (serve).
 func (f *limitGitHub) holdMints(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -165,7 +195,7 @@ func (f *limitGitHub) count(parts ...string) int {
 
 func (f *limitGitHub) newClient(t *testing.T, options ...Option) *Client {
 	t.Helper()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.limits", PEM: pemText}, f.server.URL, options...)
 	if err != nil || client == nil {
 		t.Fatalf("new client: %v", err)
@@ -174,22 +204,24 @@ func (f *limitGitHub) newClient(t *testing.T, options ...Option) *Client {
 }
 
 // twoProcesses is two clients on one database, each through a pool of its own, as two Dispatch
-// processes hold them, both calling one GitHub.
-func twoProcesses(t *testing.T, fake *limitGitHub) (database *store.Store, a, b *Client) {
+// processes hold them, both calling one GitHub, and each built with options as well.
+func twoProcesses(t *testing.T, fake *limitGitHub, options ...Option) (database *store.Store, a, b *Client) {
 	t.Helper()
 	database = storetest.Open(t)
-	a = fake.newClient(t, WithLimits(ratelimit.New(database.Pool)))
-	b = fake.newClient(t, WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool)))
+	a = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(database.Pool))}, options...)...)
+	b = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool))}, options...)...)
 	return database, a, b
 }
 
-// passLimits moves every recorded limit's end into the past, as waiting GitHub's wait out would.
-func passLimits(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-		t.Fatalf("move the recorded limits back: %v", err)
-	}
-}
+// stagedAhead is how far past the database's clock a row of this package stages the end of a
+// rate limit the client judges against that clock (github_rate_limits.until): a limit a row
+// records itself (ratelimit.Store.Record) or holds on (ratelimittest.HoldLimits). It is staged
+// state for the product's clock, not a wait: longer than any `go test -timeout` CI gives this
+// package, so the limit is still in force when the row's later request is made however slow the
+// row is.
+const stagedAhead = 24 * time.Hour
+
+const stagedRetryAfter = "3600"
 
 // requireHeld requires err to be a limit recorded by the other process: no request was sent.
 func requireHeld(t *testing.T, err error, what string) {
@@ -202,26 +234,31 @@ func requireHeld(t *testing.T, err error, what string) {
 
 // Which scope a rate-limited query is recorded under is which of GitHub's two limits it is.
 //
-// A primary limit is the App's GraphQL points spent, which GitHub budgets apart from the REST
-// calls made with the same token: it holds every process's queries and leaves every process's
-// REST reads going. A secondary limit -- too many points a minute, too many requests at once --
+// A primary limit is the installation's GraphQL points spent, which GitHub budgets apart from the
+// REST calls made with the same token and apart from the App's other installations: it holds every
+// process's queries with that installation's tokens and leaves every process's REST reads going.
+// A secondary limit -- too many points a minute, too many requests at once --
 // GitHub shares between REST and GraphQL, so it holds the installation whose token met it,
 // REST reads and all, and it is recorded with the doubling backoff GitHub asks of a client that
 // keeps meeting one (a strike), where a primary limit ends at GitHub's own reset.
 //
-// Each shape here is one GitHub answers a limited query with, at either status.
+// Each shape here is one GitHub answers a limited query with, at either status. A 3,600-second
+// Retry-After is staged state long enough for the other process to read the hold. Where GitHub
+// names no wait, the row checks the recorded minute and then holds it for stagedAhead
+// (ratelimittest.HoldLimits).
 func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
-	reset := strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10)
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	primary := `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`
 	wording := `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}`
 	// GitHub answers a secondary limit at 403 with its REST-shaped body as readily, the wording
 	// in the top-level message and no retry-after of any kind, which its documentation says may
 	// be absent.
-	restWording := `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`
 	cases := []struct {
 		name      string
 		answer    graphQLAnswer
 		secondary bool
+		// unnamed is an answer that names no wait, which GitHub's minute stands for.
+		unnamed bool
 	}{{
 		name:   "the budget spent, at 200",
 		answer: graphQLAnswer{status: http.StatusOK, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, body: primary},
@@ -230,16 +267,18 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 		answer: graphQLAnswer{status: http.StatusForbidden, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, body: primary},
 	}, {
 		name:      "a secondary limit with a retry-after, at 200",
-		answer:    graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": "60"}, body: wording},
+		answer:    graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": stagedRetryAfter}, body: wording},
 		secondary: true,
 	}, {
 		name:      "a secondary limit worded alone, at 403",
 		answer:    graphQLAnswer{status: http.StatusForbidden, body: wording},
 		secondary: true,
+		unnamed:   true,
 	}, {
 		name:      "a secondary limit in the body's own message, at 403",
-		answer:    graphQLAnswer{status: http.StatusForbidden, body: restWording},
+		answer:    graphQLAnswer{write: func(w http.ResponseWriter) { githubtest.WriteSecondaryLimit(w, "") }},
 		secondary: true,
+		unnamed:   true,
 	}}
 	for _, shape := range cases {
 		t.Run(shape.name, func(t *testing.T) {
@@ -255,7 +294,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 				t.Fatalf("B's token: %v", err)
 			}
 			installation := InstallationScope(7)
-			want := GraphQLScope
+			want := GraphQLInstallationScope(7)
 			if shape.secondary {
 				want = installation
 			}
@@ -275,8 +314,8 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("github_rate_limits holds no limit under %s: %v, %v", want, found, err)
 			}
-			if recorded.Wait <= 0 {
-				t.Errorf("the limit under %s has %s left, want GitHub's own wait still in force", want, recorded.Wait)
+			if wait := ratelimittest.RecordedWait(t, database, want); wait <= 0 {
+				t.Errorf("the limit under %s was recorded for %s, want GitHub's own wait", want, wait)
 			}
 			wantStrikes := 0
 			if shape.secondary {
@@ -286,13 +325,18 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 				t.Errorf("the limit under %s records %d strikes, want %d: a secondary limit is struck, so the next one doubles its wait, and a primary limit is recorded and ends at GitHub's own reset",
 					want, recorded.Strikes, wantStrikes)
 			}
-			if other := GraphQLScope; shape.secondary {
-				if _, found, err := limits.Get(ctx, other); err != nil || found {
-					t.Errorf("a secondary limit was recorded under %s as well: %v, %v; GitHub shares it with the installation's REST calls", other, found, err)
+			for _, other := range []string{GraphQLScope, installation, GraphQLInstallationScope(7)} {
+				// A secondary limit holds the App's scope too (TestASecondaryLimitHoldsEveryReadersQueries).
+				if other == want || (shape.secondary && other == GraphQLScope) {
+					continue
 				}
-			} else if _, found, err := limits.Get(ctx, installation); err != nil || found {
-				t.Errorf("a primary GraphQL limit was recorded under %s as well: %v, %v; the GraphQL budget is not the installation's REST budget",
-					installation, found, err)
+				if _, found, err := limits.Get(ctx, other); err != nil || found {
+					t.Errorf("the limit was recorded under %s as well: %v, %v; a secondary limit is the installation's and the App's, shared with the installation's REST calls, and a primary one the installation's GraphQL budget alone",
+						other, found, err)
+				}
+			}
+			if shape.unnamed {
+				ratelimittest.HoldLimits(t, database, stagedAhead)
 			}
 
 			// What the other process may still do under that installation: its REST reads go on
@@ -303,10 +347,98 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 			} else if err != nil || status != http.StatusOK {
 				t.Fatalf("B's REST read inside a primary GraphQL limit: status %d, %v; want GitHub's own answer", status, err)
 			}
-			// Either limit holds the other process's queries: GraphQL's own scope holds them,
-			// and so does the installation's, which every query is sent under.
+			// Either limit holds the other process's queries with that installation's token: the
+			// installation's GraphQL scope holds them, and so does the installation's own, which
+			// every query is sent under.
 			_, _, _, err = b.GraphQL(ctx, tokenB, "query { viewer { login } }", nil)
 			requireHeld(t, err, "B's query inside the limit A met")
+		})
+	}
+}
+
+// A primary GraphQL limit is held for the installation whose token met it, as GitHub counts the
+// points: per installation (client.go's recordGraphQLLimit names the sources). Its scope is
+// `graphql:installation:<id>`, a key every process and every release reads in
+// github_rate_limits, so the row pins it. The other process's query with that installation's
+// token is held, and its query with another installation's token is sent. A limit met with a
+// token this client did not mint names no installation, so it still holds the App's scope,
+// GraphQLScope, and with it every query, the other installation's too. Negative control: a
+// primary limit recorded under GraphQLScope again holds installation 8's query, and the row
+// fails.
+func TestAGraphQLLimitHoldsTheInstallationScopeOfTheTokenThatMetIt(t *testing.T) {
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	spent := graphQLAnswer{status: http.StatusOK, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset},
+		body: `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`}
+	answered := graphQLAnswer{status: http.StatusOK, body: `{"data":{"viewer":{"login":"dispatch"}}}`}
+	const query = "query { viewer { login } }"
+	for _, row := range []struct {
+		name string
+		// minted is whether A meets the limit with a token it minted, installation 7's.
+		minted bool
+		// scope is the scope the limit is recorded under, and heldOther whether it holds B's
+		// query with installation 8's token.
+		scope     string
+		heldOther bool
+	}{
+		{name: "met with installation 7's token", minted: true, scope: "graphql:installation:7"},
+		{name: "met with a token that names no installation", scope: GraphQLScope, heldOther: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := startLimitGitHub(t)
+			database, a, b := twoProcesses(t, fake)
+			ctx := context.Background()
+			tokenA := "ghs_not_minted_here"
+			if row.minted {
+				var err error
+				if tokenA, err = a.Token(ctx, 7); err != nil {
+					t.Fatalf("A's token of installation 7: %v", err)
+				}
+			}
+			seven, err := b.Token(ctx, 7)
+			if err != nil {
+				t.Fatalf("B's token of installation 7: %v", err)
+			}
+			eight, err := b.Token(ctx, 8)
+			if err != nil {
+				t.Fatalf("B's token of installation 8: %v", err)
+			}
+
+			fake.answerGraphQL(spent)
+			_, _, _, err = a.GraphQL(ctx, tokenA, query, nil)
+			if limited, ok := AsRateLimit(err); !ok || limited.Held {
+				t.Fatalf("A's limited query: err = %v, want GitHub's own limit", err)
+			} else if limited.Scope != row.scope {
+				t.Errorf("A's limit names scope %q, want %q", limited.Scope, row.scope)
+			}
+			limits := ratelimit.New(database.Pool)
+			for _, scope := range []string{GraphQLScope, "graphql:installation:7", "graphql:installation:8", InstallationScope(7)} {
+				_, found, err := limits.Get(ctx, scope)
+				if err != nil {
+					t.Fatalf("read the limit under %s: %v", scope, err)
+				}
+				if found != (scope == row.scope) {
+					t.Errorf("github_rate_limits holds a limit under %s: %v; want one under %s alone", scope, found, row.scope)
+				}
+			}
+
+			fake.answerGraphQL(answered)
+			_, _, _, err = b.GraphQL(ctx, seven, query, nil)
+			requireHeld(t, err, "B's query with installation 7's token")
+			sent := fake.count("POST /graphql", eight)
+			_, status, _, err := b.GraphQL(ctx, eight, query, nil)
+			if row.heldOther {
+				requireHeld(t, err, "B's query with installation 8's token, inside a limit no installation names")
+				if got := fake.count("POST /graphql", eight); got != sent {
+					t.Fatalf("GitHub got %d queries with installation 8's token inside the App's limit, want none", got-sent)
+				}
+				return
+			}
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("B's query with installation 8's token: status %d, %v; want GitHub's own answer, since installation 7's limit is not installation 8's", status, err)
+			}
+			if got := fake.count("POST /graphql", eight); got != sent+1 {
+				t.Fatalf("GitHub got %d queries with installation 8's token, want the one B sent", got-sent)
+			}
 		})
 	}
 }
@@ -326,7 +458,6 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10)
 	spent := `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`
-	secondaryLimit := `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
 	dataMarker := "a-private-repositorys-own-data-4324"
 	lastPoint := `{"data":{"viewer":{"login":"` + dataMarker + `"}}}`
 	// GitHub can answer a query's errors beside what data it read; the cause holds the errors.
@@ -376,9 +507,11 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 		// absent is text of GitHub's answer the cause must not hold.
 		absent []string
 	}{{
+		// The limit is recorded for stagedAhead, so it is still in force when the request is
+		// made however slow the row is.
 		name: "a REST request a recorded limit holds",
 		prepare: func(t *testing.T, limits *ratelimit.Store, _ *limitGitHub) {
-			if err := limits.Record(context.Background(), InstallationScope(7), time.Minute); err != nil {
+			if _, err := limits.Record(context.Background(), InstallationScope(7), stagedAhead, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record the installation's limit: %v", err)
 			}
 		},
@@ -387,7 +520,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 	}, {
 		name: "a query a recorded GraphQL limit holds before it is sent",
 		prepare: func(t *testing.T, limits *ratelimit.Store, _ *limitGitHub) {
-			if err := limits.Record(context.Background(), GraphQLScope, time.Minute); err != nil {
+			if _, err := limits.Record(context.Background(), GraphQLScope, stagedAhead, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record the GraphQL limit: %v", err)
 			}
 		},
@@ -435,7 +568,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 		// GitHub asks for a second, and the strike holds the installation a minute at least.
 		name: "a query GitHub answers 403 with a secondary limit, which its strike holds past GitHub's own wait",
 		prepare: func(_ *testing.T, _ *ratelimit.Store, fake *limitGitHub) {
-			fake.answerGraphQL(graphQLAnswer{status: http.StatusForbidden, header: map[string]string{"Retry-After": "1"}, body: secondaryLimit})
+			fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) { githubtest.WriteSecondaryLimit(w, "1") }})
 		},
 		request: query,
 		sent:    true,
@@ -464,7 +597,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 			tc.prepare(t, limits, fake)
 			requests := fake.count()
 
-			ctx, attempt := githubreads.Begin(context.Background())
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
 			err = tc.request(ctx, client, token)
 			sentRequests := 0
 			if tc.sent {
@@ -490,7 +623,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 // A limit GitHub answered a query with at 200 is noted with GitHub's wording of the limit alone,
 // whatever builds the note: the body of such an answer is the query's data, which GET /healthz
 // would serve with no credential. GraphQLRateLimit builds such a limit with that wording and no
-// Body (answeredLimit), and limitNoted, the client's note of a limit GitHub answered, which GraphQL
+// Body, and limitNoted, the client's note of a limit GitHub answered, which GraphQL
 // notes every limit it reads with (TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt), carries
 // the limit's text; here it is given each limit as GraphQLRateLimit reads it from the header and
 // the body the query was answered with. At any other status the body is GitHub's refusal, which
@@ -553,7 +686,7 @@ func TestALimitNotedAt200NeverCarriesTheQuerysData(t *testing.T) {
 	}
 }
 
-// RateLimitError is an exported struct any package can build, not only answeredLimit, and its
+// RateLimitError is an exported struct any package can build, and its
 // text reaches GET /healthz as a cause, served with no credential, however a loop wraps and notes
 // it. At a 2xx status a Body is the data the request asked for -- a private repository's, or an
 // installation token the mint answers 201 with -- so neither the error's text nor the client's
@@ -585,14 +718,14 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 				t.Fatalf("the limit reads %q, want %q, which holds no 2xx body", text, want)
 			}
 
-			ctx, attempt := githubreads.Begin(context.Background())
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
 			githubreads.NoteFailure(ctx, limited)
 			if _, failed, cause := attempt.Outcome(); !failed || cause != want || strings.Contains(cause, marker) {
 				t.Fatalf("the attempt failed %v with the cause %q, want the limit's text %q, which holds no 2xx body", failed, cause, want)
 			}
 
 			noted := "POST " + target + ": " + want
-			ctx, attempt = githubreads.Begin(context.Background())
+			ctx, attempt = githubreads.Begin(context.Background(), githubreads.CIReconcile)
 			githubreads.NoteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 			if _, failed, cause := attempt.Outcome(); !failed || cause != noted || strings.Contains(cause, marker) {
 				t.Fatalf("the attempt failed %v with the client's note %q, want %q, which holds no 2xx body", failed, cause, noted)
@@ -605,7 +738,7 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 // "<step>: %w"), and where that note is the first on its attempt, before any note the client
 // makes, the error's own text is the cause GET /healthz serves with no credential. A limit GitHub
 // answered a query with at 200 is such an error, and the body of that answer is the query's data.
-// The error holds GitHub's wording of the limit in place of that body (answeredLimit), so neither
+// The error holds GitHub's wording of the limit in place of that body, so neither
 // its text nor the cause carries the data whichever note comes first, and the loop still finds
 // the limit and its wait in the chain.
 func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *testing.T) {
@@ -634,7 +767,7 @@ func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *t
 				t.Fatalf("GraphQLRateLimit read no limit in %s", row.body)
 			}
 			err := fmt.Errorf("%s: %w", step, limited)
-			ctx, attempt := githubreads.Begin(context.Background())
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
 			githubreads.NoteFailure(ctx, err)
 
 			want := fmt.Sprintf("%s: rate-limited by GitHub (status 200), next request in %s: %s", step, limited.Wait, row.wording)
@@ -654,41 +787,180 @@ func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *t
 // GitHub budgets an installation, not a process. A limit one process meets reading under an
 // installation's token holds the other process's reads under that installation, with no request,
 // and leaves the App's own calls alone; once the limit's end has passed, the other reads again.
+//
+// Whether it holds the other process's GraphQL queries too depends on the limit. GitHub budgets an
+// installation's REST calls apart from its GraphQL points ("The REST API also has a separate
+// primary rate limit", https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api),
+// so a primary REST limit, answered 403 or 429, leaves the queries going. A secondary limit,
+// which GitHub shares between the two, holds them for its own wait, however long a primary REST
+// limit beside it lasts; GitHub's secondary wording makes a limit secondary with no requests
+// remaining too. A limit whose kind no reader can tell, one the build before this one recorded,
+// holds them as well. That build reads the installation's row before its REST calls and its
+// queries, and a limit of either kind that this build records holds it there.
+//
+// Each row runs twice: on an empty ledger, and on a row of the installation that the build before
+// this one recorded and whose limit has passed, as a roll can leave it. A passed limit of unknown
+// kind holds nothing. A live one holds B's query whatever this build met: the build before this
+// one records it while A's 429 primary limit is on its way, or after it is recorded.
 func TestAnInstallationsLimitMetByOneProcessHoldsTheOthersReads(t *testing.T) {
-	fake := startLimitGitHub(t)
-	database, a, b := twoProcesses(t, fake)
-	ctx := context.Background()
-	tokenA, err := a.Token(ctx, 7)
-	if err != nil {
-		t.Fatalf("A's token: %v", err)
+	const query = "query { viewer { login } }"
+	const path = "/repos/acme/web/pulls/1"
+	secondary := func(remaining bool) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			if remaining {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+			}
+			githubtest.WriteSecondaryLimit(w, stagedRetryAfter)
+		}
 	}
-	tokenB, err := b.Token(ctx, 7)
-	if err != nil {
-		t.Fatalf("B's token: %v", err)
+	primary429 := func(w http.ResponseWriter) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("Retry-After", stagedRetryAfter)
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 	}
+	for _, row := range []struct {
+		name string
+		// meet leaves a limit of installation 7 in the ledger: A meets it, the build before this
+		// one recorded it, or both.
+		meet func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string)
+		// queries is whether B's query with the installation's token is sent inside the limit.
+		queries bool
+		// queryWait, where set, is the longest wait B's held query may have left, shorter than
+		// what B's REST read has left, and the wait the installation's shared end was recorded with.
+		queryWait time.Duration
+	}{{
+		name: "a primary limit on a REST read",
+		meet: func(t *testing.T, fake *limitGitHub, _ *store.Store, a *Client, tokenA string) {
+			fake.limit(path)
+			readLimited(t, a, tokenA, http.StatusForbidden)
+		},
+		queries: true,
+	}, {
+		name: "a primary limit GitHub answers 429",
+		meet: func(t *testing.T, fake *limitGitHub, _ *store.Store, a *Client, tokenA string) {
+			fake.limitWith(path, primary429)
+			readLimited(t, a, tokenA, http.StatusTooManyRequests)
+		},
+		queries: true,
+	}, {
+		name: "a secondary limit on a REST read",
+		meet: func(t *testing.T, fake *limitGitHub, _ *store.Store, a *Client, tokenA string) {
+			fake.limitWith(path, secondary(false))
+			readLimited(t, a, tokenA, http.StatusForbidden)
+		},
+	}, {
+		name: "a secondary limit on a REST read with no requests remaining",
+		meet: func(t *testing.T, fake *limitGitHub, _ *store.Store, a *Client, tokenA string) {
+			fake.limitWith(path, secondary(true))
+			readLimited(t, a, tokenA, http.StatusForbidden)
+		},
+	}, {
+		name: "a primary limit on a REST read, then a shorter secondary limit on a query",
+		meet: func(t *testing.T, fake *limitGitHub, _ *store.Store, a *Client, tokenA string) {
+			fake.limit(path)
+			readLimited(t, a, tokenA, http.StatusForbidden)
+			fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) { githubtest.WriteSecondaryLimit(w, "600") }})
+			_, _, _, err := a.GraphQL(context.Background(), tokenA, query, nil)
+			if limited, ok := AsRateLimit(err); !ok || limited.Held || limited.Wait > 600*time.Second {
+				t.Fatalf("A's query inside the primary REST limit: err = %v, want GitHub's secondary limit of at most 600s, not the REST limit's", err)
+			}
+		},
+		queryWait: 600 * time.Second,
+	}, {
+		name: "a limit the build before this one recorded",
+		meet: func(t *testing.T, _ *limitGitHub, database *store.Store, _ *Client, _ string) {
+			ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), stagedAhead)
+		},
+	}, {
+		name: "a primary limit GitHub answers 429 while a limit the build before this one recorded is live",
+		meet: func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string) {
+			fake.limitWith(path, func(w http.ResponseWriter) {
+				ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), stagedAhead)
+				primary429(w)
+			})
+			readLimited(t, a, tokenA, http.StatusTooManyRequests)
+		},
+	}, {
+		name: "a primary limit GitHub answers 429, then a limit the build before this one recorded",
+		meet: func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string) {
+			fake.limitWith(path, primary429)
+			readLimited(t, a, tokenA, http.StatusTooManyRequests)
+			ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), stagedAhead)
+		},
+	}} {
+		for _, passed := range []bool{false, true} {
+			name := row.name
+			if passed {
+				name += ", over a limit the build before this one recorded that passed"
+			}
+			t.Run(name, func(t *testing.T) {
+				fake := startLimitGitHub(t)
+				database, a, b := twoProcesses(t, fake)
+				ctx := context.Background()
+				tokenA, err := a.Token(ctx, 7)
+				if err != nil {
+					t.Fatalf("A's token: %v", err)
+				}
+				tokenB, err := b.Token(ctx, 7)
+				if err != nil {
+					t.Fatalf("B's token: %v", err)
+				}
+				if passed {
+					ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), time.Minute)
+					ratelimittest.PassLimits(t, database)
+				}
 
-	fake.limit("/repos/acme/web/pulls/1")
-	if _, status, _, err := a.Read(ctx, tokenA, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusForbidden {
-		t.Fatalf("A's limited read: status %d, %v; want GitHub's 403", status, err)
-	}
-	_, _, _, err = b.Read(ctx, tokenB, "/repos/acme/web/issues/2")
-	requireHeld(t, err, "B's read under the same installation")
-	_, _, _, err = b.GraphQL(ctx, tokenB, "query { viewer { login } }", nil)
-	requireHeld(t, err, "B's GraphQL query under the same installation")
-	if got := fake.count("Bearer " + tokenB); got != 0 {
-		t.Fatalf("GitHub got %d requests under B's token inside the installation's limit, want none", got)
-	}
-	if _, err := b.ListInstallations(ctx); err != nil {
-		t.Fatalf("B's App call inside an installation's limit: %v, want GitHub's answer", err)
-	}
+				row.meet(t, fake, database, a, tokenA)
+				_, _, _, err = b.Read(ctx, tokenB, "/repos/acme/web/issues/2")
+				requireHeld(t, err, "B's read under the same installation")
+				read, _ := AsRateLimit(err)
+				_, status, _, err := b.GraphQL(ctx, tokenB, query, nil)
+				queries := 0
+				if row.queries {
+					queries = 1
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("B's query inside a primary REST limit: status %d, %v; want GitHub's 200", status, err)
+					}
+				} else {
+					requireHeld(t, err, "B's query under the same installation")
+				}
+				if held, _ := AsRateLimit(err); row.queryWait > 0 && (held.Wait > row.queryWait || read.Wait <= row.queryWait) {
+					t.Fatalf("B's query is held %s and its REST read %s; want the query held at most the secondary limit's %s, and the read longer",
+						held.Wait, read.Wait, row.queryWait)
+				}
+				if recorded := ratelimittest.RecordedSharedWait(t, database, InstallationScope(7)); row.queryWait > 0 && recorded != row.queryWait {
+					t.Fatalf("the installation's shared end was recorded with a wait of %s; want exactly the secondary limit's %s", recorded, row.queryWait)
+				}
+				if got, sent := fake.count("Bearer "+tokenB), fake.count("POST /graphql", "Bearer "+tokenB); got != queries || sent != queries {
+					t.Fatalf("GitHub got %d requests under B's token inside the installation's limit, %d of them queries; want %d, a query", got, sent, queries)
+				}
+				if wait := ratelimittest.WaitAsTheEarlierRelease(t, database, InstallationScope(7)); wait <= 0 {
+					t.Fatalf("the build before this one reads a wait of %s on the installation's row; want the limit, which holds its REST calls and queries", wait)
+				}
+				if _, err := b.ListInstallations(ctx); err != nil {
+					t.Fatalf("B's App call inside an installation's limit: %v, want GitHub's answer", err)
+				}
 
-	fake.limit("")
-	passLimits(t, database)
-	if _, status, _, err := b.Read(ctx, tokenB, "/repos/acme/web/issues/2"); err != nil || status != http.StatusOK {
-		t.Fatalf("B's read once the limit passed: status %d, %v; want GitHub's 200", status, err)
+				fake.limit("")
+				ratelimittest.PassLimits(t, database)
+				if _, status, _, err := b.Read(ctx, tokenB, "/repos/acme/web/issues/2"); err != nil || status != http.StatusOK {
+					t.Fatalf("B's read once the limit passed: status %d, %v; want GitHub's 200", status, err)
+				}
+				if got := fake.count("GET /repos/acme/web/issues/2 Bearer " + tokenB); got != 1 {
+					t.Fatalf("GitHub got B's read %d times once the limit passed, want once", got)
+				}
+			})
+		}
 	}
-	if got := fake.count("GET /repos/acme/web/issues/2 Bearer " + tokenB); got != 1 {
-		t.Fatalf("GitHub got B's read %d times once the limit passed, want once", got)
+}
+
+// readLimited is A's read of the path the row limited, which GitHub answers with the limit at
+// status.
+func readLimited(t *testing.T, a *Client, token string, status int) {
+	t.Helper()
+	if _, got, _, err := a.Read(context.Background(), token, "/repos/acme/web/pulls/1"); err != nil || got != status {
+		t.Fatalf("A's limited read: status %d, %v; want GitHub's %d", got, err, status)
 	}
 }
 
@@ -731,10 +1003,13 @@ func TestATokenMintedBeforeARefreshStaysUnderItsInstallationsLimit(t *testing.T)
 }
 
 // Two callers that find no token for an installation at once both mint, and each token is under
-// the installation's limit: the second mint to land does not drop the first's scope.
+// the installation's limit: the second mint to land does not drop the first's scope. GitHub holds
+// the first mint until the second arrives, however late a loaded machine starts the second, so
+// A's calls end at the shared wait's give-up (githubtest.RequestDeadlineAtTheGiveUp), not at
+// RequestTimeout, which would end the held mint as GitHub's failure.
 func TestTwoConcurrentFirstMintsForOneInstallationAreBothUnderItsLimit(t *testing.T) {
 	fake := startLimitGitHub(t)
-	_, a, b := twoProcesses(t, fake)
+	_, a, b := twoProcesses(t, fake, WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	ctx := context.Background()
 	fake.holdMints(2)
 	tokens := make([]string, 2)
@@ -743,7 +1018,12 @@ func TestTwoConcurrentFirstMintsForOneInstallationAreBothUnderItsLimit(t *testin
 	for i := range tokens {
 		minting.Go(func() { tokens[i], errs[i] = a.Token(ctx, 7) })
 	}
-	minting.Wait()
+	minted := make(chan struct{})
+	go func() {
+		minting.Wait()
+		close(minted)
+	}()
+	testwait.Receive(t, "both of A's concurrent mints to answer, which GitHub holds until two have arrived", minted)
 	for i, err := range errs {
 		if err != nil {
 			t.Fatalf("A's concurrent mint %d: %v", i, err)
@@ -816,8 +1096,8 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 
 	fake.limit("/app/installations/9/access_tokens")
 	_, err = a.Token(ctx, 9)
-	if limited, ok := AsRateLimit(err); !ok || limited.Held || limited.Status != http.StatusForbidden || limited.Wait != time.Minute {
-		t.Fatalf("A's limited mint: err = %v, want GitHub's own 403 as a *RateLimitError of a minute", err)
+	if limited, ok := AsRateLimit(err); !ok || limited.Held || limited.Status != http.StatusForbidden || limited.Wait != time.Hour {
+		t.Fatalf("A's limited mint: err = %v, want GitHub's own 403 as a *RateLimitError of an hour", err)
 	}
 	requests := fake.count()
 	_, err = b.Token(ctx, 9)
@@ -834,7 +1114,7 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 	}
 
 	fake.limit("")
-	passLimits(t, database)
+	ratelimittest.PassLimits(t, database)
 	if _, err := b.Token(ctx, 9); err != nil {
 		t.Fatalf("B's token mint once the limit passed: %v", err)
 	}
@@ -844,16 +1124,21 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 }
 
 // endingLimits is the shared ledger of a caller whose time ends while GitHub's limit is being
-// recorded: Record first ends the caller's context, as a CI reconcile pass's bound falls just
+// recorded: each record first ends the caller's context, as a CI reconcile pass's bound falls just
 // after GitHub answers, and then records through the real ledger.
 type endingLimits struct {
 	Limits
 	end context.CancelFunc
 }
 
-func (l endingLimits) Record(ctx context.Context, scope string, wait time.Duration) error {
+func (l endingLimits) Record(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
 	l.end()
-	return l.Limits.Record(ctx, scope, wait)
+	return l.Limits.Record(ctx, scope, wait, cause)
+}
+
+func (l endingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	l.end()
+	return l.Limits.RecordRESTPrimary(ctx, scope, wait, cause)
 }
 
 // A limit GitHub answers reaches the ledger every process shares even when its caller's time
@@ -883,7 +1168,7 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	}
 }
 
-// The webhook redelivery sweep's own backoff doubles to an hour under its own scope; the App's
+// The webhook redelivery sweep's own backoff doubles to 64 minutes under its own scope; the App's
 // token mints obey only GitHub's own wait, so a strike against redelivery never holds them.
 func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 	fake := startLimitGitHub(t)
@@ -891,7 +1176,7 @@ func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 	limits := ratelimit.New(database.Pool)
 	ctx := context.Background()
 	for range 7 {
-		if _, err := limits.Strike(ctx, "redelivery", time.Minute); err != nil {
+		if _, err := limits.Strike(ctx, "redelivery", time.Minute, githubrate.CauseOwnBackoff); err != nil {
 			t.Fatalf("strike: %v", err)
 		}
 	}
@@ -909,7 +1194,7 @@ func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 func TestAnUnreadableLimitLetsTheRequestGo(t *testing.T) {
 	fake := startLimitGitHub(t)
 	gone := storetest.SecondProcess(t, storetest.Open(t))
-	gone.Pool.Close()
+	testwait.Returns(t, "every connection of the second process's pool to come back, so the pool closes", gone.Pool.Close)
 	client := fake.newClient(t, WithLimits(ratelimit.New(gone.Pool)))
 	if _, err := client.Token(context.Background(), 7); err != nil {
 		t.Fatalf("token mint with the limits unreadable: %v", err)
@@ -966,5 +1251,49 @@ func TestARepositorysInstallationIsLookedUpAgainAfterTheTTL(t *testing.T) {
 	}
 	if got := fake.count("GET /repos/acme/web/installation"); got != 2 {
 		t.Fatalf("installation lookups past the TTL = %d, want 2", got)
+	}
+}
+
+// As a precaution, Dispatch pauses every installation's GraphQL reads for GitHub's indicated
+// wait after an installation meets a secondary limit. This is not a claim about GitHub's scope.
+// Without the shared cooldown, B's request with installation 8's token would be sent.
+func TestASecondaryLimitHoldsEveryReadersQueries(t *testing.T) {
+	wording := `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}`
+	for _, row := range []struct {
+		name   string
+		answer graphQLAnswer
+		// wait is the hold the App's scope should carry.
+		wait time.Duration
+	}{
+		{"with a retry-after", graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": stagedRetryAfter}, body: wording}, time.Hour},
+		{"worded alone", graphQLAnswer{status: http.StatusForbidden, body: wording}, time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := startLimitGitHub(t)
+			database, a, b := twoProcesses(t, fake)
+			ctx := context.Background()
+			tokenA, err := a.Token(ctx, 7)
+			if err != nil {
+				t.Fatalf("A's token: %v", err)
+			}
+			tokenB, err := b.Token(ctx, 8)
+			if err != nil {
+				t.Fatalf("B's token: %v", err)
+			}
+			fake.answerGraphQL(row.answer)
+			if _, _, _, err := a.GraphQL(ctx, tokenA, "query { viewer { login } }", nil); err == nil {
+				t.Fatal("A's query met no limit; want GitHub's secondary limit")
+			}
+			if wait := ratelimittest.RecordedWait(t, database, GraphQLScope); wait < row.wait-time.Minute/2 || wait > row.wait+time.Minute/2 {
+				t.Fatalf("the App's scope %s holds %s, want about %s, GitHub's own wait", GraphQLScope, wait, row.wait)
+			}
+			fake.answerGraphQL(graphQLAnswer{status: http.StatusOK, body: `{"data":{"viewer":{"login":"dispatch"}}}`})
+			sent := fake.count("POST /graphql", tokenB)
+			_, _, _, err = b.GraphQL(ctx, tokenB, "query { viewer { login } }", nil)
+			requireHeld(t, err, "B's query with installation 8's token inside A's secondary limit")
+			if got := fake.count("POST /graphql", tokenB); got != sent {
+				t.Fatalf("GitHub got %d queries with installation 8's token inside the secondary limit, want none", got-sent)
+			}
+		})
 	}
 }

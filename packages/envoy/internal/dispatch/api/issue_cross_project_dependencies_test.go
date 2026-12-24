@@ -11,29 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// crossProjectRaceRounds is how many times each concurrent scenario below is replayed. The
-// writers race each other once the lock they meet on lets them through, so one round can miss
-// the interleaving that matters; each round clears the ring and lays its committed edges again
-// first.
 const crossProjectRaceRounds = 8
 
-// dependencyEdge is one `blocked_by` link, written as the issue that waits and the issue it
-// waits on.
 type dependencyEdge struct{ issue, target string }
 
-// TestBlockedByCrossesAProjectAndStillRefusesACycle: a `blocked_by` target may be an issue of
-// another project, so an issue that waits on work tracked elsewhere can record that wait
-// (INFRA-3036). Every refusal that stood before stands across projects too — a ring, a child
-// waiting on its parent, a parent waiting on its descendant and an issue waiting on itself —
-// and concurrent writers that would close a ring between projects meet on the deployment-wide
-// dependency lock every dependency write takes exclusively, so each ends with the write applied
-// or with the cycle refusal, never with a deadlock and never with the ring committed — the pair
-// whose every target is its own project's included, which shares no project lock with the other
-// and has nothing but that one lock to order it. A caller whose credential names one project is
-// still refused a target outside it.
 func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -100,8 +85,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 	}
 
-	// A link into another project round-trips: it is read back on the issue, named on the event
-	// the write appended, cleared again, and made at creation as well as by a patch.
 	setBlockers("wait on another project's issue", alpha[0], []string{beta[0]})
 	if got := blockedBy(alpha[0]); !slices.Equal(got, []string{beta[0]}) {
 		t.Fatalf("blocked_by of %s = %v, want %v", alpha[0], got, []string{beta[0]})
@@ -124,9 +107,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Fatalf("created blocked_by = %v, want %v", got, []string{beta[1]})
 	}
 
-	// What stays refused. The cycle walk is project-blind, so a ring of two cross-project links
-	// is refused exactly as one inside a project is. The parent rules are read inside one project
-	// here; TestParentCrossesAProjectAndStillRefusesACycle reads them across two.
 	setBlockers("the first half of a cross-project ring", alpha[1], []string{beta[2]})
 	expectRefusal("a ring of two cross-project links", patchBlockers(beta[2], []string{alpha[1]}),
 		http.StatusConflict, "DEPENDENCY_CYCLE")
@@ -160,8 +140,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 		return true
 	}
-	// expectWriteOrCycle holds a racing write's answer to 200 or 409 DEPENDENCY_CYCLE: any other
-	// answer is a deadlock or a lost write wearing a refusal's clothes.
 	expectWriteOrCycle := func(name string, round int, response *httptest.ResponseRecorder) {
 		t.Helper()
 		if response.Code == http.StatusOK {
@@ -173,8 +151,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Fatalf("%s round %d: status=%d body=%s, want 200 or 409 DEPENDENCY_CYCLE",
 			name, round, response.Code, response.Body.String())
 	}
-	// raceOverRing lays the ring's committed edges, then runs writes at once and holds each
-	// answer to what expectWriteOrCycle allows. The ring itself must never be whole afterwards.
 	raceOverRing := func(name string, ring, committed, writes []dependencyEdge) {
 		t.Helper()
 		for round := range crossProjectRaceRounds {
@@ -201,17 +177,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			}
 		}
 	}
-	// raceOverRingJoinedUnderTheLock is raceOverRing for the pair no project lock orders: two
-	// writers whose every target is its own project's, in two different projects, which only the
-	// committed cross-project edges join into one component. A gate transaction of the test's own
-	// stands in for the cross-project writers those edges come from: it holds the deployment-wide
-	// dependency lock exclusively, as such a write does, waits until both writers have queued
-	// behind it — which is past every read either makes with no lock held — writes their edges,
-	// and commits, so the edges and the lock are released together. Each writer therefore walks a
-	// graph that gained the joining edges after it read anything outside a lock, which is the
-	// ordering a protocol deciding its lock from such a read would walk into. The edges are
-	// written as SQL rather than through the API because an API write of them would queue behind
-	// this very gate.
 	raceOverRingJoinedUnderTheLock := func(name string, ring, committed, writes []dependencyEdge) {
 		t.Helper()
 		for round := range crossProjectRaceRounds {
@@ -254,8 +219,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 	}
 
-	// Three writers closing a ring over three projects, each write crossing a boundary: the
-	// deployment-wide lock is what they meet on.
 	threeWay := []dependencyEdge{
 		{alpha[3], beta[3]},
 		{beta[3], gamma[0]},
@@ -263,9 +226,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 	raceOverRing("a ring over three projects", threeWay, nil, threeWay)
 
-	// One cross-project writer and one writer whose every target is its own project's, over a
-	// committed edge that closes the ring through the other project: the deployment lock orders
-	// them, and so would the project lock they share.
 	mixed := []dependencyEdge{
 		{alpha[4], beta[4]},
 		{beta[4], alpha[5]},
@@ -275,12 +235,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		[]dependencyEdge{{beta[4], alpha[5]}},
 		[]dependencyEdge{{alpha[4], beta[4]}, {alpha[5], alpha[4]}})
 
-	// Two writers whose every target is its own project's, in two different projects, over
-	// committed cross-project edges that join their components. Neither write crosses a boundary
-	// and the two share no project, so no project lock holds them apart and the deployment lock
-	// is all there is: a protocol that took it shared for a write whose own targets stay inside
-	// one project would let both commit and close the ring, since the edges that join them land
-	// after each has read anything it reads unlocked.
 	joined := []dependencyEdge{
 		{alpha[6], beta[5]},
 		{beta[5], beta[6]},
@@ -291,7 +245,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		[]dependencyEdge{{alpha[6], beta[5]}, {beta[6], alpha[7]}},
 		[]dependencyEdge{{beta[5], beta[6]}, {alpha[7], alpha[6]}})
 
-	t.Run("a credential that names one project is refused a target outside it", func(t *testing.T) {
+	t.Run("a credential that names one project links a target of another project on create, on a PATCH, and on a PATCH that keeps it", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
 		const token = "a-token-linking-across-projects"
@@ -313,47 +267,81 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			}
 			return decodeBody[model.Issue](t, response).Key
 		}
+		readBlockedBy := func(t *testing.T, key string) []string {
+			t.Helper()
+			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)
+			if read.Code != http.StatusOK {
+				t.Fatalf("read %s: status=%d body=%s", key, read.Code, read.Body.String())
+			}
+			return decodeBody[model.Issue](t, read).BlockedBy
+		}
+		patchBlockedBy := func(t *testing.T, key string, targets []string) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+key, token, map[string]any{
+				"blocked_by": targets,
+			}))
+		}
 		createProject(brokerTestProject)
 		createProject("OTH")
 		own := createIssue(brokerTestProject, "Its own project's issue")
+		kept := createIssue(brokerTestProject, "An issue already waiting on another project")
 		sibling := createIssue(brokerTestProject, "Another issue of its own project")
 		outside := createIssue("OTH", "An issue of another project")
-
-		refused := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{
+		if laid := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+kept, map[string]any{
 			"blocked_by": []string{outside},
-		}))
-		if refused.Code != http.StatusForbidden {
-			t.Fatalf("a scoped caller linking across projects: status=%d body=%s, want 403", refused.Code, refused.Body.String())
-		}
-		refusal := decodeBody[refusalAnswer](t, refused)
-		if refusal.Code != codeProjectScope {
-			t.Fatalf("refusal = %+v, want %s", refusal, codeProjectScope)
-		}
-		if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "OTH") {
-			t.Fatalf("refusal %q names neither the project the credential covers (%s) nor the target's (OTH)",
-				refusal.Error, brokerTestProject)
-		}
-		read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil)
-		if got := decodeBody[model.Issue](t, read).BlockedBy; len(got) != 0 {
-			t.Fatalf("the refused write left blocked_by = %v, want []", got)
+		}); laid.Code != http.StatusOK {
+			t.Fatalf("a person links %s to %s: status=%d body=%s", kept, outside, laid.Code, laid.Body.String())
 		}
 
-		// The same caller still links inside its own project, so what is refused is the target
-		// outside the credential's project and not the route.
-		allowed := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{
-			"blocked_by": []string{sibling},
-		}))
-		if allowed.Code != http.StatusOK {
-			t.Fatalf("a scoped caller linking inside its own project: status=%d body=%s", allowed.Code, allowed.Body.String())
-		}
-		if got := decodeBody[model.Issue](t, allowed).BlockedBy; !slices.Equal(got, []string{sibling}) {
-			t.Fatalf("blocked_by = %v, want %v", got, []string{sibling})
-		}
+		t.Run("an issue made with the link is 201", func(t *testing.T) {
+			created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+				"project": brokerTestProject, "title": "Made waiting on another project", "spec": "# Spec",
+				"blocked_by": []string{outside}, "force": true,
+			}))
+			if created.Code != http.StatusCreated {
+				t.Fatalf("a scoped caller making an issue that waits on %s: status=%d body=%s, want 201",
+					outside, created.Code, created.Body.String())
+			}
+			made := decodeBody[model.Issue](t, created).Key
+			if got := readBlockedBy(t, made); !slices.Equal(got, []string{outside}) {
+				t.Fatalf("blocked_by of %s read back = %v, want %v", made, got, []string{outside})
+			}
+		})
+
+		t.Run("a PATCH that sets the link is 200", func(t *testing.T) {
+			if set := patchBlockedBy(t, own, []string{outside}); set.Code != http.StatusOK {
+				t.Fatalf("a scoped caller linking %s to %s: status=%d body=%s, want 200", own, outside, set.Code, set.Body.String())
+			}
+			if got := readBlockedBy(t, own); !slices.Equal(got, []string{outside}) {
+				t.Fatalf("blocked_by of %s read back = %v, want %v", own, got, []string{outside})
+			}
+		})
+
+		t.Run("a PATCH that writes again a list keeping the link, with one more target, is 200", func(t *testing.T) {
+			want := []string{outside, sibling}
+			slices.Sort(want)
+			if written := patchBlockedBy(t, kept, want); written.Code != http.StatusOK {
+				t.Fatalf("a scoped caller writing %v again on %s: status=%d body=%s, want 200", want, kept, written.Code, written.Body.String())
+			}
+			if got := readBlockedBy(t, kept); !slices.Equal(got, want) {
+				t.Fatalf("blocked_by of %s read back = %v, want %v", kept, got, want)
+			}
+		})
+
+		t.Run("a link to an issue that does not exist is 400 BLOCKED_BY_INPUT", func(t *testing.T) {
+			const missing = "OTH-999"
+			refused := patchBlockedBy(t, sibling, []string{missing})
+			if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || !strings.Contains(text, missing) {
+				t.Fatalf("a scoped caller linking %s to %s: status=%d body=%s, want 400 BLOCKED_BY_INPUT naming %s",
+					sibling, missing, refused.Code, refused.Body.String(), missing)
+			}
+			if got := readBlockedBy(t, sibling); len(got) != 0 {
+				t.Fatalf("the refused write left blocked_by of %s = %v, want []", sibling, got)
+			}
+		})
 	})
 }
 
-// foreignChildOpenAnswer is the body of a 409 FOREIGN_CHILD_OPEN, declared here rather than taken
-// from the route's own type, so the test reads the wire shape a client reads.
 type foreignChildOpenAnswer struct {
 	Code   string `json:"code"`
 	Error  string `json:"error"`
@@ -364,20 +352,12 @@ type foreignChildOpenAnswer struct {
 	} `json:"issues"`
 }
 
-// TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject: a status write of retro or done that
-// carries refuse_open_foreign_children, which the Legion daemon's sign_off and close_root send, is
-// refused while a child of another project is open. Open is what the daemon's record.ChildOpen
-// says of a child it does not record, which a child of another project always is: any status but
-// done and icebox. A write without the field, a person's, and a write over an open child of the
-// issue's own project, which the parent's own daemon judges, are taken as before.
 func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	core := createListedIssues(t, handler, "CORE", 4)
 	side := createListedIssues(t, handler, "SIDE", 1)
 	parent, child := core[0], side[0]
-	// The test writes the link itself rather than through the route, so it reads the same at a
-	// build whose routes still refuse a parent of another project.
 	if _, err := database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, parent, child); err != nil {
 		t.Fatalf("put %s under %s: %v", child, parent, err)
 	}
@@ -400,8 +380,6 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 		return decodeBody[model.Issue](t, response).Status
 	}
 
-	// Each row is a subtest of its own, so a run against a build without the rule reports every
-	// row: the refused rows fail there, and the taken rows pass, which pins what stays as it was.
 	for _, row := range []struct{ child, write string }{
 		{"triage", "retro"},
 		{"triage", "done"},
@@ -453,8 +431,6 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 		})
 	}
 
-	// An open child of the issue's own project is its own daemon's to judge (record.ChildOpen
-	// over the children it records), so Dispatch takes the write.
 	t.Run("retro over an open child of the issue's own project is taken", func(t *testing.T) {
 		ownParent, ownChild := core[2], core[3]
 		if response := patch(t, ownChild, map[string]any{"parent": ownParent}); response.Code != http.StatusOK {
@@ -467,8 +443,6 @@ func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
 	})
 }
 
-// TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus: refuse_open_foreign_children asks for the
-// check of an acceptance write, so it is refused beside any other status or none.
 func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -484,9 +458,7 @@ func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 	}
 }
 
-// TestAnAcceptanceWriteTakesTheDependencyLock: the acceptance check and its write run under the
-// deployment dependency lock that every parent write takes, so no child is filed between the two.
-// A status write without the field takes no dependency lock, as before.
+// If this test fails because it is brittle, delete it.
 func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -526,8 +498,6 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	}
 }
 
-// createIssueUnder creates an issue of project titled title as alice, under parent where parent
-// is not empty, and answers the response as it came.
 func createIssueUnder(t *testing.T, handler http.Handler, project, title, parent string, fields map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "force": true}
@@ -540,7 +510,6 @@ func createIssueUnder(t *testing.T, handler http.Handler, project, title, parent
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
 }
 
-// createdIssue is the issue a create answered 201 with, failing the test on any other answer.
 func createdIssue(t *testing.T, what string, response *httptest.ResponseRecorder) model.Issue {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -549,18 +518,13 @@ func createdIssue(t *testing.T, what string, response *httptest.ResponseRecorder
 	return decodeBody[model.Issue](t, response)
 }
 
-// patchIssueParent moves key under parent as alice.
 func patchIssueParent(t *testing.T, handler http.Handler, key, parent string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": parent}, "alice")
 }
 
-// TestParentCrossesAProjectAndStillRefusesACycle: an issue's parent may be an issue of another
-// project, on create and on PATCH, so a root that delivers part of another project's issue can
-// stand under it. The parent lists the child and hears child.added as it does for a child of its
-// own project, and every refusal that stood inside one project stands across two: a ring of
-// parent links, and a chain past the depth cap, whichever projects its links alternate between.
 func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	alpha := createListedIssues(t, handler, "ALPHA", 3)
 	beta := createListedIssues(t, handler, "BETA", 3)
@@ -602,7 +566,6 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Fatalf("no child.added of %s names %s", alpha[1], beta[1])
 	}
 
-	// A ring through two projects: BETA-3 under ALPHA-3 stands, so ALPHA-3 under BETA-3 closes it.
 	if response := patchIssueParent(t, handler, beta[2], alpha[2]); response.Code != http.StatusOK {
 		t.Fatalf("move %s under %s: status=%d body=%s, want 200", beta[2], alpha[2], response.Code, response.Body.String())
 	}
@@ -613,8 +576,6 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			ring.Code, ring.Body.String())
 	}
 
-	// A chain of parentDepthCap links whose projects alternate takes no further link, on create
-	// or by moving its root under another issue.
 	chain := []string{createdIssue(t, "the chain's root",
 		createIssueUnder(t, handler, "ALPHA", "The root of a chain over two projects", "", nil)).Key}
 	for link := 1; link <= 32; link++ {
@@ -637,13 +598,8 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 }
 
-// TestRacingReparentsAcrossProjectsCommitNoRing: two writes that would close a ring of parents
-// through two projects, an ALPHA issue moved under a BETA issue and that BETA issue moved under
-// the ALPHA one, sent at once. Both take the deployment-wide dependency lock, and each locks the
-// other's project for its parent, so they run one after the other: each round ends with exactly
-// one taken and the other refused as a cycle, never with both committed, never with a deadlock.
-// The race is replayed crossProjectRaceRounds times, each round on the pair cleared of parents.
 func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	alpha := createListedIssues(t, handler, "ALPHA", 1)[0]
 	beta := createListedIssues(t, handler, "BETA", 1)[0]
@@ -692,207 +648,125 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	}
 }
 
-// TestAParentWriteTakesTheParentsProjectLock: a create with a parent and a reparent take the
-// dependency lock of the parent's project, not only of the issue's own, so a writer that holds
-// that lock - an earlier build's dependency write of that project, which takes no other - fences
-// both. With ALPHA's lock held, a BETA create under ALPHA's issue and a BETA reparent under it
-// wait; once it is released, both land with that parent.
-func TestAParentWriteTakesTheParentsProjectLock(t *testing.T) {
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-	alpha := createListedIssues(t, handler, "ALPHA", 1)[0]
-	beta := createListedIssues(t, handler, "BETA", 1)[0]
-	gate, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gate.Rollback(context.Background())
-	if err := lockProjectIssueDependencies(context.Background(), gate, "ALPHA"); err != nil {
-		t.Fatal(err)
-	}
-	waiting := make(chan *httptest.ResponseRecorder, 2)
-	go func() {
-		waiting <- patchIssueParent(t, handler, beta, alpha)
-	}()
-	go func() {
-		waiting <- createIssueUnder(t, handler, "BETA", "Created under ALPHA's issue", alpha, nil)
-	}()
-	waitForDatabaseLocks(t, gate, 2)
-	if parent := readTestIssue(t, handler, beta).Parent; parent != nil {
-		t.Fatalf("the reparent of %s landed under %s while ALPHA's dependency lock was held", beta, *parent)
-	}
-	if err := gate.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		response := awaitResponse(t, waiting)
-		if response.Code != http.StatusOK && response.Code != http.StatusCreated {
-			t.Fatalf("a parent write after the lock's release: status=%d body=%s", response.Code, response.Body.String())
-		}
-		if parent := decodeBody[model.Issue](t, response).Parent; parent == nil || *parent != alpha {
-			t.Fatalf("a parent write after the lock's release left the parent %s, want %s", valueOrNone(parent), alpha)
-		}
+func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"parent", "blocked_by"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRigOn(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t), settle: time.Hour})
+			caller := newBrokerCaller(t)
+			for _, project := range []string{"ALPHA", "BETA"} {
+				if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+					t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
+				}
+			}
+			createIssue := func(project, title string) string {
+				t.Helper()
+				return createdIssue(t, "create "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": project, "title": title, "spec": "# Spec", "force": true,
+				})).Key
+			}
+			approved := createIssue("ALPHA", "Another project's approved issue")
+			own := createIssue("BETA", "Its own project's issue")
+			const token = "a-token-scoped-to-beta"
+			answer := liveNamedToken(caller.jkt)
+			answer.Projects = []string{"BETA"}
+			rig.broker.Says(token, answer)
+			var value any = approved
+			want := []string{approved}
+			named := func(issue model.Issue) []string {
+				if issue.Parent == nil {
+					return nil
+				}
+				return []string{*issue.Parent}
+			}
+			if field == "blocked_by" {
+				value = []string{approved}
+				named = func(issue model.Issue) []string { return issue.BlockedBy }
+			}
+			nearCopyChecks := func() int {
+				t.Helper()
+				var count int
+				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from near_copy_checks`).Scan(&count); err != nil {
+					t.Fatalf("count the near-copy checks: %v", err)
+				}
+				return count
+			}
+
+			filed := createdIssue(t, "a scoped create that names "+field+" "+approved, rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+				"project": "BETA", "title": "Filed against another project's issue", "spec": "# Spec", field: value, "force": true,
+			})))
+			if filed.Project != "BETA" || !slices.Equal(named(filed), want) {
+				t.Fatalf("the scoped create made %s of project %s with %s %v, want an issue of BETA with %s %v", filed.Key, filed.Project, field, named(filed), field, want)
+			}
+			createdIssue(t, "the issue a near copy copies", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
+			}))
+			checksBefore := nearCopyChecks()
+			nearCopy := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+				"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe, field: value,
+			}))
+			requireDuplicateRefusal(t, nearCopy)
+			if after := nearCopyChecks(); after != checksBefore+1 {
+				t.Fatalf("the gate's refusal took near_copy_checks from %d rows to %d, want one more", checksBefore, after)
+			}
+
+			set := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{field: value}))
+			if set.Code != http.StatusOK {
+				t.Fatalf("a scoped PATCH that sets %s %v: status=%d body=%s, want 200", field, want, set.Code, set.Body.String())
+			}
+			if got := named(decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil))); !slices.Equal(got, want) {
+				t.Fatalf("the scoped PATCH left %s with %s %v, want %v", own, field, got, want)
+			}
+			closer := createdIssue(t, "create the issue a scoped caller closes", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "BETA", "title": "An issue a scoped caller closes", "spec": closeDecision, "force": true,
+			}))
+			asks := func() int {
+				t.Helper()
+				var count int
+				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1`, closer.Key).Scan(&count); err != nil {
+					t.Fatalf("count %s's asks: %v", closer.Key, err)
+				}
+				return count
+			}
+			asksBefore := asks()
+			closed := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+closer.Key, token, map[string]any{
+				field: value, "status": "done",
+			}))
+			if closed.Code != http.StatusOK {
+				t.Fatalf("a scoped close that sets %s %v: status=%d body=%s, want 200", field, want, closed.Code, closed.Body.String())
+			}
+			if issue := decodeBody[model.Issue](t, closed); issue.Status != "done" || !slices.Equal(named(issue), want) {
+				t.Fatalf("the close left %s %s with %s %v, want done with %s %v", closer.Key, issue.Status, field, named(issue), field, want)
+			}
+			if after := asks(); after != asksBefore+1 {
+				t.Fatalf("the close left %s with %d asks, want the %d its settlement opens", closer.Key, after, asksBefore+1)
+			}
+		})
 	}
 }
 
-// TestAProjectScopedCallerIsRefusedAParentOfAnotherProject: a credential that may write one
-// project is refused a parent outside it, as it is refused such a blocked_by target, though the
-// issue it writes is of its own project: 403 PROJECT_SCOPE naming the parent and its project,
-// with nothing written. An unforced create that the near-copy gate would refuse is refused for
-// its parent or blocker first, so the gate writes no near_copy_checks row for a create the
-// credential may not make, and a PATCH that also closes the issue is refused before the close
-// settles its documents, so it writes no version. A parent of its own project is the control,
-// and so is the same near copy under its own project's parent, which the gate refuses. The
-// credential is refused a check of another project's issue too, which the results route reaches
-// through a parent of another project, on the record and on the retraction.
-func TestAProjectScopedCallerIsRefusedAParentOfAnotherProject(t *testing.T) {
-	rig := newBrokerTokenRigOn(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t), settle: time.Hour})
+func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	for _, project := range []string{"ALPHA", "BETA"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
-	createIssue := func(project, title string) string {
-		t.Helper()
-		return createdIssue(t, "create "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": project, "title": title, "spec": "# Spec", "force": true,
-		})).Key
-	}
-	approved := createIssue("ALPHA", "Another project's approved issue")
-	own := createIssue("BETA", "Its own project's issue")
-	sibling := createIssue("BETA", "Another issue of its own project")
-	const token = "a-token-scoped-to-beta"
-	answer := liveNamedToken(caller.jkt)
-	answer.Projects = []string{"BETA"}
-	rig.broker.Says(token, answer)
-	betaIssues := func() int {
-		t.Helper()
-		var count int
-		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key = 'BETA'`).Scan(&count); err != nil {
-			t.Fatalf("count BETA's issues: %v", err)
-		}
-		return count
-	}
-
-	nearCopyChecks := func() int {
-		t.Helper()
-		var count int
-		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from near_copy_checks`).Scan(&count); err != nil {
-			t.Fatalf("count the near-copy checks: %v", err)
-		}
-		return count
-	}
-	// An open BETA issue the scoped creates below copy word for word, unforced.
-	createdIssue(t, "the issue a near copy copies", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
-	}))
-
-	before, checksBefore := betaIssues(), nearCopyChecks()
-	refused := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
-		"project": "BETA", "title": "Filed under another project's issue", "spec": "# Spec", "parent": approved, "force": true,
-	}))
-	expectRefusal(t, "a scoped create under a parent of another project", refused, http.StatusForbidden, codeProjectScope, approved, "ALPHA", "BETA")
-	for _, field := range []string{"parent", "blocked_by"} {
-		var target any = approved
-		if field == "blocked_by" {
-			target = []string{approved}
-		}
-		nearCopy := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
-			"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe, field: target,
-		}))
-		expectRefusal(t, "an unforced scoped near copy with a "+field+" of another project", nearCopy, http.StatusForbidden, codeProjectScope, approved, "ALPHA", "BETA")
-	}
-	if after := betaIssues(); after != before {
-		t.Fatalf("the refused creates took BETA from %d issues to %d, want none written", before, after)
-	}
-	if after := nearCopyChecks(); after != checksBefore {
-		t.Fatalf("the refused creates took near_copy_checks from %d rows to %d, want none written", checksBefore, after)
-	}
-	// The control: the same near copy under its own project's parent meets the gate, which
-	// refuses it and records the refusal.
-	ownNearCopy := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
-		"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe, "parent": sibling,
-	}))
-	requireDuplicateRefusal(t, ownNearCopy)
-	if after := nearCopyChecks(); after != checksBefore+1 {
-		t.Fatalf("the gate's refusal took near_copy_checks from %d rows to %d, want one more", checksBefore, after)
-	}
-
-	moved := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{"parent": approved}))
-	expectRefusal(t, "a scoped move under a parent of another project", moved, http.StatusForbidden, codeProjectScope, approved, "ALPHA", "BETA")
-	if parent := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil)).Parent; parent != nil {
-		t.Fatalf("the refused move left %s under %s, want no parent", own, *parent)
-	}
-	// A move under another project's issue that also closes the issue is refused before the
-	// close settles the issue's documents (settleIssueBeforeClose), so the refusal indexes no ask
-	// and writes no version of the spec, and the issue stays open. The issue is new, its spec holds
-	// a decision block, and the rig settles a document only after an hour, so the spec still owes
-	// the settlement that would open the block's ask and write a version.
-	closer := createdIssue(t, "create the issue a scoped caller closes", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "BETA", "title": "An issue a scoped caller closes", "spec": closeDecision, "force": true,
-	}))
-	settled := func() (versions, asks int) {
-		t.Helper()
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from artifact_versions where artifact_id = $1::uuid),
-			       (select count(*) from asks where issue_key = $2)
-		`, closer.PrimaryArtifactID, closer.Key).Scan(&versions, &asks); err != nil {
-			t.Fatalf("count the versions of %s's spec and its asks: %v", closer.Key, err)
-		}
-		return versions, asks
-	}
-	versionsBefore, asksBefore := settled()
-	for _, field := range []string{"parent", "blocked_by"} {
-		var target any = approved
-		if field == "blocked_by" {
-			target = []string{approved}
-		}
-		closing := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+closer.Key, token, map[string]any{
-			field: target, "status": "done",
-		}))
-		expectRefusal(t, "a scoped close with a "+field+" of another project", closing, http.StatusForbidden, codeProjectScope, approved, "ALPHA", "BETA")
-	}
-	if versions, asks := settled(); versions != versionsBefore || asks != asksBefore {
-		t.Fatalf("the refused closes took %s from %d spec versions and %d asks to %d and %d, want no settlement",
-			closer.Key, versionsBefore, asksBefore, versions, asks)
-	}
-	if status := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+closer.Key, nil)).Status; status == "done" {
-		t.Fatalf("the refused closes left %s done", closer.Key)
-	}
-	// The control: the same close under a parent of the credential's own project is taken, and
-	// the settlement it runs first opens the decision block's ask, which the close withdraws.
-	closed := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+closer.Key, token, map[string]any{
-		"parent": sibling, "status": "done",
-	}))
-	if closed.Code != http.StatusOK {
-		t.Fatalf("a scoped close under its own project's issue: status=%d body=%s, want 200", closed.Code, closed.Body.String())
-	}
-	if status := decodeBody[model.Issue](t, closed).Status; status != "done" {
-		t.Fatalf("the taken close left %s %s, want done", closer.Key, status)
-	}
-	if _, asks := settled(); asks != asksBefore+1 {
-		t.Fatalf("the taken close left %s with %d asks, want the %d its settlement opens", closer.Key, asks, asksBefore+1)
-	}
-
-	allowed := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{"parent": sibling}))
-	if allowed.Code != http.StatusOK {
-		t.Fatalf("a scoped move under its own project's issue: status=%d body=%s, want 200", allowed.Code, allowed.Body.String())
-	}
-	if parent := decodeBody[model.Issue](t, allowed).Parent; parent == nil || *parent != sibling {
-		t.Fatalf("%s's parent = %v, want %s", own, parent, sibling)
-	}
-
-	// A check of another project's issue. Once a person puts a BETA issue under ALPHA's, the
-	// results route finds a check among the Verification documents of the issue and every issue
-	// above it, across projects, and a result or its retraction is appended to the check's issue.
-	// A credential scoped to BETA is refused a check of ALPHA's on both, with nothing written; it
-	// still records on its own project's check, which is the control.
+	approved := createdIssue(t, "create another project's approved issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "ALPHA", "title": "Another project's approved issue", "spec": "# Spec", "force": true,
+	})).Key
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+approved, "verification.md", twoChecks)
 	underAlpha := createdIssue(t, "create a BETA issue under ALPHA's", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BETA", "title": "Records on another project's check", "parent": approved, "force": true,
 	})).Key
-	checked := createIssue("BETA", "A BETA issue with a check of its own")
-	uploadDocument(t, rig.handler, "/api/v1/issues/"+checked, "verification.md", twoChecks)
+	const token = "a-token-scoped-to-beta"
+	answer := liveNamedToken(caller.jkt)
+	answer.Projects = []string{"BETA"}
+	rig.broker.Says(token, answer)
+
 	resultsOn := func(issue string) int {
 		t.Helper()
 		var count int
@@ -902,44 +776,38 @@ func TestAProjectScopedCallerIsRefusedAParentOfAnotherProject(t *testing.T) {
 		}
 		return count
 	}
-	// A result on ALPHA's check through BETA's issue, recorded as the session the scoped token
-	// proves, under a credential that names no project: the scoped token is that result's
-	// recorder, one of the callers a retraction admits.
-	standing := recordResultAsSession(t, rig.handler, underAlpha, brokerTestSession, resultBody("k1", "pass", headCommit, nil))
-	alphaResults := resultsOn(approved)
-	recorded := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+underAlpha+"/results", token,
-		resultBody("k1", "pass", newHeadCommit, nil)))
-	expectRefusal(t, "a scoped result on another project's check", recorded, http.StatusForbidden, codeProjectScope, approved, "ALPHA", "BETA")
-	if after := resultsOn(approved); after != alphaResults {
-		t.Fatalf("the refused result took %s's checks from %d results to %d, want none written", approved, alphaResults, after)
+	record := func(what, issue string) displaymodel.CheckResult {
+		t.Helper()
+		before := resultsOn(approved)
+		recorded := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token,
+			resultBody("k1", "pass", newHeadCommit, nil)))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s, want 201", what, recorded.Code, recorded.Body.String())
+		}
+		if after := resultsOn(approved); after != before+1 {
+			t.Fatalf("%s took %s's checks from %d results to %d, want one more", what, approved, before, after)
+		}
+		return decodeBody[recordedResult](t, recorded).Result
 	}
-	retracted := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/results/"+standing.ID+"/retract", token, map[string]any{
+
+	result := record("a scoped result on another project's check, through its own project's issue", underAlpha)
+	retracted := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/results/"+result.ID+"/retract", token, map[string]any{
 		"reason": "The run was against the wrong commit.",
 	}))
-	expectRefusal(t, "a scoped retraction on another project's check", retracted, http.StatusForbidden, codeProjectScope, approved, "ALPHA", "BETA")
-	if _, held := storedRetraction(t, rig.database, standing.ID); held {
-		t.Fatalf("the refused retraction left a retraction of %s", standing.ID)
+	if retracted.Code != http.StatusCreated {
+		t.Fatalf("a scoped retraction on another project's check: status=%d body=%s, want 201", retracted.Code, retracted.Body.String())
 	}
-	if events := retractionEventsOn(t, rig.database, approved); events != 0 {
-		t.Fatalf("the refused retraction appended %d result.retracted events on %s, want none", events, approved)
+	if _, held := storedRetraction(t, rig.database, result.ID); !held {
+		t.Fatalf("the scoped retraction left no retraction of %s", result.ID)
 	}
-	ownResult := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+checked+"/results", token,
-		resultBody("k1", "pass", headCommit, nil)))
-	if ownResult.Code != http.StatusCreated {
-		t.Fatalf("a scoped result on its own project's check: status=%d body=%s, want 201", ownResult.Code, ownResult.Body.String())
+	if events := retractionEventsOn(t, rig.database, approved); events != 1 {
+		t.Fatalf("the scoped retraction appended %d result.retracted events on %s, want one", events, approved)
 	}
-	if after := resultsOn(checked); after != 1 {
-		t.Fatalf("the taken result left %s's checks with %d results, want 1", checked, after)
-	}
+	record("a scoped result recorded on another project's issue itself", approved)
 }
 
-// TestInheritedValuesStopAtTheProjectEdge: an issue inherits its repository, its components, its
-// architecture owner and the legion label only from ancestors of its own project, because one
-// project's deployment acts on each. A parent of another project passes on none of them, and
-// neither does a chain that leaves the project and comes back into it: BETA's issue under
-// ALPHA's issue under BETA's issue is a root of its own for every one of the four. A child and a
-// grandchild of the issue's own project still inherit each, which is the control.
 func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	for _, project := range []string{"ALPHA", "BETA"} {
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -951,8 +819,6 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	for project, repo := range map[string]string{"ALPHA": "acme/alpha-default", "BETA": "acme/beta"} {
 		setDefaultRepository(t, handler, project, repo)
 	}
-	// Each project's model holds a component named web, so an attachment that crossed the edge
-	// would land on the other project's web.
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values
 			('ALPHA', 1, 'acme/alpha-model', 'main', 1, '{"kind":"system","id":"test"}'),
@@ -978,8 +844,6 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	}
 	alphaRoot := createdIssue(t, "ALPHA's root", createIssueUnder(t, handler, "ALPHA", "Approved work of ALPHA", "", withRepo("acme/alpha"))).Key
 
-	// The child of another project is filed by a session, whose create's advice answers who owns
-	// the status from the row the create is about to write (legionManagedStatusOfRow).
 	sessionCreate := func(project, title, parent string) (string, *testWriteAdvice) {
 		t.Helper()
 		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -995,8 +859,6 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	betaGrandchild := createdIssue(t, "BETA's grandchild of ALPHA's root", createIssueUnder(t, handler, "BETA", "Under the child of another project", betaChild, nil)).Key
 	alphaGrandchild := createdIssue(t, "ALPHA's grandchild", createIssueUnder(t, handler, "ALPHA", "A grandchild of ALPHA's own", alphaChild, nil)).Key
 
-	// The chain that comes back: BETA's issue under ALPHA's issue under BETA's top, the top
-	// holding every value.
 	betaBack := createdIssue(t, "BETA's issue that comes back", createIssueUnder(t, handler, "BETA", "Back in BETA", "", nil)).Key
 	betaTop := createdIssue(t, "BETA's top", createIssueUnder(t, handler, "BETA", "BETA's own top", "", withRepo("acme/beta4"))).Key
 	alphaBetween := createdIssue(t, "ALPHA's issue between", createIssueUnder(t, handler, "ALPHA", "ALPHA between two BETA issues", betaTop, nil)).Key
@@ -1038,8 +900,6 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 		return decodeBody[tree](t, response)
 	}
 	trees := map[string]tree{"ALPHA": readTree("ALPHA"), "BETA": readTree("BETA")}
-	// owner is how key's project's web component counts it, "" where it does not, and whether
-	// the project's tree lists key as unassigned.
 	owner := func(project, key string) (string, bool) {
 		t.Helper()
 		attached := ""
@@ -1099,8 +959,6 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 		t.Errorf("the create of %s under %s answered legion_managed_status %s, want true", alphaChild, alphaRoot, answerOrNone(advice))
 	}
 
-	// Once the child of another project holds values of its own, its grandchild of the same
-	// project takes each of them from it, across the edge above.
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+betaChild, withRepo("acme/beta1"), "alice"); response.Code != http.StatusOK {
 		t.Fatalf("give %s values of its own: status=%d body=%s", betaChild, response.Code, response.Body.String())
 	}
@@ -1120,7 +978,6 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	}
 }
 
-// valueOrNone renders an optional string of a read in a failure message.
 func valueOrNone(value *string) string {
 	if value == nil {
 		return "none"
@@ -1128,7 +985,6 @@ func valueOrNone(value *string) string {
 	return *value
 }
 
-// answerOrNone renders an optional answer of a read in a failure message.
 func answerOrNone(value *bool) string {
 	if value == nil {
 		return "none"

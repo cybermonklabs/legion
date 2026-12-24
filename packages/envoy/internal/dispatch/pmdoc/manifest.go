@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -19,7 +21,6 @@ func elementVersions(since, creatableSince int) BlockElementVersions {
 	return BlockElementVersions{Since: since, CreatableSince: creatableSince}
 }
 
-// ElementKind is what an Element names.
 type ElementKind string
 
 const (
@@ -52,6 +53,16 @@ func (e Element) String() string {
 	}
 }
 
+// unknownName names an unknown enum value by its block and attribute, never by its text.
+// These names reach logs, whereas a refusal returned to the writer still quotes the value.
+// Other elements retain their names so an operator can identify what a newer build added.
+func (e Element) unknownName() string {
+	if e.Kind == ChoiceElement {
+		return e.Block + " " + e.Attribute + " " + string(ChoiceElement)
+	}
+	return e.Name
+}
+
 // Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
 // says none, and false when the manifest does not declare e.
 func (e Element) Versions() (BlockElementVersions, bool) {
@@ -63,20 +74,31 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
 type compiledManifest struct {
-	schema      BlockSchema
-	types       map[string]BlockTypeSchema
-	nodes       map[string]bool
-	marks       map[string]bool
-	versions    map[Element]BlockElementVersions
-	uncreatable map[Element]bool
-	creatable   int
+	schema       BlockSchema
+	types        map[string]BlockTypeSchema
+	waitingTypes map[string]bool
+	waitingOrder []string
+	nodes        map[string]bool
+	marks        map[string]bool
+	versions     map[Element]BlockElementVersions
+	uncreatable  map[Element]bool
+	creatable    int
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
 	// attributes' names, sorted.
 	linkKinds         []string
 	pointerAttributes map[string][]string
-	// maxSince is the highest since among the declared elements: no document's DocumentSince
-	// is higher.
+	// serverAttributes maps each typed block declaring a server attribute to those attributes'
+	// names, in declaration order (ServerAttributes), and markdownServerAttributes maps it to the
+	// ones among them its markdown carries (BlockAttributeSchema.InMarkdown,
+	// ServerAttributesInMarkdown).
+	serverAttributes         map[string][]string
+	markdownServerAttributes map[string][]string
+	// admitted maps each typed block a type's parents name to the types it admits after its own
+	// content (BlockTypeSchema.Parents), and placed holds each type that names parents: such a
+	// type is in no node group (isBlockNodeType), so it stands only where a parent admits it.
+	admitted map[string]map[string]bool
+	placed   map[string]bool
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
@@ -90,9 +112,6 @@ type compiledManifest struct {
 // once and takes no lock.
 var active atomic.Pointer[compiledManifest]
 
-// embedded is this binary's own manifest, the one blocks.json declares. Its version is the
-// highest this build handles (BuiltSchemaVersion), and its nodes and marks are the ones the
-// store's manifest is installed with (Install).
 var embedded *compiledManifest
 
 func init() {
@@ -100,11 +119,13 @@ func init() {
 	if err != nil {
 		panic(fmt.Sprintf("pmdoc: embedded block schema: %v", err))
 	}
+	if len(compiled.waitingOrder) != 1 {
+		panic("pmdoc: embedded block schema must declare exactly one waiting type")
+	}
 	embedded = compiled
 	compiled.install()
 }
 
-// install makes m the installed manifest.
 func (m *compiledManifest) install() {
 	active.Store(m)
 }
@@ -153,7 +174,9 @@ func Install(value BlockSchema) error {
 // (CheckBlockPointers), so keeping it would let an older build accept at any block the pointers
 // a newer one holds to a type it does not know. An enum attribute every choice of which is newer
 // than this build goes the same way: an enum with no choice is one validateAttributeSchema
-// refuses, which would fail the boot, and no value of it is one this build could read.
+// refuses, which would fail the boot, and no value of it is one this build could read. So does a
+// type every parent of which this build leaves out (BlockTypeSchema.Parents): a type naming no
+// parent stands wherever a block does, which a newer build never let it.
 func asOfVersion(value BlockSchema, version int) BlockSchema {
 	reads := func(since int) bool { return max(since, 1) <= version }
 	dropped := make(map[string]bool)
@@ -164,6 +187,22 @@ func asOfVersion(value BlockSchema, version int) BlockSchema {
 			continue
 		}
 		types = append(types, typ)
+	}
+	// A type left with no parent drops out, which may leave another type naming it with none.
+	isDropped := func(name string) bool { return dropped[name] }
+	for changed := true; changed; {
+		changed = false
+		for index := range types {
+			typ := &types[index]
+			if !slices.ContainsFunc(typ.Parents, isDropped) {
+				continue
+			}
+			typ.Parents = slices.DeleteFunc(slices.Clone(typ.Parents), isDropped)
+			if len(typ.Parents) == 0 {
+				dropped[typ.Name], changed = true, true
+			}
+		}
+		types = slices.DeleteFunc(types, func(typ BlockTypeSchema) bool { return dropped[typ.Name] })
 	}
 	for index := range types {
 		typ := &types[index]
@@ -245,14 +284,62 @@ func embeddedElements() (nodes, marks []BlockSchemaElement) {
 	return declared.Nodes, declared.Marks
 }
 
-// BuiltSchemaVersion is the highest schema version this binary handles: the version of the file
-// it embeds, and the version it installs a newer store at (Install).
 func BuiltSchemaVersion() int {
 	return embedded.schema.Version
 }
 
-// compileManifest compiles raw, a manifest in blocks.json's format, which it also keeps as the
-// bytes SchemaJSON serves.
+// TypeWaitsOnPerson reports whether the installed manifest treats this type as an ask.
+func TypeWaitsOnPerson(typeName string) bool {
+	return active.Load().waitingTypes[typeName]
+}
+
+// WaitingTypes returns the types that wait on a person's answer, in manifest order.
+// Callers must not modify the returned slice.
+func WaitingTypes() []string {
+	return active.Load().waitingOrder
+}
+
+// waitingOpenerMark is the part of a typed block's opening line that names its type: the last
+// colon of the fence, the type's name and the opening brace of its attributes. The colon keeps a
+// name from matching the end of another name.
+func waitingOpenerMark(typeName string) string { return ":" + typeName + "{" }
+
+// HoldsWaitingOpener reports whether markdown might hold the opening line of a block of a type
+// that waits on a person (WaitingTypes). A match elsewhere, such as in a code block or a sentence,
+// counts too: a caller that must know reads the markdown through the parser.
+func HoldsWaitingOpener(markdown string) bool {
+	return slices.ContainsFunc(WaitingTypes(), func(name string) bool {
+		return strings.Contains(markdown, waitingOpenerMark(name))
+	})
+}
+
+// WaitingOpeners is how the opening line of a block that holds id, of each type that waits on a
+// person (WaitingTypes, in manifest order), starts from the fence's last colon: the type's mark
+// (waitingOpenerMark), the id as the markdown writes it (TypedBlockIDAttribute), then a space
+// before another attribute or the closing brace. The last character keeps a longer id from
+// matching. As in HoldsWaitingOpener, a match outside an opening line counts too.
+func WaitingOpeners(id string) []string {
+	written := TypedBlockIDAttribute(id)
+	waiting := WaitingTypes()
+	openers := make([]string, 0, 2*len(waiting))
+	for _, typeName := range waiting {
+		opener := waitingOpenerMark(typeName) + written
+		openers = append(openers, opener+" ", opener+"}")
+	}
+	return openers
+}
+
+// EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
+// a store that has not yet recorded which types wait on a person's answer.
+// Callers must not modify the returned slice.
+func EmbeddedWaitingTypes() []string {
+	return embedded.waitingOrder
+}
+
+// readingType is the typed block that holds a reading of a decision, which stands in a decision
+// block and in a block that waits on a person.
+const readingType = "reading"
+
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -266,14 +353,19 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		return nil, fmt.Errorf("invalid: %w", err)
 	}
 	compiled := &compiledManifest{
-		schema:            value,
-		types:             make(map[string]BlockTypeSchema, len(value.Types)),
-		nodes:             make(map[string]bool, len(value.Nodes)),
-		marks:             make(map[string]bool, len(value.Marks)),
-		versions:          make(map[Element]BlockElementVersions),
-		uncreatable:       make(map[Element]bool),
-		pointerAttributes: map[string][]string{},
-		json:              raw,
+		schema:                   value,
+		types:                    make(map[string]BlockTypeSchema, len(value.Types)),
+		waitingTypes:             make(map[string]bool),
+		nodes:                    make(map[string]bool, len(value.Nodes)),
+		marks:                    make(map[string]bool, len(value.Marks)),
+		versions:                 make(map[Element]BlockElementVersions),
+		uncreatable:              make(map[Element]bool),
+		pointerAttributes:        map[string][]string{},
+		serverAttributes:         map[string][]string{},
+		markdownServerAttributes: map[string][]string{},
+		admitted:                 map[string]map[string]bool{},
+		placed:                   map[string]bool{},
+		json:                     raw,
 	}
 	linkKinds := map[string]struct{}{}
 	declare := func(element Element, versions BlockElementVersions) error {
@@ -310,6 +402,13 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		compiled.marks[mark.Name] = true
 	}
+	// During initialization the embedded manifest is itself the source of these attributes.
+	var waitingAttributes BlockAttributes
+	buildVersion := value.Version
+	if embedded != nil {
+		waitingAttributes = embedded.types[embedded.waitingOrder[0]].Attributes
+		buildVersion = embedded.schema.Version
+	}
 	for _, typ := range value.Types {
 		if compiled.nodes[typ.Name] {
 			return nil, fmt.Errorf("invalid: type %q is also a node", typ.Name)
@@ -318,12 +417,32 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			return nil, err
 		}
 		compiled.types[typ.Name] = typ
-		var pointers []string
+		if typ.WaitsOnPerson {
+			if err := validateWaitingType(typ, waitingAttributes, value.Version, buildVersion); err != nil {
+				return nil, fmt.Errorf("invalid: %w", err)
+			}
+			compiled.waitingTypes[typ.Name] = true
+			compiled.waitingOrder = append(compiled.waitingOrder, typ.Name)
+		}
+		for _, parent := range typ.Parents {
+			if compiled.admitted[parent] == nil {
+				compiled.admitted[parent] = map[string]bool{}
+			}
+			compiled.admitted[parent][typ.Name] = true
+			compiled.placed[typ.Name] = true
+		}
+		var pointers, server, markdownServer []string
 		for _, attribute := range typ.Attributes {
 			name, attr := attribute.Name, attribute.BlockAttributeSchema
 			if attr.Kind == BlockAttributeBlockList {
 				linkKinds[name] = struct{}{}
 				pointers = append(pointers, name)
+			}
+			if attr.Server {
+				server = append(server, name)
+				if attr.InMarkdown() {
+					markdownServer = append(markdownServer, name)
+				}
 			}
 			if err := declare(Element{Kind: AttributeElement, Block: typ.Name, Name: name}, elementVersions(attr.Since, attr.CreatableSince)); err != nil {
 				return nil, err
@@ -348,6 +467,21 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			slices.Sort(pointers)
 			compiled.pointerAttributes[typ.Name] = pointers
 		}
+		if len(server) > 0 {
+			compiled.serverAttributes[typ.Name] = server
+		}
+		if len(markdownServer) > 0 {
+			compiled.markdownServerAttributes[typ.Name] = markdownServer
+		}
+	}
+	// Checked once every type is read, since reading and a waiting type come in either order. A
+	// manifest that declares no reading has no place to write one, and so nothing to refuse.
+	if _, declared := compiled.types[readingType]; declared {
+		for _, name := range compiled.waitingOrder {
+			if !compiled.admitted[name][readingType] {
+				return nil, fmt.Errorf("invalid: waiting type %q must be a parent of %q, since a reading stands in a block that waits on a person", name, readingType)
+			}
+		}
 	}
 	compiled.linkKinds = slices.Sorted(maps.Keys(linkKinds))
 	if len(compiled.nodes) == 0 {
@@ -359,7 +493,51 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	return compiled, nil
 }
 
-// normalizeVersions writes 1 for every since and creatable_since the manifest leaves out.
+// A waiting type uses the same content rule and version-1 attributes as the ask lifecycle. An
+// enum must hold, in order, each choice this build reads as of the store's version, and the
+// store's choices count only as of the lower of the store's version and this build's: a choice
+// that only a newer release reads, which a store that release migrated holds, does not count.
+func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes, storeVersion, buildVersion int) error {
+	if typ.Content != BlockContentParagraphsOptionalBulletList {
+		return fmt.Errorf("waiting type %q must have content %q", typ.Name, BlockContentParagraphsOptionalBulletList)
+	}
+	for _, required := range requiredAttributes {
+		want := required.BlockAttributeSchema
+		if want.Since != 1 {
+			continue
+		}
+		attr, ok := typ.Attributes.Lookup(required.Name)
+		switch {
+		case !ok:
+			return fmt.Errorf("waiting type %q must declare attribute %q", typ.Name, required.Name)
+		case attr.Kind != want.Kind:
+			return fmt.Errorf("waiting type %q attribute %q must have kind %q, got %q", typ.Name, required.Name, want.Kind, attr.Kind)
+		case attr.Server != want.Server:
+			return fmt.Errorf("waiting type %q attribute %q must have server: %t", typ.Name, required.Name, want.Server)
+		case attr.InMarkdown() != want.InMarkdown():
+			return fmt.Errorf("waiting type %q attribute %q must have markdown: %t", typ.Name, required.Name, want.InMarkdown())
+		case attr.Since != want.Since:
+			return fmt.Errorf("waiting type %q attribute %q must have since: %d, got %d", typ.Name, required.Name, want.Since, attr.Since)
+		case attr.Kind == BlockAttributeEnum && !slices.Equal(
+			slices.Collect(readableChoices(attr, min(storeVersion, buildVersion))), slices.Collect(readableChoices(want, storeVersion))):
+			return fmt.Errorf("waiting type %q attribute %q must have choices %q as of version %d, got %q", typ.Name, required.Name,
+				slices.Collect(readableChoices(want, storeVersion)), storeVersion, slices.Collect(readableChoices(attr, min(storeVersion, buildVersion))))
+		}
+	}
+	return nil
+}
+
+// readableChoices projects the choices in declaration order; no since version means version 1.
+func readableChoices(attr BlockAttributeSchema, version int) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, choice := range attr.Choices {
+			if max(attr.ChoiceVersions[choice].Since, 1) <= version && !yield(choice) {
+				return
+			}
+		}
+	}
+}
+
 func normalizeVersions(value *BlockSchema) {
 	one := func(since, creatableSince *int) {
 		if *since == 0 {
@@ -400,8 +578,6 @@ func normalizeVersions(value *BlockSchema) {
 	}
 }
 
-// validateElementVersions refuses numbers no build can act on: an element read before version 1,
-// read only from a version after the manifest's own, or created before it is read.
 func validateElementVersions(element Element, versions BlockElementVersions, version int) error {
 	switch {
 	case versions.Since < 1 || versions.CreatableSince < 1:
@@ -421,17 +597,44 @@ func SchemaVersion() int {
 	return active.Load().schema.Version
 }
 
+// AdmitDeclared admits a stored document version by the schema version it declares, before any
+// parse of its text: nil for a declaration of 0, which a version written before the record makes
+// and which leaves the version to its parse, and for one this build reads, at most SchemaVersion.
+// A declaration above it is a version a newer build wrote while two builds serve one database, and
+// its error is a schema refusal of an element this build does not know (ErrSchema and
+// ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
+func AdmitDeclared(declared int) error {
+	if reads := SchemaVersion(); declared > reads {
+		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
+			ErrSchema, ErrUnknownElement, declared, reads)
+	}
+	return nil
+}
+
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build
 // whose SchemaVersion is R or more reads everything this build writes.
 func SchemaCreatable() int {
 	return active.Load().creatable
 }
 
-// creatable reports whether this build may create element: false only for an element its manifest
-// declares with a creatable_since above SchemaVersion. It reports true for an element the manifest
-// does not declare; its one caller, writtenDefault, asks it only of a declared attribute.
 func creatable(element Element) bool {
 	return !active.Load().uncreatable[element]
+}
+
+// createsElement reports whether this build may write element now: one its manifest creates, or
+// one it stages while this test process creates what it stages (CreateStagedForTest).
+func createsElement(element Element) bool {
+	return creatable(element) || createStaged.Load()
+}
+
+// bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
+// it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
+// form writes it: a write reads its value in that build's grammar (parseUncreatedMinutesAttribute)
+// and sets, changes and gives a document a first value with none of the creating build's checks
+// (refuseSetMinutes, refuseUncreatableIn), and the writer writes the value as its count followed by
+// one `m` (encodeTypedAttribute), the one form that build reads.
+func bridgesMinutes(element Element) bool {
+	return active.Load().minutesAttribute(element) && !createsElement(element)
 }
 
 // DocumentSince returns D, the highest since among the declared elements doc holds: a client
@@ -465,8 +668,8 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs {
-				if name == BlockIDAttr || value == nil {
+			for name, value := range node.Attrs.Block {
+				if value == nil {
 					continue
 				}
 				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {
@@ -510,27 +713,54 @@ func unknownBeside(doc *Node, err error) error {
 	}) {
 		return err
 	}
-	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.Name)
+	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.unknownName())
 }
 
-// refuseUncreatable is the refusal of a write that makes nodes holding an element this build reads
-// but may not create yet (creatable_since above SchemaVersion), naming the first one in document
-// order, or nil. The validation of every tree a write produces runs it: markdown parsed for a
-// write, Update, and the transforms that add content (Splice, InsertTableRows, RetypeBlock,
-// SetBlockAttributes, SetBlockBody). A transform that only deletes or moves blocks adds no
-// element, and reading a stored tree or stored markdown never refuses one. held is the document
-// the write starts from, nil for a write that starts from nothing: an element held already holds
-// is not created by the write, which keeps what a newer build wrote and edits beside it. held is
-// called only when nodes hold such an element.
+// refuseUncreatable is the refusal of a write that makes nodes, the whole document it stores,
+// holding an element this build reads but may not create yet (creatable_since above
+// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
+// run in the validation of every tree a write produces: markdown parsed for a write, Update, and
+// the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
+// SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
+// reading a stored tree or stored markdown never refuses one. held is the document the write
+// starts from, nil for a write that starts from nothing: an element held already holds is not
+// created by the write, which keeps what a newer build wrote and edits beside it. A `minutes`
+// attribute this build reads but cannot create yet is no such element: a write sets and changes it
+// as the version-16 build that stored its `m` form does, and every rendering writes it in that form
+// (refuseSetMinutes). A `minutes` value is judged first, on the block it stands on
+// (refuseSetMinutes): where this build creates the attribute, one the block may keep (heldMinutes)
+// is kept, and any other outside the bound is refused. That judgement runs in a test process told
+// to create what the manifest stages (CreateStagedForTest), which refuses no other element. held is
+// called only when nodes hold an element or a value to compare; the one that reads a document
+// (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
+	return refuseUncreatableIn(nodes, held, true)
+}
+
+// refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
+// document beside the blocks it keeps: markdown parsed to be written into a document
+// (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
+// and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
+func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
+	return refuseUncreatableIn(nodes, held, false)
+}
+
+// refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
+// is true, and refuseUncreatableFragment otherwise.
+func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
+	if err := refuseSetMinutes(nodes, held, whole); err != nil {
+		return err
+	}
 	manifest := active.Load()
-	if len(manifest.uncreatable) == 0 {
+	if len(manifest.uncreatable) == 0 || createStaged.Load() {
 		return nil
 	}
 	var made []Element
 	seen := make(map[Element]bool)
 	manifest.eachElement(nodes, func(element Element) bool {
-		if manifest.uncreatable[element] && !seen[element] {
+		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
+		// off the snapshot loaded above.
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -552,8 +782,22 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	}
 	for _, element := range made {
 		if !present[element] {
-			return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
+			return uncreatableRefusal(element, manifest.versions[element].CreatableSince)
 		}
 	}
 	return nil
+}
+
+// uncreatableRefusal is the refusal of a write that makes element, one this build reads but may not
+// create yet: the manifest creates it from block schema version creatable, which may be more than
+// one release away.
+func uncreatableRefusal(element Element, creatable int) error {
+	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", ErrSchema, element, creatable)
+}
+
+// minutesAttribute reports whether element is an attribute of a typed block whose kind is
+// `minutes` (bridgesMinutes).
+func (m *compiledManifest) minutesAttribute(element Element) bool {
+	typ, typed := m.types[element.Block]
+	return element.Kind == AttributeElement && typed && typ.Attributes.Get(element.Name).Kind == BlockAttributeMinutes
 }

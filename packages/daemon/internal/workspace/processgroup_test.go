@@ -8,31 +8,24 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// hangingServer accepts an HTTPS connection and never writes a byte of response: git's
-// git-remote-https helper sits forever waiting for a reply unless something outside curl's own
-// retry logic ends it.
 func hangingServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))
 	t.Cleanup(func() {
-		// Close alone blocks until every in-flight handler returns, which a connection this
-		// server never answers would never do on its own: sever it first.
 		server.CloseClientConnections()
 		server.Close()
 	})
 	return server
 }
 
-// trustHangingServerCA makes the fetch's own clone (which reads no config file, GIT_CONFIG_GLOBAL
-// and GIT_CONFIG_NOSYSTEM both pinned) trust server's self-signed certificate: GIT_SSL_CAINFO is
-// an environment variable git's http transport reads directly, independent of any config file.
 func trustHangingServerCA(t *testing.T, server *httptest.Server) {
 	t.Helper()
 	caFile := filepath.Join(t.TempDir(), "server-ca.pem")
@@ -43,11 +36,6 @@ func trustHangingServerCA(t *testing.T, server *httptest.Server) {
 	t.Setenv("GIT_SSL_CAINFO", caFile)
 }
 
-// shortTimeoutRunner retargets the fetch's clone at a local server and cuts Fetch's real
-// FetchTimeout (30 minutes, never practical to wait out) down to timeout, so the test proves
-// execRunner.Run's own process-group kill without waiting real minutes: the production Fetch
-// through NewRunner, against a local TLS server that accepts a connection and never answers, with
-// the timeout cut to a few seconds.
 type shortTimeoutRunner struct {
 	remote  string
 	timeout time.Duration
@@ -57,7 +45,7 @@ type shortTimeoutRunner struct {
 func (r *shortTimeoutRunner) Timeout() time.Duration { return r.run.Timeout() }
 
 func (r *shortTimeoutRunner) Run(ctx context.Context, command Command) (Result, error) {
-	if commandWith(command.Argv, "git", "clone", "--bare", "--quiet", "https://github.com/acme/widgets") {
+	if command.Argv[0] == "git" && slices.Contains(command.Argv, "fetch") && slices.Contains(command.Argv, "https://github.com/acme/widgets") {
 		rewritten := append([]string(nil), command.Argv...)
 		for i, arg := range rewritten {
 			if arg == "https://github.com/acme/widgets" {
@@ -70,12 +58,7 @@ func (r *shortTimeoutRunner) Run(ctx context.Context, command Command) (Result, 
 	return r.run.Run(ctx, command)
 }
 
-// git's https transport spawns git-remote-https, a helper holding the same stdout/stderr pipes as
-// the git process exec.CommandContext starts directly: killing only that direct child when the
-// deadline fires leaves the helper, now reparented, holding the pipe open, and Wait (so Run, so
-// Fetch) never returns. Against a server that accepts the connection and never answers, with the
-// clone's timeout cut to 3 s, Fetch must still return within a few seconds of that deadline, with
-// an error naming the timeout, and no git process of this test still running.
+//nolint:paralleltest // trustHangingServerCA sets the process GIT_SSL_CAINFO environment variable.
 func TestFetchKillsGitsWholeProcessTreeWhenItsTimeoutFires(t *testing.T) {
 	run := newLocalRunner(t)
 	server := hangingServer(t)
@@ -84,7 +67,7 @@ func TestFetchKillsGitsWholeProcessTreeWhenItsTimeoutFires(t *testing.T) {
 	timeout := 3 * time.Second
 
 	start := time.Now()
-	_, err := Fetch(context.Background(), &shortTimeoutRunner{remote: server.URL + "/widgets.git", timeout: timeout, run: run}, req)
+	err := Fetch(context.Background(), &shortTimeoutRunner{remote: server.URL + "/widgets.git", timeout: timeout, run: run}, req)
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -102,12 +85,6 @@ func TestFetchKillsGitsWholeProcessTreeWhenItsTimeoutFires(t *testing.T) {
 	}
 }
 
-// gitProcessesUnder scans /proc for a process whose command line names marker (server.URL, the
-// one local address the fetch's clone and git-remote-https both reach): a git or git-remote-https
-// process orphaned by a timeout that killed only its parent would still show up this way. A
-// request's own CredentialDir never appears in any git argv — the credential helper reaches git
-// through GIT_CONFIG_VALUE_1 (clone.go), not a path — so scanning for it finds nothing whether or
-// not a process leaked.
 func gitProcessesUnder(t *testing.T, marker string) []string {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")

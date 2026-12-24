@@ -1,19 +1,49 @@
 import { beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
-/** The path of the program on this host's `PATH`, or null when the host does not have it. */
-export function hostTool(name: string): string | null {
-  return Bun.which(name);
+export function hostTool(name: string, outside?: string): string | null {
+  if (name.includes(sep)) {
+    const path = resolve(name);
+    return beyond(outside, path) && executableFile(path)
+      ? programAt(path, basename(path), outside)
+      : null;
+  }
+  for (const directory of (process.env["PATH"] ?? "").split(delimiter)) {
+    if (directory === "") continue;
+    const candidate = resolve(directory, name);
+    if (!beyond(outside, candidate) || !executableFile(candidate)) continue;
+    const program = programAt(candidate, name, outside);
+    if (program !== null) return program;
+  }
+  return null;
 }
 
-/**
- * Whether this host is missing any of the named programs, for `describe.skipIf(...)` and
- * `test.skipIf(...)`. It prints one warning that names every missing program and the file whose
- * tests will not run, so a reader of the CI output knows what to install. With no names it is
- * false and prints nothing.
- *
- * Call it once, at the test file's module scope, and hand the result to every `skipIf` of the
- * file: a call per test would print the warning per test.
- */
+function beyond(outside: string | undefined, path: string): boolean {
+  if (outside === undefined) return true;
+  const fromOutside = relative(outside, dirname(path));
+  return fromOutside === ".." || fromOutside.startsWith(`..${sep}`) || isAbsolute(fromOutside);
+}
+
+function executableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function programAt(candidate: string, name: string, outside: string | undefined): string | null {
+  const target = realpathSync(candidate);
+  if (basename(target) !== "mise") return candidate;
+  const named = Bun.spawnSync([target, "which", name]);
+  const answer = named.stdout.toString().trim();
+  if (named.exitCode !== 0 || answer === "") return null;
+  const path = resolve(answer);
+  return existsSync(path) && beyond(outside, path) ? path : null;
+}
+
 export function skipWithout(...names: string[]): boolean {
   const missing = names.filter((name) => hostTool(name) === null);
   if (missing.length === 0) return false;
@@ -26,44 +56,22 @@ export function skipWithout(...names: string[]): boolean {
   return true;
 }
 
-/** What a host gate needs: programs and a reason under the CI rule, and programs never skipped for. */
 export interface HostGateNeeds {
-  /** Programs a missing one of which skips the gated tests outside CI and fails them in CI. */
   readonly programs?: readonly string[];
-  /** A sentence of the caller's own that holds the same way, such as "This host has no libpq."; empty for none. */
   readonly reason?: string;
-  /** Programs a missing one of which fails the gated tests on any host, never skipping them. */
   readonly never?: readonly string[];
 }
 
-/** A gate's own `test` and `describe`, and whether anything it needs is missing. */
 export interface HostGate {
-  /** True when anything the gate needs is missing: a setup hook of the gated tests skips its work. */
   readonly missing: boolean;
-  /** `test` under the gate. */
   readonly test: (
     name: string,
     fn: Parameters<typeof bunTest>[1],
     options?: Parameters<typeof bunTest>[2]
   ) => void;
-  /** `describe` under the gate. */
   readonly describe: (name: string, fn: () => void) => void;
 }
 
-/**
- * The gate for tests that need host programs, under the repository's rule for a test a machine
- * cannot run (skipOutsideCI in packages/daemon/internal/launcher/rolenamespace_test.go). Where
- * nothing it needs is missing, its `test` and `describe` are bun's. Where something is missing,
- * outside CI each gated test is skipped, with one warning naming what is missing and the file, as
- * `skipWithout` does; under GITHUB_ACTIONS each gated test fails, by its own name, with an error
- * naming what is missing, since the job that runs it is set up to run it and a skip there would
- * be a green job with the proof gone. A run is CI only where GITHUB_ACTIONS is exactly `true`, as
- * GitHub's runner sets it; any other value, or none, is a run outside CI. A missing program of
- * `never` fails each gated test on any host. `reason` takes a host condition of the caller's own
- * that no program names (a sudo that asks for a password, a kernel without the feature, another
- * platform) under the same rule. Call it once, at module scope, and declare the gated tests with
- * its `test` and `describe`.
- */
 export function hostGate(needs: HostGateNeeds): HostGate {
   const never = (needs.never ?? []).filter((name) => hostTool(name) === null);
   const programs = (needs.programs ?? []).filter((name) => hostTool(name) === null);
@@ -117,10 +125,6 @@ export function hostGate(needs: HostGateNeeds): HostGate {
   };
 }
 
-/**
- * For a test that never skips: throws, naming every program of `names` the host lacks, so the test
- * fails by name rather than at whichever line first runs the program. Call it in the test's body.
- */
 export function requireHostTools(...names: string[]): void {
   const missing = names.filter((name) => hostTool(name) === null);
   if (missing.length === 0) return;
@@ -129,17 +133,6 @@ export function requireHostTools(...names: string[]): void {
   );
 }
 
-/**
- * The file that called a gate of this module: the first frame of the stack that is not this
- * module's own.
- * Without it the warning says only which programs are missing, and a reader of a run of hundreds of
- * files cannot tell whose tests did not run.
- *
- * A frame is `at <name> (<path>:<line>:<col>)`, or `at <path>:<line>:<col>` where it has no name.
- * The path is read whole, from the parenthesis or from `at ` up to the last `:<line>:<col>` of the
- * frame, so a checkout under a directory whose name holds a space — `/home/u/my repo/pkg/a.test.ts`
- * — is named as it is rather than cut at the space.
- */
 function callerFile(stack: string | undefined): string | undefined {
   if (stack === undefined) return undefined;
   for (const line of stack.split("\n")) {

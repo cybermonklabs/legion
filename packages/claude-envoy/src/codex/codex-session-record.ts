@@ -1,60 +1,321 @@
 import { spawnSync } from "node:child_process"
 import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
-import { mkdir, readFile, rename, utimes, writeFile } from "node:fs/promises"
+import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { processExists } from "../session-identity"
-import { pruneStateDirectory } from "../session-state"
+import { PS_OPTIONS, processExists, processStarted } from "../session-identity"
+import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
+import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
+import { threadIdShape } from "./codex-thread-id"
 
-/**
- * How the Codex plugin's MCP server learns which session it serves.
- *
- * Codex starts the plugin's MCP server as a child of the `codex` process with a stripped
- * environment and no session id, and runs the plugin's hooks as children of that same process
- * with the session's id in their input. So the `SessionStart` hook writes this record under the
- * `codex` process's id, and the server, whose parent that process is, reads it. `SessionStart`
- * runs at the session's first prompt and again after `/new`, with the new session's id. Codex
- * starts one server per thread, so a process can have several; the one that owns the process's
- * session (`./codex-owner`) follows the record to each session the process runs. Measured on Codex
- * CLI 0.154.0.
- */
 export const CodexSessionRecord = z.object({
   session_id: z.string().min(1),
   transcript_path: z.string().nullable(),
   codex_home: z.string().min(1),
   cwd: z.string().min(1),
   source: z.string().nullable(),
-  /** The `codex` binary the session runs (`/proc/<pid>/exe`), or null where it cannot be read. */
+  generation: z.string().optional(),
   codex_executable: z.string().nullable(),
-  /** When the `codex` process started (`processStarted`: `/proc/<pid>/stat`, or `ps` where there
-   *  is no /proc). A record whose start is not the server's parent's was written by an earlier
-   *  process that had the same id, and names nothing the server runs under; the hook writes no
-   *  record where the start cannot be read. Null only in a record of an earlier build. */
   codex_started: z.string().nullable().default(null),
 })
 export type CodexSessionRecord = z.infer<typeof CodexSessionRecord>
 
-/** The file the record for the `codex` process `pid` lives in. */
 export function codexSessionRecordFile(stateDirectory: string, pid: number): string {
   return join(stateDirectory, "codex-sessions", `${pid}.json`)
 }
 
-/**
- * The marker the `SessionEnd` hook leaves when session `sessionId` of `codex` process `pid` ended:
- * a file of its own beside the record, so the hook never rewrites a record a `SessionStart` may be
- * writing at that moment. A `SessionStart` that names the session again (`/resume`) removes it.
- */
+function sharedCodexRecordsDirectory(stateDirectory: string, pid: number): string {
+  return join(stateDirectory, "codex-sessions", String(pid))
+}
+
+export function sharedCodexRecordFile(stateDirectory: string, pid: number, thread: string): string {
+  if (!threadIdShape(thread)) throw new Error("Codex supplied an invalid thread id")
+  return join(sharedCodexRecordsDirectory(stateDirectory, pid), `${thread}.json`)
+}
+
+export function sharedCodexMutationDirectory(file: string, started: string): string {
+  const pid = Number(basename(dirname(file)))
+  const stateDirectory = dirname(dirname(dirname(file)))
+  return join(
+    codexServersDirectory(stateDirectory, pid),
+    `mutations-${encodeURIComponent(started)}`,
+  )
+}
+
+export async function writeSharedCodexRecord(
+  file: string,
+  record: CodexSessionRecord & { generation: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  if (record.codex_started === null)
+    throw new Error("a shared Codex record must name its process start")
+  await withSharedCodexMutation(
+    sharedCodexMutationDirectory(file, record.codex_started),
+    () => writeCodexSessionRecord(file, record),
+    signal,
+  )
+}
+
+export function sharedCodexEndedFile(file: string, generation: string): string {
+  return `${file}.${Buffer.from(generation).toString("hex")}.ended`
+}
+
+export async function markSharedCodexThreadEnded(file: string, generation: string): Promise<void> {
+  try {
+    await writeFile(sharedCodexEndedFile(file, generation), "", { flag: "wx", mode: 0o600 })
+  } catch (error) {
+    if (!hasErrnoCode(error, "EEXIST") && !hasErrnoCode(error, "ENOENT")) throw error
+  }
+}
+
+export async function sharedCodexThreadEnded(file: string, generation: string): Promise<boolean> {
+  try {
+    await access(sharedCodexEndedFile(file, generation))
+    return true
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return false
+  }
+}
+
+export async function sharedCodexRecordActive(file: string, generation: string): Promise<boolean> {
+  return (
+    (await readCodexSessionRecord(file))?.generation === generation &&
+    !(await sharedCodexThreadEnded(file, generation))
+  )
+}
+
+export async function recordSharedCodexRegistration(
+  threadFile: string,
+  generation: string,
+  clientInstanceID: string,
+): Promise<void> {
+  await writeAtomicStateFile(`${threadFile}.${clientInstanceID}.registration`, generation)
+}
+
+export async function publishSharedCodexRegistration(
+  threadFile: string,
+  generation: string,
+  started: string,
+  clientInstanceID: string,
+  signal: AbortSignal,
+  beforePublish?: () => Promise<void>,
+): Promise<boolean> {
+  return withSharedCodexMutation(
+    sharedCodexMutationDirectory(threadFile, started),
+    async () => {
+      signal.throwIfAborted()
+      const record = await readCodexSessionRecord(threadFile)
+      if (
+        record?.codex_started !== started ||
+        record.generation !== generation ||
+        basename(threadFile) !== `${record.session_id}.json` ||
+        (await sharedCodexThreadEnded(threadFile, generation))
+      )
+        return false
+      await beforePublish?.()
+      signal.throwIfAborted()
+      await recordSharedCodexRegistration(threadFile, generation, clientInstanceID)
+      return true
+    },
+    signal,
+  )
+}
+
+interface SharedRegistration {
+  readonly record: CodexSessionRecord
+  readonly clientInstanceID: string
+  readonly file: string
+}
+
+interface SharedEndedMarker {
+  readonly thread: string
+  readonly generation: string
+}
+
+export interface SharedCodexState {
+  readonly live: Map<string, CodexSessionRecord & { generation: string }>
+  readonly liveRegistrations: readonly SharedRegistration[]
+  readonly endedRegistrations: readonly SharedRegistration[]
+  readonly endedRecords: readonly (CodexSessionRecord & { generation: string })[]
+  readonly orphanMarkers: readonly SharedEndedMarker[]
+  readonly staleRecords: readonly CodexSessionRecord[]
+}
+
+function endedMarker(name: string): SharedEndedMarker | undefined {
+  const match = /^([0-9A-Za-z-]+)\.json\.((?:[0-9a-f]{2})*)\.ended$/.exec(name)
+  if (match?.[1] === undefined || match[2] === undefined || !threadIdShape(match[1]))
+    return undefined
+  return { thread: match[1], generation: Buffer.from(match[2], "hex").toString() }
+}
+
+function registrationsOf(
+  directory: string,
+  names: readonly string[],
+  records: ReadonlyMap<string, CodexSessionRecord>,
+): SharedRegistration[] {
+  return names.flatMap((name) => {
+    const match = /^([0-9A-Za-z-]+)\.json\.([0-9a-f]{32})\.registration$/.exec(name)
+    const thread = match?.[1]
+    const clientInstanceID = match?.[2]
+    const record = thread === undefined ? undefined : records.get(thread)
+    return record === undefined || clientInstanceID === undefined
+      ? []
+      : [{ record, clientInstanceID, file: join(directory, name) }]
+  })
+}
+
+async function sharedNames(directory: string): Promise<string[]> {
+  return readdir(directory).catch((error: unknown) => {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return []
+  })
+}
+
+export async function readSharedCodexState(
+  stateDirectory: string,
+  pid: number,
+  started: string,
+  readRecord = readCodexSessionRecord,
+  readEnded = sharedCodexThreadEnded,
+): Promise<SharedCodexState> {
+  const directory = sharedCodexRecordsDirectory(stateDirectory, pid)
+  const names = await sharedNames(directory)
+  const live: SharedCodexState["live"] = new Map()
+  const ended = new Map<string, CodexSessionRecord & { generation: string }>()
+  const staleRecords: CodexSessionRecord[] = []
+  const generations = new Map<string, string>()
+  for (const name of names) {
+    const thread = name.slice(0, -".json".length)
+    if (!name.endsWith(".json") || !threadIdShape(thread)) continue
+    const file = join(directory, name)
+    const record = await readRecord(file)
+    const generation = record?.generation
+    if (record?.session_id !== thread) continue
+    if (record.codex_started !== started) {
+      staleRecords.push(record)
+      continue
+    }
+    if (generation === undefined) continue
+    generations.set(thread, generation)
+    if (await readEnded(file, generation)) ended.set(thread, { ...record, generation })
+    else live.set(thread, { ...record, generation })
+  }
+  const liveRegistrations = registrationsOf(directory, names, live)
+  const endedRegistrations = registrationsOf(directory, names, ended)
+  const orphanMarkers = names.flatMap((name) => {
+    const marker = endedMarker(name)
+    return marker === undefined || generations.get(marker.thread) === marker.generation
+      ? []
+      : [marker]
+  })
+  return {
+    live,
+    liveRegistrations,
+    endedRegistrations,
+    endedRecords: [...ended.values()],
+    orphanMarkers,
+    staleRecords,
+  }
+}
+
+export async function reclaimEndedSharedCodexRecords(
+  stateDirectory: string,
+  pid: number,
+  started: string,
+  state: Pick<
+    SharedCodexState,
+    "endedRecords" | "endedRegistrations" | "orphanMarkers" | "staleRecords"
+  >,
+  options: {
+    readonly owns: () => Promise<boolean>
+    readonly hasRuntime: (thread: string) => boolean
+    readonly signal?: AbortSignal
+    readonly removeRecord?: (file: string) => Promise<void>
+  },
+): Promise<void> {
+  const candidates = new Map<string, string | undefined>(
+    state.orphanMarkers.map(({ thread }) => [thread, undefined]),
+  )
+  const staleRecords = new Map(state.staleRecords.map((record) => [record.session_id, record]))
+  for (const thread of staleRecords.keys()) candidates.set(thread, undefined)
+  const registered = new Set(state.endedRegistrations.map(({ record }) => record.session_id))
+  for (const record of state.endedRecords) {
+    const thread = record.session_id
+    if (!candidates.has(thread) && (options.hasRuntime(thread) || registered.has(thread))) continue
+    candidates.set(thread, record.generation)
+  }
+  for (const [thread, generation] of candidates) {
+    const file = sharedCodexRecordFile(stateDirectory, pid, thread)
+    await withSharedCodexMutation(
+      sharedCodexMutationDirectory(file, started),
+      async () => {
+        if (!(await options.owns())) return
+        const record = await readCodexSessionRecord(file)
+        if (
+          record !== undefined &&
+          (record.session_id !== thread ||
+            (record.codex_started === started && record.generation === undefined))
+        )
+          return
+        const stale = record !== undefined && record.codex_started !== started
+        if (stale) {
+          const scanned = staleRecords.get(thread)
+          if (
+            scanned === undefined ||
+            scanned.codex_started !== record.codex_started ||
+            scanned.generation !== record.generation
+          )
+            return
+        }
+        const names = await sharedNames(dirname(file))
+        if (record !== undefined && !stale) {
+          for (const name of names) {
+            const marker = endedMarker(name)
+            if (marker?.thread === thread && marker.generation !== record.generation)
+              await rm(join(dirname(file), name), { force: true })
+          }
+        }
+        if (!stale && options.hasRuntime(thread)) return
+        if (
+          record !== undefined &&
+          !stale &&
+          (generation === undefined ||
+            record.generation !== generation ||
+            !(await sharedCodexThreadEnded(file, generation)))
+        )
+          return
+        const prefix = `${basename(file)}.`
+        if (
+          record !== undefined &&
+          !stale &&
+          names.some((name) => name.startsWith(prefix) && name.endsWith(".registration"))
+        )
+          return
+        if (record !== undefined) {
+          if (options.removeRecord !== undefined) await options.removeRecord(file)
+          else await rm(file, { force: true })
+        }
+        for (const name of names) {
+          const marker = endedMarker(name)
+          if (
+            marker?.thread === thread &&
+            (stale || record === undefined || marker.generation === record.generation)
+          )
+            await rm(join(dirname(file), name), { force: true })
+        }
+      },
+      options.signal,
+    )
+  }
+}
+
 export function codexEndedFile(stateDirectory: string, pid: number, sessionId: string): string {
   return join(stateDirectory, "codex-sessions", `${pid}.${encodeURIComponent(sessionId)}.ended`)
 }
 
-/**
- * Leaves session `sessionId`'s ended marker, then touches the record's times, unchanged: a server
- * watches the record file (`fs.watchFile`, which polls its stat), so the touch is what makes the
- * owning server read the marker, and so stop delivering into the ended thread, as soon as it is
- * there rather than at the next `SessionStart`.
- */
 export async function markSessionEnded(
   stateDirectory: string,
   pid: number,
@@ -67,11 +328,6 @@ export async function markSessionEnded(
   await utimes(codexSessionRecordFile(stateDirectory, pid), now, now)
 }
 
-/**
- * Calls `changed` with the record and whether its session has ended each time the record file's stat
- * changes (a new record, or `markSessionEnded`'s touch), and once at once: a marker left before the
- * watch began, when nothing would move the stat again, is read all the same. Answers the stop.
- */
 export function watchRecord(
   file: string,
   pid: number,
@@ -80,17 +336,18 @@ export function watchRecord(
   intervalMs: number,
 ): () => void {
   const look = (): void => {
-    void readCodexSessionRecord(file).then(async (record) => {
-      if (record === undefined || !recordOfProcess(record, pid)) return
-      changed(record, await ended(record.session_id))
-    })
+    void readCodexSessionRecord(file)
+      .then(async (record) => {
+        if (record === undefined || !recordOfProcess(record, pid)) return
+        changed(record, await ended(record.session_id))
+      })
+      .catch(() => undefined)
   }
   watchFile(file, { interval: intervalMs }, look)
   look()
   return () => unwatchFile(file, look)
 }
 
-/** Whether the marker `codexEndedFile` names is there. */
 export async function sessionEnded(file: string): Promise<boolean> {
   try {
     await readFile(file)
@@ -100,7 +357,6 @@ export async function sessionEnded(file: string): Promise<boolean> {
   }
 }
 
-/** Writes the record whole, through a temporary file renamed into place. */
 export async function writeCodexSessionRecord(
   file: string,
   value: CodexSessionRecord,
@@ -111,31 +367,29 @@ export async function writeCodexSessionRecord(
   await rename(temporary, file)
 }
 
-/** The record in `file`, or undefined when there is none or it does not parse. */
 export async function readCodexSessionRecord(
   file: string,
 ): Promise<CodexSessionRecord | undefined> {
+  let text: string
   try {
-    const parsed = CodexSessionRecord.safeParse(JSON.parse(await readFile(file, "utf8")))
+    text = await readFile(file, "utf8")
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  }
+  try {
+    const parsed = CodexSessionRecord.safeParse(JSON.parse(text))
     return parsed.success ? parsed.data : undefined
   } catch {
     return undefined
   }
 }
 
-/** Codex's home as the person runs it: `CODEX_HOME`, else `~/.codex`, Codex's own default. */
 export function codexHome(env: Readonly<Record<string, string | undefined>>): string {
   const set = env["CODEX_HOME"]
   return set !== undefined && set !== "" ? set : join(env["HOME"] || homedir(), ".codex")
 }
 
-/**
- * The plugin's state directory, worked out from where Codex installed the plugin. A hook is handed
- * it as `PLUGIN_DATA`; the MCP server is not, but runs in the plugin's own directory, which Codex
- * installs at `<Codex home>/plugins/cache/<marketplace>/<plugin>/<version>` and whose state
- * directory is `<Codex home>/plugins/data/<plugin>-<marketplace>` (measured on 0.154.0). Answers
- * undefined for a directory of any other shape.
- */
 export function codexPluginDataDirectory(pluginRoot: string): string | undefined {
   const version = pluginRoot
   const plugin = dirname(version)
@@ -146,14 +400,8 @@ export function codexPluginDataDirectory(pluginRoot: string): string | undefined
   return join(plugins, "data", `${basename(plugin)}-${basename(marketplace)}`)
 }
 
-/** How many parents `codexProcessId` follows before it gives up. */
 const MAX_ANCESTORS = 16
 
-/**
- * The `codex` process this process belongs to: the nearest ancestor Linux names `codex`, else the
- * parent. Codex runs a hook's command through a shell, which runs a single command in its own
- * place, so the parent is normally `codex` itself; the walk covers a shell that does not.
- */
 export function codexProcessId(
   readComm: (pid: number) => string | undefined = procComm,
   readParent: (pid: number) => number | undefined = procParent,
@@ -184,74 +432,54 @@ function procParent(pid: number): number | undefined {
   }
 }
 
-/** How the hook and the server run `ps`: in one fixed environment, so the start time each prints
- *  is the same text (macOS's `ps` formats it by the locale and the time zone), and briefly. */
-const PS_OPTIONS = {
-  encoding: "utf8",
-  env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
-  timeout: 1_000,
-} as const
-
-/** When process `pid` started by `/proc/<pid>/stat` alone: its 22nd field (clock ticks since
- *  boot); undefined where that file cannot be read (no /proc, or no such process). */
-export function procStarted(pid: number): string | undefined {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
-  } catch {
-    return undefined
-  }
-}
-
-/** When process `pid` started: `procStarted`, or where that cannot be read (macOS has no /proc),
- *  `ps`'s start time to the second, prefixed `ps:`; undefined where neither can be read. Two
- *  processes that had one id never share it. */
-export function processStarted(pid: number): string | undefined {
-  const started = procStarted(pid)
-  if (started !== undefined) return started
-  // No /proc (macOS): `ps` names the start to the second, which a reused pid does not repeat
-  // within a second of the process it replaced exiting, and the hook and the server read it the
-  // same way.
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], PS_OPTIONS)
-  const fromPs = ps.status === 0 ? ps.stdout.trim() : ""
-  return fromPs === "" ? undefined : `ps:${fromPs}`
-}
-
-/** Whether `record` belongs to the `codex` process `pid` now runs, rather than to an earlier
- *  process that had the same id. A record or a process whose start cannot be read is not taken:
- *  records outlive their process, and a new `codex` that reused the pid would otherwise bind to the
- *  old one's session and register it until its first prompt. */
 export function recordOfProcess(record: CodexSessionRecord, pid: number): boolean {
   const started = processStarted(pid)
   return record.codex_started !== null && started !== undefined && record.codex_started === started
 }
 
-/**
- * Whether the `codex` process `pid` is Codex's shared app server (`codex app-server`), which runs
- * several sessions in one process: a later plain `codex` reuses one `codex agents` started, and
- * Codex 0.170.0's terminal runs every session in a background `codex app-server --managed-daemon`
- * (measured on 0.170.0). This plugin keys a session by its process, so there two sessions would
- * share one record and one hand-off, and one would take the other's identity, so it registers none
- * of them with Envoy; `dispatch` still acts as the thread that calls it.
- */
 export function sharedAppServer(pid: number): boolean {
-  let argv: string[]
+  const argv = commandLine(pid)
+  return argv !== undefined && namesSharedAppServer(argv)
+}
+
+export function sharedAppServerExit(
+  pid: number,
+  started: string,
+): "exited" | "running" | "unknown" {
+  if (noSuchProcess(pid)) return "exited"
+  const now = processStarted(pid)
+  if (now === undefined || now.startsWith("ps:") !== started.startsWith("ps:"))
+    return noSuchProcess(pid) ? "exited" : "unknown"
+  if (now !== started) return "exited"
+  const argv = commandLine(pid)
+  if (argv === undefined) return noSuchProcess(pid) ? "exited" : "unknown"
+  return namesSharedAppServer(argv) ? "running" : "exited"
+}
+
+function commandLine(pid: number): string[] | undefined {
   try {
-    argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
   } catch {
     const ps = spawnSync("ps", ["-o", "args=", "-p", String(pid)], PS_OPTIONS)
-    if (ps.status !== 0) return false
-    argv = ps.stdout.trim().split(/\s+/)
+    return ps.status === 0 ? ps.stdout.trim().split(/\s+/) : undefined
   }
+}
+
+function noSuchProcess(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return hasErrnoCode(error, "ESRCH")
+  }
+}
+
+const SHARED_SUBCOMMANDS = new Set(["agents", "app-server"])
+
+function namesSharedAppServer(argv: readonly string[]): boolean {
   return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
 }
 
-/** The subcommands that run several sessions in one process: `app-server` (the daemon `codex agents`
- *  and 0.170.0's terminal start) and `agents` (`codex agents --no-daemon` runs the app server inside
- *  its own process, 0.170.0). */
-const SHARED_SUBCOMMANDS = new Set(["agents", "app-server"])
-
-/** The options of `codex` that take a value as the next argument (`codex --help`, 0.154.0). */
 const VALUE_OPTIONS = new Set([
   "-c",
   "--config",
@@ -275,8 +503,6 @@ const VALUE_OPTIONS = new Set([
   "--add-dir",
 ])
 
-/** The subcommand of a `codex` command line (its arguments after the binary): the first argument
- *  that is neither an option nor an option's value, or undefined when there is none. */
 export function codexSubcommand(args: readonly string[]): string | undefined {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? ""
@@ -287,16 +513,9 @@ export function codexSubcommand(args: readonly string[]): string | undefined {
   return undefined
 }
 
-/** What a session of the shared app server is told about Envoy and Dispatch. */
-export const SHARED_APP_SERVER_NOTE =
-  "Codex runs this session in its shared app server (`codex app-server`), which runs several sessions in one process, so the Envoy plugin does not register it with Envoy: it receives no Envoy messages and does not show on Dispatch's Agents page. Its `dispatch` tool works, acting as this session."
-
-/** Removes what `codex` processes that have exited left (their records, ended markers and server
- *  entries), so a later process that reuses a pid never finds any of it. */
 export async function pruneCodexSessionRecords(stateDirectory: string): Promise<void> {
-  // Records and ended markers, then the server entries (`./codex-owner`), of exited codex pids.
   await pruneStateDirectory(join(stateDirectory, "codex-sessions"), (file) => {
-    const match = /^(\d+)\.(?:json|.+\.ended)$/.exec(basename(file))
+    const match = /^(\d+)(?:\.(?:json|.+\.ended))?$/.exec(basename(file))
     return match !== null && !processExists(Number(match[1]))
   })
   await pruneStateDirectory(join(stateDirectory, "codex-servers"), (file) => {
@@ -305,8 +524,6 @@ export async function pruneCodexSessionRecords(stateDirectory: string): Promise<
   })
 }
 
-/** The binary the `codex` process `pid` runs, so the plugin calls the same Codex the session
- *  runs; undefined where the process cannot be read. */
 export function codexExecutable(pid: number): string | undefined {
   try {
     return readlinkSync(`/proc/${pid}/exe`)

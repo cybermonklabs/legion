@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -17,15 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// awaitingArchitect is the architect claim token of a root of the test project.
 func awaitingArchitect(t *testing.T, issue string) claim.Token {
 	t.Helper()
 	return awaitingArchitectForProject(t, testProject, issue)
 }
 
-// awaitingArchitectForProject is awaitingArchitect under a Dispatch project key of its own, built
-// as workflow.ReconcileAwaiting builds it: the project token, then the token of the issue's
-// architect role.
 func awaitingArchitectForProject(t *testing.T, project, issue string) claim.Token {
 	t.Helper()
 	token, err := claim.ProjectToken(project)
@@ -39,16 +36,11 @@ func awaitingArchitectForProject(t *testing.T, project, issue string) claim.Toke
 	return architect
 }
 
-// seedArchitectClaim records the root's architect working a task it has taken, which is the one
-// state in which a root may hand a question to a person: nothing it was given is still owed to
-// it.
 func seedArchitectClaim(t *testing.T, pool *pgxpool.Pool, issue string, confirmed bool) {
 	t.Helper()
 	seedArchitectClaimForProject(t, pool, testProject, issue, supervise.StateWorking, confirmed)
 }
 
-// seedArchitectClaimForProject is seedArchitectClaim under a Dispatch project key of its own and
-// in a claim state of its own: the root's architect holding a task it has taken, in state.
 func seedArchitectClaimForProject(t *testing.T, pool *pgxpool.Pool, project, issue string, state supervise.ClaimState, confirmed bool) {
 	t.Helper()
 	token := awaitingArchitectForProject(t, project, issue)
@@ -69,8 +61,6 @@ func seedArchitectClaimForProject(t *testing.T, pool *pgxpool.Pool, project, iss
 	}
 }
 
-// seedHandBack records that the root's architect handed a question back at seq, and the mirror row
-// of that question, still with the person.
 func seedHandBack(t *testing.T, pool *pgxpool.Pool, issue, ask string, seq int64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -85,7 +75,6 @@ func seedHandBack(t *testing.T, pool *pgxpool.Pool, issue, ask string, seq int64
 	})
 }
 
-// seedDispatchClaim records who the mirror of Dispatch's issues shows holding the issue's claim.
 func seedDispatchClaim(t *testing.T, pool *pgxpool.Pool, issue, holder string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -100,11 +89,6 @@ func seedDispatchClaim(t *testing.T, pool *pgxpool.Pool, issue, holder string) {
 	})
 }
 
-// awaitingRig is a slotted root whose architect handed question ask-q back, with a second root
-// waiting in line behind it, and the admission that decides them on every fact. cap is that
-// admission's cap, which counts the issues the daemon has started rather than the trees: a test
-// about the root alone takes 1, and one whose tree also starts a child of its own takes one row
-// an issue.
 func awaitingRig(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	t.Helper()
 	seedSlotted(t, pool, "LEGION-208", "U")
@@ -114,7 +98,6 @@ func awaitingRig(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	return newAdmission(t, cap, nil)
 }
 
-// supervise returns every supervise request queued for issue, in order.
 func superviseRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
 	var got []record.SuperviseRequest
@@ -129,9 +112,8 @@ func superviseRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.
 	return got
 }
 
-// awaiting_person: its architect stays live while the root waits, the controller is told, and
-// the root keeps the row it took at its admission, so the root waiting behind it waits on.
 func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
 	tick(t, pool, admission, "tick-1")
@@ -158,29 +140,14 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	if len(requests) != 0 {
 		t.Fatalf("supervise requests = %+v, want no architect suspend", requests)
 	}
-	var notices int
-	for _, e := range effects(t, pool) {
-		if notice, ok := e.payload.(record.ControllerNotice); ok && notice.Kind == record.AwaitingPersonNotice {
-			notices++
-			if !strings.Contains(notice.Reason, "LEGION-208") {
-				t.Fatalf("awaiting-person notice %q, want it to name the root", notice.Reason)
-			}
-		}
-	}
-	if notices != 1 {
-		t.Fatalf("awaiting-person notices = %d, want one", notices)
+	if notices := controllerNotices(t, pool); len(notices) != 0 {
+		t.Fatalf("controller notices = %#v, want none for a root that waits on a person", notices)
 	}
 }
 
-// A person's answer resumes the root in the pass that reads it, with the cap full. The root
-// stands in the line within its priority, among the issues whose work came back, oldest first, holding the row it
-// took at its admission and kept through the wait, so its promotion takes no second row and
-// the cap holds it back for nothing. The resume is a handout: what it handed back before is
-// cleared, so only its next hand-back starts the next wait.
-func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
+func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	// Two rows and two holders: the waiting root's own, and another issue's that fills the cap,
-	// so nothing below turns on a row the root's wait freed.
 	admission := awaitingRig(t, pool, 2)
 	seedSlotted(t, pool, "LEGION-400", "T")
 	tick(t, pool, admission, "tick-1")
@@ -193,7 +160,7 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-300"})
+	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
 
 	tick(t, pool, admission, "tick-2")
 	root := issue(t, pool, "LEGION-208")
@@ -207,14 +174,13 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 		t.Fatalf("handout_seq = %d, declared_seq = %d, want the resume recorded as a handout", root.HandoutSeq, root.DeclaredSeq)
 	}
 	assertSlots(t, pool, held)
-	// The root resumed, so the line no longer names it; LEGION-300 still waits for a row.
 	assertWaiting(t, pool, []string{"LEGION-300"})
 	requests := superviseRequests(t, pool, "LEGION-208")
 	if len(requests) != 1 || requests[0].Op != "start" || requests[0].Role != claim.RoleArchitect {
 		t.Fatalf("supervise requests = %+v, want the live architect's resume task", requests)
 	}
-	if !strings.Contains(requests[0].Task, "ask-q") {
-		t.Fatalf("resume task %q, want it to name the ask that was answered", requests[0].Task)
+	if task := startText(t, pool, "LEGION-208", config.DesignGateRootIssues, requests[0]); !strings.Contains(task, "ask-q") {
+		t.Fatalf("resume task %q, want it to name the ask that was answered", task)
 	}
 	if !runQueuedArchitectStarts(t, pool, "LEGION-208") {
 		t.Fatal("the live architect's resume task was not queued")
@@ -226,7 +192,6 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 	if !strings.Contains(delivered, "ask-q") {
 		t.Fatalf("delivered task %q, want it to name the ask that was answered", delivered)
 	}
-	// The resume writes no Dispatch status: the root kept the one it ran with.
 	for _, e := range effects(t, pool) {
 		if write, ok := e.payload.(record.StatusWrite); ok && e.issue == "LEGION-208" {
 			t.Fatalf("status write %+v, want none for a root that kept its status", write)
@@ -234,14 +199,10 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A hand-back the daemon made after a person's earlier answer begins the wait at that newest
-// hand-back, so the answer before it does not end the new wait: the root waits on the person
-// again rather than resuming at once. (Round 22's declared_seq finding.)
 func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// guarded holds the root's tree busy while the second question is opened, so the decision
-		// comes a pass later, when the guard clears.
+		name    string
 		guarded bool
 	}{
 		{name: "decided on the pass that opens the second question"},
@@ -257,8 +218,6 @@ func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 					Project: testProject, Title: "child", Tree: "LEGION-208", Parent: new("LEGION-208"), Phase: phase.Implementing,
 					Generation: 1, Status: "in_progress", Rank: "V", HandedOver: true})
 			}
-			// The first question is handed back, answered by the person, and the second is handed
-			// back after that answer.
 			seedHandBack(t, pool, "LEGION-208", "ask-q1", 5)
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -293,11 +252,8 @@ func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 	}
 }
 
-// A hand-back nothing of which is still with the person is taken in on the pass that sees it: the
-// running architect already has the person's answer, so when the question later returns to the
-// person by no hand-back of the architect's (Dispatch's settlement restoring it), no wait starts
-// from the old hand-back and the architect is not resumed with an answer it already read.
 func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedSlotted(t, pool, "LEGION-208", "U")
 	seedArchitectClaim(t, pool, "LEGION-208", true)
@@ -331,19 +287,19 @@ func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
 	}
 }
 
-// A root the Dispatch consumer has not caught up to decides nothing: its listing is ahead of the
-// record, so a question it shows may already be answered. The hold's release decides it.
 func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
-	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-208": {Key: "LEGION-208", Status: "todo", Seq: 20}}, 100)
+	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-208": {Key: "LEGION-208", Title: "LEGION-208", Status: "todo", Rank: "U",
+		HandedOver: true, Seq: 20}}, 100)
 	tick(t, pool, admission, "tick-held")
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
 		t.Fatalf("phase = %s, want the held root left where it stands", got)
 	}
 
 	position := intake.DispatchConsumerPosition{AckFloorStream: 100, Idle: true}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-1", position, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-1", position, admission); err != nil {
 		t.Fatalf("apply the consumer position: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
@@ -351,9 +307,8 @@ func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	}
 }
 
-// A root whose architect has not taken the work it was given keeps its slot. The confirmation of
-// the task is itself a fact, so the wait starts there rather than at the next tick.
-func TestAWaitHeldByUntakenWorkStartsAtTheTaskConfirmation(t *testing.T) {
+func TestAWaitHeldByUntakenWorkStartsOnTheOwedPass(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedSlotted(t, pool, "LEGION-208", "U")
 	seedArchitectClaim(t, pool, "LEGION-208", false)
@@ -369,27 +324,34 @@ func TestAWaitHeldByUntakenWorkStartsAtTheTaskConfirmation(t *testing.T) {
 		t.Fatalf("confirm the architect's task: %v", err)
 	}
 	fact := intake.TaskConfirmed{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}
-	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "task-confirmed-1", fact, admission); err != nil {
-		t.Fatalf("apply the task's confirmation: %v", err)
+	applyUnsettled(t, pool, "supervise", "task-confirmed-1", fact, admission)
+	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
+		t.Fatalf("phase = %s, want no pass in the task confirmation", got)
+	}
+	if owed, paid := owedCounts(admission); owed != paid+1 {
+		t.Fatalf("owed = %d, paid = %d, want one pass owed by the confirmation", owed, paid)
+	}
+	if got := settleOwedPasses(t, pool, admission); got != 1 {
+		t.Fatalf("settled %d passes, want one owed by the confirmation", got)
 	}
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
 		t.Fatalf("phase = %s, want the wait to start once the task was taken", got)
 	}
 }
 
-// An awaiting root whose Dispatch claim a person or an outside session took cannot resume in its
-// own session, so the daemon takes it out of the workflow and tells the controller; one the
-// daemon's own session or a session of its tree holds resumes as it is.
 func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		holder string
+		left   bool
 		leaves bool
 	}{
-		{"a person", "user:alice", true},
-		{"a session outside the tree", "session:ses_elsewhere", true},
-		{"the daemon's own session", "session:" + dispatch.DaemonSession("LEGION-208"), false},
-		{"nobody", "", false},
+		{name: "a person", holder: "user:alice", leaves: true},
+		{name: "a session outside the tree", holder: "session:ses_elsewhere", leaves: true},
+		{name: "the daemon's own session", holder: "session:" + dispatch.DaemonSession("LEGION-208")},
+		{name: "a session the root's own tree left behind", holder: "session:ses_left", left: true},
+		{name: "nobody", holder: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -397,6 +359,15 @@ func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 			tick(t, pool, admission, "tick-1")
 			if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
 				t.Fatalf("phase = %s, want the root waiting", got)
+			}
+			if tc.left {
+				architect := awaitingArchitect(t, "LEGION-208")
+				tag, err := pool.Exec(context.Background(), `insert into claim_sessions (project, kind, name, claim)
+					select project, 'session', $2::text, token from claims where token = $1 and session <> $2::text`,
+					string(architect), strings.TrimPrefix(tc.holder, "session:"))
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("hold the session the architect of LEGION-208 left behind: %d rows, %v", tag.RowsAffected(), err)
+				}
 			}
 			seedDispatchClaim(t, pool, "LEGION-208", tc.holder)
 			tick(t, pool, admission, "tick-2")
@@ -410,25 +381,15 @@ func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 			if root.Phase != phase.Done || root.Awaiting != nil {
 				t.Fatalf("root = %+v (awaiting %+v), want it out of the workflow", root, root.Awaiting)
 			}
-			var unslotted int
-			for _, e := range effects(t, pool) {
-				if notice, ok := e.payload.(record.ControllerNotice); ok && notice.Kind == record.UnslottedNotice {
-					unslotted++
-					if !strings.Contains(notice.Reason, "awaits a person") {
-						t.Fatalf("unslotted notice %q, want it to say the root was waiting on a person", notice.Reason)
-					}
-				}
-			}
-			if unslotted != 1 {
-				t.Fatalf("unslotted notices = %d, want one", unslotted)
+			if notices := controllerNotices(t, pool); len(notices) != 0 {
+				t.Fatalf("controller notices = %#v, want none: the root out of the workflow is read from the state", notices)
 			}
 		})
 	}
 }
 
-// A root waiting on a person is a running tree: a session's lifecycle write on it is set back and
-// its architect told, as on a root that holds its slot.
 func TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
 	engine := admission.engine
@@ -453,7 +414,6 @@ func TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack(t *testing.T) {
 	}
 }
 
-// answerWait records a person's answer of the root's wait, as the workflow's answer handlers do.
 func answerWait(t *testing.T, pool *pgxpool.Pool, key string, by record.Answer, detail string) {
 	t.Helper()
 	root := issue(t, pool, key)

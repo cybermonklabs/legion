@@ -3,35 +3,25 @@ package holdrecord
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
-// ---------------------------------------------------------------- invariants and classes
-
-// pendingAtCompletion lists the intents that may not be pending at completion: all but hold
-// release's own lock, hold abort's after a done prove while the row is held, and hold set's on a
-// row lost in prepare whose hold abort on the released row completed the record (PrepLost 'E'):
-// hold set can no longer move that row from prepare.
-func pendingAtCompletion(s modelState) []string {
-	var out []string
-	for _, c := range list(s.Intent) {
-		if c == CommandRelease || (c == CommandAbort && s.Proved && s.Row == 'H') || (c == cmdSet && s.PrepLost == 'E') {
+func pendingAtCompletion(s modelState) modelCmds {
+	var out modelCmds
+	for c := range s.Intent.all() {
+		if c == cmdRelease || (c == cmdAbort && s.Proved && s.Row == 'H') || (c == cmdSet && s.PrepLost == 'E') {
 			continue
 		}
-		out = append(out, c)
+		out = out.with(c)
 	}
 	return out
 }
 
-// modelViolation is one counterexample: the state's workflow, the invariant it breaks, its class,
-// and the shortest trace to it.
 type modelViolation struct {
 	Workflow, Kind, Class string
 	Trace                 []string
 }
 
-// journalWrite reports whether a trace step writes the journal or the row.
 func journalWrite(label string) bool {
 	for _, w := range []string{"intent written", ": done", "stop entry", ": PUT", "row released", "record inserted", "row moved to held"} {
 		if strings.Contains(label, w) {
@@ -41,12 +31,10 @@ func journalWrite(label string) bool {
 	return false
 }
 
-// raced reports whether a command was admitted by a read, and another write came before its
-// intent's write: the two-write admission's race.
 func raced(trace []string) bool {
 	admittedAt := map[string]int{}
 	for i, tl := range trace {
-		if strings.HasPrefix(tl, "crash in ") { // a crash before the intent's write ends that admission
+		if strings.HasPrefix(tl, "crash in ") {
 			delete(admittedAt, strings.TrimPrefix(tl, "crash in "))
 			continue
 		}
@@ -66,7 +54,7 @@ func raced(trace []string) bool {
 			}
 		}
 	}
-	for c, a := range admittedAt { // admitted, and the trace ends before its intent, after another write
+	for c, a := range admittedAt {
 		written := false
 		for _, tl := range trace[a+1:] {
 			if tl == c+": intent written" {
@@ -111,8 +99,6 @@ func refusal(label string) bool {
 	return false
 }
 
-// setRaced reports whether another command was admitted while hold set ran in held: v59's hold set
-// holds no lock.
 func setRaced(trace []string) bool {
 	in := false
 	for _, tl := range trace {
@@ -123,7 +109,7 @@ func setRaced(trace []string) bool {
 			(strings.HasPrefix(tl, "hold set: ") && refusal(tl)):
 			in = false
 		case in && (strings.HasSuffix(tl, ": admitted") || strings.HasSuffix(tl, ": admitted, intent written")) &&
-			!strings.HasPrefix(tl, cmdSnapRestore):
+			!strings.HasPrefix(tl, cmdSnapRestore.String()):
 			return true
 		}
 	}
@@ -139,8 +125,6 @@ func setRuns(s modelState) bool {
 	return false
 }
 
-// classifyR28 names the classes of round 28, which the earlier rules carry by construction, and ""
-// for any other.
 func classifyR28(r modelRules, sc modelScenario, kind string, s modelState, trace []string) string {
 	switch {
 	case kind == "a disk judged against a target the step-1 map lacks":
@@ -151,12 +135,12 @@ func classifyR28(r modelRules, sc modelScenario, kind string, s modelState, trac
 	case kind != "liveness":
 		return ""
 	case sc.Hub && !r.Step1Whole && s.Rec && (s.Step1[0].ID == 0 || s.Step1[1].ID == 0):
-		return classR28H // a target the map lacks: hold abort's disk check can never pass
-	case !r.SetCommand && inSet(s.Intent, cmdSnapRestore):
+		return classR28H
+	case !r.SetCommand && s.Intent.has(cmdSnapRestore):
 		return classR28ASet
-	case !r.ConvertStoppable && s.NoStart && inSet(s.Intent, "convert"):
+	case !r.ConvertStoppable && s.NoStart && s.Intent.has(cmdConvert):
 		return classR28AConv
-	case !r.PrepareMarksUnresolved && s.Unresolved && inSet(s.Intent, "restore --prepare"):
+	case !r.PrepareMarksUnresolved && s.Unresolved && s.Intent.has(cmdRestorePrepare):
 		return classR28APrep
 	case !r.CompletionSurvivesRowRestore && s.Complete && s.HoldGen != s.RowGen:
 		return classR28C
@@ -171,16 +155,10 @@ func classifyR28(r modelRules, sc modelScenario, kind string, s modelState, trac
 }
 
 func classify(r modelRules, sc modelScenario, kind string, s modelState, trace []string) string {
-	// A row lost in prepare and restored released left the hold's cohort, and its journal when
-	// written, and no command ends them: the class ReleasedPrepareAbort and ReleasedNoJournalAbort
-	// fix, whichever command failed before.
 	if kind == "liveness" && (s.PrepLost == 'O' || s.PrepLost == 'N') {
 		return classOrphan
 	}
-	// A command failed for good after its intent, and no command the table admits ends the hold:
-	// the class WayOut and EveryCommandStoppable fix. Only the profiles that model the failure
-	// (Fail) reach it.
-	if kind == "liveness" && sc.Fail && s.Doomed != "" {
+	if kind == "liveness" && sc.Fail && s.Doomed != noCmd {
 		return classWayOut
 	}
 	if kind == releasedOverAChange {
@@ -195,7 +173,7 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 	case has(trace, "hold abort: done, complete") && !r.AbortMoveBeforeDone:
 		return classAbortDone
 	case kind == "liveness" && !r.AbortMoveBeforeDone && hasPrefix(trace, "hold abort: admitted"):
-		return classAbortDone // its done entry will come before a row move that a restored row's new gen refuses
+		return classAbortDone
 	}
 	switch kind {
 	case "two commands past their intent at once":
@@ -210,7 +188,6 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 		}
 		return classPending
 	}
-	// liveness
 	finalDone, reopened, admittedEarly, keyDone, stopMissing := false, false, false, false, false
 	pendingAdmission := map[string]bool{}
 	for _, tl := range trace {
@@ -271,7 +248,7 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 			checkedAt = i
 		case strings.HasPrefix(tl, "outside: a restore lands"):
 			restoreLanded = true
-			if provedAt >= 0 || checkedAt >= 0 { // after a prove's check, its done entry records a disk no longer attached
+			if provedAt >= 0 || checkedAt >= 0 {
 				restoreAfterProve = true
 			}
 		}
@@ -285,60 +262,60 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 	return "UNCLASSIFIED (liveness)"
 }
 
-// ---------------------------------------------------------------- the package's readings
-
-// disagreement checks, at a hub-restore state of the current rules, that the package's own
-// readings of the record the state stands for are the model's: Step1, Proven, Epoch, Expected and
-// Moved. It returns "" when they agree, else what differs.
-func disagreement(sc modelScenario, s modelState) string {
-	if !sc.Hub || !s.Rec {
+func disagreement(sc modelScenario, j modelJournal, cur [2]modelDisk) string {
+	if !sc.Hub || !j.Rec {
 		return ""
 	}
-	d := toDone(sc, s)
-	full := s.Step1[0].ID != 0 && s.Step1[1].ID != 0
+	d := toDone(sc, j)
+	full := j.Step1[0].ID != 0 && j.Step1[1].ID != 0
 	step1, ok := Step1(d)
-	if ok != (s.Step1[0].ID != 0 || s.Step1[1].ID != 0) {
-		return fmt.Sprintf("Step1 answers %v for the step-1 disks %v", ok, s.Step1)
+	if ok != (j.Step1[0].ID != 0 || j.Step1[1].ID != 0) {
+		return fmt.Sprintf("Step1 answers %v for the step-1 disks %v", ok, j.Step1)
 	}
 	for tg, n := range targets {
 		want := ""
-		if s.Step1[tg].ID != 0 {
-			want = strconv.Itoa(s.Step1[tg].ID)
+		if j.Step1[tg].ID != 0 {
+			want = itoa(j.Step1[tg].ID)
 		}
 		if step1["step1_disk_id."+n] != want {
 			return fmt.Sprintf("Step1 holds %q for target %s, and the model %q", step1["step1_disk_id."+n], n, want)
 		}
 	}
 	proof, proved := Proven(d)
-	if proved != s.Proved {
-		return fmt.Sprintf("Proven answers %v, and the model's state proved %v", proved, s.Proved)
+	if proved != j.Proved {
+		return fmt.Sprintf("Proven answers %v, and the model's state proved %v", proved, j.Proved)
 	}
 	_, ents, epoch := Epoch(d)
-	if epoch != s.Proved {
-		return fmt.Sprintf("Epoch answers %v, and the model's state proved %v", epoch, s.Proved)
+	if epoch != j.Proved {
+		return fmt.Sprintf("Epoch answers %v, and the model's state proved %v", epoch, j.Proved)
 	}
-	if s.Proved {
+	if j.Proved {
 		for tg, n := range targets {
 			want := ""
-			if s.ProvenSet&(1<<tg) != 0 {
-				want = strconv.Itoa(s.Proven[tg])
+			if j.ProvenSet&(1<<tg) != 0 {
+				want = itoa(j.Proven[tg])
 			}
 			if proof.DiskIDs[n] != want {
 				return fmt.Sprintf("Proven's DiskIDs hold %q for target %s, and the model %q", proof.DiskIDs[n], n, want)
 			}
 		}
-		since := ""
+		var since modelCmds
 		for _, o := range ents {
-			if o.State == StateDone {
-				since = addSet(since, o.Command)
+			if o.State != StateDone {
+				continue
 			}
+			c, known := cmdByName[o.Command]
+			if !known {
+				return fmt.Sprintf("Epoch's done entries name %q, which the model does not run", o.Command)
+			}
+			since = since.with(c)
 		}
-		if since != s.Since {
-			return fmt.Sprintf("Epoch's done entries are %q, and the model's epoch %q", since, s.Since)
+		if since != j.Since {
+			return fmt.Sprintf("Epoch's done entries are %q, and the model's epoch %q", since, j.Since)
 		}
 	}
 	if !full {
-		read := map[string]string{"A": strconv.Itoa(s.Cur[0].ID), "B": strconv.Itoa(s.Cur[1].ID)}
+		read := map[string]string{"A": itoa(cur[0].ID), "B": itoa(cur[1].ID)}
 		if _, err := Moved(d, read); !errors.Is(err, ErrUnknown) {
 			return fmt.Sprintf("Moved answers %v for a step-1 map that lacks a target", err)
 		}
@@ -349,15 +326,15 @@ func disagreement(sc modelScenario, s modelState) string {
 		return "Expected answers false for a whole step-1 map"
 	}
 	for tg, n := range targets {
-		if want[n] != strconv.Itoa(expected(s, tg)) {
-			return fmt.Sprintf("Expected holds %q for target %s, and the model %d", want[n], n, expected(s, tg))
+		if want[n] != itoa(j.expected(tg)) {
+			return fmt.Sprintf("Expected holds %q for target %s, and the model %d", want[n], n, j.expected(tg))
 		}
 	}
-	if s.Proved {
-		read := map[string]string{"A": strconv.Itoa(s.Cur[0].ID), "B": strconv.Itoa(s.Cur[1].ID)}
+	if j.Proved {
+		read := map[string]string{"A": itoa(cur[0].ID), "B": itoa(cur[1].ID)}
 		moved, err := Moved(d, read)
-		if err != nil || moved != disksMoved(currentModel, s) {
-			return fmt.Sprintf("Moved answers %v, %v, and the model %v", moved, err, disksMoved(currentModel, s))
+		if err != nil || moved != disksMoved(currentModel, j, cur) {
+			return fmt.Sprintf("Moved answers %v, %v, and the model %v", moved, err, disksMoved(currentModel, j, cur))
 		}
 	}
 	return ""

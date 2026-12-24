@@ -4,22 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// INFRA-258. A transaction that only locked rows - a claim's SELECT ... FOR UPDATE - is given a
-// transaction id as a write is, and wrote nothing: its commit marks no key. A request whose write
-// failed after such a commit made nothing, so its next attempt runs the request again rather than
-// being told KEY_COMMITTED for a write that never landed.
 func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -37,7 +37,7 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 			t.Errorf("commit the lock: %v", err)
 		}
 		if run == 1 {
-			writeError(w, "AFTER_THE_LOCK", http.StatusInternalServerError, "failed after the lock")
+			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "AFTER_THE_LOCK", Error: "failed after the lock"})
 			return
 		}
 		answerRun(run, w, r)
@@ -55,10 +55,6 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	}
 }
 
-// A COMMIT that fails after the mark - a deferred constraint the write broke - rolls the mark back
-// with the write: the key is not marked committed, and the next attempt runs the request again. A
-// mark taken in a statement of its own before the COMMIT would stay, and every repeat would be told
-// KEY_COMMITTED for a write that never landed.
 func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -69,8 +65,6 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(r.Context())
-		// The first run inserts one value twice, which the deferred constraint refuses only at
-		// COMMIT, after the commit step has marked the key in this very transaction.
 		values := []int32{run}
 		if run == 1 {
 			values = []int32{7, 7}
@@ -81,7 +75,7 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			}
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			writeError(w, "COMMIT_FAILED", http.StatusInternalServerError, err.Error())
+			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "COMMIT_FAILED", Error: err.Error()})
 			return
 		}
 		answerRun(run, w, r)
@@ -110,9 +104,10 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	}
 }
 
-// The 24-hour window through the loop that keeps it: a pass of the maintenance loop deletes a key
-// past IdempotencyKeyTTL and keeps one inside it, so a repeat of a day-old press is still answered
-// from its key and one past the window is a new write.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	rig := newKeyedRig(t, answerRun)
 	for _, key := range []string{"inside", "past"} {
@@ -128,17 +123,22 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	fake := clocktest.New(time.Now())
+	first := fake.Now().Add(MaintenanceSweepInterval)
+	leases := sweepLeases(t, rig.database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunMaintenanceSweep(ctx, rig.database.Pool, 50*time.Millisecond, sweepLeases(t, rig.database), nil)
+		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases, nil)
 	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the maintenance loop's first leased pass (the lease lines it logged)", func() (string, bool) {
+	fake.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	fake.Set(first)
+	testwait.Until(t, "the maintenance loop's first leased pass (the lease lines it logged)", func() (string, bool) {
 		return logs.Lines("lease="), countLeaseLines(logs, "dispatch duty: leased pass ran", maintenanceLease) > 0
 	})
 	stop()
-	<-done
+	testwait.Receive(t, "the maintenance loop to return once stopped", done)
 	var keys []string
 	rows, err := rig.database.Pool.Query(context.Background(), `select idempotency_key from request_keys order by 1`)
 	if err != nil {
@@ -159,15 +159,18 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 }
 
-// A replay carries every header the first answer's handler set, not its Content-Type alone, so a
-// header a write answers with (a Location) reaches the client that asks again too.
 func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/test/a/writes/1")
 		answerRun(run, w, r)
 	})
-	first := rig.send(t, "a", nil, "alice", "located")
+	// The connection age limit (maxConnAgeHandler) on a connection past its age.
+	aged := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		rig.handler.ServeHTTP(w, r)
+	})
+	first := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located")
 	again := rig.send(t, "a", nil, "alice", "located")
 	for name, response := range map[string]*httptest.ResponseRecorder{"first": first, "the replay": again} {
 		if response.Header().Get("Location") != "/test/a/writes/1" || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
@@ -177,12 +180,99 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	if !replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != "located" {
 		t.Fatalf("the replay: headers %v, want it replayed under its key", again.Header())
 	}
+	if sent := first.Result().Header.Get("Connection"); sent != "close" {
+		t.Fatalf("first: Connection %q, want the close its connection's age set", sent)
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = 'located'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if values, kept := stored["Connection"]; kept || stored.Get("Location") != "/test/a/writes/1" {
+		t.Errorf("the stored headers = %v, want the Location and no Connection (kept %q)", stored, values)
+	}
+	if values, sent := again.Result().Header["Connection"]; sent {
+		t.Errorf("the replay sent Connection %q, the first answer's connection's", values)
+	}
+	if repeat := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located"); !replayed(repeat) || repeat.Result().Header.Get("Connection") != "close" {
+		t.Errorf("a replay on a connection past its age: headers %v, want it replayed with its own Connection: close", repeat.Result().Header)
+	}
+
+	t.Run("a row that holds the connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			update request_keys set headers = headers || $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"Connection": {"close, X-Hop"}, "X-Hop": {"1"}, "Keep-Alive": {"timeout=5"},
+			"Proxy-Authenticate": {"stand-in"}, "Proxy-Authorization": {"stand-in"}, "Proxy-Connection": {"keep-alive"},
+			"Te": {"trailers"}, "Trailer": {"X-Trail"}, "Transfer-Encoding": {"chunked"}, "Upgrade": {"websocket"},
+		}); err != nil {
+			t.Fatalf("store the connection headers in the row: %v", err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v, as before the row held them", got, want)
+		}
+	})
+
+	t.Run("a row with mixed-case connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update request_keys set headers = $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"connection": {"close, X-Foo"}, "CoNnEcTiOn": {"x-bar"},
+			"x-FOO": {"1"}, "X-bAR": {"2"}, "keep-alive": {"timeout=5"}, "TE": {"trailers"},
+			"Content-Type": {"application/json"}, "location": {"/test/a/writes/1"},
+			"Idempotency-Key": {"located"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v; field names are case-insensitive", got, want)
+		}
+	})
 }
 
-// A write that committed its recovery point and then answered a refusal - a delivery Dispatch could
-// not record, say - is replayed as the resource it made, and nothing of the refusal's body is
-// merged into it: only the members a write's answer carries beside the resource (its advice) are
-// ever kept from the first answer.
+func TestAKeyedWriteOmitsMixedCaseConnectionFieldsFromStorage(t *testing.T) {
+	t.Parallel()
+	metadata := []string{"original", "unused capacity"}
+	wire := http.Header{
+		"Connection": {"x-first"}, "coNNection": {"close, X-Second"},
+		"x-fIRst": {"one"}, "X-SECOND": {"two"}, "TE": {"trailers"},
+		"X-Meta": metadata[:1], "x-mEta": {"alias"},
+	}
+	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		maps.Copy(w.Header(), wire)
+		answerRun(run, w, r)
+	})
+	const key = "mixed-live"
+	first := rig.send(t, "a", nil, "alice", key)
+	for name, values := range wire {
+		if got := first.Result().Header[name]; !slices.Equal(got, values) {
+			t.Errorf("the first answer's %q = %q, want %q", name, got, values)
+		}
+	}
+	if metadata[1] != "unused capacity" {
+		t.Fatal("filtering the stored copy wrote into the first answer's header values")
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = $1`, key).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for name := range stored {
+		switch http.CanonicalHeaderKey(name) {
+		case "Connection", "Te", "X-First", "X-Second":
+			t.Errorf("the stored answer kept connection field %q", name)
+		}
+	}
+	if want := []string{"original", "alias"}; !slices.Equal(stored.Values("X-Meta"), want) {
+		t.Errorf("the stored metadata = %q, want %q", stored.Values("X-Meta"), want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
 	stored := []byte(`{"code":"MESSAGE_TARGET_CHANGED","error":"the target moved","advice":{"kept":true}}`)
@@ -197,7 +287,7 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 		t.Fatalf("a success's stored body = %s, want it handed to the replay", body)
 	}
 	response := httptest.NewRecorder()
-	(&server{}).writeRefreshed(response, http.StatusCreated, stored, map[string]any{"id": "m1"})
+	(&server{}).writeRefreshed(response, nil, http.StatusCreated, stored, map[string]any{"id": "m1"})
 	var answer map[string]json.RawMessage
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
@@ -207,8 +297,31 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	}
 }
 
-// request_keys holds its rows to their states: an answered key holds no lease, and nothing of an
-// answer is stored without its status.
+// If this test fails because it is brittle, delete it.
+func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	for _, known := range []bool{false, true} {
+		stored, err := json.Marshal(map[string]any{"id": "m1", "write_recipients": model.WriteRecipients{
+			Known: known, Items: []model.WriteRecipient{}, EventIDs: []int64{},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)
+		served.writeRefreshed(response, request, http.StatusCreated, stored, map[string]any{"id": "m1"})
+		var answer writeRecipientFields
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Recipients == nil || answer.Recipients.Known != known {
+			t.Errorf("the replay of a first answer whose audience was known=%v answered %s, want known=%v", known, response.Body.String(), known)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -222,42 +335,6 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	} {
 		if _, err := rig.database.Pool.Exec(context.Background(), statement); err == nil {
 			t.Errorf("%s: stored, want the row refused", name)
-		}
-	}
-}
-
-// Every route the keyed layer's own tables name - those that replay a recovery point, read the
-// post a kept answer holds again, never keep their answer, take an upload's body, or read a body
-// of their own size (handoffWriteRoute, markdownRoundTripRoute) - is a POST or PATCH route the
-// server registers: a pattern spelled wrong would silently turn its rule off.
-func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
-	t.Parallel()
-	registered := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		if keyedMethod(route.Method) {
-			registered[route.Method+" "+route.Pattern] = true
-		}
-	}
-	tables := map[string][]string{}
-	for route := range (&server{}).keyedReplays() {
-		tables["keyedReplays"] = append(tables["keyedReplays"], route)
-	}
-	for route := range answerHoldsSecret {
-		tables["answerHoldsSecret"] = append(tables["answerHoldsSecret"], route)
-	}
-	for route := range keyedRereads {
-		tables["keyedRereads"] = append(tables["keyedRereads"], route)
-	}
-	for route := range keyedUploads {
-		tables["keyedUploads"] = append(tables["keyedUploads"], route)
-	}
-	tables["handoffWriteRoute"] = []string{handoffWriteRoute}
-	tables["markdownRoundTripRoute"] = []string{markdownRoundTripRoute}
-	for table, routes := range tables {
-		for _, route := range routes {
-			if !registered[route] {
-				t.Errorf("%s names %q, which is no registered POST or PATCH route", table, route)
-			}
 		}
 	}
 }

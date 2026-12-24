@@ -1,67 +1,60 @@
 package main
 
-// edge_frames.go is the edge listener's rule for every frame it hands an outside session: the
-// relay's, before it publishes a frame on the session's relay subject (sessionRelays.edgeWithholds),
-// and the relay socket's, before it writes one to the client (relaySocket.forward). A frame passes
-// only when it is of a project the session's token lists, when it is the session's own message, or
-// when it is a GitHub event that the repository rule passes (edgeRepositories.relayVerdict).
-//
-// The projects are a token's own, and never a stored record's: the socket holds the token it was
-// opened with, which it asks the broker about again and closes on when the answer names other
-// projects (relaySocket.admitted, relaySocket.verdict), and the relay holds the token this replica
-// admitted the session's registration on, in memory (edgeAdmissions). So nothing the bus stores -
-// a session's entry, an interest row, a role claim, the filter of the session's consumer - can
-// put another project's frame in front of the session. Every frame the rule withholds is
-// acknowledged undelivered and counted under project_not_held.
-
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// withheldProjectNotHeld is the reason envoy_edge_github_withheld_total counts a frame under that
-// is of no project the session's token lists.
 const withheldProjectNotHeld = "project_not_held"
 
-// withheldNotAdmitted is why the relay withholds, unacknowledged and uncounted, a frame of a
-// session this listener admitted no registration of (sessionRelays.edgeWithholds).
+const withheldAmbiguousKey = "ambiguous_key"
+
+const withheldPrototypeKey = "prototype_key"
+
+const withheldDispatchProjectUnread = "dispatch_project_unread"
+
+func frameKeyWithheld(err error) frameVerdict {
+	if errors.Is(err, errPrototypeFrameKey) {
+		return frameDrops(withheldPrototypeKey)
+	}
+	return frameDrops(withheldAmbiguousKey)
+}
+
 const withheldNotAdmitted = "not_admitted"
 
-// frameAction is what the edge does with a frame (edgeFrameVerdict): the control flow its callers
-// switch on, so a new mode is a value they must handle rather than a reason string that falls
-// through to acknowledge-and-count. The metric label a counted drop or a withhold carries is
-// frameVerdict.reason, a field apart from the action.
 type frameAction uint8
 
 const (
-	// framePass delivers the frame.
 	framePass frameAction = iota
-	// frameDrop acknowledges the frame undelivered and counts it under its reason.
 	frameDrop
-	// frameHold withholds the frame unacknowledged, for the consumer to deliver again
-	// (withheldNotAdmitted); the relay alone reaches it, and it is never counted.
 	frameHold
-	// frameAnswerUnknown withholds a GitHub frame for want of a fresh repository answer: the relay
-	// marks the session's gap and acknowledges it, the socket answers it nak, and it is sent again.
 	frameAnswerUnknown
+	frameGiveBack
 )
 
-// frameVerdict is the edge's decision on one frame: its action, the metric label (reason) a
-// counted drop or a withhold logs under, and whether a fresh repository answer made it (answered):
-// a GitHub event relayed because a fresh answer names its repository, or dropped because every
-// answer of the session's projects is fresh and none names it (relayVerdict). Only such a verdict
-// ends a run of GitHub frames given back for want of an answer (sessionRelays.endGiveBacks,
-// relaySocket.endUnknownNaks); a drop of an event that names no repository, or of an envelope that
-// is no GitHub event, says nothing of the answer.
 type frameVerdict struct {
-	action   frameAction
-	reason   string
-	answered bool
+	action    frameAction
+	reason    string
+	answered  bool
+	projected *json.RawMessage
+}
+
+func (verdict frameVerdict) data(data []byte) []byte {
+	if verdict.projected != nil {
+		return *verdict.projected
+	}
+	return data
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -70,31 +63,47 @@ func frameHolds() frameVerdict              { return frameVerdict{action: frameH
 func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
+func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
-// edgeFrameVerdict is whether the edge withholds from sessionID, whose token lists projects, a
-// frame of the message stored on subject with data, and why:
-//
-//   - a GitHub event is the repository rule's (relayVerdict), with no reader withheld
-//     answer_unknown, and one whose envelope names a topic that is no GitHub event's is withheld;
-//   - a message on an agent subject passes only on the session's own (ownFrameAgentSubject): a
-//     role message - a role-lane forward or a role-marked send, told by the read the session
-//     relay tells one by (readRoleFrame) - passes only for the project its role's claim works for
-//     (roleOfProjects), judged by the role and not by the subject it is stored on, since a forged
-//     role claim or a kept or taken copy can store another project's role's message on the
-//     session's own subject; any other frame, a message whose role that read cannot tell among
-//     them, as the relay sends one, passes by the topic its envelope names: the session's own
-//     agent subject is a message to the session, a send or a dead letter, which passes, and any
-//     other topic is judged as a frame of that topic. A forward of a GitHub event or of another
-//     agent subject, and an envelope that names no topic, are withheld;
-//   - every other frame passes when contracts.SubjectProject gives it a project the token lists
-//     and, where its envelope names a topic, that topic is of the same project: the subject a
-//     relay header names and the envelope it carries are both what a publisher on the relay
-//     subject writes, so a frame whose envelope names another project's event under a header of
-//     the token's project is withheld.
 func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	topic, named := envelopeTopic(data)
+	topic, named, err := exactFrameTopic(data)
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
+		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		source, _, err := exactFrameField(data, "source")
+		if err != nil {
+			return frameKeyWithheld(err)
+		}
+		role, _, err := exactFrameField(data, "role")
+		if err != nil {
+			return frameKeyWithheld(err)
+		}
+		if source != "agent" || role != "" {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		return framePasses()
+	}
+	dispatch, withheld := dispatchFrameWithheld(data, sessionID, projects, subject)
+	if withheld {
+		return dispatch
+	}
+	verdict := edgeSubjectVerdict(repositories, sessionID, projects, subject, topic, named, data)
+	if verdict.action == framePass {
+		verdict.projected = dispatch.projected
+	}
+	return verdict
+}
+
+func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		if contracts.IsGithubCIKindSubject(subject) && topic != subject {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		if repositories == nil {
@@ -106,26 +115,15 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		// A role message - a role-lane forward, whose topic names the lane, or a role-marked
-		// send, whose role mark names the role - is judged by the project its role's claim works
-		// for (roleOfProjects), not by the subject the frame is stored on. A forged role claim can
-		// name the session for another project's role and have Dispatch send that role's message
-		// on the session's own subject, and a kept or a taken copy of the session's own project's
-		// role keeps the previous holder's subject as its topic; both reach the session on its own
-		// agent subject. The role is read as the session relay, a takeover pass and the kept
-		// lane's walk read it (readRoleFrame): its topic, as the plugins' transport reads it, and
-		// its role mark, each by its exact key, past a byte order mark and at any depth, so a frame
-		// the relay tells a role message is judged by that role here, whatever encoding/json makes
-		// of its other fields or its case-folded keys. It holds a role lane to the project
-		// edgeTopicRule does (contracts.RoleClaimOf). A message whose role that read cannot tell
-		// is no role message, as the relay sends it, and is judged by its topic below.
-		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
-			if roleOfProjects(frame.role, projects) {
-				return framePasses()
-			}
-			return frameDrops(withheldProjectNotHeld)
+		if _, _, err := exactFrameField(data, "role"); err != nil {
+			return frameKeyWithheld(err)
 		}
-		if !named {
+		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
+			if verdict, judged := roleFrameVerdict(frame, projects); judged {
+				return verdict
+			}
+		}
+		if !named || !frameIsJSON(data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		if ownFrameAgentSubject(sessionID, projects, topic) {
@@ -148,55 +146,348 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	return framePasses()
 }
 
-// envelopeTopic is the topic of the envelope that data holds, and false when data decodes as no
-// envelope or its envelope names no topic.
-func envelopeTopic(data []byte) (string, bool) {
-	var envelope struct {
-		Topic string `json:"topic"`
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil || envelope.Topic == "" {
-		return "", false
-	}
-	return envelope.Topic, true
+func exactFrameTopic(data []byte) (string, bool, error) {
+	return exactFrameField(data, "topic")
 }
 
-// ownFrameAgentSubject reports whether subject is sessionID's own agent subject in a form a
-// message is stored on: ownAgentSubject's forms without the wildcard project, which no publisher
-// stores a message under, so it is no one's here.
+func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
+	topic, _ := fieldText("topic", frame.topic)
+	if mark, _ := fieldText("role", frame.mark); mark != "" {
+		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
+			return frameDrops(withheldProjectNotHeld), true
+		}
+	}
+	if _, lane := roleOfLaneTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
+		return frameDrops(withheldProjectNotHeld), false
+	}
+	if roleOfProjects(frame.role, projects) {
+		return framePasses(), true
+	}
+	return frameDrops(withheldProjectNotHeld), true
+}
+
+func roleMarkOnAgentSubject(projects []string, topic string) bool {
+	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if !ok {
+		return false
+	}
+	project, session, scoped := strings.Cut(rest, ".")
+	if !scoped {
+		return natsgrant.SessionToken(project)
+	}
+	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
+}
+
+var errAmbiguousFrameKey = errors.New("a frame names the field under more than one key, or under a key that differs from its name in case")
+
+var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
+
+func frameIsJSON(data []byte) bool {
+	return json.Valid(bytes.TrimPrefix(data, utf8BOM))
+}
+
+func exactFrameField(data []byte, key string) (string, bool, error) {
+	return exactJSONString(bytes.TrimPrefix(data, utf8BOM), key)
+}
+
+func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
+	payload, named, err := exactFrameField(data, "payload")
+	if err != nil || !named {
+		return nil, false, err
+	}
+	doc := json.RawMessage(payload)
+	if !json.Valid(doc) {
+		return nil, false, nil
+	}
+	return doc, true, nil
+}
+
+func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
+	source, _, err := exactFrameField(data, "source")
+	if err != nil {
+		return frameKeyWithheld(err), true
+	}
+	if source != "dispatch" {
+		return frameDrops(withheldProjectNotHeld), false
+	}
+	event, delivery, err := dispatchFrameEvent(data)
+	if err != nil {
+		return frameKeyWithheld(err), true
+	}
+	if event == nil {
+		return frameDrops(withheldDispatchProjectUnread), true
+	}
+	project, child, named, err := dispatchEventProjects(event)
+	if err != nil {
+		return frameKeyWithheld(err), true
+	}
+	switch {
+	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
+		frame := dispatchProjectableFrame{event: event, delivery: delivery}
+		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) }, nil)
+		return projected, projected.action != framePass
+	case project != "":
+		return frameDrops(withheldProjectNotHeld), true
+	case named || delivery == nil:
+		return frameDrops(withheldDispatchProjectUnread), true
+	}
+	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+	switch {
+	case err != nil:
+		return frameKeyWithheld(err), true
+	case direct && ownFrameAgentSubject(sessionID, projects, subject):
+		return frameDrops(withheldProjectNotHeld), false
+	}
+	return frameDrops(withheldDispatchProjectUnread), true
+}
+
+type dispatchProjectableFrame struct {
+	event    map[string]json.RawMessage
+	delivery json.RawMessage
+}
+
+func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
+	if frame.event == nil {
+		return framePasses()
+	}
+	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
+	if !projection.Needed() {
+		return framePasses()
+	}
+	payload, err := exactJSONObject(frame.event["payload"])
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if payload == nil {
+		return framePasses()
+	}
+	originalBody := payload["body"]
+	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	if projected == nil {
+		return framePasses()
+	}
+	frame.event["payload"] = projected
+	event, err := json.Marshal(frame.event)
+	if err == nil && frame.delivery != nil {
+		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
+	}
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	envelope, err := exactJSONObject(bytes.TrimPrefix(data, utf8BOM))
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if envelope == nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	envelope["payload"], _ = json.Marshal(string(event))
+	if body := payload["body"]; !bytes.Equal(body, originalBody) {
+		owner := jsonText(frame.event["issue_key"])
+		if slug := jsonText(payload["artifact_slug"]); slug != "" {
+			owner = jsonText(frame.event["project"]) + "/" + slug
+		}
+		summary := contracts.DispatchPayloadSummary(owner, jsonText(frame.event["type"]), jsonText(body))
+		envelope["payload_summary"], _ = json.Marshal(summary)
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	raw := json.RawMessage(encoded)
+	return frameVerdict{action: framePass, projected: &raw}
+}
+
+func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
+	payload, named, err := exactFramePayload(data)
+	if err != nil || !named {
+		return nil, nil, err
+	}
+	frame, err := exactJSONObject(payload)
+	if err != nil || frame == nil {
+		return nil, nil, err
+	}
+	event = frame
+	if raw, targeted := frame["delivery"]; targeted {
+		if len(frame) != 2 || frame["event"] == nil {
+			return nil, nil, nil
+		}
+		if event, err = exactJSONObject(frame["event"]); err != nil || event == nil {
+			return nil, nil, err
+		}
+		delivery = raw
+	}
+	if !contracts.DispatchPayloadIsEvent(payload) {
+		return nil, nil, nil
+	}
+	return event, delivery, nil
+}
+
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
+	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
+	if issueKey != "" {
+		issueProject, ok := contracts.IssueProject(issueKey)
+		if !ok || (owner != "" && owner != issueProject) {
+			return "", "", true, nil
+		}
+		owner = issueProject
+	}
+	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
+		fields, err := exactJSONObject(event["payload"])
+		if err != nil {
+			return "", "", true, err
+		}
+		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
+		if !ok || issueKey == "" {
+			return "", "", true, nil
+		}
+		if childProject != owner {
+			child = childProject
+		}
+	}
+	return owner, child, owner != "", nil
+}
+
+var (
+	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
+	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
+		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
+)
+
+func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
+	target := "session:" + sessionID
+	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "message.created" ||
+		jsonText(event["artifact_id"]) != "" {
+		return false, nil
+	}
+	steps, err := exactJSONObject(delivery)
+	if err != nil || steps == nil || !jsonKeysAmong(steps, "attempt", "mode") {
+		return false, err
+	}
+	message, err := exactJSONObject(event["payload"])
+	if err != nil || message == nil {
+		return false, err
+	}
+	thread := jsonText(message["thread_target"])
+	return jsonKeysAmong(message, directMessageKeys...) && jsonText(message["issue_key"]) == "" &&
+		jsonText(message["target"]) == target && (thread == "" || thread == target), nil
+}
+
+func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
+	fields := map[string]json.RawMessage{}
+	folded := map[string]bool{}
+	ambiguous, prototype := false, false
+	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
+		name := jsonKey(token)
+		if name == "__proto__" {
+			prototype = true
+			return
+		}
+		fold := foldedKey(name)
+		if folded[fold] {
+			ambiguous = true
+			return
+		}
+		folded[fold], fields[name] = true, raw
+	})
+	switch {
+	case err != nil:
+		return nil, nil
+	case prototype:
+		return nil, errPrototypeFrameKey
+	case ambiguous:
+		return nil, errAmbiguousFrameKey
+	}
+	return fields, nil
+}
+
+func foldedKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, key)
+}
+
+func jsonText(raw json.RawMessage) string {
+	var text string
+	if raw == nil || json.Unmarshal(raw, &text) != nil {
+		return ""
+	}
+	return text
+}
+
+func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
+	for name := range fields {
+		if !slices.Contains(keys, name) {
+			return false
+		}
+	}
+	return true
+}
+
+func exactJSONString(doc []byte, key string) (string, bool, error) {
+	value, found, err := exactJSONField(doc, key)
+	if err != nil || !found {
+		return "", false, err
+	}
+	var text string
+	if err := json.Unmarshal(value, &text); err != nil || text == "" {
+		return "", false, nil
+	}
+	return text, true, nil
+}
+
+func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
+	var value json.RawMessage
+	found, ambiguous, prototype := false, false, false
+	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
+		name := jsonKey(token)
+		if name == "__proto__" {
+			prototype = true
+			return
+		}
+		if !strings.EqualFold(name, key) {
+			return
+		}
+		if name != key || found {
+			ambiguous = true
+			return
+		}
+		found, value = true, raw
+	})
+	switch {
+	case err != nil:
+		return nil, false, nil
+	case prototype:
+		return nil, false, errPrototypeFrameKey
+	case ambiguous:
+		return nil, false, errAmbiguousFrameKey
+	}
+	return value, found, nil
+}
+
 func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {
 	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
 }
 
-// edgeAdmissions is the projects of the token each session's latest registration or role claim on
-// this replica was admitted on (subscribeHandler, and the claim's admitHeld in api.go), the list
-// the relay holds that session's frames to (sessionRelays.edgeWithholds). It is memory only and is
-// never read back from a record: a session this replica admitted no registration or role claim of
-// since it started has none here, and the relay holds its messages in its consumer until it
-// registers or claims a role through this replica (sessionRelays.relayNATS),
-// which the plugin does at every heartbeat. An entry is forgotten once its session's record has
-// left the session cache (prune): the map holds the sessions whose records the bucket holds and
-// those admitted within the last edgeAdmissionGrace, each one session id and its token's list, at
-// most oauthwire.MaxProjects keys.
 type edgeAdmissions struct {
 	mu       sync.Mutex
 	admitted map[string]edgeAdmission
 }
 
-// edgeAdmission is the list of the token one session's latest registration on this replica was
-// admitted on, and when this replica admitted it.
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
 }
 
-// edgeAdmissionGrace is how long an admission is kept whatever the session cache holds
-// (edgeAdmissions.prune). A registration admits its session before it writes the session's entry
-// (subscribeHandler), within sendRequestBudget, and the entry reaches the cache by the watch after
-// that write; an admission younger than this may be one whose entry is still on its way, and is
-// kept.
 const edgeAdmissionGrace = relayPruneInterval
 
-// admit records projects as the list of the token sessionID's registration was admitted on.
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -206,8 +497,6 @@ func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
 }
 
-// of is the list sessionID's latest admitted registration's token carried, and whether this
-// replica admitted one.
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -215,10 +504,6 @@ func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	return admission.projects, admitted
 }
 
-// prune forgets each admission made before cutoff whose session gone reports has no record, so a
-// replica keeps no list for a session that deregistered or lapsed. gone runs under a.mu, so it may
-// not reach the admissions; the session cache's Get does not. A session that registers here again
-// is admitted again.
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

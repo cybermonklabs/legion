@@ -1,23 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import {
-  linkHoverText,
-  linkText,
-  textMutedOnCanvas,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/classes";
-import { type IssueRoute, parseIssuePath } from "../refs/routes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { IssueLoadError } from "./IssueLoadError";
+import { useIssuePageDrawn } from "./issue-page-drawn";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
@@ -28,20 +23,24 @@ import { ViewRowSlot } from "./slots/view-row";
 
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
- *  so a row can tell from the first frame which page drew a state. */
+ *  so a row can tell from the first frame which page drew a state; the document element carries
+ *  `data-issue-page-drawn` for as long (`issue-page-drawn.ts`). */
 export function IssueOutlinePage(): ReactNode {
+  useIssuePageDrawn();
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (
-    <div data-issue-page="">
-      {route === undefined ? (
-        <NotFoundPage />
-      ) : (
-        // key={route.key}: a move to another issue starts every slot fresh, as today's page
-        // keys `IssueDetail`.
-        <IssueOutline key={route.key} route={route} />
-      )}
-    </div>
+    <FollowingReaderActsProvider>
+      <div data-issue-page="">
+        {route === undefined ? (
+          <NotFoundPage />
+        ) : (
+          // key={route.key}: a move to another issue starts every slot fresh, as today's page
+          // keys `IssueDetail`.
+          <IssueOutline key={route.key} route={route} />
+        )}
+      </div>
+    </FollowingReaderActsProvider>
   );
 }
 
@@ -55,11 +54,13 @@ export function IssueOutlinePage(): ReactNode {
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  const issue = useQuery(issueQuery(route.key));
+  const issue = useQuery(issueQuery(route.key, true));
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
 
+  // The title bar holds no markup, so an issue's key and title go in as the characters they
+  // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
@@ -67,28 +68,14 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
   if (issue.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section className={`pt-2 ${PAGE_INSET}`}>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError message="Couldn't load this issue." onRetry={() => void issue.refetch()} />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueLoadError
+        className={`pt-2 ${PAGE_INSET}`}
+        error={issue.error}
+        issueKey={route.key}
+        onRetry={() => void issue.refetch()}
+        retrying={issue.isFetching}
+      />
     );
   }
   if (issue.data === undefined) {

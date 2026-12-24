@@ -35,7 +35,6 @@ function hasOnlyBalancedMarkers(snippet: string): boolean {
   return !marked;
 }
 
-/** Splits balanced, non-nested server highlights into plain text runs. Malformed marker markup stays literal. */
 export function snippetSegments(snippet: string): SnippetSegment[] {
   if (!hasOnlyBalancedMarkers(snippet)) {
     return snippet === "" ? [] : [{ text: decodeEntities(snippet), mark: false }];
@@ -56,7 +55,6 @@ export function snippetSegments(snippet: string): SnippetSegment[] {
   return segments;
 }
 
-/** Renders server snippet matches as terminal Markdown bold text. */
 export function snippetText(snippet: string): string {
   return snippetSegments(snippet)
     .map(({ text, mark }) => (mark ? `**${text}**` : text))

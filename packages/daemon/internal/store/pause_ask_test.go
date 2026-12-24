@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stopsAsked is the claims of stops, in order.
 func stopsAsked(stops []PauseStopClaim) []claim.Token {
 	tokens := make([]claim.Token, len(stops))
 	for i, stop := range stops {
@@ -23,11 +22,6 @@ func stopsAsked(stops []PauseStopClaim) []claim.Token {
 	return tokens
 }
 
-// The daemon's catch-up after a pause and its boot's pass while paused ask, through the pause's own
-// row builder, the stop of each claim the pause has asked none of: a claim with an open stop has
-// its row queued already, and one whose stop has ended was stopped for this pause, so neither is
-// asked again. The boot's pass reads the live claims the store holds itself. A pause that has
-// ended asks nothing.
 func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,10 +42,8 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 		t.Fatalf("pause_stop rows of LEGION-211 = %d, want the one the catch-up queued", got)
 	}
 
-	// The implementer stops; a role the boot finds live — its claim written live since the pause
-	// read the claims — has never been asked.
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStoppedTx(ctx, tx, pause, implementer, pausedAt.Add(time.Minute), false)
+		_, err := RecordPauseStoppedTx(ctx, tx, pause, implementer, "", pausedAt.Add(time.Minute), false)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -77,14 +69,6 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 	}
 }
 
-// A live claim of another project's issue, which the operator's spawn makes under this project's
-// token, is a session this daemon runs, so the pause's transaction asks its stop as it asks every
-// other live role's: one stop row under the pause's own project, and one `pause_stop` row keyed by
-// the project, since the outbox runs only the rows of its own project's keys, that names the
-// claim's issue in its payload. The stop transaction's expedite finds that row by the claim's
-// issue and answers its key, whose lane the daemon wakes; the boot's pass asks nothing more of a
-// claim already asked; and the resume deletes the row while it has not run. A stop row its builder
-// keys by neither the claim's issue nor the project is refused, and the pause with it.
 func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -125,8 +109,6 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
 	}
 
-	// The claim's turn held the stop, whose row waits; the stop transaction makes it due by the
-	// claim's issue, and answers the key whose lane runs it.
 	if _, err := st.Pool().Exec(ctx, `update outbox set next_at = $2 where id = $1`, row.ID, pausedAt.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -170,11 +152,6 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	}
 }
 
-// A stop recorded twice for one pause and claim — the stop transaction made again because its
-// commit's answer was lost — keeps one row and answers that the second was no first record, owing
-// a launch where either did. A stop ended as stopped by the executor, for a claim queued with
-// nothing to stop, owes no launch; one ended taken over is followed by a row of its own when the
-// pause's own stop lands later.
 func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -188,7 +165,7 @@ func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
 		var first bool
 		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			first, err = RecordPauseStoppedTx(ctx, tx, pause, stop, pausedAt.Add(time.Minute), owed)
+			first, err = RecordPauseStoppedTx(ctx, tx, pause, stop, "", pausedAt.Add(time.Minute), owed)
 			return err
 		}); err != nil {
 			t.Fatalf("record the stop of %s: %v", stop.Claim, err)
@@ -249,8 +226,6 @@ func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
 	}
 }
 
-// A pause's stop arms the backstop of its own claim's issue and role alone: a record that hands it
-// another role's backstop is refused, and its transaction writes nothing.
 func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -259,14 +234,23 @@ func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
 	pause, stops := pauseLegion(t, st, pausedAt)
 	implementer := stops[0]
 
-	err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-			HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Role: claim.RoleTester,
-				DueAt: pausedAt.Add(time.Hour)}})
-		return err
-	})
-	if err == nil {
-		t.Fatal("a stop of the implementer armed the tester's backstop, want it refused")
+	for _, tc := range []struct {
+		name  string
+		role  claim.Role
+		token claim.Token
+	}{
+		{"another role", claim.RoleTester, implementer.Claim},
+		{"another claim of the same role", implementer.Role, "legion-legion-legion-208-implementer-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
+					HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: tc.token, Role: tc.role,
+						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
+				return err
+			})
+			wantRefusedRow(t, err, supervise.RulePauseStop)
+		})
 	}
 	if got := pauseCount(t, st, `select count(*) from project_pause_stops where claim = $1 and ended_at is not null`,
 		string(implementer.Claim)); got != 0 {

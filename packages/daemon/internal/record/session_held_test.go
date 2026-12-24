@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// SessionHeld answers whether claim_sessions holds every name a claim's record gives its session
-// and file for that claim, as LiveRoleHolders reads a holder: true for the claim holding them, false
-// for another claim of the same project and for the same claim in another project, and false for a
-// claim that records no session.
 func TestSessionHeldReadsTheHoldsOfItsClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	holder := claim.Token("legion-legion-LEGION-208-implementer")
@@ -46,15 +43,8 @@ func TestSessionHeldReadsTheHoldsOfItsClaim(t *testing.T) {
 	}
 }
 
-// A read of SessionHeld that fails inside a fact's transaction leaves that transaction usable: the
-// read runs under a savepoint, so its failure rolls back only the savepoint, the fact's next
-// statement runs, and the fact commits. stepAgent reads it inside the fact that ends a step, which
-// would otherwise be aborted whole by a failed read of a step's agent (25P02 on its next statement).
-//
-// The control (the pull request records the run): SessionHeld reading on tx itself, with no
-// savepoint: "the fact's next statement after the failed read: ERROR: current transaction is
-// aborted, commands ignored until end of transaction block (SQLSTATE 25P02)".
 func TestAFailedSessionHeldReadLeavesTheFactUsable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	holder := claim.Token("legion-legion-LEGION-208-implementer")

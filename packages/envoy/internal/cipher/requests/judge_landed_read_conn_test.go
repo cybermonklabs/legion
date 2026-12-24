@@ -24,25 +24,22 @@ import (
 // LogJudged's transaction holds, then the read runs on it. The row must still be written, once,
 // with applied "unknown", and never false.
 func TestAJudgedRowIsWrittenWhenTheLandedReadLosesItsConnection(t *testing.T) {
+	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
 	lost := errors.New("unexpected EOF: the COMMIT's answer was lost")
 	m, enr, key := newJudgeFixture(t)
 	req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 	ended := false
 	m.testLandedRead = func(backend uint32) error {
-		// LogJudged's transaction has begun, so its backend is idle in a transaction; this
-		// connection of the pool ends it, as a failover ends every backend. It ends that backend
-		// alone: every test of every package shares one database, and ending every backend idle in
-		// a transaction there cut other tests' transactions.
 		return m.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend($1)`, int64(backend)).Scan(&ended)
 	}
-	wrote, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": lost.Error()})
+	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": lost.Error()})
 	m.testLandedRead = nil
 	if !ended {
 		t.Fatal("the hook ended no backend, so this run did not lose the landed read's connection and proves nothing")
 	}
-	if err != nil || wrote != JudgedAppliedUnknown {
-		t.Errorf("LogJudged(applied false) whose landed read lost its connection = %q, %v; want %q and the row written", wrote, err, JudgedAppliedUnknown)
+	if err != nil || res.Write != JudgedAppliedUnknown {
+		t.Errorf("LogJudged(applied false) whose landed read lost its connection = %q, %v; want %q and the row written", res.Write, err, JudgedAppliedUnknown)
 	}
 	if judged := readJudged(t, m, *req.RecordID); len(judged) != 1 || judged[0].applied != AppliedUnknown {
 		t.Errorf("request.judged rows = %+v; want one, applied %q: a run that asked the model keeps its row", judged, AppliedUnknown)

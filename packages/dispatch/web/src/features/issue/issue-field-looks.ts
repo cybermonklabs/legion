@@ -1,53 +1,51 @@
-/**
- * How a field of an issue that a pick changes - its priority, its assignee, its repository - shows
- * on each cache that draws the issue (`cacheOf`: its detail, its row of each list of issues, each
- * Inbox row of it), as a pick sets it (`pickLook`) or an answer of Dispatch's carries it
- * (`issueLook`, `answeredLooks`), and each such cache with a look put over it (`shownOn`). It
- * keeps nothing: what is live, what Dispatch last answered and when are `issue-field-writes.ts`'s.
- */
+import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
+import { isPages } from "../../api/corrected-post";
 import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
-import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  IssueSummary,
+  IssueSummaryPage,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 
-/** Every field of an issue a pick changes. */
-export const everyField: readonly IssueField[] = ["assignee", "priority", "repo"];
+export const everyField: readonly IssueField[] = ["assignee", "due_date", "priority", "repo"];
 
-/** The lists of issues a pick shows on beside the issue's detail: each project's
- *  (`["issues", "project", …]`, its board and its table) and each of the Priorities view
- *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`). */
-const issueLists: readonly unknown[] = ["project", "advances"];
+const issueLists: readonly unknown[] = ["project", "advances", "board"];
 
-/** The key of the Inbox's read, every row of which a pick of its issue shows on. */
 export const inboxKey = inboxQuery().queryKey;
 
-/** The fields of an issue a pick changes, as its detail and its row of each list of issues carry
- *  them. */
-type IssueFields = Pick<Issue, "assignee" | "priority" | "repo" | "resolved_repo">;
+type IssueFields = Pick<
+  Issue,
+  | "assignee"
+  | "due_date"
+  | "priority"
+  | "priority_from"
+  | "repo"
+  | "resolved_priority"
+  | "resolved_repo"
+>;
 
-/** How one field of an issue shows wherever the issue is drawn: the issue's own fields, and, for
- *  the assignee, the person each of its Inbox rows waits on as Dispatch last answered it, by ask
- *  id (`waiting`); without it, that person follows the rule `showOnInboxRow` keeps. */
 export interface Look {
   readonly fields: Partial<IssueFields>;
   readonly waiting?: ReadonlyMap<string, string | undefined>;
 }
 
-/** A look of one field of one issue to put on every cache that draws it. */
 export interface Showing {
   readonly field: IssueField;
   readonly issueKey: string;
   readonly look: Look;
 }
 
-/** How `pick` shows. An own repository is also the one the issue resolves to; an inherited one
- *  is left to Dispatch's answer. */
 export function pickLook(pick: IssueFieldPick): Look {
   switch (pick.field) {
     case "assignee":
       return { fields: { assignee: pick.value } };
+    case "due_date":
+      return { fields: { due_date: pick.value } };
     case "priority":
       return { fields: { priority: pick.value } };
     case "repo":
@@ -58,76 +56,85 @@ export function pickLook(pick: IssueFieldPick): Look {
   }
 }
 
-/** How `field` shows as `issue` - Dispatch's answer, a cache's copy of it, or what an answer kept
- *  carries of it (`pickedFields`) - carries it. */
 export function issueLook(field: IssueField, issue: Partial<IssueFields>): Look {
   switch (field) {
     case "assignee":
       return { fields: { assignee: issue.assignee } };
+    case "due_date":
+      return { fields: { due_date: issue.due_date } };
     case "priority":
-      return { fields: { priority: issue.priority } };
+      return {
+        fields: {
+          priority: issue.priority,
+          priority_from: issue.priority_from,
+          resolved_priority: issue.resolved_priority,
+        },
+      };
     case "repo":
       return { fields: { repo: issue.repo, resolved_repo: issue.resolved_repo } };
   }
 }
 
-/** Every Inbox row the client holds. */
 function inboxRows(client: QueryClient): InboxRow[] {
   return client
     .getQueriesData<InboxRow[]>({ queryKey: inboxKey })
     .flatMap(([, rows]) => (Array.isArray(rows) ? rows : []));
 }
 
-/** The fields of `issue` a pick changes, copied apart from the rest of it, which a kept answer
- *  then does not hold. */
-function pickedFields({ assignee, priority, repo, resolved_repo }: IssueFields): IssueFields {
-  return { assignee, priority, repo, resolved_repo };
+function pickedFields({
+  assignee,
+  due_date,
+  priority,
+  priority_from,
+  repo,
+  resolved_priority,
+  resolved_repo,
+}: IssueFields): IssueFields {
+  return { assignee, due_date, priority, priority_from, repo, resolved_priority, resolved_repo };
 }
 
-/** What an answer that is an issue carries as its own: its key, each field of it a pick changes,
- *  and the repository it resolves to. */
-const answerNames: readonly string[] = ["key", ...everyField, "resolved_repo"];
+const answerNames: readonly string[] = [
+  "key",
+  "assignee",
+  "priority",
+  "repo",
+  "priority_from",
+  "resolved_priority",
+  "resolved_repo",
+];
 
-/** `answer`, Dispatch's answer to a write, as an issue: an object whose `key` names the issue and
- *  that carries each field of it a pick changes as its own. Undefined for any other answer - for
- *  `null`, a landing Dispatch kept no answer for, among them. */
-export function issueAnswer(answer: unknown): (IssueFields & Pick<Issue, "key">) | undefined {
+type IssueAnswer = Pick<Issue, "key"> &
+  Omit<IssueFields, "due_date"> &
+  Partial<Pick<IssueFields, "due_date">>;
+
+export function issueAnswer(answer: unknown): IssueAnswer | undefined {
   if (typeof answer !== "object" || answer === null) return undefined;
   const carried = answerNames.every((name) => Object.hasOwn(answer, name));
   if (!carried || typeof Reflect.get(answer, "key") !== "string") return undefined;
-  return answer as IssueFields & Pick<Issue, "key">;
+  return answer as IssueAnswer;
 }
 
-/** The person each of `rows`, the Inbox rows of one issue, waits on, by the row's id. */
 function waitingOf(rows: readonly InboxRow[]): ReadonlyMap<string, string | undefined> {
   return new Map(rows.map((each) => [each.id, each.waiting_on_person]));
 }
 
-/** How `rows`, the Inbox rows of one issue, show the fields of the issue a pick changes: as the
- *  first of them carries them - its priority, and its issue's assignee where it names its issue -
- *  with the person each of them waits on. Undefined where there is no row. */
 function inboxLook(rows: readonly InboxRow[]): Look | undefined {
   const [row] = rows;
   if (row === undefined) return undefined;
-  const { issue, priority } = row;
+  const { issue, priority, priority_from, resolved_priority } = row;
+  const priorities = { priority, priority_from, resolved_priority };
   return {
-    fields: issue === undefined ? { priority } : { assignee: issue.assignee, priority },
+    fields: issue === undefined ? priorities : { ...priorities, assignee: issue.assignee },
     waiting: waitingOf(rows),
   };
 }
 
-/** `look`, of each field of an issue a pick changes that it carries, cut to `field`; for the
- *  assignee, with the person each Inbox row waits on where `look` names them. Undefined where
- *  `look` does not carry the field. */
 export function fieldLook(look: Look, field: IssueField): Look | undefined {
   if (!Object.hasOwn(look.fields, field)) return undefined;
   const cut = issueLook(field, look.fields);
   return field === "assignee" ? { ...cut, waiting: look.waiting } : cut;
 }
 
-/** How `field` shows as `issue` - an issue's detail or its row of a list of issues - carries it,
- *  else as the first of `rows`, the issue's Inbox rows, does (`inboxLook`); for the assignee,
- *  with the person each of those rows waits on. Undefined where neither carries the field. */
 function lookOf(
   field: IssueField,
   issue: IssueFields | undefined,
@@ -142,18 +149,22 @@ function lookOf(
   return { ...look, waiting: waitingOf(rows) };
 }
 
-/** The row of `issueKey` in the first list of issues the client holds that has one. */
+function listRows(data: unknown): readonly IssueSummary[] {
+  if (isPages<IssueSummaryPage | PageOfIssueSummary>(data)) {
+    return data.pages.flatMap((page) => ("items" in page ? page.items : page.issues) ?? []);
+  }
+  return Array.isArray(data) ? (data as IssueSummary[]) : [];
+}
+
 function listedIssue(client: QueryClient, issueKey: string): IssueSummary | undefined {
   for (const query of client.getQueryCache().getAll()) {
-    if (cacheOf(query.queryKey) !== "list" || !Array.isArray(query.state.data)) continue;
-    const row = (query.state.data as IssueSummary[]).find((each) => each.key === issueKey);
+    if (cacheOf(query.queryKey) !== "list") continue;
+    const row = listRows(query.state.data).find((each) => each.key === issueKey);
     if (row !== undefined) return row;
   }
   return undefined;
 }
 
-/** How `field` of `issueKey` shows in the client's caches now - its detail, else its row of a
- *  list of issues, else an Inbox row of it - or undefined where none holds the issue. */
 export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
@@ -167,11 +178,6 @@ export function cachedLook(
   );
 }
 
-/** How each issue `data` holds shows the fields a pick changes, by issue key, where `data` is
- *  what the query under `queryKey` holds: an issue's detail; a list of issues, each issue as its
- *  first row there carries them; or the Inbox, each issue as its rows carry them (`inboxLook`).
- *  All a put-back takes from Dispatch's answer of that read (`confirmedOf`), kept apart from the
- *  rest of it. */
 export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Look> {
   const looks = new Map<string, Look>();
   const cache = cacheOf(queryKey);
@@ -182,14 +188,13 @@ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Lo
     }
     return looks;
   }
-  if (!Array.isArray(data)) return looks;
   if (cache === "list") {
-    for (const row of data as IssueSummary[]) {
+    for (const row of listRows(data)) {
       if (!looks.has(row.key)) looks.set(row.key, { fields: pickedFields(row) });
     }
     return looks;
   }
-  if (cache !== "inbox") return looks;
+  if (cache !== "inbox" || !Array.isArray(data)) return looks;
   const rows = new Map<string, InboxRow[]>();
   for (const row of data as InboxRow[]) {
     if (row.issue_key === null) continue;
@@ -204,29 +209,26 @@ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Lo
   return looks;
 }
 
-/** `issue` with `fields` over it: `issue` itself where it carries them all already. */
 function withFields<T extends IssueFields>(issue: T, fields: Partial<IssueFields>): T {
   const names = Object.keys(fields) as (keyof IssueFields)[];
   return names.every((name) => issue[name] === fields[name]) ? issue : { ...issue, ...fields };
 }
 
-/** `row` with `showing` over it, where the row is of its issue: `row` itself where it shows it
- *  already. A row is judged by the person it waits on, which Dispatch answers as
- *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: so a row whose ask nobody has handed on
- *  follows the assignee here, and one somebody handed to a person keeps that person whoever holds
- *  its issue. An unassign moves a row nobody handed on to its project's default assignee, taken
- *  from the defaults read the Settings page holds (`projectDefaultAssigneesQuery`, `fallback`)
- *  where the client has it; where it does not, the row keeps the person it waited on until the
- *  read again names the default. It never names nobody: every project names a default, so no row
- *  Dispatch answers does, and one written so would read as an ask no person waits on. A look that
- *  names the person a row waited on as Dispatch last answered it (`Look.waiting`) puts that person
- *  back. The Inbox draws no repository. */
 function showOnInboxRow(row: InboxRow, showing: Showing, fallback: string | undefined): InboxRow {
   if (row.issue_key !== showing.issueKey) return row;
   const { fields, waiting } = showing.look;
   if (showing.field === "priority") {
-    const { priority } = fields;
-    return priority === undefined || row.priority === priority ? row : { ...row, priority };
+    const {
+      priority,
+      priority_from = row.priority_from,
+      resolved_priority = row.resolved_priority,
+    } = fields;
+    if (priority === undefined) return row;
+    return row.priority === priority &&
+      row.priority_from === priority_from &&
+      row.resolved_priority === resolved_priority
+      ? row
+      : { ...row, priority, priority_from, resolved_priority };
   }
   const { assignee } = fields;
   if (showing.field !== "assignee" || assignee === undefined || row.issue === undefined) return row;
@@ -239,8 +241,6 @@ function showOnInboxRow(row: InboxRow, showing: Showing, fallback: string | unde
   return moved.waiting_on_person === person ? moved : { ...moved, waiting_on_person: person };
 }
 
-/** `rows` with each changed by `change`: `rows` itself where none changes, copied from the first
- *  that does. */
 function mapRows<R>(rows: readonly R[], change: (row: R) => R): readonly R[] {
   let next: R[] | undefined;
   for (const [index, row] of rows.entries()) {
@@ -251,7 +251,6 @@ function mapRows<R>(rows: readonly R[], change: (row: R) => R): readonly R[] {
   return next ?? rows;
 }
 
-/** The default assignee of `issueKey`'s project where the client holds the defaults read. */
 function defaultAssignee(client: QueryClient, issueKey: string): string | undefined {
   const project = issueProject(issueKey);
   return client
@@ -259,8 +258,6 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
     ?.find((entry) => entry.project === project)?.assignee;
 }
 
-/** Which of the caches a pick shows on the query under `queryKey` is: an issue's detail, a list
- *  of issues (`issueLists`), or the Inbox; undefined for any other. */
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
   const [head, second] = queryKey;
   if (head === "issue" && queryKey.length === 2) return "detail";
@@ -268,9 +265,6 @@ export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undef
   return head === inboxKey[0] ? "inbox" : undefined;
 }
 
-/** `data`, which the query under `queryKey` holds, with every one of `showings` over it: the
- *  same value where it shows them all already, or where the query is none of the three a pick
- *  shows on. */
 export function shownOn(
   client: QueryClient,
   queryKey: QueryKey,
@@ -286,18 +280,33 @@ export function shownOn(
       data as IssueDetails
     );
   }
-  if (!Array.isArray(data)) return data;
   if (cache === "list") {
-    return mapRows(data as IssueSummary[], (row) =>
-      showings.reduce(
-        (issue, showing) =>
-          showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
-        row
-      )
-    );
+    const shown = (rows: readonly IssueSummary[]) =>
+      mapRows(rows, (row) =>
+        showings.reduce(
+          (issue, showing) =>
+            showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
+          row
+        )
+      );
+    if (isPages<IssueSummaryPage | PageOfIssueSummary>(data)) {
+      const pages = mapRows(data.pages, (page) => {
+        if ("items" in page) {
+          const rows = page.items ?? [];
+          const items = shown(rows);
+          return items === rows ? page : { ...page, items: [...items] };
+        }
+        const rows = page.issues ?? [];
+        const issues = shown(rows);
+        return issues === rows ? page : { ...page, issues: [...issues] };
+      });
+      return pages === data.pages ? data : { ...data, pages };
+    }
+    if (Array.isArray(data)) return shown(data as IssueSummary[]);
+    return data;
   }
+  if (!Array.isArray(data)) return data;
   if (cache === "inbox") {
-    // Looked up once for each assignee shown on this cache, not once a row.
     const fallbacks = showings.map((showing) =>
       showing.field === "assignee" ? defaultAssignee(client, showing.issueKey) : undefined
     );

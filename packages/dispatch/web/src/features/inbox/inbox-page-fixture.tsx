@@ -1,0 +1,332 @@
+import { spyOn } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { type ComponentProps, type ReactNode, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import type { Commits } from "../../__tests__/commits";
+import { api } from "../../api/client";
+import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { MarginProvider } from "../margin/margin-context";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { DIALOG_SCOPE } from "../shell/keymap";
+import { READING_PANE_QUERY } from "../shell/useDialog";
+import { Inbox } from "./Inbox";
+import { issueAsk } from "./inbox-fixture";
+import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+
+export function inboxIssue(
+  id: string,
+  key: string,
+  question: string,
+  overrides: Partial<InboxRow> = {}
+): InboxRow {
+  return issueAsk({
+    id,
+    issue: { assignee: "alice", key, title: `${key} title` },
+    issue_key: key,
+    question,
+    ...overrides,
+  });
+}
+
+export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
+  return {
+    advances: [],
+    advances_revision: 0,
+    assignee,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    closed_at: null,
+    created_at: row.created_at,
+    created_by: { id: "alice", kind: "user" },
+    due_date: null,
+    external_links: [],
+    key: row.issue_key ?? "",
+    labels: [],
+    last_seq: 2,
+    number: 3,
+    parent: null,
+    blocked_by: [],
+    needs: [],
+    plan_artifact_id: "artifact-plan",
+    decisions_artifact_id: "",
+    primary_artifact_id: "artifact-3",
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    project: "CORE",
+    rank: "U",
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    status: "todo",
+    title: row.issue?.title ?? "",
+    updated_at: row.created_at,
+    verification_artifact_id: "artifact-verification",
+  };
+}
+
+export function RouteProbe() {
+  const { pathname, search } = usePageAddress();
+  const { back } = useHistoryEntry();
+  return (
+    <>
+      <output data-testid="location">{`${pathname}${search}`}</output>
+      <button onClick={back} type="button">
+        History back
+      </button>
+    </>
+  );
+}
+
+type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
+
+function DrawerHostedInbox(): ReactNode {
+  const { search } = usePageAddress();
+  const [filter, setFilter] = useState<InboxRoute>(() => parseInboxSearch(search));
+  return (
+    <Inbox filter={filter} keymapScope={DIALOG_SCOPE} onFilterChange={setFilter} pane={false} />
+  );
+}
+
+export function renderInbox(
+  route: InitialEntry | readonly InitialEntry[] = "/",
+  {
+    beside,
+    client,
+    commits,
+    main = false,
+    pane = true,
+    runtime,
+  }: {
+    beside?: ReactNode;
+    client?: QueryClient;
+    commits?: Commits<null>;
+    main?: boolean;
+    pane?: boolean;
+    runtime?: DocumentRuntimeValue;
+  } = {}
+) {
+  const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
+  const queryClient =
+    client ??
+    new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+  const page = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const list = main ? (
+    <main id="main-content" tabIndex={-1}>
+      {page}
+    </main>
+  ) : (
+    page
+  );
+  const inbox = (
+    <KeymapProvider>
+      <RouteProbe />
+      {beside}
+      {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
+    </KeymapProvider>
+  );
+  const view = render(
+    <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
+      <QueryClientProvider client={queryClient}>
+        {runtime === undefined ? (
+          inbox
+        ) : (
+          <DocumentRuntime.Provider value={runtime}>
+            <MarginProvider>{inbox}</MarginProvider>
+          </DocumentRuntime.Provider>
+        )}
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { queryClient, unmount: view.unmount };
+}
+
+export function headings(): string[] {
+  return screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent ?? "");
+}
+
+export function rowIds(): string[] {
+  return [...document.querySelectorAll("[data-inbox-row]")].map(
+    (row) => row.getAttribute("data-inbox-row") ?? ""
+  );
+}
+
+export function soon(hours = 3): string {
+  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+}
+
+export function setInboxViewport(size: { width: number; height?: number }): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
+    innerWidth: number;
+  };
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+export function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
+}
+
+export function movableReadingPaneWidth(width: number): {
+  restore: () => void;
+  setWidth: (next: number) => void;
+} {
+  const originalMatchMedia = window.matchMedia;
+  const changeListeners = new Set<(event: Event) => void>();
+  let now = width;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && typeof listener === "function") changeListeners.add(listener);
+      },
+      addListener: () => {},
+      dispatchEvent: () => true,
+      get matches() {
+        return query === READING_PANE_QUERY && now >= 1280;
+      },
+      media: query,
+      onchange: null,
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && typeof listener === "function") changeListeners.delete(listener);
+      },
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  return {
+    restore: () => {
+      window.matchMedia = originalMatchMedia;
+    },
+    setWidth: (next: number) => {
+      now = next;
+      for (const listener of changeListeners) listener(new Event("change"));
+    },
+  };
+}
+
+export function alertsSaying(words: string): HTMLElement[] {
+  const alerts = screen.queryAllByRole("alert");
+  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
+}
+
+export function shortRow(askId: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(`[data-inbox-row="${askId}"]`);
+  if (row === null) throw new Error(`${askId} row missing`);
+  return row;
+}
+
+export function selectedIds(): string[] {
+  return [...document.querySelectorAll('[data-inbox-selected="true"]')].map(
+    (row) => row.getAttribute("data-inbox-row") ?? ""
+  );
+}
+
+export function address(): string {
+  return screen.getByTestId("location").textContent ?? "";
+}
+
+/** Whether the focus is on the Change answer of the ask's card in the reading column. */
+export function onChangeAnswer(): boolean {
+  const focused = document.activeElement;
+  return (
+    focused?.matches("[data-ask-change-answer]") === true &&
+    screen.getByTestId("inbox-pane").contains(focused)
+  );
+}
+
+export function mockIssueReads() {
+  return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
+}
+
+function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
+  return {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [...rows],
+    total: rows.length,
+  };
+}
+
+export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
+  land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  refuse: (error: Error) => Promise<void>;
+  nextRead: () => {
+    requested: Promise<void>;
+    land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  };
+  restore: () => void;
+} {
+  let held = Promise.withResolvers<MyRepliesResponse>();
+  let handled = held.promise.catch(() => undefined);
+  let requested = Promise.withResolvers<void>();
+  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
+    if (page.state !== state) return Promise.resolve(threadsReadOf([]));
+    requested.resolve();
+    return held.promise;
+  });
+  return {
+    land: async (rows) => {
+      await act(async () => {
+        held.resolve(threadsReadOf(rows));
+        await held.promise;
+      });
+    },
+    restore: () => read.mockRestore(),
+    refuse: async (error) => {
+      await act(async () => {
+        held.reject(error);
+        await handled;
+      });
+    },
+    nextRead: () => {
+      held = Promise.withResolvers<MyRepliesResponse>();
+      handled = held.promise.catch(() => undefined);
+      requested = Promise.withResolvers<void>();
+      const response = held;
+      return {
+        requested: requested.promise,
+        land: async (rows) => {
+          await act(async () => {
+            response.resolve(threadsReadOf(rows));
+            await response.promise;
+          });
+        },
+      };
+    },
+  };
+}
+
+/** The mark of the row `id` names, as the list draws it now. */
+export function markOf(id: string): HTMLElement {
+  const mark = document.querySelector<HTMLElement>(
+    `[data-inbox-row="${id}"] input[type="checkbox"]`
+  );
+  if (mark === null) throw new Error(`${id} mark missing`);
+  return mark;
+}
+
+/** Who the filter's popover lists: `GET /users`, read on its first open. */
+export function mockPeople() {
+  return spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]);
+}
+
+/** Hands the question of the card under `scope` to `login`, from the card's split-button menu
+ *  and the people picker it opens (`PeoplePicker`). */
+export async function handOnFromMenu(
+  user: UserEvent,
+  scope: HTMLElement,
+  login: string
+): Promise<void> {
+  await user.click(await within(scope).findByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Hand this question to/ }));
+  const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+  await user.click(await within(picker).findByRole("button", { name: new RegExp(`^${login}`) }));
+}

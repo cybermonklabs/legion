@@ -2,30 +2,29 @@ package redact
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
+	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// planted is the credential every case writes into a URL, so that one search of an output finds
-// any part of a credential the rule left.
 const planted = "SECRET"
 
-// plantedUserinfo is a userinfo that carries planted as its password. A case joins it to a URL
-// with "+" so the line that writes the URL holds no literal user:password@host, which the push's
-// leak check refuses wherever it is written.
 const plantedUserinfo = "u:" + planted
 
-// redirectError is the error Go's HTTP client gives when a tarball read that GitHub redirected to
-// its codeload host fails: the redirect's URL, with its token in the query, quoted in the text.
 func redirectError() error {
 	return &url.Error{
 		Op:  "Get",
@@ -34,7 +33,6 @@ func redirectError() error {
 	}
 }
 
-// urlCredentialsCases are the rule's cases: each a text, and what the rule leaves of it.
 var urlCredentialsCases = []struct {
 	name, text, want string
 }{
@@ -46,27 +44,37 @@ var urlCredentialsCases = []struct {
 	{
 		name: "a userinfo with a password",
 		text: "clone https://user:" + planted + "@github.com/o/r.git failed",
-		want: "clone https://github.com/o/r.git failed",
+		want: "clone https://" + URLWithCredentials + "/o/r.git failed",
 	},
 	{
 		name: "a token as the user name",
 		text: "fetch https://" + planted + "@github.com/o/r.git: exit status 128",
-		want: "fetch https://github.com/o/r.git: exit status 128",
+		want: "fetch https://" + URLWithCredentials + "/o/r.git: exit status 128",
 	},
 	{
-		name: "everything up to the authority's last @",
+		name: "an authority with two @, nothing of it kept",
 		text: "https://a@" + planted + "@host.example:8443/p",
-		want: "https://host.example:8443/p",
+		want: "https://" + URLWithCredentials + "/p",
+	},
+	{
+		name: "a password holding an @ and no host",
+		text: "dial http://user:p" + "@" + planted + "ssword no such host",
+		want: "dial http://" + URLWithCredentials + " no such host",
+	},
+	{
+		name: "a password holding an @, then a host",
+		text: "dial http://user:p" + "@" + planted + "ssword@host.example/x refused",
+		want: "dial http://" + URLWithCredentials + "/x refused",
 	},
 	{
 		name: "a URL inside %q quotes",
 		text: fmt.Sprintf("parse %q: invalid port", "postgres://"+plantedUserinfo+"@db.example:5432/legion?sslmode=disable&password="+planted),
-		want: `parse "postgres://db.example:5432/legion": invalid port`,
+		want: `parse "postgres://` + URLWithCredentials + `/legion": invalid port`,
 	},
 	{
 		name: "a URL inside <…>",
 		text: "see <https://u:" + planted + "@host.example/x?sig=" + planted + "> now",
-		want: "see <https://host.example/x> now",
+		want: "see <https://" + URLWithCredentials + "/x> now",
 	},
 	{
 		name: "a URL inside single quotes and one inside backticks",
@@ -76,7 +84,7 @@ var urlCredentialsCases = []struct {
 	{
 		name: "two URLs in one text",
 		text: "a https://h.example/?t=" + planted + " then HTTP://" + planted + "@g.example:8080/p?q=" + planted + "#f",
-		want: "a https://h.example/ then HTTP://g.example:8080/p#f",
+		want: "a https://h.example/ then HTTP://" + URLWithCredentials + "/p#f",
 	},
 	{
 		name: "a query after a port with no path",
@@ -101,17 +109,32 @@ var urlCredentialsCases = []struct {
 	{
 		name: "a URL in the path of another",
 		text: "https://archive.example/web/https://u:" + planted + "@h.example/x?t=" + planted,
-		want: "https://archive.example/web/https://h.example/x",
+		want: "https://" + URLWithCredentials,
 	},
 	{
 		name: "a URL in the fragment of another",
 		text: "https://h.example/#next=https://" + planted + "@g.example/?t=" + planted + "#top",
-		want: "https://h.example/#next=https://g.example/#top",
+		want: "https://" + URLWithCredentials,
 	},
 	{
 		name: "a URL in the query of another",
 		text: "https://h.example/login?next=https://" + planted + "@g.example/ done",
-		want: "https://h.example/login done",
+		want: "https://" + URLWithCredentials + " done",
+	},
+	{
+		name: "an @ in the query, past a head read as the host",
+		text: "dial https://madeUpHead0123?" + planted + "@host.example/x refused",
+		want: "dial https://" + URLWithCredentials + " refused",
+	},
+	{
+		name: "an @ in the path, past a head read as the host",
+		text: "dial https://madeUpHead0123/" + planted + "@host.example/x refused",
+		want: "dial https://" + URLWithCredentials + " refused",
+	},
+	{
+		name: "a URL with no @ past its host keeps its path",
+		text: "https://h.example/a/b?x=1#f",
+		want: "https://h.example/a/b#f",
 	},
 	{
 		name: "a fragment kept",
@@ -124,9 +147,59 @@ var urlCredentialsCases = []struct {
 		want: "https://h.example/p#which?that",
 	},
 	{
-		name: "an @ in the path kept",
+		name: "an @ in the path takes the mark",
 		text: "https://h.example/@user/p",
-		want: "https://h.example/@user/p",
+		want: "https://" + URLWithCredentials,
+	},
+	{
+		name: "a file URL keeps its path's @",
+		text: "loaded pi-envoy from file:///home/u/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js?mtime=1 which",
+		want: "loaded pi-envoy from file:///home/u/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js?mtime=1 which",
+	},
+	{
+		name: "a FILE URL in upper case keeps its path's @",
+		text: "FILE:///srv/@scope/x",
+		want: "FILE:///srv/@scope/x",
+	},
+	{
+		name: "a scheme that ends in file takes the mark",
+		text: "notfile://h.example/@user/p",
+		want: "notfile://" + URLWithCredentials,
+	},
+	{
+		name: "an @ in a file URL's query",
+		text: "see file:///plugins/https://h.example/p?u=" + planted + "@g.example end",
+		want: "see file://" + URLWithCredentials + " end",
+	},
+	{
+		name: "a URL with an @ past its host in a file URL's path",
+		text: "see file:///plugins/https://h.example/@x/p?u=1 end",
+		want: "see file:///plugins/https://" + URLWithCredentials + " end",
+	},
+	{
+		name: "a localhost file URL keeps its path's @",
+		text: "file://LocalHost/srv/@scope/x",
+		want: "file://LocalHost/srv/@scope/x",
+	},
+	{
+		name: "a file URL with a host and an @ in its path",
+		text: "file://madeUpHead0123/" + planted + "@host.example/x",
+		want: "file://" + URLWithCredentials,
+	},
+	{
+		name: "a file URL with a host and an @ in its fragment",
+		text: "File://madeUpHead0123#" + planted + "@host.example/x",
+		want: "File://" + URLWithCredentials,
+	},
+	{
+		name: "a file URL with a host and an @ in its query",
+		text: "file://madeUpHead0123?" + planted + "@host.example/x",
+		want: "file://" + URLWithCredentials,
+	},
+	{
+		name: "a local file URL with an @ in its fragment",
+		text: "file:///a?q=https://u:madeUpHead0123#" + planted + "@h/",
+		want: "file://" + URLWithCredentials,
 	},
 	{
 		name: "a ? in prose with no URL",
@@ -149,9 +222,9 @@ var urlCredentialsCases = []struct {
 		want: "loaded FILE:///a.js?mtime=1, then",
 	},
 	{
-		name: "a file: URL's userinfo removed",
+		name: "a file: URL's userinfo written as the mark, its query kept",
 		text: "file://" + planted + "@host.example/a.js?mtime=1",
-		want: "file://host.example/a.js?mtime=1",
+		want: "file://" + URLWithCredentials + "/a.js?mtime=1",
 	},
 	{
 		name: "two file: URLs as legion probe-image prints them",
@@ -170,14 +243,154 @@ var urlCredentialsCases = []struct {
 	},
 	{
 		name: "a URL in a file: URL's query is a URL of its own",
-		text: "file:///a.js?next=https://" + planted + "@h.example/?token=" + planted + "#f",
+		text: "file:///a.js?next=https://h.example/?token=" + planted + "#f",
 		want: "file:///a.js?next=https://h.example/#f",
+	},
+	{
+		name: "a URL with userinfo in a file: URL's query marks the file: URL",
+		text: "file:///a.js?next=https://" + planted + "@h.example/?token=" + planted + "#f",
+		want: "file://" + URLWithCredentials,
 	},
 	{
 		name: "a file: URL in another's query goes with that query",
 		text: "https://h.example/p?a=file:///a.js?mtime=1&token=" + planted + " done",
 		want: "https://h.example/p done",
 	},
+	{
+		name: "a Dispatch reference pinned in its fragment keeps its pin",
+		text: "task d needs dispatch://ACME-2/artifact/plan-md#b-a@v2, which names another issue",
+		want: "task d needs dispatch://ACME-2/artifact/plan-md#b-a@v2, which names another issue",
+	},
+	{
+		name: "a Dispatch reference pinned in its path keeps its pin",
+		text: "see dispatch://CORE-1/artifact/design-md@v12.",
+		want: "see dispatch://CORE-1/artifact/design-md@v12.",
+	},
+	{
+		name: "a Dispatch reference with a host after its @ takes the mark",
+		text: "dispatch://CORE-1/" + planted + "@host.example/x",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a Dispatch reference with two @ past its host takes the mark",
+		text: "dispatch://CORE-1/spec#b-" + planted + "@v2@v3",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a Dispatch reference whose @ is in its query takes the mark",
+		text: "dispatch://CORE-1/spec?" + planted + "@v2",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a version with a leading zero is no pin",
+		text: "dispatch://CORE-1/spec#b-" + planted + "@v02",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a pin followed by a word takes the mark",
+		text: "dispatch://CORE-1/spec#b-x@v2" + planted + " end",
+		want: "dispatch://" + URLWithCredentials + " end",
+	},
+	{
+		name: "a pin on another scheme is no pin",
+		text: "dial https://" + planted + "/x@v2 refused",
+		want: "dial https://" + URLWithCredentials + " refused",
+	},
+	{
+		name: "DISPATCH in upper case is no Dispatch reference",
+		text: "DISPATCH://CORE-1/spec#b-" + planted + "@v2",
+		want: "DISPATCH://" + URLWithCredentials,
+	},
+	{
+		name: "a scheme that ends in dispatch is another scheme",
+		text: "xdispatch://CORE-1/spec#b-" + planted + "@v2",
+		want: "xdispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a Dispatch reference's userinfo takes the mark, and its pin stays",
+		text: "dispatch://" + plantedUserinfo + "@CORE-1/spec#b-x@v2",
+		want: "dispatch://" + URLWithCredentials + "/spec#b-x@v2",
+	},
+	{
+		name: "a pinned Dispatch reference in another URL's path marks that URL",
+		text: "https://h.example/see/dispatch://CORE-1/spec#b-x@v2 then",
+		want: "https://" + URLWithCredentials + " then",
+	},
+	{
+		name: "a pinned Dispatch reference in a local file URL's path",
+		text: "file:///notes/dispatch://CORE-1/artifact/notes-md@v3 end",
+		want: "file:///notes/dispatch://CORE-1/artifact/notes-md@v3 end",
+	},
+}
+
+func TestHostShownPrintsNoHostOfAURLWithCredentials(t *testing.T) {
+	lookup := errors.New("dial tcp: lookup madeuptail0123.invalid: no such host")
+	if got := HostShown("madeuptail0123.invalid", "", lookup); got != "dial tcp: lookup "+URLWithCredentials+": no such host" {
+		t.Errorf("an ASCII host = %q, want it written as the mark", got)
+	}
+	if got := HostShown("madeuptail0123\u00f6.invalid", "", errors.New("dial tcp: lookup xn--madeuptail0123-8ib.invalid: no such host")); got != NotASCIIHostError {
+		t.Errorf("a host that is not ASCII = %q, want %q", got, NotASCIIHostError)
+	}
+	if got := HostShown("", "", errors.New("dial tcp: connect: connection refused")); got != "dial tcp: connect: connection refused" {
+		t.Errorf("no host = %q, want the text as it is", got)
+	}
+	connect := errors.New("dial tcp 192.0.2.7:48213: connect: connection refused")
+	if got := HostShown("legion", "48213", connect); got != "dial tcp 192.0.2.7:"+URLWithCredentials+": connect: connection refused" {
+		t.Errorf("a port = %q, want it written as the mark", got)
+	}
+	if got := HostShown("legion", "1", errors.New("dial tcp 192.0.2.7:12345: connect: connection refused")); got != "dial tcp 192.0.2.7:12345: connect: connection refused" {
+		t.Errorf("a port that begins another = %q, want the other kept", got)
+	}
+	invalid := &net.OpError{Op: "dial", Net: "tcp", Err: &net.AddrError{Err: "invalid port", Addr: "98765432"}}
+	if got := HostShown("legion", "98765432", invalid); got != AddressError {
+		t.Errorf("an address the dialer refused = %q, want %q", got, AddressError)
+	}
+}
+
+func TestRequestErrorMasksAPortWrittenWithLeadingZeros(t *testing.T) {
+	_, port, err := net.SplitHostPort(testport.Refused(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := "http://op:" + "madeuphead0123" + "@127.0.0.1:00" + port + "/x"
+	response, err := http.Get(route)
+	if err == nil {
+		response.Body.Close()
+		t.Fatal("the request to a closed port got an answer")
+	}
+	shown := RequestError("the server", route, err).Error()
+	if !strings.Contains(shown, "dial tcp "+URLWithCredentials+":"+URLWithCredentials+": ") {
+		t.Errorf("RequestError = %q, want the dial's host and port written as the mark", shown)
+	}
+	for _, part := range []string{":" + port, ":00" + port, "madeuphead"} {
+		if strings.Contains(shown, part) {
+			t.Errorf("RequestError = %q, which holds %q", shown, part)
+		}
+	}
+}
+
+func TestRequestErrorNamesNoCredentialAndKeepsTheRequestsError(t *testing.T) {
+	route := "http://legion:madeuphead0123" + "@madeuptail0123.invalid/v1/x"
+	dial := &url.Error{Op: "Get", URL: route, Err: errors.New("dial tcp: lookup madeuptail0123.invalid: no such host")}
+	err := RequestError("the server", route, dial)
+	if want := "http://" + URLWithCredentials + "/v1/x: dial tcp: lookup " + URLWithCredentials + ": no such host"; err.Error() != want {
+		t.Errorf("RequestError = %q, want %q", err, want)
+	}
+	var transport *url.Error
+	if !errors.As(err, &transport) || transport != dial {
+		t.Errorf("RequestError unwraps to %v, want the request's *url.Error", errors.Unwrap(err))
+	}
+	timedOut := &url.Error{Op: "Get", URL: route, Err: context.DeadlineExceeded}
+	if err := RequestError("the server", route, timedOut); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("RequestError(%v) is not a deadline", err)
+	}
+	notParsed := &url.Error{Op: "parse", URL: route, Err: errors.New(`invalid port ":madeuphead0123" after host`)}
+	if err := RequestError("the server", route, notParsed); err.Error() != "the server: its address does not parse as a URL" {
+		t.Errorf("RequestError(a parse error) = %q", err)
+	}
+	if err := RequestError("the server", "http://server.example/v1/x?token=madeUpQueryToken0123", errors.New("dial tcp: connection refused")); err.Error() != "http://server.example/v1/x: dial tcp: connection refused" {
+		t.Errorf("RequestError(no credential) = %q, want the route without its query and the error as it is", err)
+	}
 }
 
 func TestURLCredentialsRemovesTheQueryAndTheUserinfoOfEveryURL(t *testing.T) {
@@ -197,29 +410,25 @@ func TestURLCredentialsRemovesTheQueryAndTheUserinfoOfEveryURL(t *testing.T) {
 	}
 }
 
-// urlCredentialsQuadratic is URLCredentials as it was before it kept its searches: the same rule,
-// which for each "://" searches again to the URL's end, three times, so a run of "://" that
-// nothing ends (`a://a://…`) takes it time quadratic in the run's length. It is kept as the
-// reference URLCredentials's output is held to
-// (TestURLCredentialsGivesWhatTheRuleAsFirstWrittenGives): URLCredentials's kept searches are
-// right only under an order of the positions it asks from, and this one asks every search afresh.
+const schemeRunes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-."
+
+var pinTail = regexp.MustCompile(`^v[1-9][0-9]*[.,;:!?*_~)]*$`)
+
 func urlCredentialsQuadratic(text string) string {
 	if !strings.Contains(text, "://") {
 		return text
 	}
 	var out strings.Builder
-	// text[:kept] is written to out or removed. Every removal starts after a "://", so kept is 0
-	// until the first one.
 	kept := 0
-	remove := func(from, to int) {
+	replace := func(from, to int, with string) {
 		if kept == 0 {
 			out.Grow(len(text))
 		}
 		out.WriteString(text[kept:from])
+		out.WriteString(with)
 		kept = to
 	}
-	// A URL's query is removed once the search for the next "://" passes its start: a URL in the
-	// path before it has the same query, and a userinfo of that URL comes first in the text.
+	remove := func(from, to int) { replace(from, to, "") }
 	query, fragment := -1, -1
 	for at := 0; ; {
 		i := strings.Index(text[at:], "://")
@@ -238,8 +447,26 @@ func urlCredentialsQuadratic(text string) string {
 		}
 		end := at + orLen(strings.IndexFunc(text[at:], endsURL), len(text)-at)
 		host := at + orLen(strings.IndexAny(text[at:end], "/?#"), end-at)
-		if u := strings.LastIndexByte(text[at:host], '@'); u >= 0 {
-			remove(at, at+u+1)
+		start := sep
+		for start > 0 && strings.IndexByte(schemeRunes, text[start-1]) >= 0 {
+			start--
+		}
+		scheme, authority := text[start:sep], text[at:host]
+		pathEnd := host + orLen(strings.IndexAny(text[host:end], "?#"), end-host)
+		local := strings.EqualFold(scheme, "file") && (authority == "" || strings.EqualFold(authority, "localhost")) &&
+			strings.IndexByte(text[pathEnd:end], '@') < 0
+		fragmentAt := host + orLen(strings.IndexByte(text[host:end], '#'), end-host)
+		pin := host + strings.LastIndexByte(text[host:end], '@')
+		pinned := scheme == "dispatch" && strings.Count(text[host:end], "@") == 1 &&
+			(pin < pathEnd || pin > fragmentAt) && pinTail.MatchString(text[pin+1:end])
+		if strings.IndexByte(text[host:end], '@') >= 0 && !local && !pinned {
+			replace(at, end, URLWithCredentials)
+			at = end
+			query = -1
+			continue
+		}
+		if strings.IndexByte(text[at:host], '@') >= 0 {
+			replace(at, host, URLWithCredentials)
 		}
 		if fileSchemeEndsAt(text, sep) {
 			continue
@@ -256,18 +483,12 @@ func urlCredentialsQuadratic(text string) string {
 	return out.String()
 }
 
-// URLCredentials leaves of every text what the rule as first written leaves of it
-// (urlCredentialsQuadratic): of each text of the cases, and of 5000 texts of up to 300 pieces
-// built under a fixed seed, each from "a", "://" and about half of the other pieces the rule
-// reads, so that URLs in the paths, the queries and the fragments of others, userinfos, invalid
-// UTF-8 and every character that ends a URL meet in many orders. What it leaves, it leaves as it
-// is.
 func TestURLCredentialsGivesWhatTheRuleAsFirstWrittenGives(t *testing.T) {
 	var texts []string
 	for _, tc := range urlCredentialsCases {
 		texts = append(texts, tc.text)
 	}
-	pieces := []string{"https", "file", "FILE", "9", "@", ":", "/", "?", "#", "=", " ", "\u00a0", `"`, "'", "`", "<", ">", "é", "\xff"}
+	pieces := []string{"https", "file", "FILE", "localhost", "9", "@", ":", "/", "?", "#", "=", " ", "\u00a0", `"`, "'", "`", "<", ">", "é", "\xff", "dispatch", "v", ","}
 	random := rand.New(rand.NewPCG(4193, 4463))
 	for range 5000 {
 		some := []string{"a", "://"}
@@ -293,36 +514,31 @@ func TestURLCredentialsGivesWhatTheRuleAsFirstWrittenGives(t *testing.T) {
 	}
 }
 
-// The rule's time grows as its text's length does, not as its square. A line of "a://" repeated
-// is the rule as first written at its worst (urlCredentialsQuadratic searched to the line's end
-// again for each "://"): on 1 MiB of it, a rule linear in the length returns in tens of
-// milliseconds, and that one took about 15 minutes. The run is held to a deadline of 30 s, far
-// from both, rather than to a ratio of the times of two lengths: a machine under load moves such
-// a ratio for a correct rule as well, and a quadratic rule would run past go test's 10-minute
-// timeout before any ratio was read, where the deadline fails it in 30 s.
 func TestURLCredentialsTakesTimeLinearInTheTextsLength(t *testing.T) {
 	const deadline = 30 * time.Second
-	line := strings.Repeat("a://", (1<<20)/len("a://"))
-	done := make(chan string, 1)
-	go func() { done <- URLCredentials(line) }()
-	select {
-	case got := <-done:
-		if got != line {
-			t.Fatalf("URLCredentials changed a line of a:// repeated, which holds no credential, to one of %d bytes", len(got))
-		}
-	case <-time.After(deadline):
-		t.Fatalf("URLCredentials of 1 MiB of a:// did not return within %v; a rule linear in the length takes tens of milliseconds", deadline)
+	for _, line := range []struct{ name, text string }{
+		{"1 MiB of a://", strings.Repeat("a://", (1<<20)/len("a://"))},
+		{"4 MiB of Dispatch references that one pin ends", strings.Repeat("dispatch://A/", (1<<21)/len("dispatch://A/")) + "x@v1" + strings.Repeat("1", 1<<21)},
+	} {
+		t.Run(line.name, func(t *testing.T) {
+			done := make(chan string, 1)
+			go func() { done <- URLCredentials(line.text) }()
+			select {
+			case got := <-done:
+				if got != line.text {
+					t.Fatalf("URLCredentials changed a line of %s, which holds no credential, to one of %d bytes", line.name, len(got))
+				}
+			case <-time.After(deadline):
+				t.Fatalf("URLCredentials of a line of %s did not return within %v; a rule linear in the length takes tens of milliseconds", line.name, deadline)
+			}
+		})
 	}
 }
 
-// stringer is a fmt.Stringer that is no error, as a *url.URL is.
 type stringer struct{ text string }
 
 func (s stringer) String() string { return s.text }
 
-// Every text of a line takes the rule: the message, a string, an error, a fmt.Stringer, a grouped
-// attribute and one a Logger.With carries. A number stays a number, and the caller's own
-// ReplaceAttr still runs, before the rule, which reads what it returns.
 func TestHandlerOptionsGiveEveryTextOfALineThroughTheURLRule(t *testing.T) {
 	var ownCalls []string
 	own := func(groups []string, a slog.Attr) slog.Attr {
@@ -361,13 +577,13 @@ func TestHandlerOptionsGiveEveryTextOfALineThroughTheURLRule(t *testing.T) {
 	want := map[string]any{
 		"level":    "INFO",
 		"msg":      "fetch https://h.example/a failed",
-		"remote":   "https://g.example/o/r.git",
-		"url":      "https://h.example/p",
+		"remote":   "https://" + URLWithCredentials + "/o/r.git",
+		"url":      "https://" + URLWithCredentials + "/p",
 		"error":    `Get "https://codeload.github.com/o/r/legacy.tar.gz/refs/tags/v1": dial tcp 127.0.0.1:9: connect: connection refused`,
-		"target":   "https://h.example/p",
+		"target":   "https://" + URLWithCredentials + "/p",
 		"named":    "see https://h.example/",
 		"count":    3.0,
-		"replaced": "by the caller's own https://h.example/",
+		"replaced": "by the caller's own https://" + URLWithCredentials + "/",
 		"g":        map[string]any{"inner": "https://h.example/"},
 	}
 	if !reflect.DeepEqual(line, want) {
@@ -378,26 +594,22 @@ func TestHandlerOptionsGiveEveryTextOfALineThroughTheURLRule(t *testing.T) {
 			t.Fatalf("the caller's own ReplaceAttr saw %q, want %q among them", ownCalls, key)
 		}
 	}
-	// The options given are the caller's still: their ReplaceAttr is the caller's own, unwrapped.
 	if a := opts.ReplaceAttr(nil, slog.String("url", "https://"+planted+"@h.example/")); a.Value.String() != "https://"+planted+"@h.example/" {
 		t.Fatalf("the caller's options were changed: their ReplaceAttr gave %q", a.Value.String())
 	}
 }
 
-// Nil options are the zero options with the rule: the default level, and every text cleaned.
 func TestHandlerOptionsOfNilAreTheZeroOptionsWithTheURLRule(t *testing.T) {
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, HandlerOptions(nil)))
 	log.Debug("not written")
 	log.Info("read", "url", "https://"+planted+"@h.example/")
 	got := logged.String()
-	if strings.Contains(got, "not written") || strings.Contains(got, planted) || !strings.Contains(got, "url=https://h.example/") {
-		t.Fatalf("logged %q, want the Info line alone, with the URL's userinfo removed", got)
+	if strings.Contains(got, "not written") || strings.Contains(got, planted) || !strings.Contains(got, `url="https://`+URLWithCredentials+`/"`) {
+		t.Fatalf("logged %q, want the Info line alone, with the URL's authority as the mark of its credentials", got)
 	}
 }
 
-// A Stringer whose method panics (a nil *url.URL) is written as the handler writes it with no
-// rule, and the rule does not turn it into a panic of the caller's log call.
 func TestHandlerOptionsLeaveAPanickingStringerToTheHandler(t *testing.T) {
 	var logged bytes.Buffer
 	var target *url.URL

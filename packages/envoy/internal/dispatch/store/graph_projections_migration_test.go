@@ -4,24 +4,17 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// graphProjectionsVersion is the migration that gives document_blocks, block_refs and comments
-// the address of the node they project. It takes ACCESS EXCLUSIVE on all three in one
-// transaction, in that order.
 const graphProjectionsVersion = 20261109022248
 
-// 20261109022248 bounds its own lock wait below deadlock_timeout. It holds document_blocks while
-// it waits for comments, and a comment write that goes on to write document_blocks closes a cycle
-// with it - acceptComment reads comments first (api/comment_actions.go's lockedComment) and writes
-// document_blocks through AcceptSuggestion's version. The migration gives up first, applying
-// nothing, before Postgres's deadlock check runs on either side: the write commits, and the
-// runner's next attempt applies the migration. Under the runner's five-second bound that cycle
-// aborts one side with 40P01, which the runner does not retry.
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 20261109022248 gives up its first attempt.
 func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlocks(t *testing.T) {
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, graphStoreVersion)
+	store := openMigratedTestStore(t, graphStoreVersion)
+	fake := underLocking(store, 0)
 	logs := captureLogs(t)
 	var comment, artifact string
 	if _, err := store.Pool.Exec(ctx, `
@@ -50,21 +43,14 @@ func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlo
 		t.Fatalf("begin the comment write: %v", err)
 	}
 	defer writer.Rollback(ctx)
-	// The prologue of every change to an existing comment: its row, taken for update.
 	var held string
 	if err := writer.QueryRow(ctx, `select id::text from comments where id = $1::uuid for update`, comment).Scan(&held); err != nil {
 		t.Fatalf("take the comment's row: %v", err)
 	}
-	// The runner is given the set up to this migration and not the whole set: this database is
-	// seeded at the migration before it, and the later ones are no part of the cycle under test.
-	// It is the runner's own path either way (Store.Migrate is migrate over every embedded
-	// file), so the lock timeout, the retry and the log line it is read for are the same.
 	through := migrationsThrough(t, graphProjectionsVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through) }()
 	waitForQueuedLock(t, store, "comments", "AccessExclusiveLock")
-	// The suggestion's version, which writes the document's blocks while the migration holds
-	// document_blocks and waits for this transaction's comment row.
 	if _, err := writer.Exec(ctx, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		values ($1::uuid, 'b1', 'CORE-1/spec#b1', 'paragraph', '', 'Accepted.', 1, now())
@@ -74,7 +60,8 @@ func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlo
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the comment write: %v", err)
 	}
-	if err := <-migrated; err != nil {
+	movePastThePause(t, fake, 1)
+	if err := testwait.Receive(t, "the runner to return once the comment write ended", migrated); err != nil {
 		t.Fatalf("the runner should have applied 20261109022248 on a later attempt once the comment write ended, got: %v", err)
 	}
 	if out := logs.String(); !strings.Contains(out, "the runner tries it again") ||

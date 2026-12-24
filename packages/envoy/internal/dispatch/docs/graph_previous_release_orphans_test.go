@@ -13,14 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The release before this one removes a document whose node this build's tick wrote during the
-// roll: its removal states nothing, so the node stands live behind no row, which the project
-// census names orphaned. The roll's next tick states that node gone, as this build's own removal
-// states it, and the census then reads the store complete.
-//
-// Its control is the tick's sweep taken out of writeObjectNodesAnotherBuildWrote: the node then
-// stays live, and the census names it orphaned.
 func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	registerProcess(t, database, previousReleaseCommit)
@@ -33,23 +27,16 @@ func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testi
 	if tick := awaitedBlockIndexTick(t, service); tick.OrphansGone != 1 {
 		t.Errorf("the roll's next tick stated %d orphaned node(s) gone, want the removed document's", tick.OrphansGone)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("after the tick the node of %s is %+v (held %t, %v), want it gone", ref, node, held, err)
 	}
 	requireProjectComplete(t, database, nil, "after the roll's tick stated the orphan gone")
 }
 
-// The build's debt of the object pass is in its cursor row, so whichever process of the build
-// holds the lease next runs the pass: a process's first tick finds 25 orphaned documents, states
-// the bound of 20 gone, keeps the debt and is full; a tick of another process of the build, one
-// that finished a pass of its own a moment ago, so that only the debt owes it the pass, reads that
-// debt, states the 5 left gone and clears it; and a document removed after that, with nothing
-// owed, is owed by its removal's event, so the next tick states it gone.
-//
-// Its control is the debt cleared whatever the pass left: the second process's tick then runs no
-// pass, and the 5 stay orphaned.
+// If this test fails because it is brittle, delete it.
 func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testing.T) {
+	t.Parallel()
 	database, first := blockIndexService(t)
 	for n := range orphanedNodesSwept + 5 {
 		writeDocumentWithItsNode(t, database, fmt.Sprintf("orphan-%02d-md", n))
@@ -76,22 +63,8 @@ func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testin
 	requireProjectComplete(t, database, nil, "after the tick the removal's event owed the pass")
 }
 
-// A pass a tick runs while another build serves and before any horizon is proven, a debt no cursor
-// row records (objectPassDebt), is not the process's pass: the process's first tick with a proven
-// horizon runs the object pass however recently that one ran. The release before uploads a
-// document, and this build's first tick, on a log that holds no event, so with no horizon proven
-// and no cursor row, writes its node. The release before then removes the document, which states
-// nothing, so the node stands live behind no row, and leaves before this build ticks again. The
-// next tick proves a horizon at the removal's event, starts the build's cursor there, reads no
-// event and finds no other build serving: only its being the process's first tick with a proven
-// horizon owes it the pass, which states the node gone. The service's clock stands still, so by it
-// no time passes between the two ticks.
-//
-// Its control is the pass before the horizon counted as the process's own (objectPassFinished
-// stored above writeObjectNodesAnotherBuildWrote's return for a debt no row records): the tick with
-// a proven horizon then runs no pass, and the removed document's node stays live for up to
-// objectPassInterval.
 func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	stopped := time.Now()
@@ -111,7 +84,7 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 		t.Fatalf("after the tick before any horizon is proven this build holds a cursor row %t (%v), want none: the tick did not take the path before a horizon, and this test proves nothing",
 			cursorRow, err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateLive {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("after the tick before any horizon is proven the node of %s is %+v (held %t, %v), want it live", ref, node, held, err)
 	}
 
@@ -131,14 +104,12 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	if proven.OrphansGone != 1 {
 		t.Errorf("the first tick with a proven horizon stated %d orphaned node(s) gone, want the removed document's", proven.OrphansGone)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("after the first tick with a proven horizon the node of %s is %+v (held %t, %v), want it gone", ref, node, held, err)
 	}
 	requireProjectComplete(t, database, nil, "after the first tick with a proven horizon stated the orphan gone")
 }
 
-// writeDocumentWithItsNode writes a document of CORE-1 at slug with its node, as this build's
-// upload writes them.
 func writeDocumentWithItsNode(t *testing.T, database *store.Store, slug string) {
 	t.Helper()
 	ctx := context.Background()
@@ -157,8 +128,6 @@ func writeDocumentWithItsNode(t *testing.T, database *store.Store, slug string) 
 	}
 }
 
-// uploadAsThePreviousRelease uploads a document of CORE-1 at slug, named name, as the release
-// before this one does: the row alone, with no node. It answers the document's ref_key.
 func uploadAsThePreviousRelease(t *testing.T, database *store.Store, slug, name string) string {
 	t.Helper()
 	var ref string
@@ -172,9 +141,6 @@ func uploadAsThePreviousRelease(t *testing.T, database *store.Store, slug, name 
 	return ref
 }
 
-// removeAsThePreviousRelease removes the document at ref as the release before this one does: the
-// issue's row first, then the row goes and an artifact.removed event naming it is appended, and
-// nothing states its node gone.
 func removeAsThePreviousRelease(t *testing.T, database *store.Store, ref string) {
 	t.Helper()
 	ctx := context.Background()
@@ -201,8 +167,6 @@ func removeAsThePreviousRelease(t *testing.T, database *store.Store, ref string)
 	}
 }
 
-// objectNodesOwed is the time since which the unstamped build owes the object pass, nil where it
-// owes none or holds no cursor row.
 func objectNodesOwed(t *testing.T, database *store.Store) *time.Time {
 	t.Helper()
 	var owed *time.Time

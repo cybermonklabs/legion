@@ -1,29 +1,30 @@
-/**
- * The three marks every Inbox row wears, drawn the same way in the short row beside the reading
- * pane and in the card below its width: what kind of row it is, how its issue is prioritised,
- * and how urgent the question is. Each one is `shrink-0` and never wraps, so none of them can
- * grow over the title or over the issue key beside it - the row's own text is what shortens.
- */
-
 import type { ReactNode } from "react";
 
-import type { AskUrgency, IssuePriority } from "../../api/types";
-import { badgeBlocking, badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
+import type {
+  ApprovalGateLine,
+  ArtifactApproval,
+  AskUrgency,
+  InboxThreadType,
+} from "../../api/types";
+import { approvalPillClassName } from "../../components/Pill";
+import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
+import { badgeBlocking } from "../../theme/shell-classes";
+import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
+import { gateStepLabel } from "../issue/gated-steps";
+import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
+import { inboxFilterType } from "../refs/routes";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
-import type { InboxRowType } from "./list-row";
 
-/** One character per kind, in place of the word the row used to spend a badge on. */
-const TYPE_GLYPHS: Record<InboxRowType, string> = {
+const TYPE_GLYPHS: Record<InboxThreadType, string> = {
   agent: "✦",
   approval: "✓",
+  comment: "❝",
   decision: "◆",
+  message: "✉\uFE0E",
   question: "?",
-  reply: "↩",
 };
 
-/** The badge tone of each urgency, on the canvas rather than on a decision block's tint, where
- *  `askBlockPill` lifts the same hues one step. */
 const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   blocking: badgeBlocking,
   high: badgeHigh,
@@ -31,12 +32,10 @@ const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   med: badgeMed,
 };
 
-/** What the row is, at the left edge of its first line. The glyph is decoration; the name is
- *  the image's own label, so a reader who cannot see it is told the kind just the same. */
-export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
+export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
-      aria-label={TYPE_LABELS[type]}
+      aria-label={TYPE_LABELS[inboxFilterType(type)]}
       className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
       data-inbox-kind={type}
       role="img"
@@ -46,23 +45,22 @@ export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   );
 }
 
-/** The owning issue's priority, as the coloured tag the board and the issue header use; a row
- *  whose issue has none, and every row with no issue at all, wears nothing. */
-export function RowPriorityTag({ priority }: { priority: IssuePriority | null }): ReactNode {
-  if (priority === null) return null;
-  const tone = priorityBadge[priority];
+export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactNode {
+  const { from, level } = priority;
+  if (level === null) return null;
+  const tone = priorityBadge[level];
+  const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
     <span
       className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
-      data-inbox-priority={`P${priority}`}
+      data-inbox-priority={`P${level}`}
+      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
     >
-      P{priority}
+      P{level}
     </span>
   );
 }
 
-/** The ask's urgency, in its own colour and in its own word. A thread has no urgency, so its
- *  row wears no mark at all. */
 export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): ReactNode {
   if (urgency === null) return null;
   const tone = URGENCY_BADGES[urgency];
@@ -72,6 +70,37 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
       data-inbox-urgency={urgency}
     >
       {URGENCY_LABELS[urgency]}
+    </span>
+  );
+}
+
+export function gateLineWords(approval: ArtifactApproval | null, showScope = true): string {
+  return approval === null || approval.state === "draft"
+    ? APPROVAL_NOT_REQUESTED_LABEL
+    : approvalLabel(approval, undefined, showScope);
+}
+
+export function gateLineState(state: ArtifactApproval["state"]): string {
+  return state === "draft" ? "not_requested" : state;
+}
+
+export function RowApprovalMark({
+  gate,
+}: {
+  gate: readonly ApprovalGateLine[] | undefined;
+}): ReactNode {
+  if (gate === undefined) return null;
+  const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
+  if (line === undefined) return null;
+  const state = line.approval?.state ?? "draft";
+  const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
+  const words = gateLineWords(line.approval, false);
+  return (
+    <span
+      className={`${approvalPillClassName(state, "compact")} shrink-0 whitespace-nowrap`}
+      data-inbox-approval={gateLineState(state)}
+    >
+      {step === undefined ? words : `${step} · ${words}`}
     </span>
   );
 }

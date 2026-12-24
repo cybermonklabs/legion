@@ -1,316 +1,479 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type Dispatch,
   type FormEvent,
+  type ReactNode,
+  type RefObject,
   type SetStateAction,
+  useCallback,
+  useContext,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
-import {
-  ApiError,
-  api,
-  apiErrorMessage,
-  type WriteBounds,
-  type WriteMethod,
-} from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
+import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
   AskAnswer,
+  AskAnswerWithTrees,
+  AskEditWithTrees,
   AskRead,
   AskWithTrees,
-  Comment,
-  CreateCommentInput,
 } from "../../api/types";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { isViewer } from "../refs/actor";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { answerAskInput } from "./answer-ask";
-import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
+import { useHeldThroughAnswer } from "../../components/held-press";
+import { useFocusGrant } from "../../components/reader-acts";
+import { useTooltips } from "../../components/tooltips";
+import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { TIMING_MARK } from "../../lib/timing-contract";
+import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import {
-  clearPendingAskThreadInvalidation,
-  hasPendingAskThreadInvalidation,
-} from "./ask-thread-freshness";
-import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
-import { askArtifactId, invalidateOwnerReads } from "./owner-reads";
+  type MentionFieldHandle,
+  type SharedDraft,
+  sharedDraftKey,
+} from "../conversation/MentionField";
+import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
+import { resetTextareaHistory } from "../conversation/textarea-history";
+import {
+  type FormRefusalPress,
+  pressOfKeptRetry,
+  pressOn,
+  requestRefusalKey,
+  requestVersions,
+  setFormRefusal,
+  settlePress,
+  takeFormRefusalFocus,
+  takeFormRefusalReason,
+  useFormRefusal,
+  useRefusalSurface,
+} from "../doc/form-refusals";
+import { isViewer } from "../refs/actor";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
+import { ownWords } from "../threads/quote-reply";
+import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
+import { markAnswerChange, recordChangeEnd } from "./answer-changes";
+import {
+  type AnswerPick,
+  type AnswerWords,
+  clearAnswerDraft,
+  clearAnswerQuestionBack,
+  dropAnswerDraft,
+  markAnswerQuestionBack,
+  NO_PICK,
+  setAnswerDraft,
+  setAnswerPick,
+  useAnswerDraft,
+  useAnswerPick,
+  useAnswerQuestionBack,
+} from "./answer-drafts";
+import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
+import { formPlaceAtPress } from "./answer-form-press";
+import { askCommentRequest } from "./ask-comment";
+import type { AskPress } from "./ask-writes";
+import { clarificationSubject, keptClarificationText } from "./clarification-write";
+import { emptyDraftRefusal } from "./draft-store";
+import { readInboxAfterSend } from "./inbox-read-back";
+import {
+  AskAnswerWritesContext,
+  AskClarificationWritesContext,
+  type OutstandingAnswerWrite,
+  useOutstandingAnswerWrite,
+} from "./outstanding-answers";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
+import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
-  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  createReply: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>;
   getAskThread: (id: string) => Promise<AskRead>;
-  /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
-  /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
-  /** Called once the server has recorded the reader's answer from this card. */
-  onAnswered?: (id: string) => void;
-  /** Opens the form for an answer the viewer may change, instead of its completion record. */
+  onAnswered?: AskAnswered;
   initiallyChanging?: boolean;
+  takeInitialChangeFocus?: () => boolean;
+  onChangeEnd?: () => void;
+  readThread?: boolean;
 }
 
-/** A failed answer, as the card shows it. */
-interface AskAnswerFailure {
-  message: string;
-  /** False for a refusal the same answer never gets past. */
-  retryable: boolean;
-}
-
-/** One press of the answer: the ask it is of (`AskPress`), what it sends, and its question as the
- *  label names it (`questionWords`). */
 interface AnswerPress extends AskPress {
+  readonly inboxSend: boolean;
   readonly input: AnswerAskInput;
+  readonly at: FormRefusalPress;
   readonly questionWords: string;
+  timing?: NamedPress | undefined;
 }
 
-/** Whether a press changes an answer the server has already recorded, which its input names by
- *  that answer's time (`answerAskInput`). */
 function changesAnswer({ input }: AnswerPress): boolean {
   return input.expected_answer_at !== undefined;
 }
 
-/** One press of a question back: the ask it is of (`AskPress`), the text it posts, and its
- *  question as the label names it (`questionWords`). */
+function readerHandOff(at: FormRefusalPress): WritePress {
+  return at.byReader ? (at.handOff ?? null) : null;
+}
+
+export function formRefusalVersionsOf(ask: Ask): string | undefined {
+  return ask.approval === undefined
+    ? undefined
+    : requestVersions(ask.approval.documents, {
+        artifact_id: ask.approval.artifact_id,
+        version: ask.approval.version,
+      });
+}
+
 interface ClarificationPress extends AskPress {
   readonly questionWords: string;
   readonly text: string;
 }
 
-/**
- * The refusals the same answer is refused with again however often it is sent, and what the card
- * says for each: the ask was answered or closed elsewhere, its question changed (the card reloads
- * it, so the next answer is to the new wording), or writing even its server state would leave the
- * document's live state past what the server can decode. An answer the reader stopped may have
- * been saved, and the card's Retry makes that very press again (`retryLast`). Any other failure
- * may pass on a retry.
- */
-function answerFailure(answer: {
-  readonly error: Error;
-  readonly method: WriteMethod | undefined;
-}): AskAnswerFailure {
-  const stopped = stoppedNote(answer, "your answer", "saved");
-  if (stopped !== undefined) {
-    return { message: stopped, retryable: true };
-  }
-  const { error } = answer;
-  if (error instanceof ApiError) {
-    switch (error.code) {
-      case "ASK_ANSWER_CHANGED":
-        return {
-          message: "The answer changed since you opened it; here is the current one.",
-          retryable: false,
-        };
-      case "NOT_ANSWERER":
-        return {
-          message: "Only the person who answered can change this answer.",
-          retryable: false,
-        };
-      case "ASK_APPROVAL_REVIEW":
-        return {
-          message: "An approval is a review; record a new review on the document.",
-          retryable: false,
-        };
-      case "ASK_CLOSED":
-        return {
-          message: "This ask was already answered, so your answer was not saved.",
-          retryable: false,
-        };
-      case "ASK_RESOLVED":
-        return { message: "This ask was closed, so your answer was not saved.", retryable: false };
-      case "ASK_EDITED":
-        return {
-          message: "Your answer was not saved, because the question changed.",
-          retryable: false,
-        };
-      case "CAP_EXCEEDED":
-        return {
-          message: apiErrorMessage(
-            error,
-            "Your answer was not saved, because its document would be too large to load."
-          ),
-          retryable: false,
-        };
-    }
-  }
-  return { message: "Could not save your answer.", retryable: true };
+export interface AskAnswerForm {
+  readonly answerFailure: AskAnswerFailure | null;
+  readonly answerFieldRef: RefObject<MentionFieldHandle | null>;
+  readonly answerPlaceholder: string;
+  readonly answers: AskAnswerWithTrees[];
+  readonly askChanged: boolean;
+  readonly answerRefusal: string | null;
+  readonly answerOut: boolean;
+  readonly canChangeAnswer: boolean;
+  readonly cancelChanging: () => void;
+  readonly changing: boolean;
+  readonly choiceShown: boolean;
+  readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
+  readonly clarificationRefusal: string | null;
+  readonly discardClarification: () => void;
+  readonly askedBack: { readonly current: boolean };
+  readonly closedByReader: { readonly current: boolean };
+  readonly completed: AskWithTrees | null;
+  readonly displayedAsk: AskWithTrees;
+  readonly edits: AskEditWithTrees[];
+  readonly formRefusal: ApiError | null;
+  readonly inInbox: boolean;
+  readonly onFormAttached: (form: HTMLFormElement) => void;
+  readonly isApproval: boolean;
+  readonly mutation: OutstandingAnswerWrite<AnswerPress>;
+  readonly otherSelected: boolean;
+  readonly pickHeld: boolean;
+  readonly questionBackOut: boolean;
+  readonly questionLabel: () => string;
+  readonly questionReads: ReactNode;
+  readonly reasonFieldShownBefore: { current: boolean };
+  readonly reasonRequired: boolean;
+  readonly requiresReason: (label: string) => boolean;
+  readonly refusing: boolean;
+  readonly selectRealOption: (label: string) => void;
+  readonly selected: readonly string[];
+  readonly sendAnswer: (text: string, event?: Event) => void;
+  readonly sendClarification: () => void;
+  readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
+  readonly sharedDraft: SharedDraft | undefined;
+  readonly startChanging: () => void;
+  readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
+  readonly submitGuard: SubmitGuard;
+  readonly takeChangeFocus: () => boolean;
+  readonly takeChoiceFocus: () => boolean;
+  readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
+  readonly toggleOther: () => void;
+  readonly threadQuery: UseQueryResult<AskRead, Error>;
+  readonly unsettled: string | undefined;
+  readonly unsentAnswer: string;
+  readonly upload: DraftUpload<string>;
+  readonly words: AnswerWords;
+}
+
+function answerSubject(askId: string): string {
+  return `answer:${askId}`;
+}
+
+export function useAnswerWords(words: AnswerWords): string {
+  return useSyncExternalStore(words.subscribe, words.read);
+}
+
+function useWordsFact<T extends boolean | string | null>(
+  words: AnswerWords,
+  select: (text: string) => T
+): T {
+  return useSyncExternalStore(words.subscribe, () => select(words.read()));
+}
+
+function changeAnswerWords(): AnswerWords {
+  let text = "";
+  const listeners = new Set<() => void>();
+  return {
+    read: () => text,
+    set: (next) => {
+      const value = typeof next === "function" ? next(text) : next;
+      if (value === text) return;
+      text = value;
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }
 
 export function useAskAnswerForm({
-  answer,
   ask,
-  createReply,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
   onAnswered,
-}: UseAskAnswerFormOptions) {
+  onChangeEnd,
+  readThread = true,
+  takeInitialChangeFocus,
+}: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
-  const viewer = useQuery(whoAmIQuery()).data?.login;
-  // Each AskCard instance owns its answer field label so cards with the same
-  // ask id never collide when a responsive transition briefly renders both.
-  const answerFieldId = `${useId()}-answer`;
-  const [selected, setSelected] = useState<string[]>([]);
-  const [otherSelected, setOtherSelected] = useState(false);
+  const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
+  const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
+  const viewer = useQuery({
+    ...whoAmIQuery(),
+    subscribed: !useContext(ReferenceReadsHeld),
+  }).data?.login;
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
+  const [landedOn, setLandedOn] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (landedOn === undefined) return;
+    return () => {
+      dropAnswerDraft(landedOn, "");
+    };
+  }, [landedOn]);
+  const justAnsweredByReader = useRef(false);
+  const [keptRefusal, setKeptRefusal] = useState<{
+    readonly askId: string;
+    readonly error: Error;
+  } | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
-  // The reader's unsent answer, which outlives this form: the ask's own Inbox row can leave
-  // under it (withdrawn, resolved, or answered by somebody else), and the reading column then
-  // keeps the question with this text under it rather than taking both off the screen.
-  const [draftAnswer, setDraftAnswer] = useAnswerDraft(ask.id);
-  // The text of a recorded answer the reader is changing. It is this form's own and never the
-  // shared draft: an answer the server has recorded is not unsent text, so a change they cancel
-  // or walk away from leaves nothing behind for another card to show them as one
-  // (`unsentAnswer`) or for the reading column to hold the question by (`pane-selection.ts`,
-  // `paneAsk`).
-  // Cancelling is what puts the draft that stood before the change back in the box.
-  const [changeAnswer, setChangeAnswer] = useState("");
-  const answerText = changing ? changeAnswer : draftAnswer;
-  const setAnswerText = changing ? setChangeAnswer : setDraftAnswer;
+  const [cancelled, setCancelled] = useState(false);
+  const [backLanded, setBackLanded] = useState(false);
+  const changeFocus = useRef<(() => boolean) | undefined>(undefined);
+  const takeChangeFocus = useCallback(() => {
+    const take = changeFocus.current;
+    changeFocus.current = undefined;
+    return take?.() ?? false;
+  }, []);
+  const choiceFocus = useFocusGrant();
+  const draftWords = useAnswerDraft(ask.id);
+  const draftQuestionBack = useAnswerQuestionBack(ask.id);
+  const [changeWords] = useState(changeAnswerWords);
+  const words = changing ? changeWords : draftWords;
+  const setAnswerText = words.set;
+  const [draftPick, setDraftPick] = useAnswerPick(ask.id);
+  const [changePick, setChangePick] = useState<AnswerPick>(NO_PICK);
+  const pick = changing ? changePick : draftPick;
+  const setPick = changing ? setChangePick : setDraftPick;
+  const selected = pick.selected;
+  const otherSelected = pick.other;
+  const setSelected = (next: SetStateAction<readonly string[]>) =>
+    setPick((current) => ({
+      held: false,
+      other: current.other,
+      selected: typeof next === "function" ? next(current.selected) : next,
+    }));
+  const setOtherSelected = (other: boolean) =>
+    setPick((current) => ({ ...current, held: false, other }));
+  const inboxReadsAfterAnswer = inboxHold?.pending === true && !inboxHold.writing;
+  const pickHeld =
+    (pick.held || landedOn === ask.id || inboxReadsAfterAnswer) &&
+    selected.length === 0 &&
+    !otherSelected;
   const replacing = useRef<AskAnswer | undefined>(undefined);
+  const formRefusalKey = requestRefusalKey(ask.id);
+  const refusalSurface = useRefusalSurface();
+  const takeRefusalFocus = useCallback(
+    (root: Element | null, restoreDisabled: boolean) =>
+      takeFormRefusalFocus(formRefusalKey, refusalSurface, root, {
+        kind: "answerForm",
+        restoreDisabled,
+      }),
+    [formRefusalKey, refusalSurface]
+  );
   const initialChangeConsumed = useRef(false);
   const submitGuard = useSubmitGuard();
-  // Shared by this card, its edit-version history, its collapsed disclosure, and its inline
-  // thread. A thread invalidated while its Inbox snapshot was in flight bypasses that snapshot,
-  // and so does every thread on an issue whose claim or route moved while it was in flight.
-  const refreshInitialThread =
-    initialThread !== undefined && hasPendingAskThreadInvalidation(queryClient, ask);
-  // A view that reads this thread with no seed (the reading column's thread, `ThreadPane`) may
-  // already have a read of it out, asked at a time this card cannot know: perhaps before the Inbox
-  // read the seed comes from, so that it answers an older thread - the ask still open, say, after
-  // the seed showed it answered. TanStack puts the seed into that read's query, which holds no
-  // data yet, and leaves the read running, and its answer then replaces the seed with no compare
-  // of their ages. So the card notes on its first render, before `useQuery` puts the seed in,
-  // whether it seeds over such a read, and if it does, puts the seed over that read as every write
-  // goes over the reads still out (`replaceQueryData`).
-  const threadBeforeSeed = queryClient.getQueryState(["ask-thread", ask.id]);
-  const seedsOverRead = useRef(
-    initialThread !== undefined &&
-      !refreshInitialThread &&
-      threadBeforeSeed !== undefined &&
-      threadBeforeSeed.data === undefined &&
-      threadBeforeSeed.fetchStatus !== "idle"
-  );
-  const threadQuery = useQuery<AskRead, Error>({
-    initialData: refreshInitialThread ? undefined : initialThread,
-    initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
-    queryKey: ["ask-thread", ask.id],
-    queryFn: () => getAskThread(ask.id),
-    staleTime: Number.POSITIVE_INFINITY,
+  const threadQuery = useAskThreadRead({
+    ask,
+    enabled: readThread,
+    getAskThread,
+    initialThread,
+    initialThreadUpdatedAt,
   });
-  // In a layout effect, so that no answer from the network lands between the commit that drew the
-  // seed and this write. Cancelling the read puts its query back as it stood before that read,
-  // with no data, so the seed is written after the cancel; and with a read cancelled,
-  // `replaceQueryData` asks the thread again, so the next answer is of a read asked after the seed.
-  useLayoutEffect(() => {
-    if (!seedsOverRead.current) return;
-    seedsOverRead.current = false;
-    replaceQueryData<AskRead>(
-      queryClient,
-      ["ask-thread", ask.id],
-      (current) => current ?? initialThread
-    );
-  }, [ask.id, initialThread, queryClient]);
-  useEffect(() => {
-    if (refreshInitialThread && threadQuery.data !== undefined) {
-      clearPendingAskThreadInvalidation(queryClient, ask.id);
-    }
-  }, [ask.id, queryClient, refreshInitialThread, threadQuery.data]);
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
-  // What a press does to the card goes to the press's own ask. Its callbacks run with the newest
-  // render's values (`useKeyedWrite`), and a host may draw this form for one ask after another,
-  // so the state they set - the answer the card shows, the form it closes, the choice it clears -
-  // is set only while the form is drawn for the press's ask (`drawnFor`), and never on the ask
-  // the card shows by then; the reads they refresh are the press's ask's either way. Text a press
-  // addresses to its ask is this form's own while the form is drawn for that ask, and that ask's
-  // draft once a host has drawn the form for another (`setAnswerDraft`), so the text a landing
-  // clears, or an upload adds, is the press's ask's and never the one the card shows.
   const drawnFor = (press: AskPress) => press.ask.id === ask.id;
   const setAnswerTextOf = (askId: string, next: SetStateAction<string>) => {
     if (askId === ask.id) setAnswerText(next);
     else setAnswerDraft(askId, next);
   };
-  // The question as the labels of this form's two writes read it: its plain-text projection,
-  // the words the card draws (`useQuestionLabel`). A label is its press's ask's, so each press
-  // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
-  // made once a host has drawn the form for the next one names the question it answers.
+  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
+  const resetLandedAnswer = (askId: string) =>
+    resetTextareaHistory(
+      askId === ask.id && changing
+        ? (answerFieldRef.current?.textarea() ?? null)
+        : sharedDraftKey({ askId, store: "answer" }),
+      ""
+    );
   const question = useQuestionLabel(ask);
-  // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
-  // the shell's indicator shows the answer only while it is out. The row's removal from the
-  // Inbox, its restore on a refusal and the hold that keeps the question where the reader
-  // pressed it are the decline's too, and are written once beside the hold itself. Each press
-  // carries the ask it answers: `retry()` runs the newest render's `write` and callbacks with the
-  // press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
-  // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
-  // reads that ask again.
-  const mutation = useOutstandingAnswerWrite({
-    // A write's label is one line the Writes indicator reads as text, so it holds the question's
-    // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
+  const changeMark = useRef<symbol | null>(null);
+  const endChange = (press: WritePress) => {
+    const mark = changeMark.current;
+    if (mark === null) return;
+    recordChangeEnd(ask.id, press);
+    markAnswerChange(ask.id, mark, false);
+  };
+  const handleAnswerRefusal = ({
+    error,
+    targetAsk,
+    at,
+    isCurrent,
+    fromKept,
+    press,
+  }: {
+    readonly error: Error;
+    readonly targetAsk: Ask;
+    readonly at: FormRefusalPress;
+    readonly isCurrent: boolean;
+    readonly fromKept: boolean;
+    readonly press: WritePress;
+  }): boolean => {
+    if (error instanceof ApiError && error.code === "ASK_EDITED") {
+      if (isCurrent) {
+        setAskChanged(true);
+        setPick((current) => ({
+          ...current,
+          held: current.held || ownWords(words.read()).trim() !== "",
+        }));
+      }
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
+      settlePress(at);
+    }
+    if (
+      error instanceof ApiError &&
+      (error.code === "ASK_ANSWER_CHANGED" ||
+        error.code === "NOT_ANSWERER" ||
+        error.code === "ASK_APPROVAL_REVIEW")
+    ) {
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
+      settlePress(at);
+      if (isCurrent) {
+        endChange(press);
+        replacing.current = undefined;
+        setJustAnswered(null);
+        setChanging(false);
+      }
+    }
+    if (isSpecFormRefusal(error)) {
+      const reason = error.changesReason ?? "";
+      setAnswerTextOf(targetAsk.id, (note) => withRefusalReason(reason, note));
+      setFormRefusal(requestRefusalKey(targetAsk.id), { error, press: at });
+      return true;
+    }
+    if (fromKept) {
+      settlePress(at);
+      setKeptRefusal({ askId: targetAsk.id, error });
+    }
+    return false;
+  };
+  const keptPressOf = (id: number) =>
+    pressOfKeptRetry(queryClient, id, refusalSurface, formRefusalVersionsOf(displayedAsk));
+  const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
+    drawnFor: answerSubject(ask.id),
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
-    method: "POST",
-    write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
-    // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
-    // no open row there to take out.
-    removesRow: (press) => !changesAnswer(press),
-    onError: (error, press) => {
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        if (drawnFor(press)) {
-          setAskChanged(true);
-          setSelected([]);
-          setOtherSelected(false);
-        }
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+    made: ASK_FORM_WORDS.stopped.answer_done,
+    onKeptError: (error, write) => {
+      const at = keptPressOf(write.id);
+      return handleAnswerRefusal({
+        error,
+        targetAsk: ask,
+        at,
+        isCurrent: true,
+        fromKept: true,
+        press: readerHandOff(at),
+      });
+    },
+    onKeptSuccess: (updatedAsk, write, body) => {
+      const at = keptPressOf(write.id);
+      justAnsweredByReader.current = at.byReader;
+      settlePress(at);
+      setKeptRefusal(null);
+      setFormRefusal(requestRefusalKey(ask.id), undefined);
+      replacing.current = undefined;
+      endChange(readerHandOff(at));
+      setChanging(false);
+      setJustAnswered(updatedAsk);
+      const sentText = updatedAsk === null ? keptAnswerText(body) : (updatedAsk.answer?.text ?? "");
+      if (sentText !== undefined && dropAnswerDraft(ask.id, sentText)) {
+        resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
       }
-      if (
-        error instanceof ApiError &&
-        (error.code === "ASK_ANSWER_CHANGED" ||
-          error.code === "NOT_ANSWERER" ||
-          error.code === "ASK_APPROVAL_REVIEW")
-      ) {
-        // Each refusal meets the same change again, so the form it was sent from closes and the
-        // card shows the thread's current answer, not one this card recorded earlier.
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-        if (drawnFor(press)) {
-          replacing.current = undefined;
-          setJustAnswered(null);
-          setChanging(false);
-        }
+      onAnswered?.(ask.id);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+      void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
+      void queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
+      void invalidateOwnerReads(queryClient, ask);
+    },
+    request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
+    write: (press: AnswerPress, bounds) => {
+      if (press.timing !== undefined) {
+        registerNamedWrite(bounds.key, press.timing);
+        delete press.timing;
       }
+      return api.answerAsk(press.ask.id, press.input, bounds);
+    },
+    subject: (press: AnswerPress) => answerSubject(press.ask.id),
+    removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
+    takesRow: (press) => !changesAnswer(press),
+    refreshesUnanswered: (press) => press.inboxSend,
+    onPress: (press) => {
+      if (!press.inboxSend) return;
+      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press, true);
+    },
+    onError: (error, press, _before, focus) => {
+      if (press.inboxSend) inboxHost?.onAskSendRefused(press);
+      handleAnswerRefusal({
+        error,
+        targetAsk: press.ask,
+        at: press.at,
+        isCurrent: drawnFor(press),
+        fromKept: false,
+        press: focus,
+      });
     },
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (updatedAsk, press) => {
+    onSuccess: (updatedAsk, press, focus) => {
+      setFormRefusal(requestRefusalKey(press.ask.id), undefined);
+      settlePress(press.at);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
+        justAnsweredByReader.current = true;
         replacing.current = undefined;
+        endChange(focus);
         setChanging(false);
-        // Answered either way; with no answer to give, the card reads the ask afresh instead of
-        // showing the one Dispatch would have handed back.
         setJustAnswered(updatedAsk);
+        if (!changed) setLandedOn(press.ask.id);
       }
-      // The text is the recorded answer now, not an unsent draft: a later card for this ask
-      // starts empty, and nothing offers to copy what the server already took.
+      resetLandedAnswer(press.ask.id);
       setAnswerTextOf(press.ask.id, "");
+      if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
           const changedAnswer = updatedAsk.answer;
-          // Over any read of the thread still out, which was asked before the change and would
-          // put back the answer it replaced (`replaceQueryData`).
           replaceQueryData<AskRead>(queryClient, ["ask-thread", press.ask.id], (current) =>
             current === undefined
               ? undefined
@@ -321,49 +484,123 @@ export function useAskAnswerForm({
                 }
           );
         }
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-        void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       }
-      if (!changed) onAnswered?.(press.ask.id);
-      invalidateOwnerReads(queryClient, press.ask);
+      if (!press.inboxSend) {
+        if (changed || updatedAsk === null) {
+          void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+          void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
+        }
+        if (!changed) onAnswered?.(press.ask.id);
+        void invalidateOwnerReads(queryClient, press.ask);
+        return;
+      }
+      const keys = ownerListKeys(press.ask);
+      const blockDocument = press.ask.block_artifact?.id;
+      if (press.ask.issue_key !== null && blockDocument !== undefined) {
+        keys.push(["artifact", blockDocument]);
+      }
+      if (changed || updatedAsk === null) {
+        keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
+      }
+      for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      const readBack = holdReadThrough(
+        queryClient,
+        askSendReadKey("answer", press.ask.id),
+        readInboxAfterSend(queryClient),
+        focus
+      );
+      if (!changed) {
+        if (inboxHost === null) onAnswered?.(press.ask.id);
+        else inboxHost.onAskSendLanded(press, readBack);
+      }
     },
   });
-  // A question back carries its ask as an answer does, for the same reason.
-  const clarification = useKeyedWrite({
-    inline: true,
-    // The same line of the Writes indicator: `write-label` again (see above).
+  const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
+    drawnFor: clarificationSubject(ask.id),
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
-    method: "POST",
-    write: (press: ClarificationPress, bounds) => {
-      if (press.ask.issue_key === null) {
-        return api.createArtifactComment(
-          askArtifactId(press.ask),
-          { ask_id: press.ask.id, body: press.text },
-          bounds
-        );
+    made: ASK_FORM_WORDS.stopped.clarification_done,
+    onKeptSuccess: (comment, _write, body) => {
+      const sentText = comment?.body ?? keptClarificationText(body);
+      if (sentText !== undefined) {
+        clearAnswerQuestionBack(ask.id, sentText);
+        if (clearAnswerDraft(ask.id, sentText)) {
+          resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
+        }
       }
-      return createReply(press.ask.issue_key, { ask_id: press.ask.id, body: press.text }, bounds);
+      setQuestionChoice(false);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+      void invalidateOwnerReads(queryClient, ask);
     },
+    removesRow: () => false,
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (_comment, press) => {
+    onSuccess: (_comment, press, focus) => {
+      resetLandedAnswer(press.ask.id);
       setAnswerTextOf(press.ask.id, "");
-      if (drawnFor(press)) setQuestionChoice(false);
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-      // A clarification hands the turn to the asker: every surface that renders this ask from
-      // its owner's list (a decision block reads `["asks", key]`) must see the new `waiting_on`,
-      // not just the Inbox.
-      invalidateOwnerReads(queryClient, press.ask);
+      if (drawnFor(press)) {
+        setQuestionChoice(false);
+        setBackLanded(true);
+      }
+      const drawn = pressWriteOut(focus);
+      void readWithinBound(
+        Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] }),
+          invalidateOwnerReads(queryClient, press.ask),
+        ])
+      ).then(drawn);
     },
+    request: (press: ClarificationPress) => askCommentRequest(press.ask, press.text),
+    subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
   });
 
-  // The thread read is the truth once the question changed under the draft, and once the ask
-  // was answered or resolved elsewhere while this card still holds its open row (an Inbox row
-  // kept in place while the reader is on it): the card then shows the recorded outcome.
   const threadAsk = threadQuery.data?.ask;
   const displayedAsk =
     threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
+  const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
+  const pickedFor = useRef<ApiError | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (formRefusal === pickedFor.current) return;
+    pickedFor.current = formRefusal;
+    if (formRefusal !== undefined) {
+      setPick((current) => ({ ...current, held: false, selected: ["Request changes"] }));
+    }
+  }, [formRefusal, setPick]);
+  const offeredOptions = displayedAsk.options;
+  const takesSeveral = displayedAsk.multiple;
+  const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
+  const boxHoldsWords = clarificationRefusal === null;
+  useLayoutEffect(() => {
+    if (offeredOptions == null || offeredOptions.length === 0) return;
+    const offered = new Set(offeredOptions.map((option) => option.label));
+    setPick((current) => {
+      const stillOffered = current.selected.filter((label) => offered.has(label));
+      const kept = takesSeveral ? stillOffered : stillOffered.slice(0, 1);
+      if (kept.length === current.selected.length) return current;
+      const held = current.held || (kept.length === 0 && !current.other && boxHoldsWords);
+      return { ...current, held, selected: kept };
+    });
+  }, [boxHoldsWords, offeredOptions, setPick, takesSeveral]);
+  const keptAnswerBody = mutation.kept?.body ?? mutation.keptPendingRequest?.body;
+  const seededFrom = useRef<unknown>(undefined);
+  useLayoutEffect(() => {
+    if (keptAnswerBody === undefined || keptAnswerBody === seededFrom.current) return;
+    seededFrom.current = keptAnswerBody;
+    const kept = keptAnswerPick(keptAnswerBody);
+    if (kept === undefined) return;
+    const offered = new Set((offeredOptions ?? []).map((option) => option.label));
+    const seed = { ...kept, selected: kept.selected.filter((label) => offered.has(label)) };
+    setAnswerPick(ask.id, (current) => {
+      if (current.other || current.selected.length > 0) return current;
+      if (current.held && !seed.other && seed.selected.length === 0) return current;
+      return seed;
+    });
+  }, [ask.id, keptAnswerBody, offeredOptions]);
+  useEffect(() => {
+    if (formRefusal === undefined || !takeFormRefusalReason(formRefusalKey)) return;
+    const reason = formRefusal.changesReason ?? "";
+    setAnswerText((note) => withRefusalReason(reason, note));
+  }, [formRefusal, formRefusalKey, setAnswerText]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
   const canChangeAnswer =
     recordedAsk !== null &&
@@ -371,80 +608,142 @@ export function useAskAnswerForm({
     recordedAsk.state === "answered" &&
     recordedAsk.answer !== null &&
     isViewer({ id: recordedAsk.answer.user, kind: "user" }, viewer);
-  const startChanging = () => {
+  const startChanging = (takeFocus?: () => boolean) => {
     if (!canChangeAnswer || recordedAsk?.answer === null || recordedAsk === null) return;
+    changeFocus.current = takeFocus;
     const current = recordedAsk.answer;
     const realSelected = (current.selected ?? []).filter((label) =>
       (recordedAsk.options ?? []).some((option) => option.label === label)
     );
     replacing.current = current;
     mutation.reset();
-    setSelected(realSelected);
-    setOtherSelected(realSelected.length === 0 && current.text !== null && current.text !== "");
-    // `changing` is still false this render, so the recorded text goes straight to the form's
-    // own state rather than through `setAnswerText` into the shared draft.
-    setChangeAnswer(current.text ?? "");
+    setChangePick({
+      held: false,
+      other: realSelected.length === 0 && current.text !== null && current.text !== "",
+      selected: realSelected,
+    });
+    changeWords.set(current.text ?? "");
     setQuestionChoice(false);
     setChanging(true);
   };
-  // Cancelling leaves the recorded answer where it was recorded: `answerText` falls back to the
-  // draft that stood before the change, which is empty on a card the reader only read.
   const cancelChanging = () => {
     replacing.current = undefined;
+    endChange(pressOfWrite());
     mutation.reset();
     setChanging(false);
+    setCancelled(true);
   };
-  // No dependency list on purpose: it runs after every render until the viewer and the recorded
-  // answer have both resolved, then once (the ref is the guard), so `mode="change"` opens the form
-  // as soon as the card knows the viewer may change the answer.
   useEffect(() => {
     if (!initiallyChanging || initialChangeConsumed.current) return;
     if (viewer === undefined || recordedAsk === null) return;
     initialChangeConsumed.current = true;
-    if (canChangeAnswer) startChanging();
+    if (canChangeAnswer) startChanging(takeInitialChangeFocus);
+    else onChangeEnd?.();
   });
+  const changeWasOpen = useRef(false);
+  useEffect(() => {
+    if (changing) {
+      changeWasOpen.current = true;
+    } else if (changeWasOpen.current) {
+      changeWasOpen.current = false;
+      onChangeEnd?.();
+    }
+  });
+  useEffect(() => {
+    if (!changing) return;
+    const form = Symbol(ask.id);
+    changeMark.current = form;
+    markAnswerChange(ask.id, form, true);
+    return () => {
+      markAnswerChange(ask.id, form, false);
+      if (changeMark.current === form) changeMark.current = null;
+    };
+  }, [ask.id, changing]);
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
-  const isSubmitting = mutation.isPending || clarification.isPending;
-  const trimmedAnswer = answerText.trim();
-  // The server rejects Request changes without text; the form says so instead of leaving the
-  // submit button silently dead.
+  const answerPending = inboxHold?.pending ?? mutation.isPending;
+  const answerWriting = inboxHold?.writing ?? mutation.isPending;
+  const answerHeld = mutation.variables?.ask.id === ask.id && answerPending;
+  const answerAttempt = useContext(AskAnswerWritesContext)?.of(ask.id).order;
+  const attemptOutAtAttach = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!inInbox) attemptOutAtAttach.current = answerHeld ? answerAttempt : undefined;
+  }, [answerAttempt, answerHeld, inInbox]);
+  const outAtAttach = attemptOutAtAttach.current;
+  const sawAnswerBegin =
+    outAtAttach === undefined || (answerAttempt !== undefined && answerAttempt !== outAtAttach);
+  useHeldThroughAnswer(inInbox && answerHeld, sawAnswerBegin ? undefined : null);
+  const keptRetryPress = useRef<WritePress>(null);
+  useHeldThroughAnswer(mutation.keptPending, keptRetryPress.current);
+  const answerOut = answerWriting || mutation.keptPending;
+  const questionBackOut = clarification.isPending || clarification.keptPending;
+  const isSubmitting = answerPending || mutation.keptPending || questionBackOut;
   const requiresReason = (label: string): boolean => isApproval && label === "Request changes";
   const reasonRequiredFor = selected.find(requiresReason);
   const reasonRequired = reasonRequiredFor !== undefined;
-  // The four submit rules: an approval needs a choice (and a reason when the choice demands
-  // one); free text needs text; "Other" needs text; options need a choice or a question typed.
   function canSubmitAnswer(): boolean {
     if (isApproval) {
-      return selected.length > 0 && (!reasonRequired || trimmedAnswer !== "");
+      return selected.length > 0 && (!reasonRequired || boxHoldsWords);
     }
     if (!hasOptions) {
-      return trimmedAnswer !== "";
+      return boxHoldsWords;
     }
     if (otherSelected) {
-      return trimmedAnswer !== "";
+      return boxHoldsWords;
     }
-    return selected.length > 0 || isQuestionShapedAnswer(trimmedAnswer);
+    return selected.length > 0;
   }
   const canAnswer = canSubmitAnswer();
   const submitHint =
-    reasonRequired && trimmedAnswer === ""
-      ? `Add a reason to send ${reasonRequiredFor}`
+    reasonRequired && !boxHoldsWords
+      ? `${ASK_FORM_WORDS.reason_hint} ${reasonRequiredFor}`
       : undefined;
+  const failedQuestionBack =
+    clarification.kept !== undefined
+      ? keptClarificationText(clarification.kept.body)
+      : clarification.error !== null && clarification.variables?.ask.id === ask.id
+        ? clarification.variables.text
+        : undefined;
+  const holdsFailedQuestionBack = useWordsFact(
+    words,
+    (text) =>
+      draftQuestionBack !== "" &&
+      failedQuestionBack !== undefined &&
+      failedQuestionBack.trim() !== "" &&
+      text.trim() === failedQuestionBack.trim()
+  );
+  const holdsDraftQuestionBack = useWordsFact(
+    words,
+    (text) =>
+      draftQuestionBack !== undefined &&
+      draftQuestionBack !== "" &&
+      text.trim() === draftQuestionBack.trim()
+  );
+  const answerRefusal = holdsFailedQuestionBack
+    ? ASK_FORM_WORDS.refused.question_back
+    : holdsDraftQuestionBack
+      ? ASK_FORM_WORDS.refused.question_back_no_retry
+      : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
   const answerPlaceholder = reasonRequired
-    ? "Why?"
+    ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
-      ? "Note (optional)"
+      ? ASK_FORM_WORDS.placeholder.note
       : selected.length > 0
-        ? "Add a note (optional)"
-        : "Answer in your own words, or ask a question back";
-  const sendAnswer = (text: string) => {
+        ? ASK_FORM_WORDS.placeholder.add_note
+        : ASK_FORM_WORDS.placeholder.own_words;
+  const sendAnswer = (text: string, event?: Event) => {
+    if (answerRefusal !== null) return;
     submitGuard.guard(() => {
+      setKeptRefusal(null);
+      setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
         ask,
+        at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress()),
+        inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
+        timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
       });
     });
   };
@@ -466,84 +765,181 @@ export function useAskAnswerForm({
   const toggleOther = () => {
     setQuestionChoice(false);
     if (displayedAsk.multiple) {
-      setOtherSelected((current) => {
-        const next = !current;
-        if (!next) {
-          setAnswerText("");
-        }
-        return next;
-      });
+      const other = !otherSelected;
+      if (!other) resetTextareaHistory(answerFieldRef.current?.textarea() ?? null, "");
+      setOtherSelected(other);
+      if (!other) setAnswerText("");
       return;
     }
     setSelected([]);
     setOtherSelected(true);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
-    if (!canAnswer) return;
-    if (
-      !isApproval &&
-      !otherSelected &&
-      selected.length === 0 &&
-      isQuestionShapedAnswer(trimmedAnswer)
-    ) {
+    if (answerRefusal !== null) return;
+    const text = words.read();
+    if (!isApproval && !hasOptions && isQuestionShapedAnswer(ownWords(text).trim())) {
+      choiceFocus.grant();
       setQuestionChoice(true);
       return;
     }
-    sendAnswer(answerText);
+    sendAnswer(text, press);
   };
   const sendClarification = () => {
-    const text = answerText.trim();
-    if (text === "") return;
-    submitGuard.guard(() => clarification.mutate({ ask, questionWords: question.line(), text }));
+    if (clarificationRefusal !== null) return;
+    const text = words.read();
+    submitGuard.guard(() => {
+      markAnswerQuestionBack(ask.id, text);
+      clarification.mutate({ ask, questionWords: question.line(), text });
+    });
   };
-  const completed = changing ? null : recordedAsk;
-  // What the reader typed and no form will ever send: the question closed under them - withdrawn,
-  // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
-  // it where they can read and copy it, since the box it was in has gone. Their own answer is not
-  // this: it left as a draft the moment the server recorded it.
-  const unsentAnswer = completed !== null && justAnswered === null ? answerText : "";
+  const discardClarification = () => {
+    const kept = clarification.kept;
+    if (kept === undefined) return;
+    const text = keptClarificationText(kept.body);
+    if (text !== undefined) clearAnswerQuestionBack(ask.id, text);
+    kept.discard();
+  };
+  const completed = changing || inboxHold?.pending === true ? null : recordedAsk;
+  if (completed === null && cancelled) setCancelled(false);
+  const ownAnswer = !inInbox && justAnswered === null && mutation.variables?.ask.id === ask.id;
+  const answerReadAgain = ownAnswer && mutation.isSuccess;
+  const closedByReader = useRef(false);
+  closedByReader.current =
+    completed !== null &&
+    ((justAnswered !== null && justAnsweredByReader.current) ||
+      cancelled ||
+      answerReadAgain ||
+      (ownAnswer && mutation.isPending));
+  const { reset: spendAnswer } = mutation;
+  useEffect(() => {
+    if (completed !== null && answerReadAgain) spendAnswer();
+  }, [answerReadAgain, completed, spendAnswer]);
+  const unsentAnswer = useWordsFact(words, (text) =>
+    completed !== null && justAnswered === null ? text : ""
+  );
+  const reasonFieldShownBefore = useRef(false);
+  const upload = useDraftUpload((text: string, askId: string) => {
+    const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
+    appendUploadText(field, words.read(), text, () => {
+      setAnswerTextOf(askId, (current) => appendToDraft(current, text));
+      if (askId === ask.id) setQuestionChoice(false);
+    });
+  });
+  const tooltips = useTooltips();
+  const waitsForRead = !tooltips;
+  const landedWrite = Math.max(
+    !inInbox && mutation.isSuccess ? mutation.submittedAt : 0,
+    clarification.isSuccess ? clarification.submittedAt : 0
+  );
+  const [landing, setLanding] = useState<{ readAfter: number | null; write: number }>({
+    readAfter: null,
+    write: landedWrite,
+  });
+  const landedNow = landedWrite > landing.write;
+  let readAfter = landedNow ? threadQuery.dataUpdatedAt : landing.readAfter;
+  const awaitingRead =
+    waitsForRead &&
+    readAfter !== null &&
+    threadQuery.isFetching &&
+    threadQuery.dataUpdatedAt <= readAfter;
+  if (!awaitingRead) readAfter = null;
+  if (waitsForRead && (landedNow || readAfter !== landing.readAfter)) {
+    setLanding({ readAfter, write: Math.max(landedWrite, landing.write) });
+  }
+  const refusing = isSubmitting || awaitingRead;
+  const formNow = { answerRefusal, choice: questionChoice, clarificationRefusal };
+  const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
+  const held = refusing ? (heldForm ?? formNow) : null;
+  if (held !== heldForm) setHeldForm(held);
+  const shown = held ?? formNow;
+  if (questionChoice && backLanded) setBackLanded(false);
+  const askedBack = useRef(false);
+  askedBack.current = !shown.choice && backLanded;
+  const pressFailure =
+    mutation.error === null || isSpecFormRefusal(mutation.error)
+      ? null
+      : answerFailure({ error: mutation.error, method: mutation.method });
+  const keptFailure =
+    keptRefusal !== null && keptRefusal.askId === ask.id
+      ? answerFailure({ error: keptRefusal.error, method: undefined })
+      : null;
+  const keptAnswer = mutation.kept;
+  const answerMutation =
+    keptAnswer === undefined
+      ? mutation
+      : {
+          ...mutation,
+          kept: {
+            ...keptAnswer,
+            retry: () => {
+              keptRetryPress.current =
+                pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
+                  id: keptAnswer.id,
+                  queryClient,
+                }).handOff ?? null;
+              keptAnswer.retry();
+            },
+          },
+        };
 
   return {
-    answerFailure: mutation.error === null ? null : answerFailure(mutation),
-    answerFieldId,
+    answerFailure:
+      pressFailure ??
+      (formRefusal === undefined
+        ? null
+        : answerFailure({ error: formRefusal, method: undefined })) ??
+      (keptFailure === null ? null : { ...keptFailure, retryable: false }),
+    answerFieldRef,
+    answerOut,
     answerPlaceholder,
+    answerRefusal: shown.answerRefusal,
     answers,
-    answerText,
     askChanged,
-    canAnswer,
+    askedBack,
     canChangeAnswer,
     cancelChanging,
     changing,
+    choiceShown: shown.choice,
     clarification,
+    clarificationRefusal: shown.clarificationRefusal,
+    closedByReader,
     completed,
+    discardClarification,
     displayedAsk,
     edits,
+    formRefusal: formRefusal ?? null,
+    inInbox,
     isApproval,
-    isSubmitting,
-    mutation,
+    mutation: answerMutation,
+    onFormAttached,
     otherSelected,
-    questionChoice,
-    /** Reads the names of the references the question's projection holds, for the labels of
-     *  this form's writes; the card mounts it wherever it draws. */
+    pickHeld,
+    questionBackOut,
+    questionLabel: question.line,
     questionReads: question.reads,
+    reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
+    refusing,
     selectRealOption,
     selected,
     sendAnswer,
     sendClarification,
-    setAnswerText,
-    setAnswerTextOf,
     setQuestionChoice,
-    startChanging,
+    sharedDraft: changing ? undefined : { askId: ask.id, store: "answer" },
+    startChanging: () => startChanging(() => true),
     submitGuard,
     submit,
-    submitHint,
+    takeChangeFocus,
+    takeChoiceFocus: choiceFocus.take,
+    takeFormRefusalFocus: takeRefusalFocus,
     toggleOther,
     threadQuery,
-    trimmedAnswer,
+    unsettled: inInbox ? inboxHold?.unsettled : undefined,
     unsentAnswer,
+    upload,
+    words,
   };
 }

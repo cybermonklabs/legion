@@ -3,20 +3,14 @@ package bus_test
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnotherSubscriptionOnOneTransportIsRefused: a client holds one subscription per transport, so
-// a registration on another subject, or the same subject in another queue group, than the one it
-// holds is refused with ErrSubscriptionHeld and leaves the held subscription delivering. Replacing it
-// silently is how two of Dispatch's delivery intakes on one client lost one of their durables
-// (LEGION-690). A registration of the same subject and queue still replaces the held one, as the
-// listener's self-health rebuild relies on.
 func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -54,9 +48,7 @@ func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatalf("subscribe %s: %v", held, err)
 			}
-			// A SUB is asynchronous on the wire: flush it, so the server holds it before the
-			// publisher's message arrives from another connection.
-			if err := client.Conn.Flush(); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the subscription: %v", err)
 			}
 			if _, err := subscribe(refused.otherSubject, refused.otherQueue, func(*nats.Msg) {}); !errors.Is(err, bus.ErrSubscriptionHeld) {
@@ -69,16 +61,10 @@ func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 			if err := publisher.Publish(held, []byte("still held")); err != nil {
 				t.Fatalf("publish: %v", err)
 			}
-			select {
-			case got := <-received:
-				if got != "still held" {
-					t.Fatalf("received %q, want the held subscription's message", got)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the held subscription stopped delivering after the refused registration")
+			if got := testwait.Receive(t, "the held subscription to deliver after the refused registration", received); got != "still held" {
+				t.Fatalf("received %q, want the held subscription's message", got)
 			}
 
-			// The same subject and queue replace the held subscription, unsubscribing its handle.
 			replacement, err := subscribe(held, refused.queue, func(*nats.Msg) {})
 			if err != nil {
 				t.Fatalf("subscribe %s again: %v", held, err)

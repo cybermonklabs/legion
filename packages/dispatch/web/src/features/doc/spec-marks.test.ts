@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { graphNode } from "../../__tests__/graph-fixture";
 import type {
   ArtifactBlock,
-  Decision,
+  DecisionEntry,
   DecisionLink,
   GraphReferences,
   IssueDecisions,
@@ -28,48 +28,109 @@ function block(id: string, type: string, from: number): ArtifactBlock {
   };
 }
 
-function link(to: string, stale: boolean): DecisionLink {
+function link(to: string, stale: boolean, document = "CORE-1/spec"): DecisionLink {
   return {
+    changed_since_tie: !stale,
     created_at: "2026-10-01T00:00:00Z",
     created_version: 1,
-    from_block: "d-para",
+    event: 10,
+    from_block: "d-1",
     stale,
-    to: graphNode({ block_id: to, id: `CORE-1/spec#${to}`, kind: "block" }),
+    text_changed_event: stale ? 9 : 11,
+    to: graphNode({ block_id: to, id: `${document}#${to}`, kind: "block" }),
   };
 }
 
-function decision(blockId: string, links: DecisionLink[], replaced = false): Decision {
+function entry(blockId: string, shaped: DecisionLink[], replaced = false): DecisionEntry {
   return {
-    asks: [],
-    block_id: blockId,
+    answer: null,
+    answer_state: null,
+    answered_at: null,
+    answered_by: null,
     changed_at: "2026-10-02T00:00:00Z",
     changed_version: 2,
-    heading: `Decision ${blockId}`,
+    decided_by: { id: "session-1", kind: "session" },
+    declined: false,
+    declined_note: null,
+    document: {
+      artifact_id: "choices-id",
+      block: `CORE-1/choices-md#${blockId}`,
+      block_id: blockId,
+      ref: "dispatch://CORE-1/artifact/choices-md",
+    },
+    from_ask: [],
     kept: null,
+    kept_by: null,
+    kept_text_sum: null,
     kind: "agent",
-    links,
-    ref: `dispatch://CORE-1/artifact/decisions-md#b-${blockId}`,
+    multiple: null,
+    node: { id: `CORE-1/choices-md#${blockId}`, kind: "block" },
+    options: null,
+    question: null,
+    readings: [],
+    ref: `dispatch://CORE-1/artifact/choices-md#b-${blockId}`,
     replaced,
-    text: "We decided.",
+    resolution: null,
+    selected: null,
+    shaped,
+    text: ":::decision{#d}\nWe decided.\n:::\n",
     text_sha256: `sum-${blockId}`,
-    unsure: false,
+    uncertainty: null,
+    uncertainty_reason: null,
+    urgency: null,
     waiting_review: true,
   };
 }
 
 const decisions: IssueDecisions = {
-  decisions: [
-    decision("d-1", [link("p-plan", true), link("p-scope", false)]),
-    decision("d-2", [link("p-plan", true), link("p-rollout", true)], true),
+  decisions: [],
+  document: null,
+  entries: [
+    entry("d-1", [link("p-plan", true), link("p-scope", false)]),
+    entry(
+      "d-2",
+      [link("p-plan", true), link("p-rollout", true), link("p-notes", true, "CORE-1/notes-md")],
+      true
+    ),
   ],
-  document: "dispatch://CORE-1/artifact/decisions-md",
   open_questions: [],
 };
 
-test("every spec block a stale link names is stale, each once, in the order the view names them", () => {
-  expect(staleSpecBlocks(decisions)).toEqual(["p-plan", "p-rollout"]);
-  expect(staleSpecBlocks(undefined)).toEqual([]);
-  expect(staleSpecBlocks({ ...decisions, decisions: [], document: null })).toEqual([]);
+test("every spec block a stale link names is stale, each once, in the order the read names them", () => {
+  expect(staleSpecBlocks(decisions, "CORE-1/spec")).toEqual(["p-plan", "p-rollout"]);
+  expect(staleSpecBlocks(decisions)).toEqual(["p-plan", "p-rollout", "p-notes"]);
+  expect(staleSpecBlocks(undefined, "CORE-1/spec")).toEqual([]);
+  expect(staleSpecBlocks({ ...decisions, entries: [] }, "CORE-1/spec")).toEqual([]);
+});
+
+test("an open and a declined ask mark nothing stale, and an answered one does", () => {
+  const ask = (id: string, state: string, to: string, declined = false): DecisionEntry => ({
+    ...entry(id, [link(to, true)]),
+    answer_state: state,
+    declined,
+    kind: declined ? "declined" : "person",
+    node: { id, kind: "ask" },
+    question: `Question ${id}?`,
+    ref: `dispatch://CORE-1/ask/${id}`,
+    waiting_review: false,
+  });
+  const asks: IssueDecisions = {
+    ...decisions,
+    entries: [
+      ask("open-ask", "open", "p-open"),
+      ask("declined-ask", "resolved", "p-declined", true),
+      ask("answered-ask", "answered", "p-answered"),
+    ],
+  };
+  expect(staleSpecBlocks(asks, "CORE-1/spec")).toEqual(["p-answered"]);
+});
+
+test("a block is marked by its link's stale alone, never by its own change since the tie", () => {
+  const changedSinceTie: IssueDecisions = {
+    ...decisions,
+    entries: [entry("d-1", [link("p-plan", false), link("p-scope", false)])],
+  };
+  expect(staleSpecBlocks(changedSinceTie, "CORE-1/spec")).toEqual([]);
 });
 
 const references: GraphReferences = {
@@ -139,7 +200,6 @@ const references: GraphReferences = {
       }),
       source_seq: null,
     },
-    // An edge that is not a part of the spec, which the read never holds, is not a block of it.
     {
       created_at: "2026-10-01T00:00:00Z",
       direction: "in",
@@ -151,8 +211,6 @@ const references: GraphReferences = {
   node: graphNode({ id: "artifact-1", kind: "artifact" }),
 };
 
-// In the document: the intro paragraph, then `## Plan` and its paragraph, then `## Rollout` and
-// its paragraph. The listing's order is by position, whatever order it arrives in.
 const blocks: ArtifactBlock[] = [
   block("p-rollout", "paragraph", 60),
   block("h-plan", "heading", 20),
@@ -175,8 +233,6 @@ test("changed since a read: the blocks above its version, named by the heading o
   const changed = changedSinceRead(blocks, specBlockParts(references), 3);
   expect(changed).toEqual({
     blockIds: ["p-intro", "p-plan"],
-    // A block before any heading is named by its own text; a heading is named once however many
-    // of its blocks changed.
     headings: ["Why we need notices at all.", "Plan"],
     version: 3,
   });

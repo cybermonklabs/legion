@@ -9,45 +9,29 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Repositories is what the daemon holds in memory of the repositories of its project, which the
-// workflow reads, without I/O, when it first records an issue: whether Legion serves the
-// repository an issue resolves to, and if so as GitHub names it and at which default branch. The
-// daemon reads both before the fact that records the issue is applied (its PrepareRepository), so
-// an answer it has not read yet is an error, and the fact is applied again once it has.
 type Repositories interface {
 	ResolveRepository(resolved string) (Resolution, error)
 }
 
-// Resolution is the repository an issue is recorded on: Repo and DefaultBranch when Legion serves
-// it, with GitHubRepo, GitHub's spelling of Repo that Envoy's event subjects carry, or Refusal, why
-// it does not. LeftOut is a refusal the fact's own preparation carries
-// (intake.DispatchIssue.RepositoryRefusal, ResolveIssueRepository): a role App GitHub answered is
-// not installed on the repository, as on one GitHub does not have, or a name that is no
-// <owner>/<name>; Refusal names which.
-// Unread is a repository GitHub has not been read for yet (the daemon's ResolveRepository), which
-// is not refused but left: RefuseRecording says nothing on it, and the daemon takes it from
-// Dispatch's listing once GitHub answers for the repository (its recovery).
 type Resolution struct {
 	Repo          string
 	DefaultBranch string
 	GitHubRepo    string
 	Refusal       string
+	RefusalKind   intake.RepositoryRefusalKind
 	LeftOut       bool
 	Unread        bool
 }
 
-// resolvesToNone is the refusal of an issue whose repository Dispatch resolves to none: neither it
-// nor an ancestor names one, and its project has no default.
 const resolvesToNone = "its repository resolves to none"
 
-// ResolveRepository is the repository an issue resolving to resolved is recorded on, or why it is
-// not recorded. Admission records roots and orphans with it, as the engine records children.
 func (e *Engine) ResolveRepository(resolved string) (Resolution, error) {
 	if resolved == "" {
-		return Resolution{Refusal: resolvesToNone}, nil
+		return Resolution{Refusal: resolvesToNone, RefusalKind: intake.RefusedName}, nil
 	}
 	if e.cfg.Repositories == nil {
 		return Resolution{}, errors.New("the workflow holds no repository state to record an issue's repository from")
@@ -55,26 +39,25 @@ func (e *Engine) ResolveRepository(resolved string) (Resolution, error) {
 	return e.cfg.Repositories.ResolveRepository(resolved)
 }
 
-// ResolveIssueRepository is the repository fact's issue is recorded on, or why it is not: the
-// refusal fact's own preparation read from GitHub when it carries one
-// (intake.DispatchIssue.RepositoryRefusal), and otherwise what the daemon holds in memory
-// (ResolveRepository). A preparation carries its refusal on the fact because nothing of it is
-// kept: an issue on a repository GitHub refused is read from GitHub again at each preparation, so
-// a role App installed since is taken at the next one, with no wait and no restart. It is the one
-// resolution that records an issue: admission's roots and orphans (putNewRoot) and the engine's
-// children (recordChild).
 func (e *Engine) ResolveIssueRepository(fact intake.DispatchIssue) (Resolution, error) {
 	if fact.RepositoryRefusal != "" {
-		return Resolution{Refusal: fact.RepositoryRefusal, LeftOut: true}, nil
+		return Resolution{Refusal: fact.RepositoryRefusal, RefusalKind: fact.RepositoryRefusalKind, LeftOut: true}, nil
 	}
 	return e.ResolveRepository(fact.ResolvedRepo)
 }
 
-// SettleRetainedRepository is fact with a retained event's missing repository
-// (intake.DispatchIssue.ResolvedRepoMissing) settled from the issue's record, recorded: an issue's
-// repository is its record's, so the event is applied with it, keeping its own actor and sequence.
-// A fact the consumer's preparation did not fill for an issue not yet recorded is refused, so the
-// event is retried: nothing records an issue on a repository nobody read.
+func (e *Engine) correctionResolution(fact intake.DispatchIssue) (Resolution, error) {
+	if fact.RepositoryRefusal != "" || fact.ResolvedRepo == "" {
+		return e.ResolveIssueRepository(fact)
+	}
+	read := fact.RepositoryRead
+	if read == nil {
+		return Resolution{Refusal: "GitHub was not read for " + fact.ResolvedRepo + " at this preparation", Unread: true}, nil
+	}
+	name := read.Name.String()
+	return Resolution{Repo: name, DefaultBranch: read.DefaultBranch, GitHubRepo: name}, nil
+}
+
 func SettleRetainedRepository(fact intake.DispatchIssue, recorded *record.Issue) (intake.DispatchIssue, error) {
 	if !fact.ResolvedRepoMissing {
 		return fact, nil
@@ -87,28 +70,8 @@ func SettleRetainedRepository(fact intake.DispatchIssue, recorded *record.Issue)
 	return fact, nil
 }
 
-// setRepositoryHint is the two ways every note that asks for an issue's repository names to set
-// the issue's own.
 const setRepositoryHint = "the issue header's Repository picker, or dispatch issue-update --repo owner/name"
 
-// RefuseRecording says on the Dispatch issue key why Legion did not record it: its repository,
-// resolved, resolves to none, or GitHub does not answer for it as one a role App reaches
-// (refused). It says it once per resolution (record.RepoNote), so a repeated event of the issue
-// says nothing again, and reports whether it said it now. A child's refusal is also told to the
-// architect that owns its parent (refuseChild). An Unread resolution says nothing, to the issue
-// or to an architect: the daemon recovers the issue from Dispatch's listing once GitHub answers for its
-// repository, with nothing for anyone to move, and it is noted for that recovery
-// (Config.NoteUnread), so an issue whose resolution moves off the repository meanwhile (its
-// parent's repository, or the project's default, changed) is still recovered.
-//
-// The two notes are the two refusals that stay. An issue whose repository resolves to none is
-// asked for one: its own, or the default repository of its project (Config.Project), in
-// Dispatch, which resolves the issue to either. An issue whose repository a role App does not
-// reach is told which App and that GitHub answers for the repository neither as installed nor as
-// present, since one answer covers a repository that does not exist and one the App is not
-// installed on, and nothing of that refusal is kept: installing the App, or correcting the name,
-// admits the issue at its next preparation, which is why the note asks for either and for a move
-// back to todo.
 func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved string, refused Resolution) (bool, error) {
 	if refused.Unread {
 		if note := e.cfg.NoteUnread; note != nil {
@@ -125,29 +88,100 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 	return e.noteOnce(ctx, tx, key, resolved, note)
 }
 
-// NoteRepositoryKept says on a recorded issue that the repository Dispatch now resolves it to,
-// resolved, is not applied: the record keeps the one it was recorded with. It says it once per
-// resolution, and nothing when resolved is the recorded repository — the same name, or the other
-// name of a configured rename (sameRepository), so re-pointing every open issue at the repository
-// a transfer moved to says nothing on any of them.
-func (e *Engine) NoteRepositoryKept(ctx context.Context, tx pgx.Tx, issue record.Issue, resolved string) error {
-	if e.sameRepository(resolved, issue.Repo) {
+func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if issue.Unfilled() {
 		return nil
 	}
-	changed := resolved
-	if changed == "" {
-		changed = "none"
+	resolved := fact.ResolvedRepo
+	if fact.PreparedAgainst != "" && !e.sameRepository(fact.PreparedAgainst, issue.Repo) {
+		key := issue.Key
+		e.followOnCommit(ctx, key)
+		e.logOnCommit(ctx, "workflow: a repository correction prepared before the record moved writes nothing; the issue is followed again",
+			"issue", key, "prepared", fact.PreparedAgainst, "record", issue.Repo, "resolved", resolved)
+		return nil
 	}
-	note := fmt.Sprintf("Legion keeps %s as this issue's repository; the change to %s in Dispatch is not applied — an issue's repository is fixed when Legion records it. Work on %s needs an issue of its own, which a person decides on.", issue.Repo, changed, changed)
+	if e.sameRepository(resolved, issue.Repo) {
+		if issue.RepoChange == nil {
+			return nil
+		}
+		return e.store.NoteIssueRepositoryChange(ctx, tx, issue.Key, nil)
+	}
+	resolution, err := e.correctionResolution(fact)
+	if err != nil {
+		return err
+	}
+	if resolution.Unread {
+		if fact.PreparedAgainst == "" {
+			e.followOnCommit(ctx, issue.Key)
+			e.logOnCommit(ctx, "workflow: a repository change prepared while the issue had no record, or a record with no repository, carries no read of GitHub; the issue is followed",
+				"issue", issue.Key, "record", issue.Repo, "resolved", resolved)
+		}
+		return nil
+	}
+	if resolution.Refusal != "" {
+		if err := e.noteRepositoryChangeWaits(ctx, tx, issue, resolved, resolution); err != nil {
+			return err
+		}
+		var change *record.RepositoryChange
+		if resolved != "" {
+			change = &record.RepositoryChange{Pending: resolved, Reason: resolution.Refusal}
+		}
+		if held := issue.RepoChange; (held == nil && change == nil) || (held != nil && change != nil && *held == *change) {
+			return nil
+		}
+		return e.store.NoteIssueRepositoryChange(ctx, tx, issue.Key, change)
+	}
+	at := e.now()
+	corrected, err := e.store.CorrectIssueRepository(ctx, tx, issue.Key, resolution.Repo, resolution.DefaultBranch, resolution.GitHubRepo, at)
+	if err != nil || !corrected {
+		return err
+	}
+	e.HearRepository(ctx, resolution.GitHubRepo)
+	e.logOnCommit(ctx, "workflow: an issue's repository follows the one Dispatch resolves it to", "issue", issue.Key,
+		"from", issue.Repo, "to", resolution.Repo, "at", at)
+	return e.reopenEndsWhileLeft(ctx, tx, issue.Key, resolution.GitHubRepo)
+}
+
+func (e *Engine) reopenEndsWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) error {
+	names := []string{repo}
+	if partner, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
+		names = append(names, partner.String())
+	}
+	for _, name := range names {
+		reopened, open, err := e.store.ReopenPullRequestsEndedWhileLeft(ctx, tx, issue, name)
+		if err != nil {
+			return err
+		}
+		if len(open) == 0 {
+			continue
+		}
+		for _, number := range open {
+			e.ReadMergeStateOnCommit(ctx, name, number)
+		}
+		e.logOnCommit(ctx, "workflow: an issue came back to a repository it worked on before; each pull request there whose end was written alone stands open again, and each open one is read",
+			"issue", issue, "repo", name, "reopened", reopened, "read", open)
+	}
+	return nil
+}
+
+func (e *Engine) followOnCommit(ctx context.Context, key string) {
+	if follow := e.cfg.FollowIssue; follow != nil {
+		pg.OnCommit(ctx, func() { follow(key) })
+	}
+}
+
+func (e *Engine) noteRepositoryChangeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, resolved string, refused Resolution) error {
+	action := "Set its repository (" + setRepositoryHint + ")."
+	moves := " Legion moves the issue at its next event or at Legion's next boot, once Dispatch resolves it to a repository both Legion Apps are installed on."
+	if refused.RefusalKind != intake.RefusedName {
+		action = "Install it on " + resolved + ", or set another repository (" + setRepositoryHint + ")."
+		moves = " Legion moves the issue at its next event or at Legion's next boot, once both Legion Apps are installed on " + resolved + "."
+	}
+	note := "Legion did not move this issue off " + issue.Repo + ": " + refused.Refusal + ". " + action + moves
 	_, err := e.noteOnce(ctx, tx, issue.Key, resolved, note)
 	return err
 }
 
-// noteOnce posts note on the Dispatch issue key unless the issue's last repository note was the
-// same note at the same resolution, and reports whether it posted. The resolutions are compared as
-// every repository name is (sameRepository): the daemon's one-time rename pass writes a configured
-// pair's `to` over the `from` a note was stored under, while Dispatch still resolves the issue to
-// the `from`, and the note it said once is not said again.
 func (e *Engine) noteOnce(ctx context.Context, tx pgx.Tx, key, resolved, note string) (bool, error) {
 	last, err := e.store.RepoNote(ctx, tx, key)
 	if err != nil {
@@ -162,15 +196,6 @@ func (e *Engine) noteOnce(ctx context.Context, tx pgx.Tx, key, resolved, note st
 	return true, e.store.PutRepoNote(ctx, tx, record.RepoNote{Issue: key, ResolvedRepo: resolved, Note: note, PostedAt: e.now()})
 }
 
-// refuseChild says on a child, and to the architect that owns its Dispatch parent, why the child
-// was not recorded under root's tree: its repository resolves to none, or GitHub does not answer
-// for it as one a role App reaches. The architect is told what the issue is told, since no list of
-// the project's repositories is there to choose from: any repository both role Apps are
-// installed on records an issue, so what is wrong is the name or the installation. The notice is
-// queued on that parent when the record holds it in root's tree, so the owner walk takes it to the
-// parent's own architect while that claim holds its role, the one that releases the parent's
-// children, and on up the tree once it does not; a parent the record does not hold in the tree has
-// no architect of it, and the notice goes on root, the tree's architect.
 func (e *Engine) refuseChild(ctx context.Context, tx pgx.Tx, root record.Issue, key, parent, resolved string, refused Resolution) error {
 	noted, err := e.RefuseRecording(ctx, tx, key, resolved, refused)
 	if err != nil || !noted {

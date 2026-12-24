@@ -80,8 +80,8 @@ injected `envoyPublish` (topic and exact payload), which is what a consumer obse
 ## How it was found, and what that says about proof
 
 The plan called for a smoke-rig round with a real listener as the implementer's own production-like
-proof (deployment instructions, Sami 2026-09-13: the agent that developed it tests it before it
-reaches production). That round found a second bug the issue had not named. A publish that "went
+proof (https://github.com/cybermonklabs/legion/pull/1028#pullrequestreview-5191786550: the implementer
+proves before merge). That round found a second bug the issue had not named. A publish that "went
 out" according to the daemon and "never arrived" according to the consumer is invisible to any test
 that fakes the transport; the listener's rejection log is the instrument. See
 `docs/solutions/testing/scratch-daemon-rig-proves-what-unit-tests-cannot.md`.

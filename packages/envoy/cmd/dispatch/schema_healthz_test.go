@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -13,21 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// schemaHealthWait bounds the wait for a running process to read a schema write: the write
-// announces itself on the schema channel at commit, and the process's installer reads the store
-// again on that wake, so this is the listener's round trip with room for a loaded pod.
-const schemaHealthWait = 30 * time.Second
-
-// A store schema whose version is above the one this binary was built for is a store the next
-// release migrated, and this process keeps serving over it (c-schema-holder): it installs the
-// store at its own version, with the elements that version reads - the claim type the migration
-// adds, read from version 1 - and without the one the newer version introduces, and GET /healthz
-// answers 200 throughout, so a release that ships a type migration takes no process of the
-// previous build out of service. The store is written by the test alone while the process serves,
-// as a deployment's newer pod would write it, so what is read is the server's own wake, its own
-// installer and its own probe.
 func TestAStoreSchemaAboveTheBuildAnswersHealthzOK(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,18 +44,8 @@ func TestAStoreSchemaAboveTheBuildAnswersHealthzOK(t *testing.T) {
 	}
 }
 
-// A reinstall that moves what this process may create writes the numbers it serves now into its
-// row of the server process registry, which every process's document socket admission reads
-// (docs.readSchemaFleet), this process's own among them; a row left at its boot's numbers would
-// admit the reconnects the switch's socket close brings against a schema the process no longer
-// serves. The store's migration here moves, to creatable only from the next version, every element
-// that gives this build its creatable number - each block type, attribute and choice whose since
-// is that number - and raises the store to that version: this build installs it at its own version
-// and may no longer create those elements. The migration finds them by their since in the store,
-// so it names none: which element is newest changes with blocks.json. The numbers the row must
-// reach are the ones this build's own install of that store answers, read in the test's process.
+//nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	server := startDispatchProcess(t, database.Pool.Config().ConnString())
@@ -95,25 +74,14 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 	if want == before {
 		t.Fatalf("this build's install of the migrated store answers the boot's numbers %+v: the migration moved nothing the row holds", want)
 	}
-	deadline := time.Now().Add(schemaHealthWait)
-	for {
+	testwait.Until(t, fmt.Sprintf("the process's registry row to hold schema numbers %+v after the reinstall", want), func() (withOutput[schemaNumbers], bool) {
 		held := registeredSchema(t, ctx, database.Pool)
-		if held == want {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the process's registry row holds schema numbers %+v %v after the reinstall, want %+v, what it serves now:\n%s",
-				held, schemaHealthWait, want, server.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return readWith(held, server.Output), held == want
+	})
 }
 
-// schemaNumbers is what a registry row holds of the document schema: the version its process
-// reads and the highest since among the elements it may create.
 type schemaNumbers struct{ version, creatable int }
 
-// registeredSchema reads the schema numbers of the one live process registered on the database.
 func registeredSchema(t *testing.T, ctx context.Context, pool *store.Pool) schemaNumbers {
 	t.Helper()
 	var held schemaNumbers
@@ -123,9 +91,6 @@ func registeredSchema(t *testing.T, ctx context.Context, pool *store.Pool) schem
 	return held
 }
 
-// installedNumbersOf is the schema numbers this build serves over the store as it stands: the
-// test's own process installs it, as the server does, and the schema it served before is put back
-// once the test is over.
 func installedNumbersOf(t *testing.T, ctx context.Context, pool *store.Pool) schemaNumbers {
 	t.Helper()
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
@@ -135,11 +100,6 @@ func installedNumbersOf(t *testing.T, ctx context.Context, pool *store.Pool) sch
 	return schemaNumbers{pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()}
 }
 
-// moveStoreAboveTheBuild applies, in one transaction, a type migration of the release after this
-// build: it raises every block type's version to one past this build's, adds the typed block
-// future, which that version introduces, and adds the typed block claim, which declares no since
-// and so is read from version 1. The commit is the one moment the store changes, and the triggers
-// of 20261109051232 announce it once.
 func moveStoreAboveTheBuild(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -174,42 +134,28 @@ func moveStoreAboveTheBuild(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-// servedType reports whether served declares the typed block name.
 func servedType(served pmdoc.BlockSchema, name string) bool {
 	return slices.ContainsFunc(served.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == name })
 }
 
-// servedSchema reads the schema the process serves (GET /api/v1/schema/blocks, the installed value).
 func (p *dispatchProcess) servedSchema(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
 	return decodeSchema(t, p.call(t, http.MethodGet, "/api/v1/schema/blocks", "", http.StatusOK))
 }
 
-// waitForServedSchema reads the served schema until reached holds of it, and fails the test with
-// the last one and the process's output once schemaHealthWait has passed.
 func (p *dispatchProcess) waitForServedSchema(t *testing.T, what string, reached func(pmdoc.BlockSchema) bool) pmdoc.BlockSchema {
 	t.Helper()
-	deadline := time.Now().Add(schemaHealthWait)
-	for {
+	return testwait.Until(t, "the process to serve "+what, func() (withOutput[pmdoc.BlockSchema], bool) {
 		served := p.servedSchema(t)
-		if reached(served) {
-			return served
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the process never served %s within %v; last version %d:\n%s", what, schemaHealthWait, served.Version, p.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return readWith(served, p.Output), reached(served)
+	}).read
 }
 
-// schemaHealthBody is the part of /healthz this test reads: whether the process says it can
-// serve and whether its database answered.
 type schemaHealthBody struct {
 	OK bool `json:"ok"`
 	DB bool `json:"db"`
 }
 
-// schemaHealth reads /healthz once, bounded so a probe that hangs fails the test.
 func (p *dispatchProcess) schemaHealth(t *testing.T) (int, schemaHealthBody) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -2,16 +2,16 @@ package bus
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serverConnectionNames is every connection name the server's own census of its connections
-// (/connz) lists.
 func serverConnectionNames(t *testing.T, srv *testnats.Server) []string {
 	t.Helper()
 	response, err := http.Get(srv.MonitorURL() + "/connz?limit=1024")
@@ -34,10 +34,7 @@ func serverConnectionNames(t *testing.T, srv *testnats.Server) []string {
 	return names
 }
 
-// TestTheConnectionNameTheServerSeesEndsWithTheBuild holds every connection this package opens to
-// the binary's build after its name: a client's, under WithName and under the default name, and a
-// Dial's. legacy-subjects-gate.sh's fact (a2) reads each connection's build from the end of the name
-// the hub's census of connections lists.
+//nolint:paralleltest // it swaps connectionBuild, the package variable every connection's name is built from.
 func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 	const build = "legion@0123456789abcdef0123456789abcdef01234567"
 	previous := connectionBuild
@@ -62,25 +59,14 @@ func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 	t.Cleanup(dialled.Close)
 
 	want := []string{"envoy-listener-test " + build, "envoy " + build, "dial-test " + build}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.UntilPolling(t, 50*time.Millisecond, "the server to list every connection under its name and build", func() (string, bool) {
 		names := serverConnectionNames(t, srv)
 		missing := slices.DeleteFunc(slices.Clone(want), func(name string) bool { return slices.Contains(names, name) })
-		if len(missing) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server lists the connections %q, and none named %q", names, missing)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return fmt.Sprintf("the server lists the connections %q, and none named %q", names, missing), len(missing) == 0
+	})
 }
 
-// TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild: a client whose name ends with
-// PrivacyRequiredSuffix, as a listener in required privacy mode names its connections, keeps the
-// suffix last, since the auth service admits a listener on a hub with private projects only when
-// its name ends with it, and still names its build, in the word before the suffix, where
-// legacy-subjects-gate.sh reads it.
+//nolint:paralleltest // it swaps connectionBuild, the package variable every connection's name is built from.
 func TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild(t *testing.T) {
 	const build = "legion@0123456789abcdef0123456789abcdef01234567"
 	previous := connectionBuild
@@ -95,21 +81,13 @@ func TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild(t *testing.
 	t.Cleanup(client.Close)
 
 	want := "envoy-listener-test " + build + PrivacyRequiredSuffix
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.UntilPolling(t, 50*time.Millisecond, "the server to list the connection under its name, build and suffix", func() (string, bool) {
 		names := serverConnectionNames(t, srv)
-		if slices.Contains(names, want) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server lists the connections %q, and none named %q", names, want)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return fmt.Sprintf("the server lists the connections %q, and none named %q", names, want), slices.Contains(names, want)
+	})
 }
 
-// TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild holds a binary with no build to name (a test
-// binary, a build from a changed checkout) to its name alone, never a made-up build.
+//nolint:paralleltest // it swaps connectionBuild, the package variable every connection's name is built from.
 func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {
 	previous := connectionBuild
 	connectionBuild = func() string { return "" }

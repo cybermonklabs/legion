@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,43 +16,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownerStepsMigration is the migration whose header carries the way back of the release whose
-// owner's plan picks the steps, ownerStepsVersion its version and ownerStepsRelease the release a
-// failure to read its block names. docs/kubernetes.md carries the same block under "Rolling back
-// the release whose owner's plan picks the steps", and internal/textcheck's
-// TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide holds the two to one text. This file
-// reads the header alone (wayBackOf), as the plan ratings' test does.
 const (
 	ownerStepsMigration = "20261117034837_issue_plans.up.sql"
 	ownerStepsVersion   = 20261117034837
 	ownerStepsRelease   = "the release whose owner's plan picks the steps"
 )
 
-// ownerStepsProjectPredicate is how each queue delete of the way back names the project whose daemon
-// rolls back: the project of a row is the part of its issue column before the first hyphen, since a
-// project key holds none.
 const ownerStepsProjectPredicate = " and split_part(issue, '-', 1) = '<PROJECT>'"
 
-// ownerStepsWayBack is the transaction the header's last paragraph gives (wayBackOf), which names
-// the project as <PROJECT>: one transaction, opened by begin and closed by commit. A block of
-// another shape stops the test by name.
-func ownerStepsWayBack(t *testing.T) string {
+const (
+	planRolesVersion   = 20261205150814
+	planRolesMigration = "20261205150814_plan_roles.up.sql"
+)
+
+func runPlanRolesWayBack(t *testing.T, store *Store) {
 	t.Helper()
-	block := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
-	if lines := strings.Split(block, "\n"); len(lines) < 2 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is %q, want one transaction opened by begin and closed by commit", ownerStepsMigration, lines)
+	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, planRolesVersion, planRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of %s before %s's: %v", planRolesMigration, ownerStepsMigration, err)
 	}
-	return block
 }
 
-// noticeKindsBeforeOwnerSteps is the list of the notice kinds an architect is told in the release
-// this rollback goes back to (its validNoticeKinds): every kind of this release's list but the
-// three it adds. superviseOpsBeforeOwnerSteps is that release's list of supervise ops, which has
-// no step_stop. Both are copies because that release's code is not in the tree. Its list of the
-// kinds for the controller alone is this release's (controllerOnlyNoticeKind), unchanged.
+const sharedReturnReportsVersion = 20261221102339
+
+func undoSharedReturnReports(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, sharedReturnReportsVersion, "the shared return reports"),
+		pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of the shared return reports: %v", err)
+	}
+}
+
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{
-		"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
+		"phase-finished", "worker-died", "worker-stalled", obsoleteWorkerSilentNotice, "worker-background-stalled", "held",
 		"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
 		"design-approved", "design-changes-requested", "carried-gate-opened",
 		"child-closed", "child-status", "children-first", "child-release-stalled", "child-not-recorded",
@@ -59,20 +56,28 @@ var (
 		"session-lost", "session-forgotten", "session-store-fault",
 	}
 	controllerKindsBeforeOwnerSteps = []record.NoticeKind{
-		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, record.UnslottedNotice,
-		record.AwaitingPersonNotice, record.ParkedDecisionNotice, record.UpdateStalledNotice, record.ProviderErrorsNotice,
+		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, "unslotted",
+		"awaiting-person", record.ParkedDecisionNotice, record.UpdateStalledNotice, record.ProviderErrorsNotice,
 		record.TreeStalledNotice, record.ArchitectStalledNotice,
 	}
 	superviseOpsBeforeOwnerSteps = []record.SuperviseOp{"start", "suspend", "release", "tree_close", "issue_close", "pause_stop"}
 )
 
-// refusedBeforeOwnerSteps is why the release before refuses row, "" where it takes it. That
-// release decodes a notice, a controller notice and a supervise row strictly (record's
-// DecodeOutboxPayload, DisallowUnknownFields), so it refuses a kind not on its list, a notice naming
-// the architect that stopped a task (stoppedBy, a field it does not hold) and an op not on its list,
-// and it is no permanent refusal of those kinds, so it fails such a row at every attempt.
 func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
+	if row.Kind == record.OutboxKindControllerNotice {
+		var notice record.ControllerNotice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			t.Fatalf("decode controller notice %d: %v", row.ID, err)
+		}
+		if !slices.Contains(noticeKindsBeforeOwnerSteps, notice.Kind) && !slices.Contains(controllerKindsBeforeOwnerSteps, notice.Kind) {
+			return fmt.Sprintf("unknown controller notice kind %q", notice.Kind)
+		}
+		if notice.StoppedBy != "" {
+			return `unknown field "stoppedBy"`
+		}
+		return ""
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
@@ -85,13 +90,6 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 		if value.StoppedBy != "" {
 			return `unknown field "stoppedBy"`
 		}
-	case record.ControllerNotice:
-		if !slices.Contains(noticeKindsBeforeOwnerSteps, value.Kind) && !slices.Contains(controllerKindsBeforeOwnerSteps, value.Kind) {
-			return fmt.Sprintf("unknown controller notice kind %q", value.Kind)
-		}
-		if value.StoppedBy != "" {
-			return `unknown field "stoppedBy"`
-		}
 	case record.SuperviseRequest:
 		if !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
 			return fmt.Sprintf("unknown supervise operation %q", value.Op)
@@ -100,19 +98,6 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 	return ""
 }
 
-// The way back of the release whose owner's plan picks the steps deletes the queued rows the release
-// before cannot read, for the project whose daemon rolls back alone: its notices and controller
-// notices of the three kinds this release adds (task-stopped, retro-held, plan-not-taken), and its
-// stops of a stopped task's step (step_stop). The outbox is shared by every project's daemon on the
-// database, so another project's rows of the same kinds stand, and so does every row of a kind the
-// release before reads, of either project. The rows are queued for two projects, LEGION, which rolls
-// back, and OTHER, which does not, and the block runs as the migration's header carries it, as one
-// exec, with <PROJECT> LEGION.
-//
-// Two controls. Before the block, the release before's decode (refusedBeforeOwnerSteps) refuses each
-// row of a new kind and takes each other row, so the test sees the rows the way back exists for.
-// And the same block with its project predicate taken off deletes OTHER's rows of the new kinds too:
-// that predicate, and nothing else, is what keeps them.
 func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -135,14 +120,10 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				Phase: phase.Testing, Reason: "task a of " + key + " was stopped: step 2 (tester) failed and no earlier step of the type implementation can take the work"}},
 			{name: "the notice of a retro held for the issues beneath", newKind: true, payload: record.Notice{Kind: "retro-held",
 				Role: claim.RoleImplementer, Phase: phase.Retro, Reason: key + " passed its last step"}},
+			{name: "a stored controller notice from before notice classification", newKind: true, payload: record.ControllerNotice{Kind: "task-stopped",
+				Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: stopper}},
 			{name: "the notice of a plan not taken", newKind: true, payload: record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 				Reason: "The first step of " + key + " took no plan of an earlier owner"}},
-			// No writer of this release queues a controller notice of the three kinds: each is told
-			// through Engine.notice alone, never noticeWithController. The kind takes every kind an
-			// architect is told (record's validateOutboxPayload), so the block deletes such a row too,
-			// and this row is that state, which no write of this release reaches.
-			{name: "a controller notice of a stop, which no writer of this release queues", newKind: true, payload: record.ControllerNotice{Kind: "task-stopped",
-				Role: claim.RoleTester, Phase: phase.Testing, Reason: "task a of " + key + " was stopped"}},
 			{name: "the stop of a stopped task's step", newKind: true, payload: record.SuperviseRequest{Op: "step_stop", Tree: tree,
 				Role: claim.RoleTester, Generation: 1, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
@@ -150,12 +131,11 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
-	scoped := ownerStepsWayBack(t)
+	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
 	for _, tc := range []struct {
-		name  string
-		block string
-		// otherKept says whether OTHER's rows of the new kinds stand after the block.
+		name      string
+		block     string
 		otherKept bool
 	}{
 		{name: "control: the block without its project predicate deletes the other project's rows too", block: unscoped},
@@ -178,7 +158,15 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 			var queued []queuedRow
 			for _, project := range []string{"LEGION", "OTHER"} {
 				for _, q := range rowsOf(project) {
-					row, err := record.NewOutboxRow(project+"-208", q.payload, queuedAt)
+					var row record.OutboxRow
+					var err error
+					switch q.payload.(type) {
+					case record.ControllerNotice:
+						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
+						row.Payload, err = json.Marshal(q.payload)
+					default:
+						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
+					}
 					if err != nil {
 						t.Fatalf("queue %s of %s: %v", q.name, project, err)
 					}
@@ -196,6 +184,9 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				}
 			}
 
+			undoSharedReturnReports(t, store)
+			undoTaskAttestations(t, store)
+			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
 			}
@@ -225,17 +216,11 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 	}
 }
 
-// The way back also clears the two reasons of a hold this release writes, task-stopped and
-// children, on the issues of the project that rolls back: the release before serves holdReason as
-// the record holds it, and its plugin reads the key with the one value escalated and refuses the
-// whole state for another. Each such issue stays held from its phase with no reason, a plain hold.
-// An escalated hold keeps its reason, and another project's hold of either reason stands. The
-// control: the update with its project predicate taken off clears the other project's too.
 func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const issuePredicate = " and split_part(key, '-', 1) = '<PROJECT>'"
-	scoped := ownerStepsWayBack(t)
+	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	unscoped := strings.ReplaceAll(scoped, issuePredicate, "")
 	holds := []struct {
 		key    string
@@ -266,12 +251,12 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			for _, h := range holds {
 				hold := h.reason
 				project := strings.SplitN(h.key, "-", 2)[0]
-				issue := record.Issue{Key: h.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: h.key, Project: project,
-					Title: h.key, Phase: phase.Held, Hold: &hold, Generation: 1, Status: "testing", Rank: "U"}
-				if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutIssue(ctx, tx, issue) }); err != nil {
-					t.Fatalf("seed %s: %v", h.key, err)
-				}
+				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
+					Generation: 1, Status: "testing", Rank: "U"})
 			}
+			undoSharedReturnReports(t, store)
+			undoTaskAttestations(t, store)
+			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
 			}

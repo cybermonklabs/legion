@@ -7,6 +7,7 @@ import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { TruncatedText } from "../../components/TruncatedText";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -16,20 +17,21 @@ import {
   linkText,
   surfaceBg,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
-import { formatArtifactBytes, versionsNewestFirst } from "../artifacts/ArtifactHeader";
+} from "../../theme/shell-classes";
+import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
+import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, buildProjectPath, documentRoute } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 
 function documentUpdatedAt(document: Artifact): string {
@@ -37,15 +39,10 @@ function documentUpdatedAt(document: Artifact): string {
 }
 
 function DocumentRow({ document }: { document: Artifact }): ReactNode {
-  // The latest version's stored size (its markdown's bytes), so a document near the size cap
-  // shows in the list without being opened.
   const size = versionsNewestFirst(document.versions)[0]?.size;
   return (
     <li
       aria-label={document.name}
-      // From `sm` a four-column grid; on a phone the name takes its own line and the kind, the
-      // issue and the time share the line under it; a two-column grid would stack the kind
-      // over a blank cell and put the time a line below both.
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
       <div className="min-w-0 basis-full">
@@ -97,11 +94,10 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
 }
 
 export function DocumentList({ project }: { project: string }): ReactNode {
-  // Documents upload the moment a file is picked or dropped; there is no staging step here.
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery({
     queryKey: ["project", project, "artifacts"],
-    queryFn: () => api.listProjectArtifacts(project, true),
+    queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
   });
 
   if (documents.isPending) {

@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -19,20 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// shownMost is the longest text ShownBody makes: shownBodyRunes runes of at most utf8.UTFMax bytes
-// each, and `… (<n> bytes)` for the largest n there is.
 var shownMost = shownBodyRunes*utf8.UTFMax + len(fmt.Sprintf("… (%d bytes)", math.MaxInt))
 
-// longTimeout is a timeout whose text passes ShownBody's bound. Its Timeout and Temporary answer
-// true, as net.Error's do for a timeout.
 type longTimeout struct{}
 
 func (longTimeout) Error() string   { return "i/o timeout: " + strings.Repeat("t", 2*shownBodyRunes) }
 func (longTimeout) Timeout() bool   { return true }
 func (longTimeout) Temporary() bool { return true }
 
-// decodeErr is the error json.Unmarshal answers for answer decoded into into. That error must be
-// an E itself, not an error that wraps an E.
 func decodeErr[E error](t *testing.T, answer string, into any) E {
 	t.Helper()
 	err := json.Unmarshal([]byte(answer), into)
@@ -43,18 +39,6 @@ func decodeErr[E error](t *testing.T, answer string, into any) E {
 	return decoded
 }
 
-// ShownErr answers nil for nil, and an error ShownBody shows whole as that error itself, so the
-// error keeps its own type and every method a caller type-asserts. It cuts a longer error's text
-// as ShownBody cuts GitHub's, naming the size of the error's own text, and keeps the error in
-// reach of errors.Is. A cut timeout still answers Timeout and Temporary, also as the cause of a
-// url.Error, whose Timeout and Temporary type-assert the cause and do not read its chain. A
-// time.ParseError and a json.UnmarshalTypeError that json.Unmarshal answers keep their types: each
-// value past the bound is cut alone, with the value's size, and every other field stays, so the
-// error still names the layout and the reason, or the field and the type. A time.ParseError of a
-// valid time with text after it also has its reason cut, which quotes that text, with the
-// reason's size. A time.ParseError still longer than shownErrMost once its fields are cut is cut
-// whole, and its answer still reaches it. Each of them within the bound, and a url.Error within
-// the bound, comes back as itself.
 func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 	t.Run("nil", func(t *testing.T) {
 		if got := ShownErr(nil); got != nil {
@@ -103,6 +87,19 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 		}
 	})
 
+	t.Run("a read timeout wrapped by the transport's read loop past the bound", func(t *testing.T) {
+		read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+		wrapped := &url.Error{Op: strings.Repeat("G", shownErrMost), URL: "https://api.github.com/", Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}
+		cut := ShownErr(wrapped)
+		if _, ok := cut.(*shownError); !ok {
+			t.Fatalf("ShownErr answers %T, want *shownError", cut)
+		}
+		var timeout interface{ Timeout() bool }
+		if !errors.As(cut, &timeout) || !timeout.Timeout() {
+			t.Errorf("the cut error answers Timeout false; want true for a read timeout wrapped by the transport's read loop")
+		}
+	})
+
 	t.Run("a time parse error past the bound", func(t *testing.T) {
 		value := strings.Repeat("v", 2*shownBodyRunes)
 		parse := decodeErr[*time.ParseError](t, `{"at":"`+value+`"}`, &struct {
@@ -136,9 +133,6 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 		}
 	})
 
-	// time.Parse reads a valid time and fails on the text after it, with a reason that quotes that
-	// text (Message, `: extra text: "<text>"`). ShownErr cuts the reason as it cuts the value, so
-	// the answer still names the reason (review of cybermonklabs/legion#4373 at a9c02f7a).
 	t.Run("a time parse error of a valid time and extra text past the bound", func(t *testing.T) {
 		extra := strings.Repeat("x", 100_000)
 		value := "2026-11-20T00:00:00Z" + extra
@@ -179,12 +173,6 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 		}
 	})
 
-	// Package time writes each byte past ASCII as \xNN, four bytes in its quotes for each byte, so
-	// a value of runes of four bytes leaves a parse error past shownErrMost once ShownErr cuts its
-	// fields: about 16,500 bytes for a value that is no time, whose text quotes Value and
-	// ValueElem, and about 8,500 for a valid time with such runes after it, whose text quotes
-	// Value and the reason. ShownErr cuts each whole, with the size of its text with the fields cut,
-	// and the answer still reaches the parse error.
 	t.Run("a time parse error still past shownErrMost once its fields are cut", func(t *testing.T) {
 		runes := strings.Repeat("𝒱", 25_000)
 		for _, row := range []struct{ name, value string }{
@@ -270,14 +258,6 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 	})
 }
 
-// A transport error after a URL past the bound still names its cause. http.Client's Do answers a
-// url.Error, `Get "<URL>": <cause>`, and send cuts its URL and its cause each (ShownErr):
-// a cut of the whole url.Error would keep the URL's first 512 runes and push the cause out (review
-// of cybermonklabs/legion#4373 at e185c085). send's own words before the url.Error name the URL as
-// ShownBody shows it too, so the error names the whole URL nowhere. The branch here is 60
-// characters of three bytes, so its URL, each byte escaped as %XX, passes 512 runes. The context
-// has ended before the request, so the cause is context.DeadlineExceeded, and the error still
-// reaches it and still answers net.Error's Timeout.
 func TestATransportErrorAfterALongURLStillNamesItsCause(t *testing.T) {
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("GitHub saw %s %.80s…; want no request, since the context had ended", r.Method, r.URL.Path)
@@ -318,41 +298,19 @@ func TestATransportErrorAfterALongURLStillNamesItsCause(t *testing.T) {
 	}
 }
 
-// A value of an answer Go cannot decode is GitHub's text, which the decode's error quotes. The
-// client cuts each field of the time.ParseError that holds such text alone (ShownErr), each with
-// its own size, so the error never holds the long text whole. The error is still a
-// *time.ParseError, and it still names the reason. Package time quotes each value in the error's
-// text and writes each byte past ASCII as \xNN, so the `…` of the cut shows as \xe2\x80\xa6
-// there. Each row is an expires_at in the 201 GitHub answers an installation token mint with:
-//
-//   - 100,000 bytes that are no time. The parse error quotes the value twice, as Value and as
-//     ValueElem, and names the layout. The error is no longer than the client's words and the
-//     longest text ShownBody makes.
-//   - A valid time and 100,000 bytes after it. time.Parse reads the time and fails on the text
-//     after it, with a reason that quotes that text (Message, `: extra text: "<text>"`), and
-//     ValueElem is that text. The client cuts the reason as it cuts the value (review of
-//     cybermonklabs/legion#4373 at a9c02f7a). The error quotes the value once, and it is no
-//     longer than the client's words and shownErrMost.
 func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 	const prefix = "decode installation token: "
 	long := strings.Repeat("v", 100_000)
 	extra := strings.Repeat("x", 100_000)
 	for _, row := range []struct {
-		name string
-		// expiresAt is the expires_at the mint answers, and long is the text of it that the error
-		// must never hold whole.
-		expiresAt, long string
-		// most is the longest the error may be after the client's words, and mostName names it.
-		most     int
-		mostName string
-		// value, valueElem and message are the parse error's fields as the client must cut them.
+		name                      string
+		expiresAt, long           string
+		most                      int
+		mostName                  string
 		value, valueElem, message string
-		// quoted is how many times the error holds expiresAt as ShownBody shows it, in time's
-		// quotes.
-		quoted int
-		// start is the start of long in the error, and words are other texts the error must hold.
-		start string
-		words []string
+		quoted                    int
+		start                     string
+		words                     []string
 	}{{
 		name:      "a value of 100,000 bytes that is no time",
 		expiresAt: long,
@@ -378,6 +336,10 @@ func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 	}} {
 		t.Run(strings.ReplaceAll(row.name, " ", "_"), func(t *testing.T) {
 			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/app/installations/7" {
+					fmt.Fprint(w, `{"permissions":{"contents":"read","metadata":"read"}}`)
+					return
+				}
 				if r.Method != http.MethodPost || r.URL.Path != "/app/installations/7/access_tokens" {
 					t.Errorf("GitHub saw %s %s; want the token mint only", r.Method, r.URL.Path)
 				}
@@ -412,7 +374,6 @@ func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 			if want := prefix + decode.Error(); text != want {
 				t.Errorf("the error is %.120q… (%d bytes); want the client's words and the decode error, %.120q… (%d bytes)", text, len(text), want, len(want))
 			}
-			// quoted is expiresAt as ShownBody shows it, in the quotes of package time.
 			quoted := `"` + strings.ReplaceAll(ShownBody(row.expiresAt), "…", `\xe2\x80\xa6`) + `"`
 			if n := strings.Count(text, quoted); n != row.quoted {
 				t.Errorf("the error holds the value as ShownBody shows it (%q, in time's quotes) %d times; want %d", quoted[len(quoted)-40:], n, row.quoted)
@@ -426,14 +387,6 @@ func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 	}
 }
 
-// No error ShownErr answers is longer than shownErrMost, whatever field of the three types that it
-// cuts the fields of is long. That holds for a field it cuts, for a field it keeps (a url.Error's
-// Op, a time.ParseError's Layout and LayoutElem, a json.UnmarshalTypeError's Struct, Field and
-// Err), and for a field past ASCII, which package time writes as \xNN for each byte. Each type
-// gets 100,000 bytes in its exported string fields and as the text of its exported error fields:
-// in every such field at once, and then in each alone. The 100,000 bytes are ASCII, then a rune
-// of two bytes, then a rune of four. A json.UnmarshalTypeError's Type stays a real reflect.Type.
-// The answer still reaches an error of the type (errors.As).
 func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 	errorType := reflect.TypeFor[error]()
 	for _, newErr := range []func() error{
@@ -449,8 +402,6 @@ func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 		},
 	} {
 		typ := reflect.TypeOf(newErr())
-		// long is each field of the type that the test gives 100,000 bytes: every exported string
-		// field and every exported field of type error.
 		var long []reflect.StructField
 		for _, field := range reflect.VisibleFields(typ.Elem()) {
 			if field.IsExported() && (field.Type.Kind() == reflect.String || field.Type == errorType) {
@@ -460,8 +411,6 @@ func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 		if len(long) == 0 {
 			t.Fatalf("the %s has no exported string or error field; the test needs one", typ)
 		}
-		// sets is each set of fields that one error gets 100,000 bytes in: all of them, then each
-		// alone.
 		sets := [][]reflect.StructField{long}
 		for _, field := range long {
 			sets = append(sets, []reflect.StructField{field})
@@ -494,12 +443,6 @@ func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 	}
 }
 
-// A number past the range of its Go type is GitHub's text, which the decode's error copies: the
-// Value of a json.UnmarshalTypeError is `number <literal>`. The client cuts the literal alone
-// (ShownErr), so the error holds it as ShownBody shows it, with the literal's size, and never
-// whole. The error is still a *json.UnmarshalTypeError, and it still names the field and its type.
-// The number here is an id of 1,000 digits in the 200 GitHub answers an installation lookup with
-// (installationPayload's ID is an int64).
 func TestATypeErrorOfALongNumberIsCutToTheBound(t *testing.T) {
 	literal := strings.Repeat("9", 1000)
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -538,11 +481,6 @@ func TestATypeErrorOfALongNumberIsCutToTheBound(t *testing.T) {
 	}
 }
 
-// Every error blob answers shows the blob's sha, its path and the target that holds the sha as
-// ShownBody shows them, since sha and path come from GitHub's tree answer: a status other than 200
-// for a sha past the bound, an encoding other than base64 for a path past the bound, and a listed
-// size past notes.MaxFileSize for a path past the bound (notes.CheckSize, which DirFiles asks
-// before any blob read).
 func TestABlobErrorShowsTheTreesShaAndPathToABound(t *testing.T) {
 	long := strings.Repeat("a", 2*shownBodyRunes)
 	for _, row := range []struct {
@@ -550,10 +488,8 @@ func TestABlobErrorShowsTheTreesShaAndPathToABound(t *testing.T) {
 		size            int64
 		status          int
 		answer          string
-		// want is the error's text; {target} stands for the blob's target as ShownBody shows it.
-		want string
-		// is is an error the answer must still reach, nil for none.
-		is error
+		want            string
+		is              error
 	}{{
 		name:   "a status other than 200 for a sha past the bound",
 		sha:    long,
@@ -606,33 +542,24 @@ func TestABlobErrorShowsTheTreesShaAndPathToABound(t *testing.T) {
 	}
 }
 
-// A status error names its request's target, and a target holds names Dispatch keeps and text
-// GitHub gave. So each status error that a githubapp caller words itself names the target as
-// ShownBody shows it: whole within the bound, and past it the first 512 runes and the target's
-// size, never the target whole. Each row's request is answered 500:
-//
-//   - The deliveries listing's next page. The first page answers 200 with a Link header that
-//     names a next page link on the API origin of about 1,500 bytes, under nextLinkMaxBytes.
-//   - A Branch read of a name of 60 characters of three bytes, each byte path-escaped as %XX, so
-//     its target passes 512 runes (review of cybermonklabs/legion#4373 at e185c085).
 func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 	const failure = `{"message":"Server Error"}`
 	branch := strings.Repeat("枝", 60)
 	for _, row := range []struct {
-		name string
-		// first is the listing's first page, which names target as its next page, and empty where
-		// the row's one request is to target.
-		first string
-		// target is the failed request's target after the client's base.
+		name   string
+		first  string
 		target string
-		// read is the client's read that fails.
-		read func(*Client) error
+		read   func(*Client) error
 	}{{
 		name:   "the deliveries listing's next page",
 		first:  "/app/hook/deliveries?per_page=100",
-		target: "/app/hook/deliveries?per_page=100&cursor=" + strings.Repeat("c", 1_450),
+		target: "/app/hook/deliveries?cursor=" + strings.Repeat("c", 1_450) + "&per_page=100",
 		read: func(client *Client) error {
-			_, err := client.Deliveries(context.Background(), time.Time{}, nil)
+			first, err := client.DeliveryPage(context.Background(), "")
+			if err != nil {
+				return err
+			}
+			_, err = client.DeliveryPage(context.Background(), first.Next)
 			return err
 		},
 	}, {
@@ -647,7 +574,7 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.RequestURI() {
 				case row.first:
-					w.Header().Set("Link", "<http://"+r.Host+row.target+`>; rel="next"`)
+					w.Header().Set("Link", "<"+githubtest.URL(r, row.target)+`>; rel="next"`)
 					fmt.Fprint(w, "[]")
 				case row.target:
 					w.WriteHeader(http.StatusInternalServerError)
@@ -677,23 +604,14 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 	}
 }
 
-// nextLink refuses a next page link that leaves the API origin, and one that url.Parse cannot
-// parse. A link is GitHub's text, so each refusal names the link as ShownBody shows it, never
-// whole. url.Parse's *url.Error quotes the link again, so the refusal holds that error as
-// ShownErr shows it, whose URL is the link as ShownBody shows it. Each link is about 1,500 bytes,
-// under nextLinkMaxBytes and past 512 runes. The link that url.Parse cannot parse holds a control
-// byte (DEL), which %q writes as \x7f. Each refusal is no longer than shownErrMost: two texts as
-// ShownBody shows them, and 256 bytes of words.
 func TestANextLinkRefusalShowsTheLinkToABound(t *testing.T) {
 	const base = "https://api.github.com"
+	client := pageTestClient(t, base)
 	cursor := strings.Repeat("v", 1_450)
 	for _, row := range []struct {
 		name, link string
-		// want is the refusal's text. {link} stands for the link as ShownBody shows it, quoted
-		// with %q.
-		want string
-		// parse is whether the refusal reaches url.Parse's *url.Error.
-		parse bool
+		want       string
+		parse      bool
 	}{{
 		name: "a link that leaves the API origin",
 		link: "https://collector.example/app/hook/deliveries?per_page=100&cursor=" + cursor,
@@ -710,9 +628,9 @@ func TestANextLinkRefusalShowsTheLinkToABound(t *testing.T) {
 				t.Fatalf("the link is %d bytes; the test needs one that ShownBody cuts, of at most nextLinkMaxBytes (%d)", len(row.link), nextLinkMaxBytes)
 			}
 
-			next, err := nextLink("<"+row.link+`>; rel="next"`, base)
+			_, err := client.checkPageRelation(http.Header{"Link": {"<" + row.link + `>; rel="next"`}}, "next")
 			if err == nil {
-				t.Fatalf("the %d-byte link was followed (%d bytes); want a refusal", len(row.link), len(next))
+				t.Fatalf("the %d-byte link was accepted; want a refusal", len(row.link))
 			}
 			text := err.Error()
 			for _, whole := range []struct{ form, text string }{{"as it is", row.link}, {"quoted with %q", fmt.Sprintf("%q", row.link)}} {

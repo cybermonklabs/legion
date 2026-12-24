@@ -3,26 +3,42 @@ package delivery
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// UnownedIssue is one open P0 issue with neither a claim nor a route.
 type UnownedIssue struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
 }
 
-// ListUnownedP0 is the "P0 issues with no owner" KPI (CONTRACT.md "KPI targets"): every issue with
-// priority 0, status other than done, claimed_by null and route null, across every project, in
-// project then number order (the prototype's collector/src/collector/dispatch.py:157-170
-// unowned_p0, without its fetch of three named projects). It follows neither the measures' window
-// nor their facets.
-func ListUnownedP0(ctx context.Context, pool *store.Pool) ([]UnownedIssue, error) {
-	rows, err := pool.Query(ctx, `
-		select key, title from issues
-		where priority = 0 and status <> 'done' and claimed_by is null and route is null
-		order by project_key, number
-	`)
+const (
+	openP0Predicate = `priority = 0 and status <> 'done'`
+
+	doneP0Predicate = `priority = 0 and status = 'done'`
+
+	openP0Rule = `status <> 'done'`
+
+	unownedP0Rule = openP0Rule + ` and claimed_by is null and route is null`
+)
+
+var openP0Descent = `with recursive ` + refs.IssueInheritingDescent("p0",
+	`c.project_key, c.number, c.title, c.status, c.claimed_by, c.route`,
+	openP0Predicate, doneP0Predicate) + `
+	`
+
+var (
+	unownedP0Query             = openP0Descent + `select key, title from p0 where ` + unownedP0Rule + ` order by project_key, number`
+	projectUnownedP0Query      = openP0Descent + `select key, title from p0 where project_key = $1 and ` + unownedP0Rule + ` order by number`
+	projectUnownedP0CountQuery = openP0Descent + `select count(*) from p0 where project_key = $1 and ` + unownedP0Rule
+)
+
+func ListUnownedP0(ctx context.Context, q store.Queryer, project string) ([]UnownedIssue, error) {
+	query, arguments := unownedP0Query, []any{}
+	if project != "" {
+		query, arguments = projectUnownedP0Query, []any{project}
+	}
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -36,4 +52,10 @@ func ListUnownedP0(ctx context.Context, pool *store.Pool) ([]UnownedIssue, error
 		issues = append(issues, issue)
 	}
 	return issues, rows.Err()
+}
+
+func CountUnownedP0(ctx context.Context, q store.Queryer, project string) (int, error) {
+	var count int
+	err := q.QueryRow(ctx, projectUnownedP0CountQuery, project).Scan(&count)
+	return count, err
 }

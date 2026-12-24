@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The owner-cases D control removes the architect's earlier-plans bullet after its command adds the required project argument.
+time: 2026-12-13T02:35:00Z
+custom:
+    Issue: pr9290

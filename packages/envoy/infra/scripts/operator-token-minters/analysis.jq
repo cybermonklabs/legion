@@ -1,7 +1,3 @@
-# operator-token-minters/analysis.jq: analyze's records (iam-analysis.sh) from Policy Analyzer's answer,
-# with impersonation: a `row` per binding and identity, a `chain` per impersonator of a service
-# account holder through any number of service accounts, and one `error` for an answer that cannot
-# be read as complete. $wi, $gsa, $bwi and $broker name the designed links, as analyze says.
 include "rec";
       def sa_email: if test("^serviceAccount:[^@\\[]+@") then sub("^serviceAccount:"; "") else empty end;
       if (.mainAnalysis | type) != "object" then ["error", "the answer holds no mainAnalysis"] | rec
@@ -25,8 +21,6 @@ include "rec";
             def designed($l): ($l.id == $wi and $l.target == $gsa)
               or ($bwi != "" and $l.id == $bwi and $l.target == $broker)
               or ($broker != "" and $l.id == "serviceAccount:\($broker)" and $l.target == $gsa);
-            # chains(E; SEEN): each chain of impersonators of the service account E, innermost first,
-            # never through a principal twice.
             def chains($email; $seen):
               $imp[] | select(.target == $email) | . as $l | select(any($seen[]; . == $l.id) | not)
               | [$l], (($l.id | sa_email) as $next | [$l] + chains($next; $seen + [$l.id]));
@@ -38,7 +32,9 @@ include "rec";
                 (if any($expanded[]; . == $id) then "expanded" else "" end)] | rec),
               (($id | sa_email) as $email | chains($email; [$id]) as $c | ($c | last) as $o
                | ["chain", $o.id, $o.role, $o.attached, $perms, (if $o.expanded then "expanded" else "" end),
-                  (if designed($o) then "designed" else "" end), ($r.iamBinding.role // ""), ($r.attachedResourceFullName // ""), $id,
+                  (if designed($o) then "designed"
+                   elif $broker != "" and $o.target == $broker and ($o.id | test($uid_form)) then "broker-uid"
+                   else "" end), ($r.iamBinding.role // ""), ($r.attachedResourceFullName // ""), $id,
                   ($o.id + ([$c | reverse[] | " -> impersonates serviceAccount:\(.target) (\(.role))"] | join(""))
                    + " -> " + ($r.iamBinding.role // ""))] | rec)
           end

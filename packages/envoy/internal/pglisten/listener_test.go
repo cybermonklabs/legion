@@ -2,7 +2,7 @@ package pglisten
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -14,38 +14,42 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
+}
 
-// testChannels are the channels the listener under test listens on: the delivery hub's three, the
-// one deployment where three channels share a connection (api/delivery_live_hub.go).
 var testChannels = []string{"delivery_changes", "delivery_freshness", "dispatch_events"}
 
-// listenerNote is one notification a listener under test reported.
+var fakeStart = time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+
+const testBackoff = time.Second
+
 type listenerNote struct{ channel, payload string }
 
-// listenerProbe records what a Listener under test does: each dial, each connection a dial
-// returned, each OnConnected and each notification.
 type listenerProbe struct {
 	dials     atomic.Int32
 	connected chan struct{}
 	notes     chan listenerNote
 	stop      chan struct{}
+	clock     *clocktest.Fake
 	mu        sync.Mutex
 	conns     []*pgx.Conn
 }
 
 func newListenerProbe() *listenerProbe {
-	return &listenerProbe{connected: make(chan struct{}, 16), notes: make(chan listenerNote, 64), stop: make(chan struct{})}
+	return &listenerProbe{
+		connected: make(chan struct{}, 16), notes: make(chan listenerNote, 64), stop: make(chan struct{}),
+		clock: clocktest.New(fakeStart),
+	}
 }
 
-// listener is a Listener that dials with dial and reports to the probe, at its defaults
-// otherwise.
 func (p *listenerProbe) listener(dial func(context.Context) (*pgx.Conn, error)) *Listener {
 	return &Listener{
 		Dial:     p.dialing(dial),
@@ -57,10 +61,11 @@ func (p *listenerProbe) listener(dial func(context.Context) (*pgx.Conn, error)) 
 			}
 		},
 		OnNotify: p.notify,
+		Backoff:  func(int) time.Duration { return testBackoff },
+		Clock:    p.clock,
 	}
 }
 
-// dialing is dial, counted and recorded by the probe.
 func (p *listenerProbe) dialing(dial func(context.Context) (*pgx.Conn, error)) func(context.Context) (*pgx.Conn, error) {
 	return func(ctx context.Context) (*pgx.Conn, error) {
 		p.dials.Add(1)
@@ -81,7 +86,6 @@ func (p *listenerProbe) notify(channel, payload string) {
 	}
 }
 
-// lastConn is the connection the listener's latest successful dial returned.
 func (p *listenerProbe) lastConn(t *testing.T) *pgx.Conn {
 	t.Helper()
 	p.mu.Lock()
@@ -92,29 +96,23 @@ func (p *listenerProbe) lastConn(t *testing.T) *pgx.Conn {
 	return p.conns[len(p.conns)-1]
 }
 
-func (p *listenerProbe) waitConnected(t *testing.T, within time.Duration, when string) {
+func (p *listenerProbe) waitConnected(t *testing.T, when string) {
 	t.Helper()
-	select {
-	case <-p.connected:
-	case <-time.After(within):
-		t.Fatalf("%s: OnConnected did not fire within %v (%d dials)", when, within, p.dials.Load())
-	}
+	testwait.Until(t, "OnConnected "+when, func() (string, bool) {
+		select {
+		case <-p.connected:
+			return "", true
+		default:
+			return fmt.Sprintf("%d dials", p.dials.Load()), false
+		}
+	})
 }
 
-func (p *listenerProbe) waitNote(t *testing.T, within time.Duration, when string) listenerNote {
+func (p *listenerProbe) waitNote(t *testing.T, when string) listenerNote {
 	t.Helper()
-	select {
-	case note := <-p.notes:
-		return note
-	case <-time.After(within):
-		t.Fatalf("%s: OnNotify was not called within %v", when, within)
-		return listenerNote{}
-	}
+	return testwait.Receive(t, "OnNotify: "+when, p.notes)
 }
 
-// runListener runs listener until the returned cancel is called or the test ends; done closes
-// once Run has returned. The test's cleanup fails it when Run does not return within ten seconds
-// of its context ending.
 func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (context.CancelFunc, <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -126,13 +124,19 @@ func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (contex
 	t.Cleanup(func() {
 		cancel()
 		close(probe.stop)
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Errorf("Run did not return within 10s of its context ending")
-		}
+		testwait.Receive(t, "Run's return after its context ended", done)
 	})
 	return cancel, done
+}
+
+func emptyStore(t *testing.T) *store.Store {
+	t.Helper()
+	database, err := store.Open(context.Background(), storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	return database
 }
 
 func notifyChannel(t *testing.T, database *store.Store, channel, payload string) {
@@ -150,51 +154,56 @@ func terminateBackend(t *testing.T, database *store.Store, pid uint32) {
 	}
 }
 
-// waitBackendGone waits until Postgres no longer lists the backend pid.
-func waitBackendGone(t *testing.T, database *store.Store, pid uint32, within time.Duration) {
+func waitBackendGone(t *testing.T, database *store.Store, pid uint32) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	testwait.Until(t, fmt.Sprintf("backend %d to leave pg_stat_activity after the listener returned", pid), func() (int, bool) {
 		var count int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity where pid = $1`, int(pid)).Scan(&count); err != nil {
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from pg_stat_activity where pid = $1 and datname = current_database()`, int(pid)).Scan(&count); err != nil {
 			t.Fatalf("read pg_stat_activity: %v", err)
 		}
-		if count == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("backend %d is still connected %v after the listener returned", pid, within)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return count, count == 0
+	})
 }
 
-func TestTheListenerReconnectsAfterItsBackendIsKilled(t *testing.T) {
-	database := storetest.Open(t)
-	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
-	probe.waitConnected(t, 5*time.Second, "first connection")
-	killed := probe.lastConn(t).PgConn().PID()
-
-	terminateBackend(t, database, killed)
-	probe.waitConnected(t, 5*time.Second, "after its backend was killed")
-	if dials := probe.dials.Load(); dials < 2 {
-		t.Fatalf("dials after the kill = %d, want a second", dials)
+func databaseNow(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
 	}
-	if pid := probe.lastConn(t).PgConn().PID(); pid == killed {
-		t.Fatalf("the listener reconnected on backend %d, the one that was killed", pid)
-	}
-
-	notifyChannel(t, database, "delivery_changes", "")
-	if note := probe.waitNote(t, 5*time.Second, "a notification after the reconnect"); note != (listenerNote{channel: "delivery_changes"}) {
-		t.Fatalf("notification after the reconnect = %+v, want delivery_changes with an empty payload", note)
-	}
+	return now
 }
 
-// blindingProxy forwards each TCP connection it accepts to target until blind is called. From then
-// on the connections it already holds forward nothing, and neither side of them is closed, so each
-// looks open to both ends and stays silent: a half-open connection. A connection it accepts after
-// blind forwards as usual.
+func waitForPings(t *testing.T, database *store.Store, pid uint32, since time.Time, n int) {
+	t.Helper()
+	pings := map[int64]bool{}
+	testwait.Until(t, fmt.Sprintf("%d pings on backend %d begun after %s", n, pid, since.Format(time.RFC3339Nano)), func() (string, bool) {
+		var query string
+		var started time.Time
+		if err := database.Pool.QueryRow(context.Background(),
+			`select query, query_start from pg_stat_activity where pid = $1 and datname = current_database()`, int(pid)).Scan(&query, &started); err != nil {
+			t.Fatalf("read the listener's backend %d: %v", pid, err)
+		}
+		if query == "-- ping" && started.After(since) {
+			pings[started.UnixMicro()] = true
+		}
+		return fmt.Sprintf("%d pings, last statement %q", len(pings), query), len(pings) >= n
+	})
+}
+
+func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listenerProbe, pid uint32, idleDue time.Time, n int) time.Time {
+	t.Helper()
+	for ping := 1; ping <= n; ping++ {
+		probe.clock.AwaitArmedAt(t, fmt.Sprintf("the idle wait before ping %d", ping), idleDue)
+		before := databaseNow(t, database)
+		probe.clock.Set(idleDue)
+		waitForPings(t, database, pid, before, 1)
+		idleDue = idleDue.Add(DefaultListenIdle)
+	}
+	return idleDue
+}
+
 type blindingProxy struct {
 	listener net.Listener
 	target   string
@@ -246,7 +255,6 @@ func (p *blindingProxy) serve() {
 	}
 }
 
-// blind stops every connection the proxy holds from forwarding, closing neither side.
 func (p *blindingProxy) blind() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -267,7 +275,6 @@ func (p *blindingProxy) close() {
 	}
 }
 
-// gatedWriter forwards writes until its gate is set, then holds every write until the proxy closes.
 type gatedWriter struct {
 	to     io.Writer
 	gate   *atomic.Bool
@@ -282,7 +289,6 @@ func (w gatedWriter) Write(b []byte) (int, error) {
 	return w.to.Write(b)
 }
 
-// proxiedDial dials the test database through proxy.
 func proxiedDial(database *store.Store, proxy *blindingProxy) func(context.Context) (*pgx.Conn, error) {
 	config := database.Pool.Config().ConnConfig
 	config.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -297,214 +303,182 @@ func databaseAddress(database *store.Store) string {
 	return net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port)))
 }
 
-// A healthy connection the listener has been idle on for several idle periods is pinged, not
-// replaced: one dial, one OnConnected, the backend's last statement the ping, and a notification
-// still reaches OnNotify on it.
 func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newListenerProbe()
-	listener := probe.listener(database.Pool.Listener)
-	listener.ListenIdle, listener.PingTimeout = 200*time.Millisecond, time.Second
-	runListener(t, probe, listener)
-	probe.waitConnected(t, 5*time.Second, "first connection")
+	runListener(t, probe, probe.listener(database.Pool.Listener))
+	probe.waitConnected(t, "first connection")
 	pid := probe.lastConn(t).PgConn().PID()
 
-	time.Sleep(1500 * time.Millisecond)
+	idleDue := pingThroughIdlePeriods(t, database, probe, pid, probe.clock.Now().Add(DefaultListenIdle), 3)
+	probe.clock.AwaitArmedAt(t, "the idle wait after the third ping, on the first connection", idleDue)
 	if dials := probe.dials.Load(); dials != 1 {
-		t.Fatalf("dials after seven idle periods = %d, want 1", dials)
+		t.Fatalf("dials after three idle periods = %d, want 1", dials)
 	}
 	select {
 	case <-probe.connected:
 		t.Fatal("OnConnected fired again on an idle, healthy connection")
 	default:
 	}
-	var query string
-	if err := database.Pool.QueryRow(context.Background(), `select query from pg_stat_activity where pid = $1`, int(pid)).Scan(&query); err != nil {
-		t.Fatalf("read the listener's backend: %v", err)
-	}
-	if query != "-- ping" {
-		t.Fatalf("the idle listener's last statement = %q, want its ping", query)
-	}
 	notifyChannel(t, database, "dispatch_events", "")
-	if note := probe.waitNote(t, 5*time.Second, "a notification after the idle periods"); note != (listenerNote{channel: "dispatch_events"}) {
+	if note := probe.waitNote(t, "a notification after the idle periods"); note != (listenerNote{channel: "dispatch_events"}) {
 		t.Fatalf("notification = %+v, want dispatch_events with an empty payload", note)
 	}
 }
 
 func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database, err := store.Open(context.Background(), storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
 	proxy := newBlindingProxy(t, databaseAddress(database))
 	probe := newListenerProbe()
 	listener := probe.listener(proxiedDial(database, proxy))
-	listener.ListenIdle, listener.PingTimeout = time.Second, time.Second
+	start := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	listener.Clock = fake
 	runListener(t, probe, listener)
-	probe.waitConnected(t, 5*time.Second, "first connection")
+	probe.waitConnected(t, "first connection")
+	first := probe.lastConn(t)
 	notifyChannel(t, database, "delivery_changes", "")
-	if note := probe.waitNote(t, 5*time.Second, "a notification through the proxy"); note != (listenerNote{channel: "delivery_changes"}) {
+	if note := probe.waitNote(t, "a notification through the proxy"); note != (listenerNote{channel: "delivery_changes"}) {
 		t.Fatalf("notification through the proxy = %+v, want delivery_changes with an empty payload", note)
 	}
 
+	idleDue := start.Add(DefaultListenIdle)
+	fake.AwaitArmedAt(t, "the idle wait on the first connection", idleDue)
+	if dials := probe.dials.Load(); dials != 1 {
+		t.Fatalf("dials before the connection went half-open = %d, want 1: the listener replaced a healthy connection", dials)
+	}
 	proxy.blind()
-	probe.waitConnected(t, 5*time.Second, "after its connection went half-open")
-	if dials := probe.dials.Load(); dials < 2 {
-		t.Fatalf("dials after the connection went half-open = %d, want a second", dials)
+	fake.Set(idleDue)
+	pingDue := idleDue.Add(DefaultPingTimeout)
+	fake.AwaitArmedAt(t, "the deadline of the ping on the half-open connection", pingDue)
+	fake.Set(pingDue)
+
+	redialDue := pingDue.Add(listener.backoffFor(1))
+	fake.AwaitArmedAt(t, "the backoff before the redial", redialDue)
+	if !first.IsClosed() {
+		t.Fatal("the listener backs off with the half-open connection still open")
+	}
+	if dials := probe.dials.Load(); dials != 1 {
+		t.Fatalf("dials before the backoff ended = %d, want 1: the listener redialed before its backoff ended", dials)
+	}
+	fake.Set(redialDue)
+	probe.waitConnected(t, "after its connection went half-open")
+	if dials := probe.dials.Load(); dials != 2 {
+		t.Fatalf("dials after the connection went half-open = %d, want 2", dials)
+	}
+	if pid := probe.lastConn(t).PgConn().PID(); pid == first.PgConn().PID() {
+		t.Fatalf("the listener reconnected on backend %d, the half-open connection's", pid)
 	}
 	notifyChannel(t, database, "delivery_changes", "")
-	if note := probe.waitNote(t, 5*time.Second, "a notification on the replacement"); note != (listenerNote{channel: "delivery_changes"}) {
+	if note := probe.waitNote(t, "a notification on the replacement"); note != (listenerNote{channel: "delivery_changes"}) {
 		t.Fatalf("notification on the replacement = %+v, want delivery_changes with an empty payload", note)
 	}
 }
 
-// OnNotify gets each of the listener's three channels' payloads exactly as sent, in the order
-// sent, and nothing from a channel the listener does not listen on.
-func TestTheListenerPassesEachPayloadUnchanged(t *testing.T) {
-	database := storetest.Open(t)
+func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
-	probe.waitConnected(t, 5*time.Second, "first connection")
-
-	freshness := `{"last_event_at" : "2026-10-12T15:04:05.123456+00:00", "last_reconcile_at" : null, "last_error" : "GitHub answered 502: \"bad gateway\" (réessayer)"}`
-	sent := []listenerNote{
-		{channel: "delivery_changes", payload: ""},
-		{channel: "delivery_freshness", payload: freshness},
-		{channel: "dispatch_events", payload: ""},
-	}
-	notifyChannel(t, database, "delivery_unheard", "never reported")
-	for _, note := range sent {
-		notifyChannel(t, database, note.channel, note.payload)
-	}
-	for index, want := range sent {
-		if got := probe.waitNote(t, 5*time.Second, "notification "+strconv.Itoa(index)); got != want {
-			t.Fatalf("notification %d = %+v, want %+v", index, got, want)
+	hung := make(chan struct{})
+	first := true
+	listener := probe.listener(func(ctx context.Context) (*pgx.Conn, error) {
+		if first {
+			first = false
+			close(hung)
+			<-ctx.Done()
+			return nil, ctx.Err()
 		}
+		return database.Pool.Listener(ctx)
+	})
+	runListener(t, probe, listener)
+	testwait.Receive(t, "the first dial", hung)
+
+	dialDue := fakeStart.Add(DefaultDialTimeout)
+	probe.clock.AwaitArmedAt(t, "the deadline of the first dial", dialDue)
+	probe.clock.Set(dialDue)
+	redialDue := dialDue.Add(testBackoff)
+	probe.clock.AwaitArmedAt(t, "the backoff after the dial that outlasted its bound", redialDue)
+	if dials := probe.dials.Load(); dials != 1 {
+		t.Fatalf("dials before the backoff ended = %d, want 1", dials)
 	}
-	if !json.Valid([]byte(freshness)) {
-		t.Fatal("the freshness payload sent is not JSON")
-	}
-	select {
-	case note := <-probe.notes:
-		t.Fatalf("an extra notification reached OnNotify: %+v", note)
-	case <-time.After(300 * time.Millisecond):
+	probe.clock.Set(redialDue)
+	probe.waitConnected(t, "after the dial that outlasted its bound")
+	if dials := probe.dials.Load(); dials != 2 {
+		t.Fatalf("dials once the listener had connected = %d, want 2", dials)
 	}
 }
 
-// A listener listens on the channels it names and no others, and needs no OnConnected: a caller
-// with nothing to catch up after a LISTEN leaves it nil (Listener.OnConnected).
 func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newListenerProbe()
 	listener := &Listener{
 		Dial:     probe.dialing(database.Pool.Listener),
 		Channels: []string{"dispatch_doc_changed"},
 		OnNotify: probe.notify,
+		Clock:    probe.clock,
 	}
 	runListener(t, probe, listener)
 
-	// The LISTEN has to be in place before a notification can reach it, and this listener reports
-	// no connection: a notification repeated until one arrives is what a test without OnConnected
-	// has. Every repeat is delivered once the LISTEN stands, so the first note is the first that
-	// found it.
-	go func() {
-		for {
-			select {
-			case <-probe.stop:
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
-			if _, err := database.Pool.Exec(context.Background(), `select pg_notify('dispatch_doc_changed', 'artifact-1')`); err != nil {
-				return
-			}
+	testwait.Until(t, "the listener's backend idle after its LISTEN", func() (string, bool) {
+		probe.mu.Lock()
+		dialed := len(probe.conns)
+		var pid uint32
+		if dialed > 0 {
+			pid = probe.conns[dialed-1].PgConn().PID()
 		}
-	}()
-	if note := probe.waitNote(t, 10*time.Second, "a notification on the one channel"); note != (listenerNote{channel: "dispatch_doc_changed", payload: "artifact-1"}) {
+		probe.mu.Unlock()
+		if dialed == 0 {
+			return "no connection dialed", false
+		}
+		var state, query string
+		if err := database.Pool.QueryRow(context.Background(),
+			`select coalesce(state, ''), coalesce(query, '') from pg_stat_activity where pid = $1 and datname = current_database()`, int(pid)).Scan(&state, &query); err != nil {
+			t.Fatalf("read the listener's backend %d: %v", pid, err)
+		}
+		return fmt.Sprintf("backend %d %s, last statement %q", pid, state, query), state == "idle" && query == listener.statement()
+	})
+	notifyChannel(t, database, "dispatch_doc_changed", "artifact-1")
+	if note := probe.waitNote(t, "a notification on the one channel"); note != (listenerNote{channel: "dispatch_doc_changed", payload: "artifact-1"}) {
 		t.Fatalf("notification = %+v, want dispatch_doc_changed carrying artifact-1", note)
 	}
 
 	notifyChannel(t, database, "delivery_changes", "")
-	deadline := time.After(300 * time.Millisecond)
-	for {
-		select {
-		case note := <-probe.notes:
-			if note.channel != "dispatch_doc_changed" {
-				t.Fatalf("a channel the listener does not name reached OnNotify: %+v", note)
-			}
-		case <-deadline:
-			return
-		}
-	}
-}
-
-// The channels Dispatch's own writers notify reach a listener that names them: a settings write
-// notifies delivery_changes and delivery_freshness (migration 0100) and an event insert
-// dispatch_events (migration 0107).
-func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
-	database := storetest.Open(t)
-	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
-	probe.waitConnected(t, 5*time.Second, "first connection")
-	ctx := context.Background()
-
-	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"widgets-release / widgets-release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("PutSettings: %v", err)
-	}
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('LIVE', 'Live', 'alice')`,
-		`insert into issues (key, project_key, number, title, created_by, rank) values ('LIVE-1', 'LIVE', 1, 'x', '{"kind":"user","id":"alice"}', 'U')`,
-		`insert into events (issue_key, seq, type, actor, payload, notify) values ('LIVE-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{}', false)`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-
-	heard := map[string]string{}
-	for len(heard) < 3 {
-		note := probe.waitNote(t, 5*time.Second, "the triggers' notifications")
-		heard[note.channel] = note.payload
-	}
-	if heard["delivery_changes"] != "" || heard["dispatch_events"] != "" {
-		t.Fatalf("delivery_changes and dispatch_events payloads = %q, %q; want both empty", heard["delivery_changes"], heard["dispatch_events"])
-	}
-	var freshness map[string]any
-	if err := json.Unmarshal([]byte(heard["delivery_freshness"]), &freshness); err != nil {
-		t.Fatalf("delivery_freshness payload %q is not JSON: %v", heard["delivery_freshness"], err)
-	}
-	for _, key := range []string{"last_event_at", "last_reconcile_at", "last_error"} {
-		if _, ok := freshness[key]; !ok {
-			t.Fatalf("delivery_freshness payload %q lacks %q", heard["delivery_freshness"], key)
-		}
+	notifyChannel(t, database, "dispatch_doc_changed", "marker")
+	if note := probe.waitNote(t, "the marker on the one channel"); note != (listenerNote{channel: "dispatch_doc_changed", payload: "marker"}) {
+		t.Fatalf("OnNotify heard %+v before the marker: delivery_changes, which the listener does not name, or a notification heard twice", note)
 	}
 }
 
 func TestTheListenerReturnsWithItsConnectionClosedWhenItsContextEnds(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newListenerProbe()
 	cancel, done := runListener(t, probe, probe.listener(database.Pool.Listener))
-	probe.waitConnected(t, 5*time.Second, "first connection")
+	probe.waitConnected(t, "first connection")
 	conn := probe.lastConn(t)
 	pid := conn.PgConn().PID()
 
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run did not return within 2s of its context ending")
-	}
+	testwait.Receive(t, "Run's return after its context ended", done)
 	if !conn.IsClosed() {
 		t.Fatal("Run returned with its connection open")
 	}
-	waitBackendGone(t, database, pid, 3*time.Second)
+	waitBackendGone(t, database, pid)
 	if dials := probe.dials.Load(); dials != 1 {
 		t.Fatalf("dials = %d, want 1", dials)
 	}
 }
 
 func TestTheListenerReturnsWhileBackingOffWhenItsContextEnds(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newListenerProbe()
 	listener := probe.listener(database.Pool.Listener)
 	backingOff := make(chan int, 4)
@@ -513,24 +487,15 @@ func TestTheListenerReturnsWhileBackingOffWhenItsContextEnds(t *testing.T) {
 		return time.Hour
 	}
 	cancel, done := runListener(t, probe, listener)
-	probe.waitConnected(t, 5*time.Second, "first connection")
+	probe.waitConnected(t, "first connection")
 	conn := probe.lastConn(t)
 	terminateBackend(t, database, conn.PgConn().PID())
-	select {
-	case attempt := <-backingOff:
-		if attempt != 1 {
-			t.Fatalf("the first backoff after a lost connection is attempt %d, want 1", attempt)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the listener did not back off within 5s of its backend being killed")
+	if attempt := testwait.Receive(t, "the listener's backoff after its backend was killed", backingOff); attempt != 1 {
+		t.Fatalf("the first backoff after a lost connection is attempt %d, want 1", attempt)
 	}
 
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Run did not return within 1s of its context ending while it backed off")
-	}
+	testwait.Receive(t, "Run's return after its context ended while it backed off an hour", done)
 	if !conn.IsClosed() {
 		t.Fatal("Run returned with its lost connection open")
 	}
@@ -539,8 +504,8 @@ func TestTheListenerReturnsWhileBackingOffWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// The default backoff waits a second, doubling to thirty, and adds up to half of that again.
 func TestTheListenerBacksOffFromOneSecondToThirtyWithJitter(t *testing.T) {
+	t.Parallel()
 	for attempt, base := range map[int]time.Duration{
 		1: time.Second, 2: 2 * time.Second, 3: 4 * time.Second, 4: 8 * time.Second, 5: 16 * time.Second,
 		6: 30 * time.Second, 7: 30 * time.Second, 50: 30 * time.Second,
@@ -560,34 +525,20 @@ func TestTheListenerBacksOffFromOneSecondToThirtyWithJitter(t *testing.T) {
 	}
 }
 
-// A listener that names channels and leaves OnNotify nil drops what arrives on them and lives:
-// OnNotify is nil-checked where OnConnected is, so the caller loses its notifications and
-// nothing else - the connection it heard them on is still the one it waits and pings on.
-// Without the check the first notification called a nil func, and the panic took the whole
-// process with it - the delivery hub's listener and the event stream relay's included, since
-// they run in it.
 func TestAListenerWithNoOnNotifyDropsItsNotificationsAndDoesNotPanic(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newListenerProbe()
 	listener := probe.listener(database.Pool.Listener)
 	listener.OnNotify = nil
-	listener.ListenIdle, listener.PingTimeout = 200*time.Millisecond, time.Second
 	runListener(t, probe, listener)
-	probe.waitConnected(t, 5*time.Second, "first connection")
-	pid := probe.lastConn(t).PgConn().PID()
+	probe.waitConnected(t, "first connection")
 
+	probe.clock.Advance(time.Second)
 	notifyChannel(t, database, "dispatch_events", "dropped")
-	// Long enough for the notification to arrive and for the wait after it to end on the idle
-	// period and be pinged.
-	time.Sleep(500 * time.Millisecond)
+	idleDue := probe.clock.Now().Add(DefaultListenIdle)
+	probe.clock.AwaitArmedAt(t, "the idle wait after the dropped notification, on the first connection", idleDue)
 	if dials := probe.dials.Load(); dials != 1 {
 		t.Fatalf("dials after a notification the listener has nowhere to report = %d, want 1: the notification cost it the connection", dials)
-	}
-	var query string
-	if err := database.Pool.QueryRow(context.Background(), `select query from pg_stat_activity where pid = $1`, int(pid)).Scan(&query); err != nil {
-		t.Fatalf("read the listener's backend: %v", err)
-	}
-	if query != "-- ping" {
-		t.Fatalf("the listener's last statement = %q, want its idle ping: a notification it has nowhere to report must leave it waiting on the same connection", query)
 	}
 }

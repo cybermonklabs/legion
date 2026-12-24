@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// twoOwnersGitHub is GitHub's REST and GraphQL API for every repository, as the outbox's
-// repository-dependent rows call it: each default branch's ref, each create of a ref, and each
-// pull request read and disarm. It records each call as "<METHOD> <path or owner/name> <bearer>".
 type twoOwnersGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -70,10 +67,6 @@ func (g *twoOwnersGitHub) called() []string {
 	return slices.Clone(g.calls)
 }
 
-// Every repository-dependent action of the outbox reads the repository from the issue's record:
-// two issues on repositories of two owners, each at a default branch of its own, have their
-// branches created, their workspaces provisioned and removed and their pull requests disarmed in
-// their own repositories, each with the implement App's token minted for its own owner.
 func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -92,14 +85,18 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	var removed []string
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: roleTokens{}, project: "legion",
 		stateDir: stateDir, githubAPI: github.url,
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisioned = append(provisioned, request.Issue+" "+request.Repo.String()+"@"+request.DefaultBranch)
-			return workspace.Workspace{Dir: t.TempDir()}, nil
+		acts: outboxActs{
+			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+				provisioned = append(provisioned, request.Issue+" "+request.Repo.String()+"@"+request.DefaultBranch)
+				return workspace.Workspace{Dir: t.TempDir()}, nil
+			},
+			remove: func(_ context.Context, working workspace.Workspace, _ sync.Locker) error {
+				removed = append(removed, working.Dir)
+				return nil
+			},
 		},
-		remove: func(_ context.Context, working workspace.Workspace, _ sync.Locker) error {
-			removed = append(removed, working.Dir)
-			return nil
-		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 
 	for _, issue := range []record.Issue{widgets, tools} {
@@ -140,9 +137,6 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	}
 }
 
-// A row queued before the boot filled its issue's record with a repository acts on the filled
-// record's repository when it runs: the row names only the issue, and the outbox reads the
-// repository from the record at that moment.
 func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -155,14 +149,16 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 
 	named := newRepositoryGitHubFor(t, "Zeta/Tools", "release/v7.1")
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}}}
-	if _, err := backfillRepositories(context.Background(), pool, records, client, "LEGION", t.TempDir(),
-		newDefaultBranches(roleTokens{}, nil, named, defaultBranchTTL, time.Now), ghrepo.Renames{}, productionRepositoryReads(), quietLogger()); err != nil {
+	if _, err := backfillRepositories(context.Background(), repositoryBackfill{
+		pool: pool, records: records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{},
+		named: newDefaultBranches(roleTokens{}, nil, named, defaultBranchTTL, time.Now), reads: productionRepositoryReads(), log: quietLogger(),
+	}); err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
 
 	github := newTwoOwnersGitHub(t)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records.Store, tokens: roleTokens{}, project: "legion",
-		githubAPI: github.url, now: time.Now}
+		githubAPI: github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the queued rows: %v", err)
 	}
@@ -175,8 +171,6 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 	}
 }
 
-// newRepositoryGitHubFor answers GET /repos/{owner}/{repo} for any repository as fullName at
-// defaultBranch.
 func newRepositoryGitHubFor(t *testing.T, fullName, defaultBranch string) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

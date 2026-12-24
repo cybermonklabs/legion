@@ -1,6 +1,7 @@
 package specgraph
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,10 +9,6 @@ import (
 	"testing"
 )
 
-// The valid tree holds a top statement with two children, a leaf with three checks (a normal
-// case, a boundary and a failure), a structure statement about an interface, a program check
-// that names its runner, selector and job, a query check of the graph and an agent check with
-// no test part, and a term. Validate finds no problem in it.
 func TestValidTreesHaveNoProblem(t *testing.T) {
 	t.Parallel()
 	tree := parseDir(t, "testdata/trees/valid")
@@ -23,8 +20,6 @@ func TestValidTreesHaveNoProblem(t *testing.T) {
 	}
 }
 
-// A program check whose test part names a runner, a selector and a job is valid (v-tree: a
-// checker that refuses that tree fails).
 func TestAProgramCheckWithItsTestPartIsValid(t *testing.T) {
 	t.Parallel()
 	tree := parseDir(t, "testdata/trees/program-check-test-part")
@@ -36,42 +31,37 @@ func TestAProgramCheckWithItsTestPartIsValid(t *testing.T) {
 	}
 }
 
-// plantedFaults is each fixture tree of the controls of v-tree, v-components and v-check-shape,
-// and of R1, R3 and R6, with the one problem Validate must find in it. spec-check's built-binary
-// test reads the same table.
 var plantedFaults = []struct {
 	dir     string
 	retired []string
 	want    Problem
 }{
-	{dir: "doubled-id", want: Problem{Pos: Position{"b.md", 1}, Node: "a-claim-survives-a-restart", Rule: "doubled-id", Detail: "doubled-id: also at a.md:1"}},
-	{dir: "missing-parent", want: Problem{Pos: Position{"spec.md", 1}, Node: "a-claim-survives-a-restart", Rule: "no-parent", Detail: `no-parent: the files hold no statement "legion-keeps-each-claim"`}},
-	{dir: "parent-loop", want: Problem{Pos: Position{"spec.md", 1}, Node: "a-claim-survives-a-restart", Rule: "loop", Detail: "loop: a-claim-survives-a-restart -[parent]-> legion-keeps-each-claim -[parent]-> a-claim-survives-a-restart"}},
-	{dir: "parent-and-serves-loop", want: Problem{Pos: Position{"spec.md", 1}, Node: "a-claim-survives-a-restart", Rule: "loop", Detail: "loop: a-claim-survives-a-restart -[serves]-> legion-keeps-each-claim -[parent]-> a-claim-survives-a-restart"}},
-	{dir: "retired-id", retired: []string{"gone-statement"}, want: Problem{Pos: Position{"spec.md", 1}, Node: "gone-statement", Rule: "retired-id", Detail: "retired-id: the approved spec removed this id"}},
-	{dir: "leaf-without-check", want: Problem{Pos: Position{"spec.md", 1}, Node: "a-claim-survives-a-restart", Rule: "leaf-without-check", Detail: "leaf-without-check: no statement is under it and no check serves it"}},
-	{dir: "claim-names-a-path", want: Problem{Pos: Position{"spec.md", 5}, Node: "a-restart-keeps-the-claim", Rule: "code-in-text", Detail: "code-in-text: claim names code: cmd/listener/main.go"}},
-	{dir: "statement-names-a-package", want: Problem{Pos: Position{"spec.md", 1}, Node: "a-document-keeps-its-blocks", Rule: "code-in-text", Detail: "code-in-text: text names code: internal/dispatch/pmdoc"}},
-	{dir: "component-no-purpose", want: Problem{Pos: Position{"spec.md", 1}, Node: "dispatch", Rule: "bad-component", Detail: "bad-component: a component has a name and one sentence of purpose"}},
-	{dir: "interface-joins-one", want: Problem{Pos: Position{"spec.md", 9}, Node: "legion-to-dispatch", Rule: "bad-interface", Detail: "bad-interface: an interface joins two or more components"}},
-	{dir: "interface-joins-a-missing-component", want: Problem{Pos: Position{"spec.md", 5}, Node: "legion-to-dispatch", Rule: "bad-interface", Detail: `bad-interface: joins "legion", which is no component`}},
-	{dir: "component-names-a-package", want: Problem{Pos: Position{"spec.md", 1}, Node: "dispatch", Rule: "code-in-text", Detail: "code-in-text: purpose names code: internal/dispatch/pmdoc"}},
-	{dir: "about-a-missing-component", want: Problem{Pos: Position{"spec.md", 1}, Node: "a-claim-survives-a-restart", Rule: "missing-target", Detail: `missing-target: about names "legion", which the files do not hold`}},
-	{dir: "structure-statement-without-about", want: Problem{Pos: Position{"spec.md", 1}, Node: "legion-reads-issues-only-through-dispatch", Rule: "no-about", Detail: "no-about: a statement of kind structure names its components or interfaces"}},
-	{dir: "check-without-failing-example", want: Problem{Pos: Position{"spec.md", 5}, Node: "a-restart-keeps-the-claim", Rule: "no-failing-example", Detail: "no-failing-example: the check has no failing example"}},
-	{dir: "check-subject-not-allowed", want: Problem{Pos: Position{"spec.md", 5}, Node: "a-restart-keeps-the-claim", Rule: "bad-subject", Detail: `bad-subject: "the logs" is not code, production or graph`}},
-	{dir: "program-procedure-names-a-test", want: Problem{Pos: Position{"spec.md", 5}, Node: "a-restart-keeps-the-claim", Rule: "code-in-text", Detail: "code-in-text: procedure names code: TestARestart_LosesNoClaim"}},
-	{dir: "program-check-without-test-part", want: Problem{Pos: Position{"spec.md", 5}, Node: "a-restart-keeps-the-claim", Rule: "no-test", Detail: "no-test: a program check names its runner and its selector"}},
-	{dir: "program-check-without-job", want: Problem{Pos: Position{"spec.md", 5}, Node: "a-restart-keeps-the-claim", Rule: "no-job", Detail: "no-job: a program check names the job that runs its test"}},
-	{dir: "query-check-with-test-part", want: Problem{Pos: Position{"spec.md", 5}, Node: "each-claim-is-in-the-graph", Rule: "test-on-non-program", Detail: "test-on-non-program: a query check names no runner, selector or job"}},
-	{dir: "go-selector-two-words-missing", want: Problem{Pos: Position{"spec.md", 5}, Node: "a-restart-keeps-the-claim", Rule: "bad-selector", Detail: `bad-selector: a go selector is "<import path> <TopLevelTestName>"`}},
-	{dir: "check-serves-two-statements", want: Problem{Pos: Position{"spec.md", 21}, Node: "each-restart-keeps-the-claim", Rule: "check-serves", Detail: "check-serves: a check serves exactly one statement of the files"}},
-	{dir: "statement-without-kind", want: Problem{Pos: Position{"spec.md", 1}, Node: "a-claim-survives-a-restart", Rule: "bad-kind", Detail: `bad-kind: "" is not behavior, structure or property`}},
-	{dir: "bad-id", want: Problem{Pos: Position{"spec.md", 1}, Node: "step-3", Rule: "bad-id", Detail: `bad-id: "step-3" is not an id: words of lower-case ASCII letters and digits joined by single hyphens, with no word that states a position`}},
+	{dir: "doubled-id", want: Problem{Pos: Position{"b.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "doubled-id", Detail: "doubled-id: also at a.yaml:1"}},
+	{dir: "missing-parent", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "no-parent", Detail: `no-parent: the files hold no statement "legion-keeps-each-claim"`}},
+	{dir: "parent-loop", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "loop", Detail: "loop: a-claim-survives-a-restart -[parent]-> legion-keeps-each-claim -[parent]-> a-claim-survives-a-restart"}},
+	{dir: "parent-and-serves-loop", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "loop", Detail: "loop: a-claim-survives-a-restart -[serves]-> legion-keeps-each-claim -[parent]-> a-claim-survives-a-restart"}},
+	{dir: "retired-id", retired: []string{"gone-statement"}, want: Problem{Pos: Position{"spec.yaml", 1}, Node: "gone-statement", Rule: "retired-id", Detail: "retired-id: the approved spec removed this id"}},
+	{dir: "leaf-without-check", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "leaf-without-check", Detail: "leaf-without-check: no statement is under it and no check serves it"}},
+	{dir: "claim-names-a-path", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "a-restart-keeps-the-claim", Rule: "code-in-text", Detail: "code-in-text: claim names code: cmd/listener/main.go"}},
+	{dir: "statement-names-a-package", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "a-document-keeps-its-blocks", Rule: "code-in-text", Detail: "code-in-text: text names code: internal/dispatch/pmdoc"}},
+	{dir: "component-no-purpose", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "dispatch", Rule: "schema", Detail: "schema: node: missing property 'purpose'", Effect: KeepsEachNode}},
+	{dir: "interface-joins-one", want: Problem{Pos: Position{"spec.yaml", 15}, Node: "legion-to-dispatch", Rule: "schema", Detail: "schema: /joins: minItems: got 1, want 2", Effect: KeepsEachNode}},
+	{dir: "interface-joins-a-missing-component", want: Problem{Pos: Position{"spec.yaml", 8}, Node: "legion-to-dispatch", Rule: "bad-interface", Detail: `bad-interface: joins "legion", which is no component`}},
+	{dir: "component-names-a-package", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "dispatch", Rule: "code-in-text", Detail: "code-in-text: purpose names code: internal/dispatch/pmdoc"}},
+	{dir: "about-a-missing-component", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "missing-target", Detail: `missing-target: about names "legion", which the files do not hold`}},
+	{dir: "structure-statement-without-about", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "legion-reads-issues-only-through-dispatch", Rule: "schema", Detail: "schema: node: missing property 'about'", Effect: KeepsEachNode}},
+	{dir: "check-without-failing-example", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "a-restart-keeps-the-claim", Rule: "schema", Detail: "schema: node: missing property 'failing_example'", Effect: KeepsEachNode}},
+	{dir: "check-subject-not-allowed", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "a-restart-keeps-the-claim", Rule: "schema", Detail: "schema: /subject: value must be one of 'code', 'production', 'graph'", Effect: KeepsEachNode}},
+	{dir: "program-procedure-names-a-test", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "a-restart-keeps-the-claim", Rule: "code-in-text", Detail: "code-in-text: procedure names code: TestARestart_LosesNoClaim"}},
+	{dir: "program-check-without-test-part", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "a-restart-keeps-the-claim", Rule: "schema", Detail: "schema: node: missing property 'test'", Effect: KeepsEachNode}},
+	{dir: "program-check-without-job", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "a-restart-keeps-the-claim", Rule: "schema", Detail: "schema: /test: missing property 'job'", Effect: KeepsEachNode}},
+	{dir: "query-check-with-test-part", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "each-claim-is-in-the-graph", Rule: "schema", Detail: "schema: /test: the node takes no such key", Effect: KeepsEachNode}},
+	{dir: "go-selector-two-words-missing", want: Problem{Pos: Position{"spec.yaml", 7}, Node: "a-restart-keeps-the-claim", Rule: "bad-selector", Detail: `bad-selector: a go selector is "<import path> <TopLevelTestName>"`}},
+	{dir: "check-serves-two-statements", want: Problem{Pos: Position{"spec.yaml", 35}, Node: "each-restart-keeps-the-claim", Rule: "schema", Detail: "schema: /serves: 'a-claim-survives-a-database-restart a-claim-survives-a-restart' does not match pattern '^[a-z0-9]+(-[a-z0-9]+)*$'", Effect: KeepsEachNode}},
+	{dir: "statement-without-kind", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "a-claim-survives-a-restart", Rule: "schema", Detail: "schema: node: missing property 'kind'", Effect: KeepsEachNode}},
+	{dir: "bad-id", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "step-3", Rule: "bad-id", Detail: `bad-id: "step-3" is not an id: words of lower-case ASCII letters and digits joined by single hyphens, with no word that states a position`}},
 }
 
-// Each planted fault fails the checker, which names its node, its rule and the line of its block,
-// and finds no other problem in the tree.
 func TestEachPlantedFaultIsNamed(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir("testdata/trees")
@@ -83,10 +73,11 @@ func TestEachPlantedFaultIsNamed(t *testing.T) {
 		covered[row.dir] = true
 		t.Run(row.dir, func(t *testing.T) {
 			t.Parallel()
-			tree := parseDir(t, filepath.Join("testdata/trees", row.dir))
-			got := Validate(tree, Options{Retired: row.retired})
+			tree, got := Parse(readFiles(t, filepath.Join("testdata/trees", row.dir)))
+			got = append(got, Validate(tree, Options{Retired: row.retired})...)
+			SortProblems(got)
 			if !reflect.DeepEqual(got, []Problem{row.want}) {
-				t.Errorf("Validate(%s):\n got %+v\nwant %+v", row.dir, got, []Problem{row.want})
+				t.Errorf("Parse and Validate(%s):\n got %+v\nwant %+v", row.dir, got, []Problem{row.want})
 			}
 		})
 	}
@@ -97,8 +88,6 @@ func TestEachPlantedFaultIsNamed(t *testing.T) {
 	}
 }
 
-// Without its retired list, the retired-id tree is valid: the rule reads only the ids the
-// approved spec removed, and Options.Retired nil checks none.
 func TestNoRetiredListChecksNoID(t *testing.T) {
 	t.Parallel()
 	if problems := Validate(parseDir(t, "testdata/trees/retired-id"), Options{}); len(problems) != 0 {
@@ -106,11 +95,9 @@ func TestNoRetiredListChecksNoID(t *testing.T) {
 	}
 }
 
-// The rules that no fixture tree of the approved checks plants, over trees built in memory: each
-// row adds one fault to a valid leaf and its check, and wants exactly the one problem.
 func TestTheOtherRules(t *testing.T) {
 	t.Parallel()
-	pos := func(line int) Position { return Position{File: "x.md", Line: line} }
+	pos := func(line int) Position { return Position{File: "x.yaml", Line: line} }
 	leaf := func(edit func(*Statement)) Statement {
 		s := Statement{ID: "a-claim-survives-a-restart", Text: "Legion keeps each claim.", Kind: KindBehavior, Pos: pos(1)}
 		if edit != nil {
@@ -129,7 +116,6 @@ func TestTheOtherRules(t *testing.T) {
 		}
 		return c
 	}
-	// program makes the check a program check of a go test, with procedure as its procedure.
 	program := func(procedure string) func(*Check) {
 		return func(c *Check) {
 			c.Procedure, c.ProcedureText = ProcedureProgram, procedure
@@ -143,7 +129,6 @@ func TestTheOtherRules(t *testing.T) {
 		}
 		return c
 	}
-	// says makes the leaf's text text.
 	says := func(text string) func(*Statement) { return func(s *Statement) { s.Text = text } }
 	for _, row := range []struct {
 		name string
@@ -151,14 +136,9 @@ func TestTheOtherRules(t *testing.T) {
 		want Problem
 	}{
 		{
-			name: "a statement with no text",
-			tree: Tree{Statements: []Statement{leaf(func(s *Statement) { s.Text = "" })}, Checks: []Check{check(nil)}},
+			name: "a statement whose text is only a dash",
+			tree: Tree{Statements: []Statement{leaf(func(s *Statement) { s.Text = "-" })}, Checks: []Check{check(nil)}},
 			want: Problem{Pos: pos(1), Node: "a-claim-survives-a-restart", Rule: "no-text", Detail: "no-text: a statement has a text"},
-		},
-		{
-			name: "an id with a letter outside ASCII",
-			tree: Tree{Statements: []Statement{leaf(func(s *Statement) { s.ID = "boîte" })}, Checks: []Check{check(func(c *Check) { c.Serves = "boîte" })}},
-			want: Problem{Pos: pos(1), Node: "boîte", Rule: "bad-id", Detail: `bad-id: "boîte" is not an id: words of lower-case ASCII letters and digits joined by single hyphens, with no word that states a position`},
 		},
 		{
 			name: "a statement that names a symbol with an underscore",
@@ -181,11 +161,6 @@ func TestTheOtherRules(t *testing.T) {
 			want: Problem{Pos: pos(1), Node: "a-claim-survives-a-restart", Rule: "code-in-text", Detail: "code-in-text: text names code: ReadSet()"},
 		},
 		{
-			name: "a block with no id",
-			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(nil)}, Terms: []Term{{Name: "work unit", Definition: "A work unit is work.", Pos: pos(9)}}},
-			want: Problem{Pos: pos(9), Node: "-", Rule: "bad-id", Detail: "bad-id: the block has no id"},
-		},
-		{
 			name: "a statement that serves one that the files do not hold",
 			tree: Tree{Statements: []Statement{leaf(func(s *Statement) { s.Serves = []string{"legion-keeps-each-claim"} })}, Checks: []Check{check(nil)}},
 			want: Problem{Pos: pos(1), Node: "a-claim-survives-a-restart", Rule: "missing-target", Detail: `missing-target: serves names "legion-keeps-each-claim", which the files do not hold`},
@@ -193,7 +168,7 @@ func TestTheOtherRules(t *testing.T) {
 		{
 			name: "a statement that another statement serves and that has no check of its own",
 			tree: servedTree(false),
-			want: Problem{Pos: Position{"x.md", 10}, Node: "legion-keeps-each-claim", Rule: "supported-without-check", Detail: "supported-without-check: other statements serve it and no check serves it"},
+			want: Problem{Pos: Position{"x.yaml", 10}, Node: "legion-keeps-each-claim", Rule: "supported-without-check", Detail: "supported-without-check: other statements serve it and no check serves it"},
 		},
 		{
 			name: "a leaf that another statement serves and that has no check, named once",
@@ -226,7 +201,7 @@ func TestTheOtherRules(t *testing.T) {
 		{
 			name: "a check and a statement that share an id",
 			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(nil), check(func(c *Check) { c.ID = "a-claim-survives-a-restart"; c.Pos = pos(9) })}},
-			want: Problem{Pos: pos(9), Node: "a-claim-survives-a-restart", Rule: "doubled-id", Detail: "doubled-id: also at x.md:1"},
+			want: Problem{Pos: pos(9), Node: "a-claim-survives-a-restart", Rule: "doubled-id", Detail: "doubled-id: also at x.yaml:1"},
 		},
 		{
 			name: "a program procedure that names the go test of its own selector",
@@ -239,28 +214,28 @@ func TestTheOtherRules(t *testing.T) {
 			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "code-in-text", Detail: "code-in-text: procedure names code: TestAClaimAtTheTimeLimitStays"},
 		},
 		{
-			name: "a check with no claim",
-			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { c.Claim = "" })}},
+			name: "a check whose claim is only a dash",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { c.Claim = "-" })}},
 			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "no-claim", Detail: "no-claim: the check has no claim"},
 		},
 		{
-			name: "a check with no procedure",
-			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { c.ProcedureText = "" })}},
-			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "no-procedure", Detail: "no-procedure: the check has no procedure"},
+			name: "a claim of two sentences on one line",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { c.Claim = "The daemon reads the claim. It deletes no claim." })}},
+			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "bad-claim", Detail: "bad-claim: a claim is one sentence"},
 		},
 		{
-			name: "a procedure that is not program, query or agent",
-			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { c.Procedure = "programm" })}},
-			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "bad-procedure", Detail: `bad-procedure: "programm" is not program, query or agent`},
+			name: "a program check whose job is only spaces",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { program("The program starts the daemon again.")(c); c.Test.Job = "   " })}},
+			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "no-job", Detail: "no-job: a program check names the job that runs its test"},
 		},
 		{
-			name: "an agent check with a test part",
-			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { c.Test = &Test{Job: "go-checks"} })}},
-			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "test-on-non-program", Detail: "test-on-non-program: an agent check names no runner, selector or job"},
+			name: "a program check whose runner is only spaces",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) { program("The program starts the daemon again.")(c); c.Test.Runner = "   " })}},
+			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "no-test", Detail: "no-test: a program check names its runner and its selector"},
 		},
 		{
-			name: "a term with no definition",
-			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(nil)}, Terms: []Term{{ID: "work-unit", Name: "work unit", Pos: pos(9)}}},
+			name: "a term whose definition is only a dash",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(nil)}, Terms: []Term{{ID: "work-unit", Name: "work unit", Definition: "-", Pos: pos(9)}}},
 			want: Problem{Pos: pos(9), Node: "work-unit", Rule: "bad-term", Detail: "bad-term: a term has a name and a definition"},
 		},
 		{
@@ -315,11 +290,6 @@ func TestTheOtherRules(t *testing.T) {
 			want: Problem{Pos: pos(40), Node: "the-queue", Rule: "bad-component", Detail: `bad-component: parent "legion-to-dispatch" is no component`},
 		},
 		{
-			name: "a component that joins components",
-			tree: Tree{Components: []Component{component("dispatch", nil), component("legion", func(c *Component) { c.Joins = []string{"dispatch"} })}},
-			want: Problem{Pos: pos(20), Node: "legion", Rule: "bad-component", Detail: `bad-component: only a component of kind="interface" joins components`},
-		},
-		{
 			name: "two components that are each other's parent",
 			tree: Tree{Components: []Component{
 				component("dispatch", func(c *Component) { c.Parent = "legion" }),
@@ -338,6 +308,38 @@ func TestTheOtherRules(t *testing.T) {
 			}},
 			want: Problem{Pos: pos(40), Node: "one-more-interface", Rule: "bad-interface", Detail: `bad-interface: joins "legion-to-dispatch", which is no component`},
 		},
+		{
+			name: "a program check whose runner has no word",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) {
+				program("The program reads the claim.")(c)
+				c.Test.Runner = "---"
+			})}},
+			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "no-test", Detail: "no-test: a program check names its runner and its selector"},
+		},
+		{
+			name: "a program check whose selector has no word",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) {
+				program("The program reads the claim.")(c)
+				c.Test.Selector = "---"
+			})}},
+			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "no-test", Detail: "no-test: a program check names its runner and its selector"},
+		},
+		{
+			name: "a program check whose job has no word",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) {
+				program("The program reads the claim.")(c)
+				c.Test.Job = "---"
+			})}},
+			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "no-job", Detail: "no-job: a program check names the job that runs its test"},
+		},
+		{
+			name: "a procedure that names its own bare Go test",
+			tree: Tree{Statements: []Statement{leaf(nil)}, Checks: []Check{check(func(c *Check) {
+				program("The program runs Test.")(c)
+				c.Test.Selector = "example.com/acme/daemon Test"
+			})}},
+			want: Problem{Pos: pos(5), Node: "a-restart-keeps-the-claim", Rule: "code-in-text", Detail: "code-in-text: procedure names code: Test"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -349,8 +351,6 @@ func TestTheOtherRules(t *testing.T) {
 	}
 }
 
-// A purpose of one sentence is valid, also on two lines and with a dot inside a word: the controls
-// of the two-sentence rows of TestTheOtherRules.
 func TestAPurposeOfOneSentenceIsValid(t *testing.T) {
 	t.Parallel()
 	for _, purpose := range []string{
@@ -358,20 +358,17 @@ func TestAPurposeOfOneSentenceIsValid(t *testing.T) {
 		"It keeps each message\nuntil its session reads it.",
 		"It keeps version 1.2 of each message for Node.js clients",
 	} {
-		tree := Tree{Components: []Component{{ID: "dispatch", Name: "Dispatch", Purpose: purpose, Pos: Position{File: "x.md", Line: 1}}}}
+		tree := Tree{Components: []Component{{ID: "dispatch", Name: "Dispatch", Purpose: purpose, Pos: Position{File: "x.yaml", Line: 1}}}}
 		if problems := Validate(tree, Options{}); len(problems) != 0 {
 			t.Errorf("purpose %q: %+v, want none", purpose, problems)
 		}
 	}
 }
 
-// The white space after a stop is each of the 29 code points that Python's \s matches, where
-// ste-lint splits a line into its sentences: each one ends the first of two sentences of a purpose.
-// A format character that Python's \s does not match, such as U+200B, ends none.
 func TestEachWhiteSpaceThatSteLintSplitsAtEndsASentence(t *testing.T) {
 	t.Parallel()
 	purpose := func(between rune) []Component {
-		return []Component{{ID: "dispatch", Name: "Dispatch", Purpose: "It keeps each issue." + string(between) + "It keeps each result.", Pos: Position{File: "x.md", Line: 1}}}
+		return []Component{{ID: "dispatch", Name: "Dispatch", Purpose: "It keeps each issue." + string(between) + "It keeps each result.", Pos: Position{File: "x.yaml", Line: 1}}}
 	}
 	for _, space := range []rune{
 		0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680,
@@ -389,9 +386,6 @@ func TestEachWhiteSpaceThatSteLintSplitsAtEndsASentence(t *testing.T) {
 	}
 }
 
-// R5: "A statement that other statements support still has checks of its own." With a check of
-// its own, the served statement of servedTree is valid: the control of the supported-without-check
-// row of TestTheOtherRules.
 func TestAServedStatementWithACheckOfItsOwnIsValid(t *testing.T) {
 	t.Parallel()
 	if problems := Validate(servedTree(true), Options{}); len(problems) != 0 {
@@ -399,10 +393,8 @@ func TestAServedStatementWithACheckOfItsOwnIsValid(t *testing.T) {
 	}
 }
 
-// servedTree is a statement with one child and a statement that serves it, each leaf with a check,
-// and a check of the served statement's own when checked is true.
 func servedTree(checked bool) Tree {
-	pos := func(line int) Position { return Position{File: "x.md", Line: line} }
+	pos := func(line int) Position { return Position{File: "x.yaml", Line: line} }
 	check := func(id, serves string, line int) Check {
 		return Check{
 			ID: id, Serves: serves, Claim: "The daemon reads the claim.", ProcedureText: "An agent reads the claims.",
@@ -423,8 +415,6 @@ func servedTree(checked bool) Tree {
 	return tree
 }
 
-// A program check of another runner than go keeps its selector as its runner writes it: the go
-// selector rule judges a go check alone.
 func TestAnotherRunnersSelectorIsItsOwn(t *testing.T) {
 	t.Parallel()
 	tree := Tree{
@@ -440,12 +430,11 @@ func TestAnotherRunnersSelectorIsItsOwn(t *testing.T) {
 	}
 }
 
-// Validate sorts its problems by file, line, node and rule, whatever order the rules find them in.
 func TestValidateSortsItsProblems(t *testing.T) {
 	t.Parallel()
 	tree, parseProblems := Parse(map[string][]byte{
-		"b.md": []byte(":::requirement{#leaf-two}\nA leaf.\n:::\n"),
-		"a.md": []byte(":::requirement{#leaf-one kind=\"behavior\"}\nA leaf in cmd/listener.\n:::\n"),
+		"b.yaml": specFile(t, Statement{ID: "leaf-two", Kind: KindBehavior, Parent: "a-missing-parent", Text: "A leaf."}),
+		"a.yaml": specFile(t, Statement{ID: "leaf-one", Kind: KindBehavior, Text: "A leaf in cmd/listener."}),
 	})
 	if len(parseProblems) != 0 {
 		t.Fatal(parseProblems)
@@ -455,13 +444,51 @@ func TestValidateSortsItsProblems(t *testing.T) {
 	for _, p := range got {
 		keys = append(keys, p.Pos.File+" "+p.Node+" "+p.Rule)
 	}
-	want := []string{"a.md leaf-one code-in-text", "a.md leaf-one leaf-without-check", "b.md leaf-two bad-kind", "b.md leaf-two leaf-without-check"}
+	want := []string{"a.yaml leaf-one code-in-text", "a.yaml leaf-one leaf-without-check", "b.yaml leaf-two leaf-without-check", "b.yaml leaf-two no-parent"}
 	if !reflect.DeepEqual(keys, want) {
 		t.Errorf("Validate order %q, want %q", keys, want)
 	}
 }
 
-// parseDir parses every spec file directly in dir and fails the test on a parse problem.
+func TestJudgeHoldsTheProblemsOfParseAndOfValidate(t *testing.T) {
+	t.Parallel()
+	tree, problems := Judge(map[string][]byte{
+		"b.yaml": []byte("---\ntype: requirement\nid: broken\nkind: behavior\ntext:\n  - Legion keeps the claim of an issue.\nnote: a key no node takes\n"),
+		"a.yaml": []byte(""),
+	}, Options{})
+	var keys []string
+	for _, p := range problems {
+		keys = append(keys, fmt.Sprintf("%s:%d %s %s", p.Pos.File, p.Pos.Line, p.Node, p.Rule))
+	}
+	want := []string{"a.yaml:1 - no-node", "b.yaml:1 broken leaf-without-check", "b.yaml:1 broken schema"}
+	if !reflect.DeepEqual(keys, want) {
+		t.Errorf("Judge problems %q, want %q", keys, want)
+	}
+	if _, ok := tree.StatementByID("broken"); !ok || len(tree.Statements) != 1 {
+		t.Errorf("Judge tree %+v, want the one statement broken", tree.Statements)
+	}
+}
+
+func TestAClaimOfOneSentenceIsValid(t *testing.T) {
+	t.Parallel()
+	for _, claim := range []string{
+		"Version 2.1 of the daemon reads the claim of an issue.",
+		"The daemon reads the claim of each Node.js client.",
+		"The daemon reads the claim of an issue after it starts again",
+	} {
+		tree := Tree{
+			Statements: []Statement{{ID: "a-claim-survives-a-restart", Text: "Legion keeps each claim.", Kind: KindBehavior}},
+			Checks: []Check{{
+				ID: "a-restart-keeps-the-claim", Serves: "a-claim-survives-a-restart", Claim: claim,
+				ProcedureText: "An agent reads the claims.", FailingExample: "A daemon with no store.", Subject: SubjectCode, Procedure: ProcedureAgent,
+			}},
+		}
+		if problems := Validate(tree, Options{}); len(problems) != 0 {
+			t.Errorf("claim %q: %+v, want none", claim, problems)
+		}
+	}
+}
+
 func parseDir(t *testing.T, dir string) Tree {
 	t.Helper()
 	tree, problems := Parse(readFiles(t, dir))
@@ -471,13 +498,9 @@ func parseDir(t *testing.T, dir string) Tree {
 	return tree
 }
 
-// A required text with no letter and no digit is a missing one, in each place where a rule of
-// Validate asks for a text: a statement's text, a check's claim, procedure and failing example, a
-// component's name and purpose, and a term's name and definition. Each row gives the one problem
-// that an empty text gives, for each of three empty shapes.
 func TestATextWithNoLetterOrDigitIsMissing(t *testing.T) {
 	t.Parallel()
-	pos := Position{File: "x.md", Line: 1}
+	pos := Position{File: "x.yaml", Line: 1}
 	tree := func() Tree {
 		return Tree{
 			Statements: []Statement{{ID: "a-claim-survives-a-restart", Text: "Legion keeps each claim.", Kind: KindBehavior, Pos: pos}},

@@ -1,13 +1,9 @@
+/** @stack real the sidebar's badges are counts the server computes over the issues and asks the row
+ *  seeds, and the row asserts the exact set of requests the page makes of that server */
 import { createAsk, createIssue, createProject } from "./api";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { asUser } from "./users";
-
-/**
- * What the navigation shows in the two configurations the `iphone` project is part of. The row
- * below is read on a desktop and in the phone drawer, and a stubbed row runs in one
- * configuration only - `stub` or `stub-phone`, never both - so it stays here. The rest of this
- * family, the phone badge among it, is in `nav.stub.e2e.ts`.
- */
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
 
@@ -37,9 +33,6 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  // The sidebar must never fan out per issue. The one sanctioned per-issue request on the
-  // Inbox is each ask card's `GET /issues/{key}/subscribers` (`AskRecipients`, for `Reaches N`),
-  // which is the card's, not the navigation's, so the recorder leaves it out.
   const issueRequests: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -67,14 +60,58 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     await expect(navigation.locator('a[href="/projects/OPS"]')).toContainText("1");
     await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();
     await expect(navigation.getByRole("link", { name: /^(CORE|OPS)-\d+/ })).toHaveCount(0);
-    // The Inbox makes no per-issue read of its own either: the list is one `GET /inbox`, and
-    // the reading pane (INFRA-575) draws the selected question from the row it already holds.
-    // Only a question written as a decision block has its issue read, for the one field the
-    // live document is handed - whether the issue is closed (`DecisionBody` in
-    // `ReadingPane.tsx`). These three are ordinary questions, so the pane reads no issue and
-    // the navigation's one read stands alone.
     await expect.poll(() => issueRequests).toEqual(["?pinned=true"]);
     await page.screenshot({ path: testInfo.outputPath("projects-sidebar.png"), fullPage: true });
+  } finally {
+    await context.close();
+  }
+});
+
+test("a project name with no break in it wraps inside its rail entry", async ({ browser }) => {
+  const name = `Platform${"Infrastructure".repeat(5)}`;
+  await createProject({ key: "LONG", name });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    const navigation = page.getByRole("navigation", { name: "Navigation" });
+    const words = navigation.locator('a[href="/projects/LONG"]').getByText(name, { exact: true });
+    await expect(words).toBeVisible();
+    const read = await words.evaluate((element) => ({
+      fits: element.scrollWidth <= element.clientWidth + 1,
+      railFits: (() => {
+        const rail = element.closest("nav");
+        return rail !== null && rail.scrollWidth <= rail.clientWidth + 1;
+      })(),
+    }));
+    expect(read).toEqual({ fits: true, railFits: true });
+  } finally {
+    await context.close();
+  }
+});
+// SLOW(>=2s): seeding sixteen projects to overflow the sidebar and walking every Tab stop on /.
+test("the sidebar navigation box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await Promise.all(
+    Array.from({ length: 16 }, (_unused, index) =>
+      createProject({ key: `NAV${index + 1}`, name: `Project ${index + 1}` })
+    )
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/");
+    const box = page.locator('aside[aria-label="Navigation"] > div');
+    await expect(box, "the desktop sidebar navigation box is not drawn").toBeVisible();
+    await expect(
+      box.getByRole("link", { name: "Project 16" }),
+      "the sidebar navigation box does not hold its project links"
+    ).toBeVisible();
+    await expectRunsPast(box, "the sidebar navigation box", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 200 });
+    expectNoUnnamedScrollStop({ "sidebar navigation at 1280": stops });
   } finally {
     await context.close();
   }

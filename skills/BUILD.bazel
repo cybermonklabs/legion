@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+all_files()
+
+workspace_sources(name = "tree")
+
+filegroup(
+    name = "skill_files",
+    srcs = glob(["*/SKILL.md"]),
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+)
+
+exports_files(
+    ["dispatch-first/SKILL.md"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

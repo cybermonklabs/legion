@@ -14,26 +14,6 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 
-/**
- * Tearing an editor down leaves nothing that can draw it (INFRA-2409).
- *
- * `Editor.destroy()` runs every plugin's cleanup before its own, and a `$ctx` plugin's cleanup
- * removes its slice, so the commonmark presets' mark attributes - `inlineCodeAttr` among them -
- * are gone while the ProseMirror view is still live and still mounted. Every mark's `toDOM` reads
- * its slice as it draws, so anything that redraws the view in that window throws
- * `Context "<slice>" not found, do you forget to inject it?` out of whichever call drew it: in
- * Dispatch that is a React effect, so the page's error boundary shows the throw. A host writes
- * its highlights and its reference titles from effects of its own, and React runs a child's
- * cleanup after the parent's, so such a write lands exactly in that window.
- *
- * `ProofEditorHandle.destroy` therefore destroys the view before the editor, and every
- * host-facing write answers a destroyed view by doing nothing.
- *
- * These tests own their teardown rather than borrowing `withMarksEditor`'s, which destroys the
- * handle itself: what the second call to `destroy` does is one of the things under test.
- */
-
-/** A stand-in for the host's reader: a `dispatch://` address or an issue key. */
 function scan(text: string): ReferenceCandidate[] {
   return Array.from(text.matchAll(/dispatch:\/\/[^\s<`]+|\b[A-Z]+-\d+\b/g), (match) => ({
     end: match.index + match[0].length,
@@ -42,19 +22,31 @@ function scan(text: string): ReferenceCandidate[] {
   }));
 }
 
-const CORE_1: ReferenceTarget = { href: "dispatch://CORE-1", title: "CORE-1 Fix the thing" };
+const CORE_1: ReferenceTarget = {
+  href: "dispatch://CORE-1",
+  label: "CORE-1, In progress, Fix the thing",
+  status: "in_progress",
+  title: "CORE-1",
+};
 
-function references(targets: Record<string, ReferenceTarget | null>): EditorReferences {
-  return { mentions: new Map(), onKeys: () => {}, scan, targets: new Map(Object.entries(targets)) };
+function statusMark(document: Document, status: string): Element {
+  const mark = document.createElement("i");
+  mark.dataset.statusMark = status;
+  return mark;
 }
 
-/** A spec as Dispatch stores one: the address is a link whose text is its own address, written
- *  as code, so the title the editor draws over it is drawn inside the `inlineCode` mark. */
+function references(targets: Record<string, ReferenceTarget | null>): EditorReferences {
+  return {
+    mentions: new Map(),
+    onKeys: () => {},
+    scan,
+    statusMark,
+    targets: new Map(Object.entries(targets)),
+  };
+}
+
 const BODY = "Linked: [`dispatch://CORE-1`](dispatch://CORE-1) and `--window` after it.\n";
 
-/** The editor `createProofEditor` builds over `BODY`, with the host's reference titles drawn,
- *  configured as Dispatch's margin configures it, as the package's other editor tests are
- *  (`./marks-editor.ts`). `run` is handed the handle and tears it down itself. */
 async function withTornDownEditor(
   run: (editor: ProofEditorHandle) => void | Promise<void>,
   options: Partial<CreateProofEditorOptions> = {}
@@ -76,10 +68,6 @@ async function withTornDownEditor(
     try {
       await run(handle);
     } finally {
-      // The editor's own teardown runs after the view's, and `destroy` is what answers for it.
-      // It is awaited while this window is still open, because its plugins read the DOM as they
-      // go: left to settle after `withDomWindow` closed the window, its throw would stand in for
-      // whatever `run` reported. A `run` that never destroyed the handle is torn down here.
       await handle.destroy();
     }
   });
@@ -89,13 +77,10 @@ test("destroy takes the view down before the ctx that draws it", async () => {
   await withTornDownEditor((handle) => {
     const { view } = handle;
     const title = view.dom.querySelector("code > a.dispatch-reference");
-    expect(title?.textContent).toBe("CORE-1 Fix the thing");
+    expect(title?.textContent).toBe(" CORE-1");
 
     void handle.destroy();
 
-    // The slices every mark draws itself from are gone the moment the editor is destroyed, so a
-    // view that outlived it would throw `Context "inlineCodeAttr" not found` out of its next
-    // redraw - which is the crash this guards against.
     const inlineCode = view.state.schema.marks.inlineCode;
     expect(() => inlineCode.spec.toDOM?.(inlineCode.create(), true)).toThrow(
       'Context "inlineCodeAttr" not found, do you forget to inject it?'
@@ -121,7 +106,6 @@ test("a host write that lands after destroy draws nothing and throws nothing", a
         widgets: [],
       })
     ).not.toThrow();
-    // A host whose own teardown runs twice asks the editor twice.
     expect(() => handle.destroy()).not.toThrow();
   });
 });
@@ -151,7 +135,6 @@ test("every other write on the handle does nothing after destroy, and says so", 
       expect(handle.retypeBlock(blockId, "ask")).toBe(false);
       expect(handle.setBlockAttributes(blockId, {})).toBe(false);
       expect(handle.blockMenuItems()).toEqual([]);
-      // A menu item the host read before the teardown and ran after it.
       expect(() => staleMenuItem?.run()).not.toThrow();
     },
     { blockSchema: serverBlockSchema }

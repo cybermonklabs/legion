@@ -75,10 +75,10 @@ import datetime
 import json
 import sys
 
-# The one message every paced lane writes when its wake runs: a role process launch ("launch"),
-# the relaunch of a process whose plugin is stale ("plugin-refresh"), and the catch-up notice an
-# outbox row holds ("catch-up"). All three write the same fields, so one pass over the log reads
-# every lane.
+
+
+
+
 MESSAGE = "supervise: wake ran"
 
 
@@ -212,8 +212,8 @@ def print_windows(wakes, by_claim, window):
             continue
         print(session, wake["at"].isoformat(), (wake["at"] + window).isoformat())
         printed += 1
-        # The wakes are in time order, so the first window printed opens the span and the last
-        # closes it: the two times to give gateway-uncached-by-organization.py.
+
+
         first = first or wake["at"]
         last = wake["at"] + window
     if printed:
@@ -231,8 +231,6 @@ def print_minutes(wakes):
     per_minute = collections.Counter(wake["at"].strftime("%Y-%m-%dT%H:%MZ") for wake in paced)
     for minute in sorted(per_minute):
         print(minute, per_minute[minute])
-    # The earliest of the minutes that hold the most, so a reader who compares one minute with
-    # the rate and burst is pointed at the first minute that reached it.
     highest, count = min(per_minute.items(), key=lambda item: (-item[1], item[0]))
     print("highest paced minute", highest, count)
     named = collections.Counter((wake["rate"], wake["burst"]) for wake in paced)

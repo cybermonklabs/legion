@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
-import { DISPATCH_TEXT_REFERENCES, isIdPrefix } from "@legion/contracts";
+import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 
 import { referenceHref } from "./routes";
 import { readTextReferences } from "./text-references";
 
 const origin = "https://dispatch.test";
+const origins = [origin];
 
-/** The references a reading names, in order of first appearance, as a row's `refs` lists them. */
 function cited(body: string, facts: Parameters<typeof readTextReferences>[1]): string[] {
   const seen = new Set<string>();
-  for (const found of readTextReferences(body, facts).references) {
+  for (const found of readTextReferences(body, facts, { wholeText: true }).references) {
     if (found.reference !== undefined) {
       seen.add(found.reference);
     }
@@ -17,14 +18,10 @@ function cited(body: string, facts: Parameters<typeof readTextReferences>[1]): s
   return [...seen];
 }
 
-/** The references a reading reads in a code context, in order of first appearance and each
- *  once, as a row's `inCode` lists them. A reference the text also writes outside code is none
- *  of them: that occurrence names its party, so the column names only what nothing outside code
- *  names (the server's `inCodeRefs`). */
 function citedInCode(body: string, facts: Parameters<typeof readTextReferences>[1]): string[] {
   const inCode: string[] = [];
   const outside = new Set<string>();
-  for (const found of readTextReferences(body, facts).references) {
+  for (const found of readTextReferences(body, facts, { wholeText: true }).references) {
     if (found.reference === undefined) {
       continue;
     }
@@ -37,57 +34,56 @@ function citedInCode(body: string, facts: Parameters<typeof readTextReferences>[
   return inCode.filter((reference) => !outside.has(reference));
 }
 
-// The reader's half of the shared text table: every row, the ones a bare key, a `#id` or an id
-// prefix writes included, read against what the row says exists. The Go reader `text.Mentions`
-// walks the same rows, so neither where a reference ends nor what it names can change on one
-// side alone.
-test.each(
-  DISPATCH_TEXT_REFERENCES.map((row) => [row.body, row.origin ?? origin, row] as const)
-)("%s cites, read against %s, its row's references", (body, server, row) => {
-  expect(
-    cited(body, {
-      issues: row.issues,
-      items: row.items,
-      origin: server,
-      questions: row.questions,
-    })
-  ).toEqual([...row.refs]);
-});
+test.each(DISPATCH_TEXT_REFERENCES.map((row) => [row.body, row.origin ?? origin, row] as const))(
+  "%s cites, read against %s, its row's references",
+  (body, server, row) => {
+    expect(
+      cited(body, {
+        issues: row.issues,
+        items: row.items,
+        origins: [server],
+        questions: row.questions,
+      })
+    ).toEqual([...row.refs]);
+  }
+);
 
-// The `inCode` column of the same table, row for row: which of a row's references a fenced
-// block, an indented block or a code span holds. The Go reader is held to the very same column
-// (`TestExtractMatchesTheSharedTextTable`), so where a code context begins and ends cannot
-// change on one side alone - and that is what decides, on both, who a write is delivered to.
-test.each(
-  DISPATCH_TEXT_REFERENCES.map((row) => [row.body, row.origin ?? origin, row] as const)
-)("%s reads, against %s, its row's references in code", (body, server, row) => {
-  expect(
-    citedInCode(body, {
-      issues: row.issues,
-      items: row.items,
-      origin: server,
-      questions: row.questions,
-    })
-  ).toEqual([...(row.inCode ?? [])]);
-});
+test.each(DISPATCH_TEXT_REFERENCES.map((row) => [row.body, row.origin ?? origin, row] as const))(
+  "%s reads, against %s, its row's references in code",
+  (body, server, row) => {
+    expect(
+      citedInCode(body, {
+        issues: row.issues,
+        items: row.items,
+        origins: [server],
+        questions: row.questions,
+      })
+    ).toEqual([...(row.inCode ?? [])]);
+  }
+);
 
-// A body that writes the same reference inside code and outside it marks each occurrence on its
-// own, which is what keeps the party that body names a delivering one (`draftParties`).
 test("each occurrence of a reference is marked where it stands", () => {
   const { references } = readTextReferences(
     "Run `dispatch://role/reviewer` and ask dispatch://role/reviewer about it.",
-    { origin }
+    { origins }
   );
 
   expect(references.map((found) => found.inCode)).toEqual([true, false]);
 });
 
-// What a caller that has asked the server nothing would have to ask: the distinct keys, whether
-// a `#id` is there, and each reference whose id is written short. A hook starts exactly these.
+test("a key right after a leading byte order mark stands alone in a whole text only", () => {
+  const body = "\ufeffCORE-1 is next.";
+  expect(readTextReferences(body, { origins }).references).toEqual([]);
+  const whole = readTextReferences(body, { origins }, { wholeText: true });
+  expect(whole.references.map(({ start, text }) => ({ start, text }))).toEqual([
+    { start: 1, text: "CORE-1" },
+  ]);
+});
+
 test("a reading answers what it would have to ask before it has asked anything", () => {
   const { needs, references } = readTextReferences(
     "Both CORE-1 and ACME-12 are blocked; CORE-1 again, see #q2 and dispatch://CORE-1/ask/2a7f1c90.",
-    { origin }
+    { origins }
   );
 
   expect(needs).toEqual({
@@ -95,7 +91,6 @@ test("a reading answers what it would have to ask before it has asked anything",
     prefixes: ["dispatch://CORE-1/ask/2a7f1c90"],
     questions: true,
   });
-  // Nothing is resolved yet, and every candidate says so.
   expect(references.map(({ form, text, unresolved }) => ({ form, text, unresolved }))).toEqual([
     { form: "key", text: "CORE-1", unresolved: true },
     { form: "key", text: "ACME-12", unresolved: true },
@@ -106,28 +101,23 @@ test("a reading answers what it would have to ask before it has asked anything",
 });
 
 test("a text with nothing to resolve asks nothing", () => {
-  const { needs, references } = readTextReferences("Tied to dispatch://CORE-1 here.", { origin });
+  const { needs, references } = readTextReferences("Tied to dispatch://CORE-1 here.", { origins });
 
   expect(needs).toEqual({ keys: [], prefixes: [], questions: false });
   expect(references.map((found) => found.reference)).toEqual(["dispatch://CORE-1"]);
   expect(references[0].unresolved).toBe(false);
 });
 
-// The pills under a draft read it through this reader, each reference with the page it opens
-// (`draft-pills.tsx`). A project's own page is no node a text can name, so a pasted URL of it
-// cites nothing and gets no pill: of a project's pages, only its documents are references.
 test("Composer ignores a pasted project page URL because only documents are references", () => {
-  expect(cited(`${origin}/projects/CORE`, { origin })).toEqual([]);
+  expect(cited(`${origin}/projects/CORE`, { origins })).toEqual([]);
 });
 
-// A project's document is a reference whether the draft pastes its page's URL or writes its
-// address, and the page its pill opens is the document's own.
 test("Composer preserves a project document reference with its document page href", () => {
   for (const body of [
     `${origin}/projects/CORE/documents/design-notes`,
     "dispatch://CORE/artifact/design-notes",
   ]) {
-    const { references } = readTextReferences(body, { origin });
+    const { references } = readTextReferences(body, { origins });
     expect(
       references.map(({ reference, route }) => ({
         href: route === undefined ? undefined : referenceHref(route),
@@ -143,8 +133,6 @@ test("Composer preserves a project document reference with its document page hre
   }
 });
 
-// The id prefix pattern, which the server spells `text.IsIDPrefix`: a hex digit and seven or
-// more hex digits and hyphens, read without case, and never a whole uuid.
 test.each([
   ["2a7f1c90", true],
   ["2A7F1C90", true],
@@ -158,17 +146,8 @@ test.each([
   expect(isIdPrefix(value)).toBe(expected);
 });
 
-/** A wall-clock budget, not one of the machine-sensitive waits this package's defaults cover
- *  (`web/src/__tests__/setup.ts`): the regression the rows that read it guard, catastrophic
- *  backtracking, costs minutes rather than milliseconds, so a budget far above what any loaded
- *  pod spends on a single pass fails a rewrite that backtracks and nothing else. */
 const BACKTRACKING_BUDGET_MS = 2_000;
 
-// A body near the server's 1 MiB request cap that trails a reference with a run of closing
-// parentheses, alone or between the emphasis delimiters the trim also drops, still cites that
-// reference, and a long run of closers followed by anything else is read in one pass too. The
-// bound is generous for a loaded machine: a trim that rescans the run for every start, as an
-// end-anchored regular expression does, takes over ten seconds on the 64 KiB body alone.
 test.each([
   ["parentheses", `dispatch://CORE-1${")".repeat(1 << 20)}`, ["dispatch://CORE-1"]],
   [
@@ -184,10 +163,7 @@ test.each([
   ["parentheses then a letter", `dispatch://CORE-1${")".repeat(1 << 16)}x`, []],
 ] as const)("a reference trailed by %s is read in one pass", (_name, body, refs) => {
   const start = performance.now();
-  const found = cited(body, { origin });
-  // These four rows read 0.08 s, 0.06 s, 0.04 s and 0.00 s idle on a 2-core pod, and 0.14 s,
-  // 0.13 s, 0.10 s and 0.00 s loaded; the budget is 12 times the slowest loaded reading, so no
-  // loaded pod can fail it by being slow.
+  const found = cited(body, { origins });
   expect(performance.now() - start).toBeLessThan(BACKTRACKING_BUDGET_MS);
   expect(found).toEqual([...refs]);
 });

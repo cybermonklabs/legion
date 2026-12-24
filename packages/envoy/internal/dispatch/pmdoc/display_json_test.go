@@ -3,16 +3,17 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 )
 
-// The display tree a response carries is ReadForDisplay's own tree as the wire encoding writes
-// it, encoded once and kept by the text it was read from, so two readers of one comment are
-// served the same bytes. The read mints no block id, so a second read of one text is the same
-// bytes without a generator being held still for it.
 func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	t.Parallel()
 	const markdown = "A **bold** line nothing else in this package reads.\n"
@@ -32,11 +33,6 @@ func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	}
 }
 
-// The cache the display trees are kept in holds at most what it is given room for, and the least
-// recently read entry is the one that leaves. The cache itself is shared (bytelru), which has its
-// own tests; this one holds the trees to the bound DisplayCacheBytes promises, under the key this
-// package builds. What each tree is charged against that bound, its array, its key and its entry
-// (displayCacheEntrySize), is TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound's.
 func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	t.Parallel()
 	const limit int64 = 64
@@ -49,7 +45,6 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	if _, held := cache.Get(first); !held {
 		t.Fatalf("the first tree left while the cache still had room")
 	}
-	// Reading the first put the second at the back, so the third evicts it.
 	cache.Put(third, make(json.RawMessage, 32))
 	if _, held := cache.Get(second); held {
 		t.Errorf("the least recently read tree stayed")
@@ -66,12 +61,66 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	}
 }
 
-// A search snippet's tree is the snippet read for display with the match marked: the sentinels
-// are gone from the text and the words between them carry DisplayHighlightMark.
+//nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
+func TestDisplayTreeLongestKeptFillsTheCacheInForce(t *testing.T) {
+	for _, bound := range []int64{1024, 2048} {
+		t.Run(fmt.Sprint(bound), func(t *testing.T) {
+			useEmptyDisplayCache(t, bound)
+			first := TextSum("A tree to evict.")
+			PutStoredDisplayTree(first, DisplayLatest, json.RawMessage(`{}`))
+			sum := TextSum("A tree that fills the cache.")
+			tree := make(json.RawMessage, DisplayTreeLongestKept())
+			PutStoredDisplayTree(sum, DisplayLatest, tree)
+			if _, held := HeldDisplayTree(first, DisplayLatest); held {
+				t.Error("a tree stayed beside an entry that should fill the cache")
+			}
+			if kept, held := HeldDisplayTree(sum, DisplayLatest); !held || len(kept) != len(tree) || displayCache().Held() != bound {
+				t.Fatalf("the longest kept tree: held=%t length=%d charge=%d, want length=%d charge=%d",
+					held, len(kept), displayCache().Held(), len(tree), bound)
+			}
+			larger := TextSum("One byte too large.")
+			PutStoredDisplayTree(larger, DisplayLatest, make(json.RawMessage, len(tree)+1))
+			if _, held := HeldDisplayTree(larger, DisplayLatest); held {
+				t.Error("a tree one byte past the longest kept tree was kept")
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // the child changes the process's Go memory limit.
+func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
+	const child = "PMDOC_DISPLAY_CACHE_LIMIT_CHILD"
+	if os.Getenv(child) != "1" {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse$")
+		command.Env = append(os.Environ(), child+"=1", "GOMEMLIMIT=4GiB")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("first-use memory limit: %v\n%s", err, output)
+		}
+		return
+	}
+
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
+	const markdown = "Only this child reads this display tree."
+	tree := DisplayJSON(markdown, DisplayLatest)
+	if len(tree) == 0 {
+		t.Fatal("the first display read returned no tree")
+	}
+	if got := displayCacheBound(); got != 128<<20 {
+		t.Fatalf("display cache bound = %d, want %d after setting the Go limit before first use", got, 128<<20)
+	}
+	debug.SetMemoryLimit(8 << 30)
+	if got := displayCacheBound(); got != 128<<20 {
+		t.Errorf("display cache bound changed after first use: %d, want %d", got, 128<<20)
+	}
+	if held, ok := HeldDisplayTree(TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
+		t.Error("the first display tree was not kept")
+	}
+}
+
 func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
-	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop)
+	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop, DisplayLatest)
 	var root struct {
 		Content []struct {
 			Content []struct {
@@ -105,9 +154,35 @@ func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	}
 }
 
-// A headline the window cut is balanced by SearchSnippet before DisplaySnippetJSON reads it, so
-// the palette is shown no delimiter the parser would have paired across the cut. The headline is
-// ts_headline's for this source (fragment_test.go, "a long body cut in the middle of prose").
+func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	for _, test := range []struct {
+		name, markdown, start, stop string
+		highlighted                 []string
+	}{
+		{name: "an empty start", markdown: "Keep the " + stop + "astrolabe here", stop: stop},
+		{
+			name:        "an empty stop",
+			markdown:    "Keep the " + start + "astrolabe here",
+			start:       start,
+			highlighted: []string{"astrolabe here"},
+		},
+		{name: "both empty", markdown: "Keep the astrolabe here"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop, DisplayLatest)
+			text, highlighted := readHTMLSnippet(t, tree)
+			if text != "Keep the astrolabe here" {
+				t.Errorf("the snippet %q reads %q, want its text without the sentinel: %s", test.markdown, text, tree)
+			}
+			if !slices.Equal(highlighted, test.highlighted) {
+				t.Errorf("the snippet %q highlights %q, want %q: %s", test.markdown, highlighted, test.highlighted, tree)
+			}
+		})
+	}
+}
+
 func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -116,7 +191,7 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 		"after it for the rest of the week until friday comes around again"
 	headline := "eight nine ten eleven twelve thirteen fourteen fifteen sixteen the new " + start + "anchor" + stop +
 		" build today** and then more words after it for the rest"
-	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop), start, stop)
+	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest).Markdown, start, stop, DisplayLatest)
 	if bytes.Contains(tree, []byte("**")) {
 		t.Errorf("the cut's unmatched delimiter reached the tree: %s", tree)
 	}
@@ -125,15 +200,12 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 	}
 }
 
-// snippetRun is one text node of a snippet tree's first paragraph: its text, the href of its link
-// mark where it has one, and whether it carries DisplayHighlightMark.
 type snippetRun struct {
 	text        string
 	href        string
 	highlighted bool
 }
 
-// snippetRuns decodes a one-paragraph snippet tree into its runs.
 func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	t.Helper()
 	var root struct {
@@ -171,13 +243,6 @@ func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	return runs
 }
 
-// A search that matched a link's address marks that address in the link's href as well as in its
-// words: ts_headline reads `[dispatch://CORE-1](dispatch://CORE-1)`, which is how a document
-// stores the autolink `<dispatch://CORE-1>`, as words like any other. The headlines below are
-// PostgreSQL 18's own for these sources searched for CORE with headlineOptions (measured
-// 2026-11-14). Only the words carry the highlight: the href is the address itself, so
-// the browser still reads it as a reference, and the sentinels in it start and stop nothing, so
-// the words after the link stay plain.
 func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -200,8 +265,8 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			snippet := SearchSnippet(test.headline, test.source, start, stop)
-			tree := DisplaySnippetJSON(snippet, start, stop)
+			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest).Markdown
+			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest)
 			var text, highlighted strings.Builder
 			linked := false
 			for _, run := range snippetRuns(t, tree) {
@@ -230,10 +295,6 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 	}
 }
 
-// No sentinel survives into a snippet's tree, wherever in the markdown the query matched: every
-// attribute a reading fills from the text - an address, a caption, a title, a code block's
-// language, inline HTML, a footnote's label - is shown the reader as something other than marked
-// words, so the highlight is taken out of it rather than drawn.
 func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
@@ -247,9 +308,135 @@ func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 		"A <span title=\"" + marked + "\">x</span> here",
 		"A note[^" + marked + "].\n\n[^" + marked + "]: The " + marked + " note.\n",
 	} {
-		tree := DisplaySnippetJSON(markdown, start, stop)
+		tree := DisplaySnippetJSON(markdown, start, stop, DisplayLatest)
 		if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
 			t.Errorf("a sentinel of %q reached the tree: %s", markdown, tree)
 		}
+	}
+}
+
+func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	const details = "<details>\n<summary>Notes</summary>\nThe <b>zqai</b> rig\n</details>"
+	for _, test := range []struct{ name, snippet, text string }{
+		{
+			name:    "a block of HTML set back into its headline",
+			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest).Markdown,
+			text:    details,
+		},
+		{
+			name:    "a short body whose headline stands in it as it is",
+			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest).Markdown,
+			text:    "<p>Use the zqai rig</p>",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree := DisplaySnippetJSON(test.snippet, start, stop, DisplayLatest)
+			if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
+				t.Errorf("a sentinel of %q reached the tree: %s", test.snippet, tree)
+			}
+			text, highlighted := readHTMLSnippet(t, tree)
+			if text != test.text {
+				t.Errorf("the snippet %q reads %q, want %q: %s", test.snippet, text, test.text, tree)
+			}
+			if want := []string{"zqai"}; !slices.Equal(highlighted, want) {
+				t.Errorf("the snippet %q highlights %q, want %q: %s", test.snippet, highlighted, want, tree)
+			}
+		})
+	}
+}
+
+func readHTMLSnippet(t *testing.T, tree []byte) (string, []string) {
+	t.Helper()
+	type node struct {
+		Type  string `json:"type"`
+		Text  string `json:"text"`
+		Attrs struct {
+			Value string `json:"value"`
+		} `json:"attrs"`
+		Marks []struct {
+			Type string `json:"type"`
+		} `json:"marks"`
+		Content []node `json:"content"`
+	}
+	var root node
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the snippet tree %s: %v", tree, err)
+	}
+	var text strings.Builder
+	var highlighted []string
+	var walk func(node)
+	walk = func(current node) {
+		switch current.Type {
+		case "html":
+			text.WriteString(current.Attrs.Value)
+		case "text":
+			text.WriteString(current.Text)
+		}
+		for _, mark := range current.Marks {
+			if mark.Type == DisplayHighlightMark {
+				highlighted = append(highlighted, current.Text)
+			}
+		}
+		for _, child := range current.Content {
+			walk(child)
+		}
+	}
+	walk(root)
+	return text.String(), highlighted
+}
+
+func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	const footer = `<!-- legion: {"session":"s1","phase":"retro"} -->`
+	for _, tc := range []struct {
+		name, snippet, wantText, wantHighlighted string
+	}{
+		{
+			name:            "block footer",
+			snippet:         "Keep the " + start + "astrolabe" + stop + " here\n\n" + footer,
+			wantText:        "Keep the astrolabe here",
+			wantHighlighted: "astrolabe",
+		},
+		{
+			name:            "inline footer",
+			snippet:         "Keep the " + start + "astrolabe" + stop + " " + footer + " here",
+			wantText:        "Keep the astrolabe  here",
+			wantHighlighted: "astrolabe",
+		},
+		{
+			name:            "sentinels inside dropped comment",
+			snippet:         "Keep the " + start + "astrolabe" + stop + " <!-- " + start + "legion" + stop + `: {"session":"s1","phase":"retro"} --> here`,
+			wantText:        "Keep the astrolabe  here",
+			wantHighlighted: "astrolabe",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodyTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayBody)
+			if bytes.Contains(bodyTree, []byte(`"type":"html"`)) {
+				t.Errorf("DisplayBody snippet kept an html node: %s", bodyTree)
+			}
+			if bytes.Contains(bodyTree, []byte("legion:")) || bytes.Contains(bodyTree, []byte(start)) || bytes.Contains(bodyTree, []byte(stop)) {
+				t.Errorf("DisplayBody snippet leaked footer or sentinel: %s", bodyTree)
+			}
+			var text, highlighted strings.Builder
+			for _, run := range snippetRuns(t, bodyTree) {
+				text.WriteString(run.text)
+				if run.highlighted {
+					highlighted.WriteString(run.text)
+				}
+			}
+			if text.String() != tc.wantText || highlighted.String() != tc.wantHighlighted {
+				t.Errorf("DisplayBody snippet text=%q highlighted=%q, want text=%q highlighted=%q: %s",
+					text.String(), highlighted.String(), tc.wantText, tc.wantHighlighted, bodyTree)
+			}
+
+			latestTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayLatest)
+			if !bytes.Contains(latestTree, []byte(`"type":"html"`)) {
+				t.Errorf("DisplayLatest snippet dropped its html node: %s", latestTree)
+			}
+		})
 	}
 }

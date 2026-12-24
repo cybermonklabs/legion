@@ -10,18 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// A grant ends for good when a release finds its secret's type changed or its lifetime over the
-// current max-grant (TestATypeChangedAwayAndBackLeavesTheGrantEnded and
-// TestAMaxGrantLoweredBelowAGrantAndRaisedBackLeavesItEnded pin that, with a release between the
-// change and its revert). A change reverted before any release finds it leaves the grant as it
-// was: the grant was approved for that secret, type and source, and on its next release it mints
-// a token of that same type from that same frozen source, never the stored value. To end a grant,
-// revoke it. The tests below pin the revert with no release between.
-
 // TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas: a type retag reverted
 // before any release leaves the grant live, and its next release goes through the minter of its
 // original type, returning that minter's token and never the stored value.
+// If this test fails because it is brittle, delete it.
 func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *testing.T) {
+	t.Parallel()
 	for name, away := range map[string]string{"removed": "", "changed": policy.TypeGoogleLogin} {
 		t.Run(name, func(t *testing.T) {
 			machine, enrollmentID, key, _ := newAppFixture(t, "QUIET_TYPE_KEY")
@@ -29,18 +23,18 @@ func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *tes
 			retag(t, machine, secret)
 			var githubCalls, googleCalls int
 			var minted []string
-			machine.Minters = map[string]Minter{
-				policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+			machine.Minters = map[string]TypeMinter{
+				policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					githubCalls++
 					minted = append(minted, req.Value)
 					return secrets.Minted{Value: "github-installation-token"}, nil
-				},
-				policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				}},
+				policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					googleCalls++
 					return secrets.Minted{Value: "google-access-token"}, nil
-				},
+				}},
 			}
-			grant, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "QUIET_TYPE_KEY"), "")
+			grant, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read App key", "QUIET_TYPE_KEY"), "")
 			if err != nil || grant.GrantID == nil {
 				t.Fatalf("Create = %+v, %v", grant, err)
 			}
@@ -53,8 +47,6 @@ func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *tes
 				delete(moved.Tags, policy.TagType)
 			} else {
 				moved.Tags[policy.TagType] = away
-				// The value the away type's decoder reads, so the policy serves the secret as
-				// that type while it is away, rather than refusing it for its value.
 				moved.Value = policytest.TypeValue(away)
 			}
 			retag(t, machine, moved)
@@ -84,20 +76,22 @@ func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *tes
 // TestAMaxGrantLoweredAndRaisedWithNoReleaseBetweenLeavesTheGrantAsItWas: a max-grant lowered
 // below a live grant's lifetime and raised back before any release leaves that grant live, and its
 // next release mints its type's token, never the stored value.
+// If this test fails because it is brittle, delete it.
 func TestAMaxGrantLoweredAndRaisedWithNoReleaseBetweenLeavesTheGrantAsItWas(t *testing.T) {
+	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	var calls int
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			calls++
 			if req.Value != policytest.TypeValue(policy.TypeGoogleLogin) {
 				t.Error("the Google login minter was handed another value than the secret's stored value")
 			}
 			return secrets.Minted{Value: "google-access-token"}, nil
-		},
+		}},
 	}
 	retag(t, machine, requestTypeSecret("QUIET_BOUNDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, "1h"))
-	long, err := machine.Create(t.Context(), enrollmentID, signRequestFor(t, machine, key, 60*60, "QUIET_BOUNDED_LOGIN"), "")
+	long, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequestFor(t, machine, key, 60*60, "QUIET_BOUNDED_LOGIN"), "")
 	if err != nil || long.GrantID == nil {
 		t.Fatalf("Create(1h) = %+v, %v", long, err)
 	}

@@ -1,0 +1,34 @@
+kind: Added
+body: |-
+  Dispatch keeps a record of each search for 90 days: each search of `GET /api/v1/search`,
+  `GET /api/v1/search/results` and `GET /api/v2/search-results`, and each search the answerer
+  makes for an answer run (source `answerer`). A record holds its source, its caller as the
+  access log names it, its client (the `User-Agent`; for the answerer, the asking request's), the
+  words (their first 1,000 UTF-16 units, with `words_cut` where they were longer, as an answerer
+  search's can be), the filters, the page, the ranked results by kind and id with no text, why its meaning
+  half fell back to keywords (`no_embedder`, `embed_timeout`, `embed_cancelled`, `embed_failed`,
+  or `meaning_timeout` where the meaning statement reached its bound and the one keyword read
+  after it ran, whether it answered that read's hits or `503 SEARCH_TIMEOUT`), the vector set
+  that answered, each step's time and outcome, its status and the HTTP status its route answered,
+  and the version of the search pipeline that answered it. Each of the three search answers carries
+  the record's id as `search_id`, an optional member a client
+  may ignore. `POST /api/v1/search-records/{id}/opened-hits`, and its `/api/v2` path, stores a hit
+  the caller opened from its own search at its rank, and refuses `404 SEARCH_RECORD_NOT_FOUND`,
+  `403 SEARCH_RECORD_NOT_YOURS` and `409 OPENED_HIT_NOT_AT_RANK`. `GET /api/v1/search-records`,
+  and `GET /api/v2/search-records`, gives a signed-in caller the records it may see, under the
+  rules that hold every other record (by the projects a record's filters name, and by its caller
+  where that is a person or a session), of a window of at
+  most 24 hours, which `from` and `to` name and without which it refuses
+  `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`,
+  page by page from a position on `searched_at,id`, each with the hits opened from it, kept by
+  caller kind, client prefix, source, keywords-only, fallback reason and status, and
+  `real_callers=true` keeps the searches of people, agent sessions and the answerer alone; a result
+  the reader may not see is listed by its rank alone. The maintenance sweep deletes a record and
+  its opened hits 90 days after the search, at most 1,000 a pass, and
+  `envoy_dispatch_search_record_failures_total` counts the records that could not be stored, while
+  each such search answers as it would have. The search routes stay reads, so a read-only token
+  still searches, and its searches are recorded too. Migration `20261130120654_search_records`
+  creates the two new tables.
+time: 2026-11-30T14:39:05Z
+custom:
+    Issue: INFRA-5536

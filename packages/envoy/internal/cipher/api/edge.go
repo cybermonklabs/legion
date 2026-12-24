@@ -2,15 +2,19 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"authelia.com/provider/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -46,6 +50,8 @@ type Edge struct {
 	// Now is the clock the edge's health cache reads (cachedPing); nil means time.Now.
 	// cmd/cipherd leaves it nil. A test sets it to hold the cache's one-second window still.
 	Now func() time.Time
+	// PingTimeout bounds one ping of the edge's health cache (cachedPing); zero means healthPingTimeout.
+	PingTimeout time.Duration
 }
 
 // edgeLoginKeyPrefix opens the key of every per-login bucket the edge spends, so a key the edge
@@ -101,15 +107,17 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		edgeDeps.DeviceLogin = edge.DeviceLogin(login.LoginDevice)
 	}
 	edgeDeps.TokenHooks = edgeTokenHooks(deps.TokenHooks, edge.WorkspaceDomains)
-	// The edge's GET /healthz is public, so it answers from the database ping through a
-	// one-second cache (cachedPing): a caller on the internet costs the database at most one
-	// ping a second per pod however often it asks, and a failing database writes one line a ping,
-	// which is why the edge's server sets pingLogsItself.
 	now := time.Now
 	if edge.Now != nil {
 		now = edge.Now
 	}
-	edgeDeps.DatabasePing = (&cachedPing{ping: deps.pingDatabase, now: now, port: answer.PortEdge}).result
+	edgeDeps.DatabasePing = (&cachedPing{
+		ping:    deps.pingDatabase,
+		now:     now,
+		port:    answer.PortEdge,
+		timeout: edge.PingTimeout,
+		timers:  deps.timers(),
+	}).result
 	limits := DefaultLauncherLimits
 	if deps.LauncherLimits != nil {
 		limits = *deps.LauncherLimits
@@ -118,8 +126,6 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	if deps.TokenLimit != nil {
 		token = *deps.TokenLimit
 	}
-	// The gates have refused every request edgeClientAddress reads no address from before a
-	// bucket is reached, so the answer dropped here is never false.
 	address := func(r *http.Request) string { address, _ := edgeClientAddress(r); return address }
 	launchers := newLauncherLimiter(limits, address)
 	device := DefaultEdgeDeviceLimit
@@ -136,6 +142,7 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		loginKeyByAddress: true,
 		verificationURI:   edge.VerificationURL,
 		pingLogsItself:    true,
+		clock:             deps.timers(),
 	}
 	for _, route := range routes() {
 		pattern := route.Method + " " + route.Pattern
@@ -153,9 +160,6 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 				next(w, r)
 				return
 			}
-			// A gate refuses before any bucket is spent, so at whatever rate a caller on the
-			// internet chooses: its refusal is counted with port="edge" and writes no refusal
-			// line (the edge's access log, outside this mux, still writes its request's line).
 			answer.FromContext(r.Context()).NoteQuiet()
 		})
 	}
@@ -165,8 +169,26 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 // reports whether the handler may: the caller's address and the body's form (edgeFormGate), and
 // then that the person the request object's login_hint names is no person of the Workspace
 // (refuseWorkspaceLogin). Each refusal comes before any bucket is spent or any row is written.
+// It also requires exactly one device scope, machine or dispatch (edgeDeviceScope).
 func edgeDeviceGate(edge Edge, w http.ResponseWriter, r *http.Request) bool {
-	return edgeFormGate(w, r) && !refuseWorkspaceLogin(w, r.PostForm.Get("request"), edge.WorkspaceDomains)
+	return edgeFormGate(w, r) && edgeDeviceScope(w, r.PostForm) &&
+		!refuseWorkspaceLogin(w, r.PostForm.Get("request"), edge.WorkspaceDomains)
+}
+
+// edgeDeviceScope reports whether form names one device scope, machine or dispatch, by the one
+// rule the broker's device route reads it with (machine.DeviceScope), and answers its refusal,
+// 400 invalid_scope SCOPE_INVALID in that route's words, when it does not.
+func edgeDeviceScope(w http.ResponseWriter, form url.Values) bool {
+	if _, err := machine.DeviceScope(form); err != nil {
+		var refusal *oauth.Refusal
+		if errors.As(err, &refusal) {
+			oauth.WriteRefusal(w, refusal)
+			return false
+		}
+		writeInternal(w, "read a device login's scope", err)
+		return false
+	}
+	return true
 }
 
 // edgeTokenGate is what the edge checks of a token request before its handler runs, and reports
@@ -175,11 +197,22 @@ func edgeDeviceGate(edge Edge, w http.ResponseWriter, r *http.Request) bool {
 // grant it does not take is 400 unsupported_grant_type, naming EDGE_GRANT_REFUSED, before any
 // bucket is spent: the pod's, the workflow run's and the Google trades are the deployment's
 // own, and their callers reach the broker on its own address.
+//
+// Like every gate refusal, these write no refusal line (RegisterEdge's NoteQuiet), but one: a
+// refused grant whose parsed form carries delegation fields (delegationFields) writes the
+// registered-session delegation's refusal line, with no verified actor and the subject the
+// provider's line would name (oauth.DelegationLogSubject), since every refused delegation names
+// its code, actor and subject. A form the gate could not parse identifies no grant and writes
+// nothing.
 func edgeTokenGate(_ Edge, w http.ResponseWriter, r *http.Request) bool {
 	if !edgeFormGate(w, r) {
 		return false
 	}
 	if !edgeGrant(r.PostForm) {
+		if delegationFields(r.PostForm) {
+			slog.Warn("broker: registered-session delegation refused at the edge",
+				"code", "EDGE_GRANT_REFUSED", "actor", "unverified", "subject", oauth.DelegationLogSubject(r.PostForm))
+		}
 		oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, OAuthError: "unsupported_grant_type", Code: "EDGE_GRANT_REFUSED",
 			Message: "the broker's edge takes the device code, a refresh token and the trade of one of its own access tokens with no actor token, and no other grant"})
 		return false
@@ -212,10 +245,13 @@ func edgeFormGate(w http.ResponseWriter, r *http.Request) bool {
 // edgeGrant reports whether form, a token request's, is one of the grants an agent outside the
 // deployment trades at the edge: one grant_type, which is the device code, a refresh token, or
 // the RFC 8693 trade of one of the broker's own access tokens (subject_token_type
-// urn:ietf:params:oauth:token-type:access_token, given once) with no actor token or actor token
-// type at all. Every other grant, every other subject token type, an actor of any kind and a
-// parameter given twice are refused.
+// urn:ietf:params:oauth:token-type:access_token, given once). No grant may carry delegation
+// fields (delegationFields), so the provider never sees them from the edge. Every other grant,
+// every other subject token type and a parameter given twice are refused.
 func edgeGrant(form url.Values) bool {
+	if delegationFields(form) {
+		return false
+	}
 	grants := form["grant_type"]
 	if len(grants) != 1 {
 		return false
@@ -225,20 +261,26 @@ func edgeGrant(form url.Values) bool {
 		return true
 	case oauth2.GrantTypeTokenExchange:
 		types := form[oauth.FormSubjectTokenType]
-		_, actor := form["actor_token"]
-		_, actorType := form["actor_token_type"]
-		return len(types) == 1 && types[0] == oauthwire.SubjectTokenTypeAccessToken && !actor && !actorType
+		return len(types) == 1 && types[0] == oauthwire.SubjectTokenTypeAccessToken
 	}
 	return false
 }
 
+// delegationFields reports whether form, a token request's, carries a field of registered-session
+// delegation: an actor token, an actor token type, or the registered-session subject token type.
+func delegationFields(form url.Values) bool {
+	_, actor := form["actor_token"]
+	_, actorType := form["actor_token_type"]
+	return actor || actorType || slices.Contains(form[oauth.FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession)
+}
+
 // refuseWorkspaceLogin writes 400 invalid_request EDGE_WORKSPACE_LOGIN and reports true when the
-// request object compact claims a login_hint that is no person outside the Workspace
-// (outsidePerson). It reads the claim without verifying the object's signature
-// (record.ClaimedLoginHint, which reads it as the verifier does), which costs no signature check
-// and no bucket: a refusal only ever refuses the caller who sent it, and the object the gate
-// passes is verified as on the broker's own address. An object it cannot read, or one claiming
-// no login_hint, is the handler's to refuse, as it is there.
+// request object's login_hint names no person outside the Workspace (outsidePerson). It reads the
+// hint with the compact parse alone (record.ClaimedLoginHint), without verifying the signature
+// and without spending replay or any bucket, so the hint authenticates nobody and can only refuse.
+// A request it does not refuse passes to the handler with nothing the gate read, and the handler
+// spends its buckets and verifies the request object in full before it opens a login. An object
+// this gate cannot read, or one with no login_hint, is the handler's to refuse.
 func refuseWorkspaceLogin(w http.ResponseWriter, compact string, domains []string) bool {
 	login := record.CanonicalLogin(record.ClaimedLoginHint(compact))
 	if login == "" || outsidePerson(login, domains) {
@@ -262,17 +304,25 @@ func outsidePerson(login string, domains []string) bool {
 // whose operator, the person who approved it, is no person outside the Workspace (outsidePerson)
 // is refused 400 invalid_grant EDGE_WORKSPACE_LOGIN before hooks.Before runs, so it moves no
 // credential's expiry and issues nothing: a person of the Workspace opens and uses machine logins
-// on the broker's own address alone, wherever the login was opened. A trade of one of the broker's
-// own access tokens (hooks.Trade) is refused 400 invalid_request: EDGE_WORKSPACE_LOGIN for a device
+// on the broker's own address alone, wherever the login was opened. An operator claim that is no
+// string names no person, and is refused so too. A trade of one of the broker's own access tokens
+// (hooks.Trade) is refused 400 invalid_request: EDGE_WORKSPACE_LOGIN for a device
 // login's token whose person is no person outside the Workspace, and EDGE_GRANT_REFUSED for a
 // token the device login's client was not issued. The library already refuses the exchange's
 // client a trade of a token its own trades minted (a Google machine's, a person sign-in's, a
 // session's); the client check holds the edge to the device login's tokens without resting on
-// that rule. Every other request runs hooks as the broker's own address runs them.
+// that rule. Every other request runs hooks as the broker's own address runs them, a login
+// whose other claims do not read among them: hooks.Before answers it (machine.loginOf), so a
+// malformed credential_id ends the login invalid_grant here as there.
 func edgeTokenHooks(hooks oauth.TokenHooks, domains []string) oauth.TokenHooks {
 	before := hooks.Before
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		if operator, _ := extra["operator"].(string); !outsidePerson(operator, domains) {
+		login, err := oauthwire.ReadClaims(extra)
+		var malformed *oauthwire.ClaimsError
+		if err != nil && !errors.As(err, &malformed) {
+			return err
+		}
+		if !outsidePerson(login.Operator, domains) {
 			return &oauth.Refusal{Status: http.StatusBadRequest, OAuthError: "invalid_grant", Code: "EDGE_WORKSPACE_LOGIN",
 				Message: "the broker's edge serves the machine login of a person outside the Workspace only; a person of the Workspace uses a machine login on the broker's own address"}
 		}

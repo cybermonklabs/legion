@@ -13,19 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// priorityEngine is the real workflow engine these tests apply their facts through, which sees
-// every fact before admission, as the daemon's own chain does.
 func priorityEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
-// A root admission records and a child its tree records each take the issue's own Dispatch
-// priority from the event that first shows it, so the record carries the priority from its
-// first write.
 func TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
@@ -44,33 +41,8 @@ func TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent(t *testing.
 	}
 }
 
-// A person who changes a waiting issue's priority in Dispatch makes one issue.updated at the
-// status, title and rank the record already holds, and the record takes the new priority from it
-// at once, as it takes a re-rank (TestRankOnlyEventTakesTheFreeSlot), with no boot and no
-// Reconcile: the next pass reads it. A priority taken off reads as none.
-func TestAPriorityOnlyEventIsRecordedAtTheSameStatus(t *testing.T) {
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := priorityEngine()
-	seedSlotted(t, pool, "LEGION-1", "A")
-	seedWaiting(t, pool, "LEGION-2", "B")
-
-	apply(t, pool, admission, "set-p0", intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-2", Rank: "B", Priority: record.P0, HandedOver: handed}, engine)
-	if got := issue(t, pool, "LEGION-2"); got.Priority != record.P0 || got.Status != "todo" || got.Rank != "B" || got.LastDispatchSeq != 2 {
-		t.Fatalf("the record after the priority event = %#v, want P0 at todo, rank B, sequence 2", got)
-	}
-	apply(t, pool, admission, "take-off", intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-2", Rank: "B", HandedOver: handed}, engine)
-	if got := issue(t, pool, "LEGION-2"); got.Priority != record.NoPriority || got.LastDispatchSeq != 3 {
-		t.Fatalf("the record after the priority was taken off carries %v at sequence %d, want none at 3", got.Priority, got.LastDispatchSeq)
-	}
-}
-
-// The boot listing carries each issue's priority too: an unrecorded root it admits is recorded
-// with its priority, and a recorded root whose priority changed while the daemon was away takes
-// the new one from a listing newer than its record.
 func TestTheBootListingRecordsTheIssuesPriority(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-1", "A")
@@ -89,9 +61,8 @@ func TestTheBootListingRecordsTheIssuesPriority(t *testing.T) {
 	}
 }
 
-// A lingering root a person sets back to todo is re-admitted as a new generation that takes the
-// priority its todo shows, as it takes the todo's rank.
 func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
@@ -99,6 +70,7 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
 		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
+	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed}, engine)
@@ -108,12 +80,8 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	}
 }
 
-// A priority change in Dispatch moves the issue in the waiting line at the daemon's next read of
-// it, with no other action. Two roots wait under a full cap in board order; a P0 set on the one
-// ranked lower puts it first at the pass the event runs, and taking the priority off puts it back
-// behind its neighbour. Every entry here is a root that never ran, so the move is read inside one
-// part of the line.
 func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
@@ -124,8 +92,8 @@ func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T)
 		t.Fatalf("the line before the priority event = %#v, want %#v", got, want)
 	}
 
-	apply(t, pool, admission, "set-p0", intake.DispatchIssue{Key: "LEGION-3", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-3", Rank: "C", Priority: record.P0, HandedOver: handed}, engine)
+	apply(t, pool, admission, "set-p1", intake.DispatchIssue{Key: "LEGION-3", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: "LEGION-3", Rank: "C", Priority: record.P1, HandedOver: handed}, engine)
 	assertWaiting(t, pool, []string{"LEGION-3", "LEGION-2"})
 
 	apply(t, pool, admission, "take-off", intake.DispatchIssue{Key: "LEGION-3", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",

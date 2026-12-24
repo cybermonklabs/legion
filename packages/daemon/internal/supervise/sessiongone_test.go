@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,14 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// sessionStops is a harness whose Envoy clean stops are recorded rather than sent, over a claim
-// walked to ready: its registration is the session the stop must name.
 func sessionStops(t *testing.T) (*harness, *[]string) {
 	t.Helper()
 	return sessionStopsOf(t, queuedClaim())
 }
 
-// sessionStopsOf is sessionStops over the queued claim c; the walks drive c's token.
 func sessionStopsOf(t *testing.T, c Claim) (*harness, *[]string) {
 	t.Helper()
 	h := newBareHarness(t)
@@ -33,8 +31,6 @@ func sessionStopsOf(t *testing.T, c Claim) (*harness, *[]string) {
 	return h, stopped
 }
 
-// wantStops is the clean stops a row recorded against the ones it wants, failing with what went
-// wrong in words: no stop where one is owed, a stop where none is, or more than one.
 func wantStops(t *testing.T, got, want []string) {
 	t.Helper()
 	switch {
@@ -48,11 +44,8 @@ func wantStops(t *testing.T, got, want []string) {
 	}
 }
 
-// A closed stream says nothing about the process that opened it: a daemon restart closes every
-// one of them while the agents run on, and stopping those sessions would unseat live roles. So the
-// clean stop of a claim's Envoy session follows the probe's verdict, never the close, and it
-// carries the session the claim registered.
 func TestTheSessionStopFollowsTheProbeNotTheClosedStream(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		probe runtime.ObservationKind
@@ -76,10 +69,8 @@ func TestTheSessionStopFollowsTheProbeNotTheClosedStream(t *testing.T) {
 	}
 }
 
-// The other runtime reaches the same judgement without a stream at all: under Kubernetes the
-// launcher reports its child's exit (shimwire.LauncherState.LastExit), which the sandbox runtime
-// observes as gone, so that claim's session is stopped too.
 func TestALauncherReportedExitStopsTheSession(t *testing.T) {
+	t.Parallel()
 	h, stopped := sessionStops(t)
 	h.reach(StateReady)
 
@@ -90,9 +81,8 @@ func TestALauncherReportedExitStopsTheSession(t *testing.T) {
 	}
 }
 
-// A claim whose agent never registered holds no session, so its death stops nothing: there is no
-// registration in the listener to end.
 func TestADeathBeforeAnyRegistrationStopsNoSession(t *testing.T) {
+	t.Parallel()
 	h, stopped := sessionStops(t)
 	h.launch()
 	h.connect()
@@ -105,23 +95,9 @@ func TestADeathBeforeAnyRegistrationStopsNoSession(t *testing.T) {
 	}
 }
 
-// The clean stop deletes the registration the Envoy listener holds for the session id, whichever
-// process wrote it last, so a claim that records a session another claim recorded first sends no
-// stop when its process ends (sessionGone, plan E's t-e-54): that claim's live process can be the
-// last writer, as after a rollback, and the stop would delete its registration. The boot suspends
-// such a claim, and a death ends one as well; neither sends a stop, and each says so in the line
-// of a claim that does not hold its session. A store that does not answer whose claim the name is
-// held for sends none either, and says so in a line of its own at Warn, since that claim may well
-// hold its session. Across the same restart, a claim holding its own session is stopped as
-// before, once, with neither line (R9).
-//
-// The controls (the pull request records the runs): sessionGone sending the stop without asking
-// the hold, as cybermonklabs/legion#4088 wrote it, records a stop of ses_implementer in the first
-// three rows; one line for both answers, as 24f9841a08 wrote it, fails the store row's line.
 func TestAClaimThatDoesNotHoldItsSessionSendsNoStopOfIt(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
-	// dies is the probe's verdict of a death, whose relaunch resumes the recorded session and so
-	// is refused by the same hold, with refused the error that relaunch must answer.
 	dies := func(refused func(error) bool) func(h *harness) {
 		return func(h *harness) {
 			h.t.Helper()
@@ -134,13 +110,11 @@ func TestAClaimThatDoesNotHoldItsSessionSendsNoStopOfIt(t *testing.T) {
 	const unheld = "no clean stop of the Envoy session of a claim that does not hold it"
 	const unanswered = "no clean stop of the Envoy session: the store did not answer whether the claim holds it"
 	for _, row := range []struct {
-		name string
-		// before is what changes in the store between the claim's registration and the restart.
+		name   string
 		before func(h *harness)
 		end    func(h *harness)
 		want   []string
-		// line is the log line the row's withheld stop writes, "" for none.
-		line string
+		line   string
 	}{
 		{
 			name:   "a death of a claim whose session another claim recorded first",
@@ -196,15 +170,147 @@ func TestAClaimThatDoesNotHoldItsSessionSendsNoStopOfIt(t *testing.T) {
 	}
 }
 
-// The hold check a clean stop asks first runs on a context the decision's end does not cancel
-// (sessionGone): a holder that has not admitted its names since a restart asks the store, and the
-// daemon's stop must not cut that ask short, since sessionStop.send was written so the daemon's
-// stop does not cut a clean stop short. So a restarted holder whose decision's context has ended
-// is still stopped, once.
-//
-// The control (the pull request records the run): the check on the decision's context, as
-// 3bce483568 wrote it, records no stop.
+type holdAsks struct {
+	*memStore
+	asks atomic.Int32
+}
+
+func (s *holdAsks) HoldSessions(ctx context.Context, project string, token claim.Token, holds []Hold) ([]claim.Token, error) {
+	s.asks.Add(1)
+	return s.memStore.HoldSessions(ctx, project, token, holds)
+}
+
+func restartCountingHolds(h *harness, stopped *[]string) func() int {
+	h.t.Helper()
+	counted := &holdAsks{memStore: h.store}
+	h.deps.Store = counted
+	h.restart()
+	*stopped = nil
+	return func() int { return int(counted.asks.Load()) }
+}
+
+const notHeldReason = "session name not its own: session " + session + "\x00"
+
+func wantNoHoldAskedNorStop(t *testing.T, h *harness, asks int, stopped []string) {
+	t.Helper()
+	if asks != 0 {
+		t.Errorf("the suspension asked the store a hold %d times since the restart, want none: its sender read that the claim holds no name it records", asks)
+	}
+	wantStops(t, stopped, nil)
+	if c := h.store.load(h.token); c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator {
+		t.Fatalf("the stored claim is %s by %q, want it suspended by the operator", c.State, c.SuspendedBy)
+	}
+}
+
+func wantHoldAskedAndStop(t *testing.T, asks int, stopped []string) {
+	t.Helper()
+	if asks != 1 {
+		t.Errorf("the suspension asked the store a hold %d times since the restart, want once: a restarted machine has admitted none of the claim's names", asks)
+	}
+	wantStops(t, stopped, []string{session})
+}
+
+func TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop(t *testing.T) {
+	t.Parallel()
+	held := func(t *testing.T, h *harness, request RequestSuspend) {
+		t.Helper()
+		if err := h.handle(request); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the suspension by %q = %v, want it held", request.By, err)
+		}
+	}
+	notHeld := func(h *harness) RequestSuspend { return SuspendSessionNotHeld(h.token, notHeldReason) }
+	for _, row := range []struct {
+		name    string
+		start   func(t *testing.T, h *harness)
+		suspend func(t *testing.T, h *harness, asks func() int) int
+	}{
+		{
+			name:  "an idle claim, suspended where the request arrives",
+			start: func(t *testing.T, h *harness) { h.reach(StateIdle) },
+			suspend: func(t *testing.T, h *harness, _ func() int) int {
+				h.must(notHeld(h))
+				return 0
+			},
+		},
+		{
+			name:  "a working claim, its suspension held and run at its turn's end",
+			start: func(t *testing.T, h *harness) { h.reach(StateWorking) },
+			suspend: func(t *testing.T, h *harness, _ func() int) int {
+				held(t, h, notHeld(h))
+				h.must(StreamTurnEnd{Claim: h.token})
+				return 0
+			},
+		},
+		{
+			name:  "a working claim, its suspension held and run at its deadline",
+			start: func(t *testing.T, h *harness) { h.reach(StateWorking) },
+			suspend: func(t *testing.T, h *harness, _ func() int) int {
+				held(t, h, notHeld(h))
+				h.advance(testStop)
+				return 0
+			},
+		},
+		{
+			name:  "a working claim, its held suspension ended by the stall backstop's replacement",
+			start: func(t *testing.T, h *harness) { h.workingOnATask("implement the plan") },
+			suspend: func(t *testing.T, h *harness, _ func() int) int {
+				held(t, h, notHeld(h))
+				last := h.clock.Now().Add(-backstopBound - time.Minute)
+				stalled := StepRecord{At: last, TurnStartedAt: last, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: last}
+				h.m.steppedAt, h.m.claim.Step = last, stalled
+				h.must(h.backstopOf(last, stalled))
+				return 0
+			},
+		},
+		{
+			name: "a launching claim, its suspension held until its ready",
+			start: func(t *testing.T, h *harness) {
+				h.reach(StateSuspended)
+				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.wantState(StateLaunching)
+				if c := h.claim(); c.Session != session || c.Locator == nil {
+					t.Fatalf("the resumed claim records session %q and process %+v, want its session and the process the resume started", c.Session, c.Locator)
+				}
+			},
+			suspend: func(t *testing.T, h *harness, asks func() int) int {
+				held(t, h, notHeld(h))
+				h.connect()
+				h.register()
+				registered := asks()
+				if registered != 1 {
+					t.Fatalf("the registration on the restarted machine asked the store a hold %d times, want once", registered)
+				}
+				h.ready()
+				return registered
+			},
+		},
+		{
+			name:  "a working claim's held daemon suspension, taken over by the boot's",
+			start: func(t *testing.T, h *harness) { h.reach(StateWorking) },
+			suspend: func(t *testing.T, h *harness, _ func() int) int {
+				held(t, h, RequestSuspend{Claim: h.token, Reason: "the tree lingers", By: SuspendedByDaemon})
+				held(t, h, notHeld(h))
+				if by := h.claim().SuspensionHeldBy; by != SuspendedByOperator {
+					t.Fatalf("the held suspension is %q's, want the boot's operator suspension to have taken it over", by)
+				}
+				h.must(StreamTurnEnd{Claim: h.token})
+				return 0
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h, stopped := sessionStops(t)
+			row.start(t, h)
+			asks := restartCountingHolds(h, stopped)
+			apart := row.suspend(t, h, asks)
+			h.wantState(StateSuspended)
+			wantNoHoldAskedNorStop(t, h, asks()-apart, *stopped)
+		})
+	}
+}
+
 func TestARestartedHoldersStopIsNotCutShortByTheEndOfItsDecision(t *testing.T) {
+	t.Parallel()
 	h, stopped := sessionStops(t)
 	h.reach(StateReady)
 	h.restart()
@@ -216,22 +322,8 @@ func TestARestartedHoldersStopIsNotCutShortByTheEndOfItsDecision(t *testing.T) {
 	wantStops(t, *stopped, []string{session})
 }
 
-// A suspension that ends the claim's process sends the clean stop of its Envoy session, so the
-// listener reads the session gone at once rather than live for the rest of its window, and a
-// message to a released role finds it gone and raises the wake that brings it back. The stop is
-// sent once for each process end: where the runtime's stop has returned (suspendNow,
-// letProcessGoFor, the root's exit), and over a process a report found gone whatever the runtime
-// answered (suspendOverADeadProcess). A death under a held suspension is one end, stopped once by
-// the death and not again by the suspension it ends (died, endHeld). A suspension that ends no
-// process sends nothing, and neither does a stop the runtime refused over a process that may still
-// run: deleting a running agent's registration would leave it unreachable until its next
-// heartbeat.
-//
-// The negative controls are the stop taken out of suspendNow, where the first five rows and the
-// release before the repeated suspension record no stop, and letProcessGoFor ignoring the
-// stop-already-sent argument (cleanStopSent), where the suspension over a process the read found
-// gone and the death under a held release each record two.
 func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
+	t.Parallel()
 	refused := errors.New("the pod would not stop")
 	held := func(t *testing.T, h *harness, by SuspendSource) {
 		t.Helper()
@@ -259,8 +351,6 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		root bool
-		// end drives a claim from queued to the end the row is about, asserting what the row
-		// says of the claim on the way.
 		end  func(t *testing.T, h *harness, stopped *[]string)
 		want []string
 	}{
@@ -269,9 +359,6 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				loc := h.locator()
-				// The stop is dated when the machine tells it, so the runtime must have been asked
-				// to stop the process by then: that is what puts the process's last heartbeat
-				// before the moment the listener deletes under.
 				record, toldFirst := h.m.deps.SessionGone, false
 				h.m.deps.SessionGone = func(s string) {
 					if !slices.ContainsFunc(h.calls("Suspend"), func(c fake.Call) bool { return c.Locator == loc }) {
@@ -376,7 +463,6 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 				if !slices.Equal(*stopped, []string{session}) {
 					t.Fatalf("the release recorded clean stops %v, want %v", *stopped, []string{session})
 				}
-				// The release's own stop is the row before; this row is the suspension after it.
 				*stopped = nil
 				h.must(RequestSuspend{Claim: h.token, Reason: "the operator suspends it", By: SuspendedByOperator})
 				if by := h.claim().SuspendedBy; by != SuspendedByOperator {
@@ -413,6 +499,26 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 				backstop := stalledUnderAHold(t, h)
 				h.rt.FailSuspend(refused)
 				h.must(backstop)
+				h.wantState(StateSuspended)
+			},
+		},
+		{
+			name: "a held suspension a stale address's relaunch ends",
+			end: func(t *testing.T, h *harness, _ *[]string) {
+				h.workingOnATask("implement the plan")
+				held(t, h, SuspendedByOperator)
+				h.observe(runtime.StaleAddress)
+				h.wantState(StateSuspended)
+			},
+			want: []string{session},
+		},
+		{
+			name: "a held suspension a stale address's relaunch ends, whose stop the runtime refuses",
+			end: func(t *testing.T, h *harness, _ *[]string) {
+				h.workingOnATask("implement the plan")
+				held(t, h, SuspendedByOperator)
+				h.rt.FailSuspend(refused)
+				h.observe(runtime.StaleAddress)
 				h.wantState(StateSuspended)
 			},
 		},

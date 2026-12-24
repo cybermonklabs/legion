@@ -1,9 +1,3 @@
-// cmd/cipherd/airlock_settings_test.go
-// The airlock's settings against the REAL compiled broker. Only a profile with a proxy block is
-// carried by the proxy port, so the settings that port cannot run without are needed only when the
-// profiles file holds one. config's own rows prove the check (Config.RequireAirlock); these prove
-// that the boot runs it on the profiles it read, before it binds anything, and that a broker whose
-// profiles hold no proxy block binds no proxy port and still serves its GitHub profiles.
 package main
 
 import (
@@ -19,16 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// githubReadProfile is a GitHub profile of the App secret EXAMPLE_APP with no proxy block: it reads
-// acme-org's contents, and a grant of it is released as the installation token itself.
 const githubReadProfile = `{"name": "EXAMPLE_APP_READ", "source": "EXAMPLE_APP",
 	"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`
 
-// TestMainServesAGitHubProfileWithoutTheAirlock: a deployment whose profiles file holds GitHub
-// profiles and no proxy block, as one that serves GitHub Apps and runs no airlock writes it, starts
-// with none of the airlock's settings, in a cluster and without BROKER_AIRLOCK_CLUSTER_RANGES,
-// binds no proxy port, and releases a grant of its GitHub profile as the token GitHub minted.
+const deelKind = `{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"]}`
+
+const deelKindFile = `{"kinds": [` + deelKind + `], "profiles": []}`
+
 func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
+	t.Parallel()
 	const (
 		podAudience  = "example-broker-pod"
 		service      = "example-service"
@@ -45,21 +38,20 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	writeWhole(t, fakeSecretsFile, `{"secrets": [
-		{"name": "`+testSecretsPrefix+`example-app", "kms_key_id": "`+testSecretsKMSKeyARN+`",
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	writeWhole(t, memorySecretsFile, `{"secrets": [
+		{"name": "`+testSecretsPrefix+`example-app",
 		 "tags": {"owner": "`+service+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`", "`+policy.TagGitHubOwners+`": "acme-org"},
 		 "value": `+string(value)+`}
 	]}`)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	// No BROKER_AIRLOCK_* setting but the stand-in GitHub, and KUBERNETES_SERVICE_HOST set: a
-	// broker that still required the airlock for any profiles file would refuse to start here.
 	broker := startBroker(t, brokerOptions{Env: []string{
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE=" + fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudience,
 		"BROKER_SERVICE_LOGINS=" + service + "=" + loginAccount,
@@ -69,11 +61,9 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 		"KUBERNETES_SERVICE_HOST=" + clusterServiceHost,
 	}})
 	requireHealthy(t, broker.Addr)
-	// The metrics port's line is logged after the proxy port's would be, so once it is in the log
-	// a proxy port the boot bound would be too.
 	broker.MetricsAddr(t)
 	if strings.Contains(broker.Log(), airlockProxyLine) {
-		t.Fatalf("a broker whose profiles hold no proxy block bound a proxy port:\n%s", broker.Log())
+		t.Fatalf("a broker whose profiles file declares no kind bound a proxy port:\n%s", broker.Log())
 	}
 
 	api := podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: podKey, audience: podAudience}
@@ -87,13 +77,8 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 	}
 }
 
-// TestMainRefusesAProxyBlockWithoutTheAirlocksSettings drives the real binary with a profiles file
-// that holds a proxy block and each of the three settings the proxy port cannot run without left
-// out, and asserts it exits non-zero, without ever binding, naming the setting and the profile
-// whose proxy block needs it, and not the GitHub profile beside it, which needs none. The database
-// it is given is unreachable, so a broker that checked the settings after opening the store would
-// fail on the host instead.
-func TestMainRefusesAProxyBlockWithoutTheAirlocksSettings(t *testing.T) {
+func TestMainRefusesAKindWithoutTheAirlocksSettings(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	for _, missing := range airlockProxySettingNames {
 		t.Run(missing, func(t *testing.T) {
@@ -106,21 +91,18 @@ func TestMainRefusesAProxyBlockWithoutTheAirlocksSettings(t *testing.T) {
 			out := runRefusedBroker(t, binary, append(env,
 				"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 				"BROKER_PUBLIC_URL=https://secrets.internal.example",
-				"BROKER_PROFILES_FILE="+profilesFile(t, `{"profiles": [
-					{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"]}}, `+githubReadProfile+`]}`),
+				"BROKER_PROFILES_FILE="+profilesFile(t, `{"kinds": [`+deelKind+`], "profiles": [`+githubReadProfile+`]}`),
 			)...)
-			for _, want := range []string{"BROKER_PROFILES_FILE", "DEEL_API_KEY", "missing " + missing} {
+			for _, want := range []string{"BROKER_PROFILES_FILE declares kind deel", "missing " + missing} {
 				if !strings.Contains(out, want) {
 					t.Fatalf("broker refused, but its output does not say %q: %s", want, out)
 				}
 			}
 			if strings.Contains(out, "EXAMPLE_APP_READ") {
-				t.Fatalf("the refusal names EXAMPLE_APP_READ, a profile with no proxy block: %s", out)
+				t.Fatalf("the refusal names EXAMPLE_APP_READ, a profile behind no kind: %s", out)
 			}
 		})
 	}
 }
 
-// airlockProxySettingNames are the settings airlockEnv gives that the proxy port cannot run
-// without, each one a row of TestMainRefusesAProxyBlockWithoutTheAirlocksSettings.
 var airlockProxySettingNames = []string{"BROKER_AIRLOCK_PROXY_URL", "BROKER_AIRLOCK_CA_CERT_FILE", "BROKER_AIRLOCK_CA_KEY_FILE"}

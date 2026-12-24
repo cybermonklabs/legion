@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The edge shows a Legion agent registry entry only of a session of its issue's project
-// (edgeScope.showsAgentConfirmed). A chosen entry naming an in-house session of PUB under a PRIV issue's three
-// keys (issue, role token and session), as any writer of the registry's bucket can store it, is
-// listed to the outside session by neither listing, its session read answers 404, and it is no
-// replacement of the outside session's own entry, whose replaced_by stays null. A copy of the
-// outside session's own entry stored under another session's key is passed over by the store's
-// listing (legionagents.Store.list), so the outside session is listed once. The control in the same
-// row is the outside session's own entry, which every read answers.
 func TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -99,4 +91,38 @@ func TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject(t *testing.T) {
 		t.Fatalf("decode %s: %v", recorder.Body.String(), err)
 	}
 	requireOnlyOwn("/v1/legion/agents/sessions/"+outside, []listenerwire.LegionAgentAnswer{answer})
+}
+
+func TestAnEdgeAnswersTheRoleReadsAnsweringFlagOnlyOfItsOwnProjects(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	const outside = "ses_role_answering_outside"
+	token := rig.personToken(outside, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
+	for _, project := range []string{"priv", "pub"} {
+		if _, err := rig.agents.PutProject(t.Context(), project, legionagents.Project{Answering: true, UpdatedAt: "2026-11-20T00:00:00Z"}); err != nil {
+			t.Fatalf("state that %s answers: %v", project, err)
+		}
+	}
+	for _, tc := range []struct {
+		role string
+		want bool
+	}{
+		{"legion-priv-priv-7-tester", true},
+		{"legion-pub-pub-7-tester", false},
+	} {
+		path := "/v1/legion/agents/roles/" + tc.role
+		recorder := rig.call(t, http.MethodGet, token, path, "")
+		requireStatus(t, recorder, http.StatusOK, "GET "+path)
+		var answer struct {
+			Entries   []json.RawMessage `json:"entries"`
+			Answering *bool             `json:"answering"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode %s: %v", recorder.Body.String(), err)
+		}
+		if len(answer.Entries) != 0 || answer.Answering == nil || *answer.Answering != tc.want {
+			t.Errorf("GET %s through the edge = %s, want no entries and answering %t", path, recorder.Body.String(), tc.want)
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,23 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// issueRepoCap is the depth the walk has to stop at, held here as the number rather than read
-// from IssueDepthCap: a chain measured by the constant would move with it, and the walk could
-// reach any depth with these tests still passing. It is the same 32-link rule the API's parent
-// cap refuses past and migration 0113's census counts against.
 const issueRepoCap = 32
 
-// issueRepoChainDefault is the default repository of the chain's project. No issue in the chain
-// names a repository of its own, so it is the answer for every issue whose walk finishes, and the
-// wrong answer for every issue whose walk does not.
 const issueRepoChainDefault = "acme/widgets"
 
-// newIssueRepoChain writes a project whose default repository is issueRepoChainDefault and a
-// chain of length issues under it, CORE-1 the root and CORE-n n-1 links below it, and returns
-// the database holding them. The rows go in as SQL because no API write builds a chain this deep
-// (api's refuseParentTooDeep) and migration 0113 refuses to apply while one exists: such a chain
-// is left by a direct database write, or by an earlier release serving against the rollout rule,
-// and that is what the walk has to survive.
 func newIssueRepoChain(t *testing.T, length int) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -59,7 +47,6 @@ func newIssueRepoChain(t *testing.T, length int) *store.Store {
 	return database
 }
 
-// repoName renders a resolved repository in a failure message.
 func repoName(repo *string) string {
 	if repo == nil {
 		return "none"
@@ -67,12 +54,8 @@ func repoName(repo *string) string {
 	return *repo
 }
 
-// The walk IssueRepository runs climbs at most issueRepoCap links, so an issue deeper than that
-// has ancestors it never reads and no repository it can name. The read refuses it rather than
-// answering with the project's default, which the unread ancestors may well override. The issue
-// exactly issueRepoCap links below the root is still answered, so the refusal is the cap's own
-// boundary and not a fixture that fails for every issue.
 func TestIssueRepositoryRefusesAChainPastTheDepthCap(t *testing.T) {
+	t.Parallel()
 	database := newIssueRepoChain(t, issueRepoCap+2)
 	ctx := context.Background()
 
@@ -97,11 +80,8 @@ func TestIssueRepositoryRefusesAChainPastTheDepthCap(t *testing.T) {
 	}
 }
 
-// A parent chain that loops has no root and so no repository to resolve to. The walk runs out of
-// links as it does on a chain past the cap, and the read refuses it for the same reason rather
-// than answering with the project's default. The same issue resolves before the loop is closed,
-// so the refusal is the loop's.
 func TestIssueRepositoryRefusesALoopedParentChain(t *testing.T) {
+	t.Parallel()
 	database := newIssueRepoChain(t, 2)
 	ctx := context.Background()
 
@@ -114,8 +94,6 @@ func TestIssueRepositoryRefusesALoopedParentChain(t *testing.T) {
 			repoName(resolved), issueRepoChainDefault)
 	}
 
-	// CORE-2's parent is CORE-1; making CORE-1's parent CORE-2 closes the loop, which no API
-	// write can do.
 	if _, err := database.Pool.Exec(ctx, `update issues set parent_key = 'CORE-2' where key = 'CORE-1'`); err != nil {
 		t.Fatalf("loop the chain: %v", err)
 	}
@@ -129,13 +107,6 @@ func TestIssueRepositoryRefusesALoopedParentChain(t *testing.T) {
 	}
 }
 
-// mainIssueRepoLateral is main's own SQL, held here letter for letter as the oracle of the
-// comparison below, but for the one read this change moved: the project's default, which main
-// read from the repo_projects row marked is_default, and which is now the project's own
-// default_repo column (migration 20261119000230 copied each such row there). It is a copy of
-// that text, not text built from the package's constants: a lateral built from those would move
-// with them, and the two sides would agree however the resolution rule changed. IssueDepthCap
-// is written as the 32 main spliced into it for the same reason.
 const mainIssueRepoLateral = `
 	left join lateral (
 		with recursive chain as (
@@ -156,21 +127,11 @@ const mainIssueRepoLateral = `
 			) as too_deep
 	) repo on true`
 
-// issueRepoOwnRepo is the repository CORE-100 names as its own: not the default of its project,
-// so an issue resolving to it resolved through the chain and not through the default.
-// issueRepoLoopDefault is project LOOP's own default, which its looped issues must not fall back
-// to.
 const (
 	issueRepoOwnRepo     = "acme/gadgets"
 	issueRepoLoopDefault = "acme/loops"
 )
 
-// newIssueRepoGround is one database holding every case this rule answers differently:
-// project CORE's chain of issueRepoCap+2 issues, whose deepest issue the walk cannot finish and
-// whose issue at the cap it can; CORE-100, which names a repository of its own, and CORE-101
-// below it, which inherits that one; project LOOP, whose two issues are each other's parent
-// though the project has a default the walk must not fall back to; and project BARE, which
-// has no default at all.
 func newIssueRepoGround(t *testing.T) *store.Store {
 	t.Helper()
 	database := newIssueRepoChain(t, issueRepoCap+2)
@@ -196,7 +157,6 @@ func newIssueRepoGround(t *testing.T) *store.Store {
 	`, issueRepoOwnRepo); err != nil {
 		t.Fatalf("write the ground's issues: %v", err)
 	}
-	// Closing the loop is a write no API makes, so it goes in after both rows exist.
 	if _, err := tx.Exec(ctx, `update issues set parent_key = 'LOOP-2' where key = 'LOOP-1'`); err != nil {
 		t.Fatalf("loop LOOP's chain: %v", err)
 	}
@@ -206,9 +166,6 @@ func newIssueRepoGround(t *testing.T) *store.Store {
 	return database
 }
 
-// issueRepoMainAnswer is what main's lateral resolved for the key, rendered as
-// issueRepoSetAnswer renders IssueRepository's answer: "refused" for a chain the walk could not
-// finish, the repository otherwise, "none" for no repository and for a key no issue has.
 func issueRepoMainAnswer(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
 	var resolved *string
@@ -230,10 +187,6 @@ func issueRepoMainAnswer(t *testing.T, database *store.Store, key string) string
 	return repoName(resolved)
 }
 
-// issueRepoSetAnswer is what IssueRepository resolves for the key, rendered the same way. An
-// error that does not name the parent chain fails the test rather than reading as a refusal: a
-// statement broken in any other way would otherwise pass for every key whose chain has no
-// answer.
 func issueRepoSetAnswer(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
 	resolved, err := IssueRepository(context.Background(), database.Pool, key)
@@ -249,12 +202,8 @@ func issueRepoSetAnswer(t *testing.T, database *store.Store, key string) string 
 	return repoName(resolved)
 }
 
-// IssueRepository runs the terms the issue reads run, for one key, so it answers key for key
-// what main's lateral walk of that one chain answered: over a loop, a chain at the cap, a chain
-// past it, an issue that names its own repository, an issue inheriting one from above, a
-// project that has no default, and a key no issue has. The spread check below says the ground
-// still holds all four answers, so an agreement on "none" everywhere cannot pass for one.
 func TestIssueRepositoryAnswersWhatMainsLateralDid(t *testing.T) {
+	t.Parallel()
 	database := newIssueRepoGround(t)
 	seen := map[string]bool{}
 	for _, ground := range []struct{ key, is string }{
@@ -283,13 +232,8 @@ func TestIssueRepositoryAnswersWhatMainsLateralDid(t *testing.T) {
 	}
 }
 
-// An issue's repository is read only from ancestors of its own project: the walk ends at its
-// first ancestor of another project as at a root, and the issue takes its own project's default.
-// BETA-1 sits under ALPHA-1, which names acme/alpha, and takes BETA's default acme/beta. BETA-3's
-// chain leaves BETA and comes back, BETA-3 under ALPHA-2 under BETA-4, and it takes nothing from
-// BETA-4's acme/beta4 either; ALPHA-2 takes nothing from BETA-4, and resolves to ALPHA's default
-// alone. ALPHA-5 under ALPHA-1 and BETA-6 under BETA-5 still inherit, which is the control.
 func TestIssueRepositoryStopsAtTheProjectEdge(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -336,4 +280,192 @@ func TestIssueRepositoryStopsAtTheProjectEdge(t *testing.T) {
 			t.Errorf("%s, %s, resolved to %s, want %s", want.key, want.is, repoName(resolved), want.repo)
 		}
 	}
+}
+
+var issuePriorityStatement = `
+	with recursive subjects as (select unnest($1::text[]) as key), ` + IssuePriorityTerms + `
+	select i.key, ` + IssuePriorityColumns + `
+	from issues i ` + IssuePriorityJoin + `
+	where i.key = any($1)`
+
+func resolvedPriorities(t *testing.T, database *store.Store, keys ...string) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), issuePriorityStatement, keys)
+	if err != nil {
+		t.Fatalf("resolve the priorities of %v: %v", keys, err)
+	}
+	defer rows.Close()
+	answers := map[string]string{}
+	for rows.Next() {
+		var key string
+		var priority *int
+		var source *string
+		if err := rows.Scan(&key, &priority, &source); err != nil {
+			t.Fatalf("scan a resolved priority: %v", err)
+		}
+		switch {
+		case priority == nil && source != nil:
+			t.Errorf("%s resolves no priority but names %s as its source, want neither", key, *source)
+			answers[key] = "none"
+		case priority == nil:
+			answers[key] = "none"
+		case source == nil:
+			answers[key] = fmt.Sprintf("P%d, its own", *priority)
+		default:
+			answers[key] = fmt.Sprintf("P%d from %s", *priority, *source)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("resolve the priorities of %v: %v", keys, err)
+	}
+	return answers
+}
+
+func TestIssuePriorityTermsTakeTheNearestOwnPriorityInAnyProject(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ALPHA")
+	createReferenceProject(t, tx, "BETA")
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, priority, created_by, rank) values
+			('ALPHA-1', 'ALPHA', 1, 'A root at P0', null, 0, '{"kind":"user","id":"alice"}', '00000001'),
+			('ALPHA-2', 'ALPHA', 2, 'Its child', 'ALPHA-1', null, '{"kind":"user","id":"alice"}', '00000002'),
+			('ALPHA-3', 'ALPHA', 3, 'Its grandchild', 'ALPHA-2', null, '{"kind":"user","id":"alice"}', '00000003'),
+			('ALPHA-4', 'ALPHA', 4, 'A middle at P2', 'ALPHA-1', 2, '{"kind":"user","id":"alice"}', '00000004'),
+			('ALPHA-5', 'ALPHA', 5, 'Under the middle', 'ALPHA-4', null, '{"kind":"user","id":"alice"}', '00000005'),
+			('BETA-1', 'BETA', 1, 'Under the grandchild, in another project', 'ALPHA-3', null, '{"kind":"user","id":"alice"}', '00000001'),
+			('BETA-2', 'BETA', 2, 'A root at P1', null, 1, '{"kind":"user","id":"alice"}', '00000002'),
+			('ALPHA-6', 'ALPHA', 6, 'Under a root of another project', 'BETA-2', null, '{"kind":"user","id":"alice"}', '00000006'),
+			('ALPHA-7', 'ALPHA', 7, 'A root with none', null, null, '{"kind":"user","id":"alice"}', '00000007'),
+			('ALPHA-8', 'ALPHA', 8, 'Its child', 'ALPHA-7', null, '{"kind":"user","id":"alice"}', '00000008'),
+			('ALPHA-9', 'ALPHA', 9, 'Its grandchild', 'ALPHA-8', null, '{"kind":"user","id":"alice"}', '00000009')
+	`); err != nil {
+		t.Fatalf("write the issues: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+
+	wants := []struct{ key, resolves, is string }{
+		{"ALPHA-1", "P0, its own", "a root at its own P0"},
+		{"ALPHA-2", "P0 from ALPHA-1", "a child with none under it"},
+		{"ALPHA-3", "P0 from ALPHA-1", "a grandchild two links below it"},
+		{"ALPHA-4", "P2, its own", "a middle at its own P2 under a P0 root"},
+		{"ALPHA-5", "P2 from ALPHA-4", "an issue under that middle, which the nearest priority decides"},
+		{"BETA-1", "P0 from ALPHA-1", "an issue of another project under the grandchild"},
+		{"ALPHA-6", "P1 from BETA-2", "an issue under a root of another project"},
+		{"ALPHA-7", "none", "a root with no priority"},
+		{"ALPHA-8", "none", "its child, on a chain that sets none"},
+		{"ALPHA-9", "none", "its grandchild, on a chain that sets none"},
+	}
+	keys := make([]string, 0, len(wants))
+	for _, want := range wants {
+		keys = append(keys, want.key)
+	}
+	resolved := resolvedPriorities(t, database, keys...)
+	for _, want := range wants {
+		if got := resolved[want.key]; got != want.resolves {
+			t.Errorf("%s, %s, resolves %q, want %q", want.key, want.is, got, want.resolves)
+		}
+	}
+}
+
+func TestIssuePriorityTermsReadNonePastTheDepthCap(t *testing.T) {
+	t.Parallel()
+	database := newIssueRepoChain(t, issueRepoCap+2)
+	if _, err := database.Pool.Exec(context.Background(), `update issues set priority = 0 where key = 'CORE-1'`); err != nil {
+		t.Fatalf("set the chain's root at P0: %v", err)
+	}
+	atCap, pastCap := fmt.Sprintf("CORE-%d", issueRepoCap+1), fmt.Sprintf("CORE-%d", issueRepoCap+2)
+	resolved := resolvedPriorities(t, database, atCap, pastCap)
+	if got := resolved[atCap]; got != "P0 from CORE-1" {
+		t.Errorf("%s, %d links below the P0 root, resolves %q, want P0 from CORE-1", atCap, issueRepoCap, got)
+	}
+	if got := resolved[pastCap]; got != "none" {
+		t.Errorf("%s, %d links below the P0 root, resolves %q, want none", pastCap, issueRepoCap+1, got)
+	}
+}
+
+func descendantText(row IssueDescendant) string {
+	return fmt.Sprintf("%s under %s, %s, depth %d", row.Key, row.Parent, row.Status, row.Depth)
+}
+
+func TestIssueInheritingDescendantRowsStopBelowAnOwnPriority(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ALPHA")
+	createReferenceProject(t, tx, "BETA")
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, priority, status, closed_at, created_by, rank) values
+			('ALPHA-1', 'ALPHA', 1, 'A root at P1', null, 1, 'todo', null, '{"kind":"user","id":"alice"}', '00000001'),
+			('ALPHA-2', 'ALPHA', 2, 'Its child', 'ALPHA-1', null, 'todo', null, '{"kind":"user","id":"alice"}', '00000002'),
+			('ALPHA-3', 'ALPHA', 3, 'A done grandchild', 'ALPHA-2', null, 'done', now(), '{"kind":"user","id":"alice"}', '00000003'),
+			('ALPHA-4', 'ALPHA', 4, 'A child at its own P2', 'ALPHA-1', 2, 'todo', null, '{"kind":"user","id":"alice"}', '00000004'),
+			('ALPHA-5', 'ALPHA', 5, 'Under that child', 'ALPHA-4', null, 'todo', null, '{"kind":"user","id":"alice"}', '00000005'),
+			('BETA-1', 'BETA', 1, 'A grandchild in another project', 'ALPHA-2', null, 'todo', null, '{"kind":"user","id":"alice"}', '00000001'),
+			('BETA-2', 'BETA', 2, 'Under it', 'BETA-1', null, 'todo', null, '{"kind":"user","id":"alice"}', '00000002'),
+			('ALPHA-6', 'ALPHA', 6, 'Under it at its own P0', 'BETA-1', 0, 'todo', null, '{"kind":"user","id":"alice"}', '00000006')
+	`); err != nil {
+		t.Fatalf("write the issues: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+
+	rows, err := IssueInheritingDescendantRows(ctx, database.Pool, "ALPHA-1")
+	if err != nil {
+		t.Fatalf("read the descendants of ALPHA-1 that take its priority: %v", err)
+	}
+	got := make([]string, 0, len(rows))
+	for _, row := range rows {
+		got = append(got, descendantText(row))
+	}
+	want := []string{
+		"ALPHA-2 under ALPHA-1, todo, depth 1",
+		"ALPHA-3 under ALPHA-2, done, depth 2",
+		"BETA-1 under ALPHA-2, todo, depth 2",
+		"BETA-2 under BETA-1, todo, depth 3",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the descendants of ALPHA-1 that take its priority are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	for _, key := range []string{"BETA-2", ""} {
+		rows, err := IssueInheritingDescendantRows(ctx, database.Pool, key)
+		if err != nil {
+			t.Fatalf("read the descendants of %q that take its priority: %v", key, err)
+		}
+		if rows == nil || len(rows) != 0 {
+			t.Errorf("the descendants of %q that take its priority are %v, want []", key, rows)
+		}
+	}
+
+	t.Run(fmt.Sprintf("a chain of %d links below its root", issueRepoCap+1), func(t *testing.T) {
+		t.Parallel()
+		chain := newIssueRepoChain(t, issueRepoCap+2)
+		rows, err := IssueInheritingDescendantRows(context.Background(), chain.Pool, "CORE-1")
+		if err != nil {
+			t.Fatalf("read the descendants of CORE-1 that take its priority: %v", err)
+		}
+		deepest := fmt.Sprintf("CORE-%d", issueRepoCap+1)
+		if len(rows) != issueRepoCap || rows[len(rows)-1].Key != deepest {
+			last := "none"
+			if len(rows) > 0 {
+				last = rows[len(rows)-1].Key
+			}
+			t.Errorf("the descent from CORE-1 reads %d issues ending at %s, want %d ending at %s, %d links down", len(rows), last, issueRepoCap, deepest, issueRepoCap)
+		}
+	})
 }

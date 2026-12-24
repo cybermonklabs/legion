@@ -76,7 +76,7 @@ architect:
   the persistent shell behaves as a shell does.
 
 Making `secretsd` stop overriding the tool, or fixing the legacy shim to forward `env`, were both considered and set
-aside (the operator's decision on LEGION-12; the shim fix is filed separately): Legion's own credential must not
+aside (the shim fix is filed separately): Legion's own credential must not
 depend on which bash tool any plugin installs.
 
 **The rule:** a secret the tool call must not carry goes to a side channel the pane already knows — a 0600 file whose

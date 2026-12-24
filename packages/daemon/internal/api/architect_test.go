@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -19,19 +20,22 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Each mutating architecture operation must be explicitly registered. A 404 here silently turns
-// an agent action into a no-op at its caller, while a 400 identifies that the API received it and
-// rejected the missing capability before it can mutate anything.
 func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for _, route := range []string{
 		"/legion/v1/gates/register",
@@ -56,13 +60,31 @@ type factRecorder struct {
 	mu      sync.Mutex
 	facts   []intake.Fact
 	refusal *intake.Refusal
+	err     error
+	told    []toldCompletion
+}
+
+type toldCompletion struct {
+	issue, task string
 }
 
 func (r *factRecorder) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.err != nil {
+		return intake.Result{}, r.err
+	}
 	r.facts = append(r.facts, fact)
-	return intake.Result{Refusal: r.refusal}, nil
+	result := intake.Result{Refusal: r.refusal}
+	if r.refusal == nil {
+		switch fact.(type) {
+		case intake.DefectReport:
+			result.Defect = &intake.DefectAnswer{Defect: 1, State: intake.DefectRecorded, NextChange: 2}
+		case intake.DefectWithdrawal:
+			result.Defect = &intake.DefectAnswer{Defect: 1, State: intake.DefectWithdrawn}
+		}
+	}
+	return result, nil
 }
 
 func (r *factRecorder) recorded() []intake.Fact {
@@ -71,50 +93,80 @@ func (r *factRecorder) recorded() []intake.Fact {
 	return append([]intake.Fact(nil), r.facts...)
 }
 
+func (r *factRecorder) completed(issue, task string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.told = append(r.told, toldCompletion{issue: issue, task: task})
+}
+
+func (r *factRecorder) completions() []toldCompletion {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]toldCompletion(nil), r.told...)
+}
+
 type statusWrite struct {
 	issue  string
 	status string
+	seq    int64
+}
+
+type writtenHandoff struct {
+	issue, phase, session, body, key string
+	record                           dispatch.Handoff
 }
 
 type statusRecorder struct {
-	noArtifacts
-	err    error
-	writes []statusWrite
-	// documents maps each Dispatch document id this fake knows to the issue carrying it.
-	documents map[string]string
-	// approved maps a document id to the version Dispatch shows approved, its latest; absent means
-	// no approval.
-	approved map[string]int
-	// approvals maps a document id to the whole approval Dispatch shows for it, read ahead of
-	// approved.
-	approvals map[string]dispatch.Approval
-	issues    map[string]dispatch.Issue
-	// handoffs is each Dispatch handoff record this fake knows, by id; handoffErr, when set, is
-	// every handoff read's answer instead, Dispatch's trouble.
-	handoffs   map[string]dispatch.Handoff
-	handoffErr error
-	// readFails names the issues whose detail read fails with the error given, as Dispatch's did
-	// for some children in a deployment; the listing still carries them unless listFails is set.
-	readFails map[string]error
-	listFails error
-	// plans is each version of a plan document this fake knows, by planVersion(id, version), and
-	// planErr, when set, every such read's answer instead.
-	plans   map[string]dispatch.DocumentVersion
-	planErr error
-	// reads is every issue and document read, in order: `issue:<key>`, `approval:<id>` and
-	// `plan:<id>@<version>`.
-	reads []string
+	err              error
+	writes           []statusWrite
+	foreignOpen      map[string][]dispatch.ForeignChild
+	acceptances      []string
+	lostAnswer       error
+	lostStatusAnswer error
+	writeBackErr     error
+	keeps            string
+	keys             map[string]keyedAnswer
+	keyedRuns        int
+	statusKeys       []string
+	acceptanceCalls  []dispatch.AcceptanceWrite
+	beforeAcceptance func(write dispatch.AcceptanceWrite, attempt int) (dispatch.Issue, bool, error)
+	beforeRead       func(ctx context.Context, issue string)
+	before           map[string]func()
+	taken            []string
+	documents        map[string]string
+	approved         map[string]int
+	approvals        map[string]dispatch.Approval
+	issues           map[string]dispatch.Issue
+	artifacts        map[string][]dispatch.Artifact
+	reviews          map[string][]dispatch.Review
+	artifactFails    map[string]error
+	reviewFails      map[string]error
+	reviewReads      map[string]int
+	written          []writtenHandoff
+	handoffErr       error
+	beforeHandoff    any
+	readFails        map[string]error
+	listFails        error
+	plans            map[string]dispatch.DocumentVersion
+	planErr          error
+	reads            []string
+	t                testing.TB
+	events           map[string][]statusEvent
+	eventsErr        error
 }
 
-// planVersion keys statusRecorder.plans: one version of one document.
 func planVersion(artifactID string, version int) string {
 	return fmt.Sprintf("%s@%d", artifactID, version)
 }
 
-// PlanDocument answers Dispatch's read of one version of a document with its blocks: the version
-// the case gave, or Dispatch's 404 for one it did not.
-func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
-	r.reads = append(r.reads, "plan:"+planVersion(artifactID, version))
+func (r *statusRecorder) withVersion(document string, version int, blocks ...dispatch.DocumentBlock) {
+	if r.plans == nil {
+		r.plans = map[string]dispatch.DocumentVersion{}
+	}
+	r.plans[planVersion(document, version)] = dispatch.DocumentVersion{ArtifactID: document, IssueKey: r.documents[document], Version: version, Blocks: blocks}
+}
+
+func (r *statusRecorder) versionRead(artifactID string, version int) (dispatch.DocumentVersion, error) {
 	if r.planErr != nil {
 		return dispatch.DocumentVersion{}, r.planErr
 	}
@@ -125,8 +177,16 @@ func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, vers
 	return document, nil
 }
 
-// ListIssues answers Dispatch's project listing: every issue the fake knows, in key order, as the
-// listing summarizes it.
+func (r *statusRecorder) VersionBlocks(_ context.Context, artifactID string, version int) ([]dispatch.DocumentBlock, error) {
+	document, err := r.versionRead(artifactID, version)
+	return document.Blocks, err
+}
+
+func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
+	r.reads = append(r.reads, "plan:"+planVersion(artifactID, version))
+	return r.versionRead(artifactID, version)
+}
+
 func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	r.reads = append(r.reads, "listing")
 	if r.listFails != nil {
@@ -147,7 +207,32 @@ func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispat
 	return summaries, nil
 }
 
-func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (r *statusRecorder) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	keys := make([]string, 0, len(r.issues))
+	for key, issue := range r.issues {
+		if issue.Parent != nil && *issue.Parent == parent {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	children := make([]dispatch.IssueSummary, 0, len(keys))
+	for _, key := range keys {
+		issue := r.issues[key]
+		children = append(children, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
+			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy,
+			ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread})
+	}
+	return children, nil
+}
+
+func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+
+func (r *statusRecorder) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if r.beforeRead != nil {
+		r.beforeRead(ctx, key)
+	}
 	r.reads = append(r.reads, "issue:"+key)
 	if err, fails := r.readFails[key]; fails {
 		return dispatch.Issue{}, err
@@ -159,31 +244,192 @@ func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue
 	return issue, nil
 }
 
-// SetStatus answers as Dispatch's PATCH does: the issue as the write left it, its sequence moved on
-// by the one event every status write makes, the issue's own status included. The fake keeps the
-// written issue, so a later read sees the write.
-func (r *statusRecorder) SetStatus(_ context.Context, issue, status string) (dispatch.Issue, error) {
+func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	r.actBefore(reading.Key)
+	if r.writeBackErr != nil {
+		return dispatch.Issue{}, r.writeBackErr
+	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
+	}
+	if err := r.changedSince(reading); err != nil {
+		return dispatch.Issue{}, err
+	}
+	return r.write(reading.Key, status), nil
+}
+
+func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	r.statusKeys = append(r.statusKeys, key)
+	if held, ok := r.keys[key]; ok {
+		var refusal *dispatch.Error
+		if errors.As(held.err, &refusal) {
+			replayed := *refusal
+			replayed.Replayed = true
+			return dispatch.Issue{}, &replayed
+		}
+		return held.issue, nil
+	}
+	r.actBefore(reading.Key)
+	if r.writeBackErr != nil {
+		return dispatch.Issue{}, r.writeBackErr
+	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
+	}
+	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
+		if r.keys == nil {
+			r.keys = map[string]keyedAnswer{}
+		}
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) {
+			echoed := *refusal
+			echoed.Echoed = true
+			err = &echoed
+		}
+		r.keys[key] = keyedAnswer{issue: written, err: err}
+		return written, err
+	}
 	if r.err != nil {
+		var refusal *dispatch.Error
+		if errors.As(r.err, &refusal) && refusal.Code != "" && refusal.Status/100 == 4 {
+			return store(dispatch.Issue{}, refusal)
+		}
 		return dispatch.Issue{}, r.err
 	}
-	r.writes = append(r.writes, statusWrite{issue: issue, status: status})
-	written, ok := r.issues[issue]
-	if !ok {
-		written = dispatch.Issue{Key: issue}
+	if err := r.changedSince(reading); err != nil {
+		return store(dispatch.Issue{}, err)
 	}
+	written, err := store(r.write(reading.Key, status), nil)
+	if r.lostStatusAnswer != nil {
+		return dispatch.Issue{}, r.lostStatusAnswer
+	}
+	return written, err
+}
+
+func (r *statusRecorder) kept(reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	if r.keeps == "" {
+		return dispatch.Issue{}, nil
+	}
+	issue := dispatch.Issue{Key: reading.Key, Status: r.keeps, LastSeq: reading.LastSeq}
+	return issue, &dispatch.StatusKept{Asked: status, Issue: issue}
+}
+
+func (r *statusRecorder) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return r.SetStatusAt(ctx, reading, status)
+}
+
+func (r *statusRecorder) changedSince(reading dispatch.Issue) error {
+	if r.err != nil {
+		return r.err
+	}
+	if reading.LastSeq != r.issues[reading.Key].LastSeq {
+		return &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+	}
+	return nil
+}
+
+func (r *statusRecorder) actBefore(key string) {
+	if act, ok := r.before[key]; ok {
+		delete(r.before, key)
+		act()
+	}
+}
+
+func (r *statusRecorder) write(key, status string) dispatch.Issue {
+	written, ok := r.issues[key]
+	if !ok {
+		written = dispatch.Issue{Key: key}
+	}
+	r.writes = append(r.writes, statusWrite{issue: key, status: status, seq: written.LastSeq})
 	written.Status = status
 	written.LastSeq++
 	if r.issues == nil {
 		r.issues = map[string]dispatch.Issue{}
 	}
-	r.issues[issue] = written
+	r.issues[key] = written
+	return written
+}
+
+func (r *statusRecorder) moved(key, status string) {
+	issue := r.issues[key]
+	issue.Status, issue.LastSeq = status, issue.LastSeq+1
+	r.issues[key] = issue
+}
+
+func (r *statusRecorder) eventWithoutStatus(key string) {
+	issue := r.issues[key]
+	issue.LastSeq++
+	r.issues[key] = issue
+}
+
+func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	r.acceptanceCalls = append(r.acceptanceCalls, write)
+	r.actBefore(write.Issue)
+	if r.beforeAcceptance != nil {
+		if issue, handled, err := r.beforeAcceptance(write, len(r.acceptanceCalls)); handled {
+			return issue, err
+		}
+	}
+	if held, ok := r.keys[write.Key]; ok {
+		var refusal *dispatch.Error
+		if errors.As(held.err, &refusal) {
+			replayed := *refusal
+			replayed.Replayed = true
+			return dispatch.Issue{}, &replayed
+		}
+		return held.issue, nil
+	}
+	if r.err != nil {
+		var refusal *dispatch.Error
+		if errors.As(r.err, &refusal) && refusal.Code != "" && refusal.Status/100 == 4 {
+			echoed := *refusal
+			echoed.Echoed = true
+			return dispatch.Issue{}, &echoed
+		}
+		return dispatch.Issue{}, r.err
+	}
+	r.keyedRuns++
+	issue := dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}
+	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
+		if r.keys == nil {
+			r.keys = map[string]keyedAnswer{}
+		}
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) {
+			refusal.Echoed = true
+		}
+		r.keys[write.Key] = keyedAnswer{issue: written, err: err}
+		return written, err
+	}
+	if err := r.changedSince(issue); err != nil {
+		return store(dispatch.Issue{}, err)
+	}
+	if children := r.foreignOpen[issue.Key]; len(children) > 0 {
+		return store(dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen,
+			Message: issue.Key + " has an open child of another project", Issues: children})
+	}
+	written := r.write(issue.Key, write.Status)
+	r.acceptances = append(r.acceptances, issue.Key+"="+write.Status)
+	_, _ = store(written, nil)
+	if r.lostAnswer != nil {
+		return dispatch.Issue{}, r.lostAnswer
+	}
 	return written, nil
 }
 
-// SetStatusAt is the fenced write, which no architect route makes: the daemon's own queued writes
-// take it, and they run in the outbox.
-func (r *statusRecorder) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, errors.New("the architect routes write no status at a sequence")
+func (r *statusRecorder) sentKeys() []string {
+	var keys []string
+	for _, call := range r.acceptanceCalls {
+		if !slices.Contains(keys, call.Key) {
+			keys = append(keys, call.Key)
+		}
+	}
+	return keys
+}
+
+type keyedAnswer struct {
+	issue dispatch.Issue
+	err   error
 }
 
 func (r *statusRecorder) HandOver(context.Context, dispatch.Issue, string) error {
@@ -194,18 +440,49 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(context.Context, string, string) error { return nil }
+func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
+	r.taken = append(r.taken, "PostMessage "+key)
+	return nil
+}
 func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (r *statusRecorder) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
-	return nil, nil
+
+func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if r.eventsErr != nil {
+		return nil, r.eventsErr
+	}
+	var events []json.RawMessage
+	for _, event := range r.events[key] {
+		if event.seq <= after {
+			continue
+		}
+		encoded, err := json.Marshal(map[string]any{"issue_key": key, "seq": event.seq, "type": "issue.updated",
+			"actor": map[string]string{"kind": event.kind, "id": event.id}, "payload": map[string]any{"changed": []string{"status"}}})
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, encoded)
+	}
+	return events, nil
 }
 
-// Approval answers Dispatch's document read. A document this fake knows that the case under test
-// gave neither a role nor a slug is its issue's primary document, which is what the spec step of
-// the design gate binds to and what nearly every registration here registers; a case that drives
-// another step says so by setting the role or the slug it gave the document.
+func (r *statusRecorder) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{Last: after}, nil
+}
+
+type statusEvent struct {
+	seq      int64
+	kind, id string
+}
+
+func (r *statusRecorder) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(r.t, "statusRecorder", key, id)
+}
+func (r *statusRecorder) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(r.t, "statusRecorder", project, id)
+}
+
 func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatch.Approval, error) {
 	r.reads = append(r.reads, "approval:"+artifactID)
 	issue, ok := r.documents[artifactID]
@@ -226,58 +503,152 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 	return primary(dispatch.Approval{State: "none", LatestVersion: 1}), nil
 }
 
-func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
+func (r *statusRecorder) Ask(context.Context, string) (dispatch.Ask, error) {
+	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
+}
+
+func (r *statusRecorder) Artifacts(_ context.Context, key string) ([]dispatch.Artifact, error) {
+	if err, fails := r.artifactFails[key]; fails {
+		return nil, err
+	}
+	return r.artifacts[key], nil
+}
+
+func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispatch.Review, error) {
+	if r.reviewReads == nil {
+		r.reviewReads = map[string]int{}
+	}
+	r.reviewReads[artifactID]++
+	if _, ok := r.documents[artifactID]; !ok {
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+	}
+	if err, fails := r.reviewFails[artifactID]; fails {
+		return nil, err
+	}
+	return r.reviews[artifactID], nil
+}
+
+func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
+	switch act := r.beforeHandoff.(type) {
+	case nil:
+	case func():
+		r.beforeHandoff = nil
+		act()
+	case func(dispatch.HandoffWrite):
+		act(write)
+	default:
+		panic(fmt.Sprintf("unsupported beforeHandoff hook: %T", act))
+	}
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
 	}
-	handoff, ok := r.handoffs[id]
-	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND", Message: "handoff not found"}
+	version := 1
+	for _, held := range r.written {
+		if held.key == write.Key {
+			if held.body != write.Body {
+				return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
+					Message: "the key was used for another request", Echoed: true}
+			}
+			return held.record, nil
+		}
+		if held.issue == write.Issue && held.phase == write.Phase {
+			version++
+		}
 	}
-	return handoff, nil
+	record := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, version), IssueKey: write.Issue, Phase: write.Phase,
+		Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	r.written = append(r.written, writtenHandoff{issue: write.Issue, phase: write.Phase, session: write.Session, body: write.Body, key: write.Key, record: record})
+	return record, nil
 }
 
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
+func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
+}
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (r *statusRecorder) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (r *statusRecorder) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 
-func (r *statusRecorder) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
-
-func (r *statusRecorder) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (r *statusRecorder) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (r *statusRecorder) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (r *statusRecorder) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
-func (r *statusRecorder) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (r *statusRecorder) PutGatedSteps(_ context.Context, project string, _ []string) error {
+	r.taken = append(r.taken, "PutGatedSteps "+project)
 	return nil
 }
 
-// noArtifacts is the issue's documents as a fake Dispatch that keeps none: the read of an issue's
-// artifacts answers none, and an upload answers the slug Dispatch files the name under. It also
-// takes every role-holder publication and keeps none. No route of this package reads or writes a
-// document of an issue's, and none publishes a role holder.
-type noArtifacts struct{}
+func (r *statusRecorder) PutStep(_ context.Context, key, _ string, _ dispatch.StepWrite) error {
+	r.taken = append(r.taken, "PutStep "+key)
+	return nil
+}
+func (r *statusRecorder) PutStepRating(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.PlanRating) error {
+	r.taken = append(r.taken, "PutStepRating "+key)
+	return nil
+}
+func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepExperiment) error {
+	r.taken = append(r.taken, "PutStepExperiment "+key)
+	return nil
+}
+func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepCommits) error {
+	r.taken = append(r.taken, "PutStepCommits "+key)
+	return nil
+}
+func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
+	r.taken = append(r.taken, "PutPlan "+key)
+	return nil
+}
+func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.AttestationWrite) error {
+	r.taken = append(r.taken, "PutAttestation "+key)
+	return nil
+}
+func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {
+	r.taken = append(r.taken, "PutDesignGates "+key)
+	return nil
+}
 
-func (noArtifacts) ArtifactSlugs(context.Context, string) ([]string, error) { return nil, nil }
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+
+func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
+}
+
+var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
+
+func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
+	return "", errNoOutageRoute
+}
+func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error {
+	return errNoOutageRoute
+}
+
+func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
+	r.taken = append(r.taken, "UploadArtifact "+key)
 	return name, nil
 }
-func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
+
+func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
+	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
+}
+func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _, _ string) (string, error) {
+	r.taken = append(r.taken, "UploadArtifactOver "+key)
+	return name, nil
+}
+
+func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder) error {
+	r.taken = append(r.taken, "PutRoleHolders "+key)
+	return nil
+}
+
+func (r *statusRecorder) ForwardMerges(context.Context, string, string, string, string) (dispatch.ForwardMergeAnswer, error) {
+	panic("the architect API does not read forward merges")
+}
 
 var _ dispatch.Client = (*statusRecorder)(nil)
 
@@ -286,56 +657,61 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 	return newArchitectHarnessGating(t, nil, grants, refusal)
 }
 
-// newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
-// register_gate resolves a registration's step against; nil steps take the shipped default, the
-// one step spec.
-func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
+func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
 		grants = credential.New(nil)
 	}
-	// Dispatch shows the tree root LEGION-208 at event sequence 7, which register_gate reads before
-	// the approval; a test that reads other issues replaces the map.
 	facts, statuses := &factRecorder{refusal: refusal}, &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", LastSeq: 7}}}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor:    h.supervisor,
-		BootTokens:    h.tokens,
-		Project:       testProject,
-		OperatorToken: testOperatorToken,
-		Controller:    h.store,
-		Steps:         steps,
-		Grants:        grants,
-		Pool:          h.store.Pool(),
-		Record:        record.NewStore(),
-		Handlers:      []intake.Handler{facts},
-		Dispatch:      statuses,
-	}).Handler
+	opts := Options{
+		Supervisor:          h.supervisor,
+		BootTokens:          h.tokens,
+		Project:             testProject,
+		DispatchProject:     testDispatchProject,
+		OperatorToken:       testOperatorToken,
+		Controller:          h.store,
+		Steps:               steps,
+		Grants:              grants,
+		Pool:                h.store.Pool(),
+		Record:              record.NewStore(),
+		Handlers:            []intake.Handler{facts},
+		Dispatch:            statuses,
+		AcceptanceRetryWait: time.Millisecond,
+		Log:                 slog.New(slog.NewTextHandler(h.serverLog, nil)),
+	}
+	for _, change := range adjust {
+		change(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, facts, statuses
 }
 
+const treeGeneration = 1
+
 func seedTree(t *testing.T, h *harness, root string, children ...string) {
 	t.Helper()
-	records := record.NewStore()
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(context.Background(), tx, record.Issue{
-			Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Status: "in_progress",
-		}); err != nil {
-			return err
-		}
-		for _, child := range children {
-			parent := root
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
-				Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent,
-				Phase: phase.Planning, Status: "in_progress",
-			}); err != nil {
+	issues := []record.Issue{{
+		Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root,
+		Generation: treeGeneration, Status: "in_progress",
+	}}
+	for _, child := range children {
+		parent := root
+		issues = append(issues, record.Issue{
+			Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent,
+			Generation: treeGeneration, Status: "in_progress",
+		})
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, issue := range issues {
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Planning); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
-	if err != nil {
-		t.Fatalf("seed tree: %v", err)
+	}); err != nil {
+		t.Fatalf("seed the tree of %s: %v", root, err)
 	}
 }
 
@@ -353,22 +729,16 @@ func newLiveClaim(t *testing.T, h *harness, issue string, role claim.Role) liveC
 	return newLiveClaimIn(t, h, issue, issue, role)
 }
 
-// newLiveClaimIn is newLiveClaim for an issue of tree: a sub-architect or a worker on a child.
 func newLiveClaimIn(t *testing.T, h *harness, tree, issue string, role claim.Role) liveClaim {
 	t.Helper()
 	token, boot := h.launchIn(tree, issue, role)
 	session := "ses_" + string(role) + "_" + issue
 	registration := h.registered(boot, session)
 	c := liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: tree, issue: issue}
-	// A worker reports a completion inside the turn of the task it was given, and the daemon
-	// attributes the completion to that delivery, so a live claim in these tests holds one.
 	working(t, h, token, issue)
 	return c
 }
 
-// working hands the claim a task of the run the issue is on and starts its turn, which is what a
-// pane looks like when it calls handoff complete. A test that wants a worker still holding an
-// older run's task delivers that one itself.
 func working(t *testing.T, h *harness, token claim.Token, issue string) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(token)
@@ -388,9 +758,6 @@ func working(t *testing.T, h *harness, token claim.Token, issue string) {
 	}
 }
 
-// issueGeneration is the run the issue is recorded on, which is the run a task delivered now
-// belongs to. An issue no workflow records — an operator's own claim — has none, and its task
-// carries the first run, which is what the daemon's own first start would deliver.
 func issueGeneration(t *testing.T, h *harness, issue string) uint64 {
 	t.Helper()
 	var generation uint64
@@ -405,8 +772,6 @@ func issueGeneration(t *testing.T, h *harness, issue string) uint64 {
 	return generation
 }
 
-// replaceRegistration registers the claim's session again, which issues a new secret and so revokes
-// every grant the previous registration minted.
 func (c *liveClaim) replaceRegistration(t *testing.T) {
 	t.Helper()
 	c.secret = c.h.registered(c.h.bootToken(c.token), c.session).Secret
@@ -442,6 +807,7 @@ func assertProcessedEvent(t *testing.T, h *harness, eventID string) {
 }
 
 func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	statuses.documents = map[string]string{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208"}
 	statuses.approvals = map[string]dispatch.Approval{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": {State: "none", LatestVersion: 7}}
@@ -456,13 +822,11 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 	if gate.Code != http.StatusOK {
 		t.Fatalf("gate register = %d: %s", gate.Code, gate.Body)
 	}
-	// The id names the step and the read as well as the version: Dispatch shows LEGION-208 at
-	// sequence 7.
-	assertProcessedEvent(t, h, "gate:LEGION-208:0:spec:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093:7:7")
+	assertProcessedEvent(t, h, "gate:LEGION-208:1:spec:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093:7:7")
 
 	retryGrant := architect.grant(t)
 	retry := h.request(http.MethodPost, "/legion/v1/phase/retry", map[string]any{
-		"grantId": retryGrant, "issue": "LEGION-209", "decision": "retry",
+		"grantId": retryGrant, "issue": "LEGION-209", "decision": "retry", "task": "b",
 	}, nil)
 	if retry.Code != http.StatusOK {
 		t.Fatalf("phase retry = %d: %s", retry.Code, retry.Body)
@@ -470,7 +834,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 
 	signoffGrant := architect.grant(t)
 	signoff := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": signoffGrant, "issue": "LEGION-208",
+		"grantId": signoffGrant, "issue": "LEGION-208", "task": "a",
 	}, nil)
 	if signoff.Code != http.StatusOK {
 		t.Fatalf("signoff = %d: %s", signoff.Code, signoff.Body)
@@ -485,7 +849,6 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 		t.Fatalf("phase backward = %d: %s", backward.Code, backward.Body)
 	}
 
-	// One command's grant serves each of its requests, and each is its own fact.
 	againGrant := worker.grant(t)
 	for _, to := range []string{"implementing", "planning"} {
 		if again := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
@@ -504,10 +867,10 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 		t.Fatalf("gate fact = %#v", got[0])
 	}
 	if fact, ok := got[1].(intake.RetryOrEscalate); !ok || fact.Issue != "LEGION-209" ||
-		fact.Decision != intake.RetryDecision {
+		fact.Decision != intake.RetryDecision || fact.Task != "b" {
 		t.Fatalf("retry fact = %#v", got[1])
 	}
-	if fact, ok := got[2].(intake.SignOff); !ok || fact.Issue != "LEGION-208" {
+	if fact, ok := got[2].(intake.SignOff); !ok || fact.Issue != "LEGION-208" || fact.Task != "a" {
 		t.Fatalf("signoff fact = %#v", got[2])
 	}
 	if fact, ok := got[3].(intake.BackwardMove); !ok || fact.Issue != "LEGION-208" ||
@@ -522,6 +885,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 }
 
 func TestArchitectRoutesRefuseWrongRoleAndForeignTree(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -547,14 +911,14 @@ func TestArchitectRoutesRefuseWrongRoleAndForeignTree(t *testing.T) {
 	}
 }
 
-// sign_off and retry_or_escalate are the owning architect's: its own issue or one under it. A
-// sub-architect holds a grant for the whole tree and can name any issue of it, but the root is
-// the root architect's and a sibling is another architect's (record.ArchitectAbove); both are
-// refused, and nothing applies. The root's architect owns every issue of its tree, and a
-// sub-architect its own.
 func TestSignOffAndRetryAreTheOwningArchitects(t *testing.T) {
-	h, facts, _ := newArchitectHarness(t, nil, nil)
+	t.Parallel()
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
+	for _, key := range []string{"LEGION-209", "LEGION-210"} {
+		statuses.issues[key] = dispatch.Issue{Key: key, Status: "needs_review", LastSeq: 3}
+		recordSaw(t, h, key, "in_progress", "needs_review", 3)
+	}
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
 	for n, route := range []struct {
@@ -592,12 +956,8 @@ func TestSignOffAndRetryAreTheOwningArchitects(t *testing.T) {
 	}
 }
 
-// The architect's send-back from accepting takes the backward route with the issue named: its
-// grant serves the whole tree, so the request says which issue, and the fact carries that issue
-// with the architect as its requester. Ownership is sign_off's: a sub-architect moves its own
-// issue, not the root or a sibling. A phase worker's grant keeps its own issue whether or not the
-// request names it.
 func TestTheArchitectsBackwardMoveNamesItsIssue(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -643,27 +1003,29 @@ func TestTheArchitectsBackwardMoveNamesItsIssue(t *testing.T) {
 	}
 }
 
-// A child whose parent chain leaves the tree before reaching an architect's issue - no parent, or a
-// parent not recorded, as one human re-parent in Dispatch leaves it - is the tree root's, as the
-// notice router decides (record.OwningArchitect): the root architect the reviewer's phase-finished
-// notice reaches may accept it and retry it, and a sub-architect still may not.
 func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
-	h, facts, _ := newArchitectHarness(t, nil, nil)
+	t.Parallel()
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
+	for _, key := range []string{"LEGION-211", "LEGION-212"} {
+		statuses.issues[key] = dispatch.Issue{Key: key, Status: "needs_review", LastSeq: 3}
+	}
 	unrecorded := "LEGION-999"
-	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
 		for _, child := range []record.Issue{
-			{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "no parent", Phase: phase.Accepting, Status: "needs_review"},
-			{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "unrecorded parent", Parent: &unrecorded, Phase: phase.Accepting, Status: "needs_review"},
+			{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "no parent",
+				Generation: 1, Status: "needs_review"},
+			{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "unrecorded parent",
+				Parent: &unrecorded, Generation: 1, Status: "needs_review"},
 		} {
-			if err := records.PutIssue(context.Background(), tx, child); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, child, phase.Accepting); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("seed the children of LEGION-208 whose parent chain is broken: %v", err)
 	}
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
@@ -692,24 +1054,31 @@ func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
 }
 
 func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
-	h, _, _ := newArchitectHarness(t, credential.New(func() time.Time { return now }),
+	h, _, statuses := newArchitectHarness(t, credential.New(func() time.Time { return now }),
 		&intake.Refusal{Status: http.StatusConflict, Code: "PHASE_HELD", Message: "phase is held"})
+	statuses.issues["LEGION-208"] = dispatch.Issue{Key: "LEGION-208", Status: "needs_review", LastSeq: 7}
 	seedTree(t, h, "LEGION-208")
+	recordSaw(t, h, "LEGION-208", "needs_review", "needs_review", 7)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	grant := architect.grant(t)
 	now = now.Add(time.Minute)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
 		"grantId": grant, "issue": "LEGION-208",
 	}, nil), http.StatusForbidden, "GRANT_EXPIRED")
+	if len(statuses.writes) != 0 {
+		t.Fatalf("a sign-off refused before its fact wrote %+v to Dispatch, want nothing", statuses.writes)
+	}
 
 	now = now.Add(-time.Minute)
 	grant = architect.grant(t)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
 		"grantId": grant, "issue": "LEGION-208",
 	}, nil), http.StatusConflict, "PHASE_HELD")
-	// The grant still authenticates a repeated call, and the repeated fact is refused again rather
-	// than answered as though it had applied.
+	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
+		t.Fatalf("Dispatch writes of a sign-off whose fact was refused = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
+	}
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
 		"grantId": grant, "issue": "LEGION-208",
 	}, nil), http.StatusConflict, "PHASE_HELD")
@@ -724,21 +1093,17 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	}, nil), http.StatusBadRequest, "INVALID_ARTIFACT_ID")
 }
 
-// release_children exists for children the architect created and has not yet released, which the
-// record does not hold: it records a child only once the child is todo under a live tree. So tree
-// membership is read over Dispatch's issue graph, as the shipped daemon checks it over the mirrored
-// graph (routes/issues.ts handleWaveRelease). A child already in the workflow is refused, since
-// writing todo would move an in-progress child back.
 func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208")
 	root, child := "LEGION-208", "LEGION-209"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child},
-		"LEGION-211": {Key: "LEGION-211", ResolvedRepo: "acme/widgets", Status: "in_progress", Parent: &root},
-		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog"},
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child, LastSeq: 6},
+		"LEGION-211": {Key: "LEGION-211", ResolvedRepo: "acme/widgets", Status: "in_progress", Parent: &root, LastSeq: 8},
+		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog", LastSeq: 9},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
@@ -752,7 +1117,7 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 	if len(response.Released) != 2 || response.Released[0] != "LEGION-209" || response.Released[1] != "LEGION-210" {
 		t.Fatalf("released = %#v", response.Released)
 	}
-	if len(statuses.writes) != 2 || statuses.writes[0] != (statusWrite{issue: "LEGION-209", status: "todo"}) || statuses.writes[1] != (statusWrite{issue: "LEGION-210", status: "todo"}) {
+	if len(statuses.writes) != 2 || statuses.writes[0] != (statusWrite{issue: "LEGION-209", status: "todo", seq: 5}) || statuses.writes[1] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 6}) {
 		t.Fatalf("Dispatch writes = %#v", statuses.writes)
 	}
 
@@ -778,19 +1143,76 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 	}
 }
 
-// release_children writes one child at a time, so a Dispatch failure part way through leaves the
-// earlier children released and answers 502. The architect's retry is the whole wave again, and a
-// child already todo is exactly what this call produces: it is released, not refused, and is not
-// written a second time. Before, the retry met ISSUE_ALREADY_RELEASED on its own earlier work and
-// no retry could ever finish the wave.
-func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing.T) {
+func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
-	seedTree(t, h, "LEGION-208", "LEGION-209") // the first attempt's todo event recorded LEGION-209
+	root, foreign := "LEGION-1", "OTHR-6"
+	seedTree(t, h, root)
+	statuses.issues = map[string]dispatch.Issue{
+		root:        {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		foreign:     {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root, LastSeq: 4},
+		"LEGION-12": {Key: "LEGION-12", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign, LastSeq: 5},
+		"LEGION-13": {Key: "LEGION-13", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 6},
+	}
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+
+	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": architect.grant(t), "issues": []string{"LEGION-12"},
+	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch writes after the refusal = %#v, want none: LEGION-12's chain ends before %s, an issue of another project", statuses.writes, foreign)
+	}
+
+	if recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": architect.grant(t), "issues": []string{"LEGION-13"},
+	}, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("the release of LEGION-13, a child of %s, = %d: %s", root, recorder.Code, recorder.Body)
+	}
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-13", status: "todo", seq: 6}) {
+		t.Fatalf("Dispatch writes = %#v, want LEGION-13 written todo alone", statuses.writes)
+	}
+}
+
+func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
+	t.Parallel()
+	h, _, statuses := newArchitectHarness(t, nil, nil)
+	root, foreign, top := "LEGION-208", "OTHR-5", "LEGION-210"
+	seedTree(t, h, root)
+	statuses.issues = map[string]dispatch.Issue{
+		root:         {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress"},
+		foreign:      {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root},
+		top:          {Key: top, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign},
+		"LEGION-211": {Key: "LEGION-211", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &top},
+	}
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+
+	for _, tc := range []struct{ issue, message string }{
+		{issue: top, message: "LEGION-210 is outside the architect tree LEGION-208: its parent OTHR-5 is of another project, " +
+			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
+		{issue: "LEGION-211", message: "LEGION-211 is outside the architect tree LEGION-208: it is under LEGION-210, whose parent OTHR-5 is of another project, " +
+			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
+	} {
+		refusedSaying(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+			"grantId": architect.grant(t), "issues": []string{tc.issue},
+		}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", tc.message)
+	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": architect.grant(t), "issues": []string{foreign},
+	}, nil), http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT")
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch writes after the refusals = %#v, want none", statuses.writes)
+	}
+}
+
+func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing.T) {
+	t.Parallel()
+	h, _, statuses := newArchitectHarness(t, nil, nil)
+	seedTree(t, h, "LEGION-208", "LEGION-209")
 	root := "LEGION-208"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "todo", Parent: &root},    // the first attempt released it
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root}, // its write is the one that failed
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "todo", Parent: &root, LastSeq: 6},
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 
@@ -806,22 +1228,20 @@ func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing
 	if len(response.Released) != 2 {
 		t.Fatalf("released = %#v, want the whole wave", response.Released)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-210", status: "todo"}) {
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 5}) {
 		t.Fatalf("Dispatch writes = %#v, want only the child the failed attempt had not released", statuses.writes)
 	}
 }
 
-// A wave that names a child twice releases it once: one Dispatch write, and the answer names it
-// once, at its first place. Before, the child was written todo twice, each write a todo event of its
-// own, and the answer named it twice.
 func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208")
 	root := "LEGION-208"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 6},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 
@@ -837,22 +1257,19 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 	if want := []string{"LEGION-209", "LEGION-210"}; !reflect.DeepEqual(response.Released, want) {
 		t.Errorf("released = %#v, want %#v", response.Released, want)
 	}
-	if want := []statusWrite{{issue: "LEGION-209", status: "todo"}, {issue: "LEGION-210", status: "todo"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{issue: "LEGION-209", status: "todo", seq: 5}, {issue: "LEGION-210", status: "todo", seq: 6}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Errorf("Dispatch writes = %#v, want each child written once: %#v", statuses.writes, want)
 	}
 }
 
-// An architect runs a child that is out of the workflow again by the same Dispatch status a person
-// would move it by: todo. The route applies its own write in the request, as the write's event, at
-// the sequence Dispatch answered it with and with the daemon's own actor, so it takes the person's
-// move's path through the workflow, which starts the child's next run under the live tree
-// (reenterChild), without waiting for the event. The tree root is never a child, a running child
-// is refused until its owning architect writes backlog on it, an issue of another tree is outside
-// the architect's, a lingering tree runs nothing more, and a refused write applies nothing.
 func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
-	setIssue(t, h, "LEGION-210", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
+	setIssue(t, h, "LEGION-210", func(issue *record.Issue) {
+		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
+	})
+	statuses.issues["LEGION-210"] = dispatch.Issue{Key: "LEGION-210", Status: "done", LastSeq: 4}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	rerun := func(issue string) *httptest.ResponseRecorder {
 		return h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": issue}, nil)
@@ -861,7 +1278,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	if recorder := rerun("LEGION-210"); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
 		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
-	want := statusWrite{issue: "LEGION-210", status: "todo"}
+	want := statusWrite{issue: "LEGION-210", status: "todo", seq: 4}
 	if len(statuses.writes) != 1 || statuses.writes[0] != want {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, want)
 	}
@@ -898,6 +1315,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	refused(t, rerun("LEGION-210"), http.StatusConflict, "TREE_LINGERING")
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.LingerUntil = phase.Implementing, nil })
 
+	statuses.moved("LEGION-210", "done")
 	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
 	refused(t, rerun("LEGION-210"), http.StatusBadGateway, "UNAVAILABLE")
 	statuses.err = errors.New("connection refused")
@@ -906,34 +1324,43 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	if len(statuses.writes) != 1 {
 		t.Fatalf("Dispatch writes after refusals = %#v, want only the rerun", statuses.writes)
 	}
-	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 1, Type: "issue.updated", Status: want.status, DaemonActor: true, StatusMove: true, ClaimKnown: true}}
+	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true,
+		Requester: claim.RoleArchitect, StatusMoveSeq: 5, ClaimKnown: true}}
 	if got := facts.recorded(); !reflect.DeepEqual(got, wantFacts) {
 		t.Fatalf("facts = %#v, want the route's own write, as its event, and nothing for a refused write: %#v", got, wantFacts)
 	}
 }
 
-// setIssue rewrites one recorded issue in place.
 func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		issue, err := records.Issue(context.Background(), tx, key)
+		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
+		if issue == nil {
+			return fmt.Errorf("%s is not recorded", key)
+		}
 		change(issue)
-		return records.PutIssue(context.Background(), tx, *issue)
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Phase)
+		return err
 	})
 	if err != nil {
 		t.Fatalf("set issue %s: %v", key, err)
 	}
 }
 
-// The design gate is the only human checkpoint before planning, so it opens only on the tree
-// root's own document. A document another issue carries is refused naming both, as the shipped
-// daemon refuses it (routes/issues.ts seedGateFromDispatch), and so is a gate on a child, whose
-// gate would advance the whole tree; neither reaches the workflow.
+func readmitRoot(t *testing.T, h *harness, root string) {
+	t.Helper()
+	setIssue(t, h, root, func(issue *record.Issue) { issue.Generation++ })
+	if _, err := h.store.Pool().Exec(context.Background(), `update issues set tree_generation = generation where key = $1 and tree = key`, root); err != nil {
+		t.Fatalf("raise the tree's run of %s: %v", root, err)
+	}
+}
+
 func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	statuses.documents = map[string]string{
@@ -955,8 +1382,6 @@ func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T
 	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
 		"grantId": architect.grant(t), "issue": "LEGION-209", "artifactId": "5c3d9e1f-7a2b-4e6c-8d40-1f9b3a7e2c65", "version": 1,
 	}, nil), http.StatusForbidden, "GATE_ROOT_ONLY")
-	// The root's gate is its own architect's to register: a sub-architect of the tree holding the
-	// root document's id is refused too.
 	statuses.documents["7d1e4f2a-3b5c-4d6e-8f70-9a1b2c3d4e5f"] = "LEGION-208"
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
 	refusal := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
@@ -966,16 +1391,57 @@ func TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue(t *testing.T
 		t.Fatalf("sub-architect refusal %s does not say the root architect registers the gate", body)
 	}
 	refused(t, refusal, http.StatusForbidden, "GATE_ROOT_ONLY")
+	if statuses.approvals == nil {
+		statuses.approvals = map[string]dispatch.Approval{}
+	}
+	person := dispatch.Actor{Kind: "user", ID: "alice"}
+	for index, tc := range []struct {
+		name    string
+		by      dispatch.Actor
+		kind    string
+		carry   bool
+		unknown bool
+		logs    bool
+	}{
+		{name: "another issue's document approved by a session", by: dispatch.Actor{Kind: "session", ID: "ses-outsider"}, kind: "person", logs: true},
+		{name: "another issue's document approved by a github_app", by: dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, kind: "person", logs: true},
+		{name: "another issue's document approved by Dispatch itself", by: dispatch.SettlementActor, kind: "person", logs: true},
+		{name: "another issue's document approved by an actor of the empty kind", by: dispatch.Actor{ID: "shared-token"}, kind: "person", logs: true},
+		{name: "another issue's document approved by nobody", kind: "person", logs: true},
+		{name: "another issue's document approved by a user with an empty id", by: dispatch.Actor{Kind: "user"}, kind: "person", logs: true},
+		{name: "another issue's document approved by a person's plan review", by: person, kind: "plan_review", logs: true},
+		{name: "another issue's document approved by Dispatch's carry of a person's plan review", by: person, kind: "plan_review", carry: true, logs: true},
+		{name: "another issue's document approved by a person", by: person, kind: "person"},
+		{name: "a document Dispatch does not have", unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			document := fmt.Sprintf("0b7e6a2c-4f1d-4c8e-9a35-2d6f1e8b7d%02d", index)
+			if !tc.unknown {
+				statuses.documents[document] = "LEGION-777"
+				approval := dispatch.Approval{State: "approved", LatestVersion: 2, Version: new(2), By: tc.by, Seq: 12, Kind: new(tc.kind), CarryKnown: true}
+				if tc.carry {
+					approval.CarriesVersion = new(1)
+				}
+				statuses.approvals[document] = approval
+			}
+			logged := h.serverLog.Len()
+			refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+				"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": document, "version": 1,
+			}, nil), http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE")
+			var want []map[string]string
+			if tc.logs {
+				want = []map[string]string{{"artifact": document, "version": "2", "actor": tc.by.Name(), "review_kind": tc.kind, "read": "approval"}}
+			}
+			assertNotAPersonsLines(t, h.serverLog.String()[logged:], want)
+		})
+	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want no gate registered", got)
 	}
 }
 
-// A re-admitted root is a new generation whose architect registers its spec again, often at the
-// version generation 1 registered. That registration is its own fact and reaches the workflow;
-// a duplicate of generation 1's would be answered as accepted while it changed nothing, leaving
-// the tree admitted with no gate.
 func TestGateRegistrationIsItsOwnFactInEachGeneration(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	statuses.documents = map[string]string{"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208"}
 	seedTree(t, h, "LEGION-208")
@@ -989,28 +1455,15 @@ func TestGateRegistrationIsItsOwnFactInEachGeneration(t *testing.T) {
 		}
 	}
 	register()
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		root, err := records.Issue(context.Background(), tx, "LEGION-208")
-		if err != nil {
-			return err
-		}
-		root.Generation++
-		return records.PutIssue(context.Background(), tx, *root)
-	})
-	if err != nil {
-		t.Fatalf("re-admit LEGION-208: %v", err)
-	}
+	readmitRoot(t, h, "LEGION-208")
 	register()
 	if got := facts.recorded(); len(got) != 2 {
 		t.Fatalf("gate facts = %#v, want one registration per generation", got)
 	}
 }
 
-// A person who approved the spec from the document header before its architect registered it:
-// register_gate's own read of the document sees the approval, and carries it into the fact, so the
-// workflow opens the gate at registration.
 func TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	statuses.documents = map[string]string{
 		"d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093": "LEGION-208",
@@ -1029,21 +1482,17 @@ func TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows(t *testing.T) {
 	}
 	want := []intake.Fact{
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", Version: 3, ApprovedVersion: 3,
-			ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d", Version: 3, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208},
+			ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208, Generation: treeGeneration},
+		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d", Version: 3, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208,
+			Generation: treeGeneration},
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate facts = %#v, want the approved document to carry its approval and the other none", got)
 	}
 }
 
-// register_gate carries a changes request Dispatch shows on the document's latest version, with its
-// reason, who asked it and the review's place in the issue's event log, so a request given between
-// the architect's approval request and its registration closes the gate with the architect told. An
-// open request carries no review, and a changes request a newer version superseded carries nothing.
-// Each registration reads the issue's event sequence before the approval, and the read begins at
-// that sequence alone: the latest review's time is that review's, never the read's.
 func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const changed, open, superseded = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d", "7c1e3a5b-9d2f-4b6a-8e0c-1d3f5a7b9c2e"
 	statuses.documents = map[string]string{changed: "LEGION-208", open: "LEGION-208", superseded: "LEGION-208"}
@@ -1066,9 +1515,12 @@ func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T
 	since := record.EventMark{Seq: 7}
 	want := []intake.Fact{
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: changed, Version: 4, ChangesRequestedVersion: 4, ChangesReason: reason,
-			ChangesRequestedMark: record.EventMark{Seq: 6, At: reviewed}, ReviewedBy: dispatch.Actor{Kind: "user", ID: "bob"}, DispatchVersion: 4, Since: since, By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: open, Version: 4, DispatchVersion: 4, Since: since, By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: superseded, Version: 4, DispatchVersion: 5, Since: since, By: rootArchitect208},
+			ChangesRequestedMark: record.EventMark{Seq: 6, At: reviewed}, ReviewedBy: dispatch.Actor{Kind: "user", ID: "bob"}, DispatchVersion: 4, Since: since, By: rootArchitect208,
+			Generation: treeGeneration},
+		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: open, Version: 4, DispatchVersion: 4, Since: since, By: rootArchitect208,
+			Generation: treeGeneration},
+		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: superseded, Version: 4, DispatchVersion: 5, Since: since, By: rootArchitect208,
+			Generation: treeGeneration},
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate facts = %#v, want %#v", got, want)
@@ -1079,10 +1531,136 @@ func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T
 	}
 }
 
-// A read that shows an approval request open names it on the registration, with whose turn it
-// waits on, so the registration mirrors it as the read found it; a request waiting on the person
-// is not the agent's.
+func TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion(t *testing.T) {
+	t.Parallel()
+	h, facts, statuses := newArchitectHarnessGating(t, []record.DesignStep{record.DesignStepSpec}, nil, nil)
+	reviewed := time.Date(2026, 10, 23, 17, 0, 0, 123456000, time.UTC)
+	alice := dispatch.Actor{Kind: "user", ID: "alice"}
+	agent := dispatch.Actor{Kind: "session", ID: "ses_architect_208"}
+	reason := "name the rollback path"
+	open := func(version int) dispatch.Approval {
+		return dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(version), At: reviewed, Seq: 5, By: alice, AskID: "ask-4", WaitingOn: "human"}
+	}
+	review := record.EventMark{Seq: 5, At: reviewed}
+	older := &record.PersonApproval{Version: 3, Mark: review}
+	cases := []struct {
+		name     string
+		document string
+		approval dispatch.Approval
+		reviews  []dispatch.Review
+		want     intake.GateRegistered
+	}{
+		{name: "a person's approval of an older version, shown stale", document: "3b5d7f9a-1c2e-4f6a-8b0d-2c4e6a8b0d1f",
+			approval: dispatch.Approval{State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: alice},
+			want:     intake.GateRegistered{OlderApproval: older}},
+		{name: "a person's approval of an older version behind an open request", document: "6c4e2a0b-8d6f-4b2d-9e0c-7a5b3d1f9e8c",
+			approval: open(3), reviews: []dispatch.Review{{Version: 3, State: "approved", Actor: alice}},
+			want: intake.GateRegistered{OlderApproval: older, RequestAsk: "ask-4"}},
+		{name: "an open request whose review list has raced ahead to the latest version", document: "5f4e3d2c-1b0a-4f9e-8d7c-6b5a4f3e2d1c",
+			approval: open(3), reviews: []dispatch.Review{{Version: 4, State: "approved", Actor: alice}, {Version: 3, State: "changes_requested", Actor: alice, Reason: reason}},
+			want: intake.GateRegistered{RequestAsk: "ask-4"}},
+		{name: "a person's changes request on an older version behind an open request", document: "2d4f6a8c-0e1b-4c3d-9f5e-7a9c1e3b5d7f",
+			approval: open(3), reviews: []dispatch.Review{{Version: 3, State: "changes_requested", Actor: alice, Reason: reason}, {Version: 3, State: "approved", Actor: alice}},
+			want: intake.GateRegistered{OlderChanges: &review, RequestAsk: "ask-4"}},
+		{name: "a person's changes request on an older version, shown changes_requested", document: "8c6a4e2d-0b9f-4d7c-a5e3-1f9d7b5c3a1e",
+			approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(3), Reason: &reason, At: reviewed, Seq: 5, By: alice},
+			want:     intake.GateRegistered{OlderChanges: &review}},
+		{name: "a person's approval of the latest version", document: "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b",
+			approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), At: reviewed, Seq: 5, By: alice},
+			want:     intake.GateRegistered{ApprovedVersion: 4, ApprovedMark: review, ReviewedBy: alice}},
+		{name: "an agent's approval of an older version", document: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+			approval: dispatch.Approval{State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: agent}},
+		{name: "a person's plan review of an older version", document: "4d3c2b1a-6f5e-4b8a-9d0c-1e2f3a4b5c6d",
+			approval: dispatch.Approval{State: "stale", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5, By: alice, Kind: new("plan_review")}},
+		{name: "a person's plan review of an older version behind an open request", document: "7e6d5c4b-3a2f-4e1d-8c0b-9a8f7e6d5c4b",
+			approval: open(3), reviews: []dispatch.Review{{Version: 3, State: "approved", Actor: alice, Kind: new("plan_review")}},
+			want: intake.GateRegistered{RequestAsk: "ask-4"}},
+	}
+	statuses.documents = map[string]string{}
+	statuses.approvals = map[string]dispatch.Approval{}
+	statuses.reviews = map[string][]dispatch.Review{}
+	for _, tc := range cases {
+		statuses.documents[tc.document] = "LEGION-208"
+		statuses.approvals[tc.document] = tc.approval
+		statuses.reviews[tc.document] = tc.reviews
+	}
+	seedTree(t, h, "LEGION-208")
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(facts.recorded())
+			if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+				"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": tc.document, "version": 4,
+			}, nil); recorder.Code != http.StatusOK {
+				t.Fatalf("gate register = %d: %s", recorder.Code, recorder.Body)
+			}
+			want := tc.want
+			want.Issue, want.Step, want.ArtifactID, want.Version, want.DispatchVersion = "LEGION-208", record.DesignStepSpec, tc.document, 4, 4
+			want.Since, want.By, want.Generation = record.EventMark{Seq: 7}, rootArchitect208, treeGeneration
+			if got := facts.recorded(); len(got) != before+1 || !reflect.DeepEqual(got[before], want) {
+				t.Fatalf("gate facts after the registration = %#v, want one more: %#v", got[before:], want)
+			}
+		})
+	}
+}
+
+func TestGateRegistrationReadsTheReviewListOnceAndOnlyWhereAStepIsGated(t *testing.T) {
+	t.Parallel()
+	const document = "3b5d7f9a-1c2e-4f6a-8b0d-2c4e6a8b0d1f"
+	reviewed := time.Date(2026, 10, 23, 17, 0, 0, 123456000, time.UTC)
+	register := func(t *testing.T, steps []record.DesignStep) (*httptest.ResponseRecorder, *factRecorder, *statusRecorder) {
+		t.Helper()
+		h, facts, statuses := newArchitectHarnessGating(t, steps, nil, nil)
+		statuses.documents = map[string]string{document: "LEGION-208"}
+		statuses.approvals = map[string]dispatch.Approval{document: {State: "awaiting", LatestVersion: 4, Version: new(3), At: reviewed, Seq: 5,
+			By: dispatch.Actor{Kind: "user", ID: "alice"}, AskID: "ask-4", WaitingOn: "human"}}
+		statuses.reviewFails = map[string]error{document: errors.New("connection reset")}
+		seedTree(t, h, "LEGION-208")
+		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+		return h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+			"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": document, "version": 4,
+		}, nil), facts, statuses
+	}
+	t.Run("gating the spec step, the failed read refuses", func(t *testing.T) {
+		recorder, facts, statuses := register(t, []record.DesignStep{record.DesignStepSpec})
+		refusal := refused(t, recorder, http.StatusBadGateway, "DISPATCH_FAILED")
+		if !strings.Contains(refusal, "the reviews of "+document) {
+			t.Fatalf("refusal = %q, want it naming the read that failed", refusal)
+		}
+		if got := facts.recorded(); len(got) != 0 || statuses.reviewReads[document] != 1 {
+			t.Fatalf("after the refused registration %d facts are recorded and the list was read %d times, want none and once", len(got), statuses.reviewReads[document])
+		}
+	})
+	t.Run("gating no step, nothing reads the list", func(t *testing.T) {
+		recorder, facts, statuses := register(t, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("gate register with no step gated = %d: %s, want 200", recorder.Code, recorder.Body)
+		}
+		got := facts.recorded()
+		if len(got) != 1 || got[0].(intake.GateRegistered).OlderApproval != nil || statuses.reviewReads[document] != 0 {
+			t.Fatalf("with no step gated the registration recorded %#v and read the list %d times, want one fact with no older approval and no read",
+				got, statuses.reviewReads[document])
+		}
+	})
+	t.Run("on a basis, the list is read once", func(t *testing.T) {
+		h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepSpec})
+		*statuses = basisWorld(320)
+		statuses.approvals[rSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 6, At: basisApprovedAt,
+			AskID: "ask-r4", WaitingOn: "human"}
+		statuses.reviews[rSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice}}
+		if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", basisBody(architect.grant(t)), nil); recorder.Code != http.StatusOK {
+			t.Fatalf("register on the basis = %d: %s", recorder.Code, recorder.Body)
+		}
+		got := facts.recorded()
+		if len(got) != 1 || got[0].(intake.GateRegistered).OlderApproval == nil || got[0].(intake.GateRegistered).Basis == nil || statuses.reviewReads[rSpec] != 1 {
+			t.Fatalf("on the basis the registration recorded %#v and read R's review list %d times, want one fact on the basis carrying the approval of 3, and one read",
+				got, statuses.reviewReads[rSpec])
+		}
+	})
+}
+
 func TestGateRegistrationCarriesTheOpenRequestAndItsTurn(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const withPerson, withAgent = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d"
 	statuses.documents = map[string]string{withPerson: "LEGION-208", withAgent: "LEGION-208"}
@@ -1101,18 +1679,18 @@ func TestGateRegistrationCarriesTheOpenRequestAndItsTurn(t *testing.T) {
 	}
 	since := record.EventMark{Seq: 7}
 	want := []intake.Fact{
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withPerson, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-person", By: rootArchitect208},
-		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withAgent, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-agent", RequestWaitsOnAgent: true, By: rootArchitect208},
+		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withPerson, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-person",
+			By: rootArchitect208, Generation: treeGeneration},
+		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withAgent, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-agent",
+			RequestWaitsOnAgent: true, By: rootArchitect208, Generation: treeGeneration},
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate facts = %#v, want %#v", got, want)
 	}
 }
 
-// register_gate refuses a version Dispatch does not show for the document: the caller names the
-// version, and a gate recorded past the document's own latest version is one no person's review
-// can open.
 func TestGateRegistrationRefusesAVersionDispatchDoesNotShow(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	statuses.documents = map[string]string{artifact: "LEGION-208"}
@@ -1127,10 +1705,8 @@ func TestGateRegistrationRefusesAVersionDispatchDoesNotShow(t *testing.T) {
 	}
 }
 
-// Two registrations of one version are two facts when their reads of Dispatch differ: the second
-// carries a review the first could not see, and the fact's id names the read it began at, so the
-// handlers see it. A retry of one read stays one fact.
 func TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	statuses.documents = map[string]string{artifact: "LEGION-208"}
@@ -1153,8 +1729,6 @@ func TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound(t *testing.T)
 		t.Fatalf("facts after two registrations of one read = %#v, want the retry deduplicated", got)
 	}
 
-	// The person requests changes, which moves the issue's sequence, and the architect registers
-	// the same version again.
 	statuses.issues["LEGION-208"] = dispatch.Issue{Key: "LEGION-208", LastSeq: 11}
 	statuses.approvals[artifact] = dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: new("name the rollback path"), Seq: 11}
 	register()
@@ -1168,16 +1742,11 @@ func TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound(t *testing.T)
 	}
 }
 
-// rootArchitect208 is the claim of LEGION-208's architect, which names each request its routes
-// record of that root (the harness's tree records the root at generation 0).
 const rootArchitect208 = claim.Token("legion-legion-legion-208-architect")
 
-// A root architect ends its own tree before its first phase starts: a human decided no change at
-// the design gate, or the issue is moot. The route takes the reason; nothing else ends an admitted
-// root from the architect's side, since sign_off needs the production check and a backward move
-// needs a phase worker.
 func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
-	h, facts, _ := newArchitectHarness(t, nil, nil)
+	t.Parallel()
+	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	closed := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
@@ -1186,12 +1755,14 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close = %d: %s", closed.Code, closed.Body)
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.CloseRoot{Issue: "LEGION-208", Reason: "The human decided no change is needed.", By: architect.token}) {
-		t.Fatalf("close facts = %#v", got)
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.CloseRoot{Issue: "LEGION-208", Reason: "The human decided no change is needed.", By: architect.token,
+		Generation: treeGeneration}) {
+		t.Fatalf("close facts = %#v, want the close", got)
+	}
+	if want := []string{"LEGION-208=done"}; !slices.Equal(statuses.acceptances, want) {
+		t.Fatalf("acceptance writes = %q, want %q", statuses.acceptances, want)
 	}
 
-	// A child is not the root, a sub-architect of the tree is not the root's architect, and a
-	// phase worker is not the architect.
 	refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": architect.grant(t), "issue": "LEGION-209", "reason": "moot",
 	}, nil), http.StatusForbidden, "ROOT_REQUIRED")
@@ -1204,25 +1775,22 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 		"grantId": worker.grant(t), "issue": "LEGION-208", "reason": "moot",
 	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
 
-	// The close posts the reason as a message before it writes the status, so a reason whose one
-	// block passes Dispatch's bound is refused here, naming the bound and how far over it is.
-	// Nothing is recorded: no fact reached the intake, so no outbox row carries the close.
 	overBlock := strings.Repeat("x", dispatchbody.BlockUnits)
+	before := outboxRowsOf(t, h, "LEGION-208")
 	refusal := refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": architect.grant(t), "issue": "LEGION-208", "reason": overBlock,
 	}, nil), http.StatusBadRequest, "CLOSE_REASON_TOO_LONG")
 	if want := "block 1 (text) is 48 characters over the 32000-character block limit"; !strings.Contains(refusal, want) {
 		t.Fatalf("refusal = %q, want it naming %q", refusal, want)
 	}
-	if got := facts.recorded(); len(got) != 1 {
-		t.Fatalf("the refused close applied %#v, want nothing beyond the first close recorded", got[1:])
+	if got := facts.recorded(); len(got) != 1 || len(statuses.acceptances) != 1 {
+		t.Fatalf("the refused close applied %#v and wrote %q, want nothing beyond the first close", got[1:], statuses.acceptances[1:])
 	}
-	if rows := outboxRowsOf(t, h, "LEGION-208"); rows != 0 {
-		t.Fatalf("outbox rows after the refused close = %d, want none", rows)
+	if rows := outboxRowsOf(t, h, "LEGION-208"); rows != before {
+		t.Fatalf("outbox rows after the refused close = %d, want the %d before it", rows, before)
 	}
 
-	// The bound is on a block, not on the reason: one written as blocks Dispatch takes is applied
-	// whole, however long it is.
+	recordSaw(t, h, "LEGION-208", "done", "done", 8)
 	long := strings.TrimSuffix(strings.Repeat(strings.Repeat("y", 6665)+"\n\n", 6), "\n\n")
 	closedLong := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": architect.grant(t), "issue": "LEGION-208", "reason": long,
@@ -1230,32 +1798,16 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 	if closedLong.Code != http.StatusOK {
 		t.Fatalf("close with a reason of six blocks = %d: %s", closedLong.Code, closedLong.Body)
 	}
-	if got := facts.recorded(); len(got) != 2 || got[1] != (intake.CloseRoot{Issue: "LEGION-208", Reason: long, By: architect.token}) {
+	if got := facts.recorded(); len(got) != 2 || got[1] != (intake.CloseRoot{Issue: "LEGION-208", Reason: long, By: architect.token, Generation: treeGeneration}) {
 		t.Fatalf("close facts = %#v, want the 40,000-character reason applied whole", got)
 	}
 }
 
-// theDecisionBlock is a decision block as a writer writes one into a text the daemon posts: a
-// question and its options inside an `ask` directive, which the reader draws a decision card for
-// and nobody can answer where it stands.
 const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 
-// The outbox posts a close reason as the row's message with the row's own marker after it
-// (record.MessagePost.Posted), so the route measures the bounds over that post and not over the
-// reason alone, and it answers the code the reason earns. Two reasons Dispatch takes on their own
-// make a post it refuses: one of exactly as many lines as Dispatch holds a body to blocks, where
-// the marker is one block more, and one ending inside an open code fence, where the marker is
-// code inside the last block and carries it over the unit bound; each is CLOSE_REASON_TOO_LONG,
-// naming the bound. A reason holding a decision block is CLOSE_REASON_DECISION_BLOCK however
-// short it is, since a question in a message is one nobody can answer; that refusal names the
-// block and where the question belongs, and asks neither for a shorter reason nor for less of
-// what the reason quotes (INFRA-1201). Its post is refused too, and for the same block: the
-// marker the outbox appends is an HTML comment, which the document parser refuses, and the
-// server reads a refused body for the card its reader would draw all the same
-// (pmdoc.FindDecisionCard). Each refusal records nothing: no fact and no outbox row, so the
-// architect's corrected close is applied.
 func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1270,10 +1822,10 @@ func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
 		{name: "a reason that ends inside an open code fence",
 			reason: "see log\n\n```\n" + strings.Repeat("y", 31980), code: "CLOSE_REASON_TOO_LONG", takenAlone: true,
 			want: []string{fmt.Sprintf("block 2 (code_block) is 28 characters over the %d-character block limit", dispatchbody.BlockUnits)}},
-		{name: "a reason holding a decision block",
+		{name: "a reason holding an ask block",
 			reason: "The transport is still open.\n\n" + theDecisionBlock + "\n", code: "CLOSE_REASON_DECISION_BLOCK",
-			want: []string{"the reason holds a decision block", "body block 2 (ask) holds a decision block, which nobody can answer where it stands",
-				"ask the question in the issue's own document, as a decision block there, or open an ask with `dispatch ask`"},
+			want: []string{"the reason holds an ask block", "body block 2 (ask) holds an ask block, which nobody can answer where it stands",
+				"ask the question in the issue's own document, as an ask block there, or open an ask with `dispatch ask`"},
 			absent: []string{"shorten", "quot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1307,7 +1859,6 @@ func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
 	}
 }
 
-// outboxRowsOf is how many rows the outbox holds for issue.
 func outboxRowsOf(t *testing.T, h *harness, issue string) int {
 	t.Helper()
 	var rows int
@@ -1315,4 +1866,483 @@ func outboxRowsOf(t *testing.T, h *harness, issue string) int {
 		t.Fatalf("count the outbox rows of %s: %v", issue, err)
 	}
 	return rows
+}
+
+type ownerActTaskSeed struct {
+	id    string
+	steps []struct {
+		role, key string
+		typ       plan.Type
+		agent     claim.Agent
+	}
+	needs []string
+	state record.TaskState
+	place int
+	hold  record.HoldReason
+}
+
+func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTaskSeed) {
+	t.Helper()
+	ctx, records := context.Background(), record.NewStore()
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, seed := range seeds {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: seed.id, PlanVersion: 1,
+			BlockText: "Task " + seed.id + ".", Needs: seed.needs, State: record.TaskWaiting})
+		for i, step := range seed.steps {
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: seed.id, Position: i + 1,
+				Role: step.role, AgentKey: step.key, Type: step.typ, Agent: step.agent})
+		}
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		for _, seed := range seeds {
+			if seed.place == 0 {
+				continue
+			}
+			task, _ := stored.TaskOf(seed.id)
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
+				return err
+			}
+			if seed.state == record.TaskHeld {
+				if err := records.HoldTask(ctx, tx, task.ID, seed.hold); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+}
+
+func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTask {
+	t.Helper()
+	var stored *record.StoredPlan
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = record.NewStore().Plan(ctx, tx, key, 1)
+		return err
+	}); err != nil {
+		t.Fatalf("read the plan of %s: %v", key, err)
+	}
+	byID := make(map[string]record.PlanTask, len(stored.Tasks))
+	for _, row := range stored.Tasks {
+		byID[row.Task] = row
+	}
+	return byID
+}
+
+func TestOwnerActsNameTheirTask(t *testing.T) {
+	t.Parallel()
+	acceptingSteps := func(impl, test claim.Agent) []struct {
+		role, key string
+		typ       plan.Type
+		agent     claim.Agent
+	} {
+		return []struct {
+			role, key string
+			typ       plan.Type
+			agent     claim.Agent
+		}{
+			{role: "implementer", typ: plan.TypeImplementation, agent: impl},
+			{role: "acceptance", key: "owner", typ: plan.TypeReview, agent: ""},
+			{role: "tester", typ: plan.TypeTesting, agent: test},
+		}
+	}
+	heldSteps := func(impl, rev claim.Agent) []struct {
+		role, key string
+		typ       plan.Type
+		agent     claim.Agent
+	} {
+		return []struct {
+			role, key string
+			typ       plan.Type
+			agent     claim.Agent
+		}{
+			{role: "implementer", typ: plan.TypeImplementation, agent: impl},
+			{role: "reviewer", typ: plan.TypeReview, agent: rev},
+		}
+	}
+	newActHarness := func(t *testing.T, key string, issuePhase phase.Phase, hold *record.Hold, seeds ...ownerActTaskSeed) (*harness, liveClaim) {
+		t.Helper()
+		h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+			Steps: config.DesignGateRootIssues.Steps()})
+		seedOwnerActPlan(t, h, key, seeds...)
+		h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: key, Project: testProject, Title: key, Phase: issuePhase, Hold: hold, Generation: 1, Status: "in_progress", Rank: "U"})
+		h.handoffs.issues = map[string]dispatch.Issue{key: {Key: key, Status: "in_progress", LastSeq: 1}}
+		return h, newLiveClaim(t, h, key, claim.RoleArchitect)
+	}
+
+	type actSpec struct {
+		name          string
+		route         string
+		atPhase       phase.Phase
+		body          func(grant, issue, task string) map[string]any
+		seedOne       func(t *testing.T, key string) (*harness, liveClaim)
+		seedTwo       func(t *testing.T, key string) (*harness, liveClaim)
+		checkA        func(t *testing.T, h *harness, key string)
+		checkHeld     func(t *testing.T, h *harness, key string, ids ...string)
+		readsOpenStep bool
+	}
+	acts := []actSpec{
+		{
+			name:          "sign_off",
+			route:         "/legion/v1/signoff",
+			atPhase:       phase.Accepting,
+			readsOpenStep: true,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Accepting, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "reviewer-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 3}) {
+					t.Fatalf("task a after sign_off = %+v, want running at step 3", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+						t.Fatalf("task %s = %+v, want still running at step 2", id, got)
+					}
+				}
+			},
+		},
+		{
+			name:          "request_backward_move",
+			route:         "/legion/v1/phase/backward",
+			atPhase:       phase.Accepting,
+			readsOpenStep: true,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue, "to": "implementing", "reason": "needs another pass"}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Accepting, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "reviewer-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+					t.Fatalf("task a after backward move = %+v, want running at step 1", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+						t.Fatalf("task %s = %+v, want still running at step 2", id, got)
+					}
+				}
+			},
+		},
+		{
+			name:    "retry_or_escalate/retry",
+			route:   "/legion/v1/phase/retry",
+			atPhase: phase.Held,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue, "decision": "retry", "reason": "try again"}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Held, &record.Hold{From: phase.Reviewing},
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "b", steps: heldSteps("implementer-2", "reviewer-2"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "tester"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "tester-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+					t.Fatalf("task a after retry = %+v, want running at step 2", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskHeld || got.HoldReason != "" {
+						t.Fatalf("task %s = %+v, want still held with no reason", id, got)
+					}
+				}
+			},
+		},
+		{
+			name:    "retry_or_escalate/escalate",
+			route:   "/legion/v1/phase/retry",
+			atPhase: phase.Held,
+			body: func(grant, issue, task string) map[string]any {
+				b := map[string]any{"grantId": grant, "issue": issue, "decision": "escalate", "reason": "controller must look"}
+				if task != "" {
+					b["task"] = task
+				}
+				return b
+			},
+			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Held, &record.Hold{From: phase.Reviewing},
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2})
+			},
+			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
+				return newActHarness(t, key, phase.Implementing, nil,
+					ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "b", steps: heldSteps("implementer-2", "reviewer-2"), state: record.TaskHeld, place: 2},
+					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "tester"), state: record.TaskRunning, place: 1},
+					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "tester-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+			},
+			checkA: func(t *testing.T, h *harness, key string) {
+				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskHeld || got.HoldReason != record.HoldEscalated {
+					t.Fatalf("task a after escalate = %+v, want held with reason escalated", got)
+				}
+			},
+			checkHeld: func(t *testing.T, h *harness, key string, ids ...string) {
+				tasks := planTasksOf(t, h, key)
+				for _, id := range ids {
+					if got := tasks[id]; got.State != record.TaskHeld || got.HoldReason != "" {
+						t.Fatalf("task %s = %+v, want still held with no reason", id, got)
+					}
+				}
+			},
+		},
+	}
+
+	const key = "LEGION-208"
+	for _, act := range acts {
+		t.Run(act.name+"/one task, no task named", func(t *testing.T) {
+			h, architect := act.seedOne(t, key)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.checkA(t, h, key)
+		})
+		t.Run(act.name+"/two tasks, no task named refused TASK_REQUIRED", func(t *testing.T) {
+			h, architect := act.seedTwo(t, key)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil),
+				http.StatusConflict, "TASK_REQUIRED")
+			if want := fmt.Sprintf("tasks a, b of %s each stand at %s: name the task with task.", key, act.atPhase); msg != want {
+				t.Fatalf("TASK_REQUIRED message = %q, want %q", msg, want)
+			}
+			act.checkHeld(t, h, key, "a", "b")
+		})
+		t.Run(act.name+"/named task not at act refused TASK_NOT_AT_PHASE", func(t *testing.T) {
+			h, architect := act.seedTwo(t, key)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "c"), nil),
+				http.StatusConflict, "TASK_NOT_AT_PHASE")
+			if want := fmt.Sprintf("task c of %s stands at implementing, not at %s.", key, act.atPhase); msg != want {
+				t.Fatalf("TASK_NOT_AT_PHASE message = %q, want %q", msg, want)
+			}
+			unknown := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "z"), nil),
+				http.StatusConflict, "TASK_NOT_AT_PHASE")
+			if want := fmt.Sprintf("the plan of %s holds no task z, so it stands at no %s.", key, act.atPhase); unknown != want {
+				t.Fatalf("TASK_NOT_AT_PHASE unknown message = %q, want %q", unknown, want)
+			}
+			act.checkHeld(t, h, key, "a", "b")
+		})
+		t.Run(act.name+"/named task at act taken", func(t *testing.T) {
+			h, architect := act.seedTwo(t, key)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "a"), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s for task a = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.checkA(t, h, key)
+			act.checkHeld(t, h, key, "b")
+		})
+		if !act.readsOpenStep {
+			continue
+		}
+		t.Run(act.name+"/one running task, no task named taken", func(t *testing.T) {
+			h, architect := newActHarness(t, key, phase.Accepting, nil,
+				ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			ranStep(t, h, key, "a", 2, architect.token, true)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s naming no task while task a alone runs a step = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.checkA(t, h, key)
+		})
+		t.Run(act.name+"/two running tasks, no task named refused TASK_REQUIRED", func(t *testing.T) {
+			h, architect := newActHarness(t, key, phase.Implementing, nil,
+				ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 1})
+			implementer, err := claim.AgentToken(testProject, key, "implementer-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ranStep(t, h, key, "a", 2, architect.token, true)
+			ranStep(t, h, key, "b", 1, implementer, true)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil),
+				http.StatusConflict, "TASK_REQUIRED")
+			if want := fmt.Sprintf("tasks a, b of %s each run a step: name the task with task.", key); msg != want {
+				t.Errorf("TASK_REQUIRED message = %q, want %q", msg, want)
+			}
+			tasks := planTasksOf(t, h, key)
+			for id, at := range map[string]int{"a": 2, "b": 1} {
+				if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: at}) {
+					t.Errorf("task %s after the refusal = %+v, want still running at step %d", id, got, at)
+				}
+			}
+		})
+	}
+
+	t.Run("phase worker backward move names its own task or is refused TASK_NOT_GRANTS", func(t *testing.T) {
+		testingSteps := func(impl, test claim.Agent) []struct {
+			role, key string
+			typ       plan.Type
+			agent     claim.Agent
+		} {
+			return []struct {
+				role, key string
+				typ       plan.Type
+				agent     claim.Agent
+			}{
+				{role: "implementer", typ: plan.TypeImplementation, agent: impl},
+				{role: "tester", typ: plan.TypeTesting, agent: test},
+			}
+		}
+		seedWorkerTwo := func(t *testing.T) (*harness, *factRecorder, liveClaim) {
+			t.Helper()
+			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()})
+			seedOwnerActPlan(t, h, key,
+				ownerActTaskSeed{id: "a", steps: testingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "b", steps: testingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer-2"), needs: []string{"a", "b"}, state: record.TaskWaiting})
+			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
+			tester := newLiveClaim(t, h, key, claim.RoleTester)
+			second, err := claim.AgentToken(testProject, key, "tester-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ranStep(t, h, key, "a", 2, tester.token, true)
+			ranStep(t, h, key, "b", 2, second, true)
+			return h, facts, tester
+		}
+
+		t.Run("worker of a naming b is refused TASK_NOT_GRANTS", func(t *testing.T) {
+			h, facts, tester := seedWorkerTwo(t)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "wrong task", "task": "b",
+			}, nil)
+			tasks := planTasksOf(t, h, key)
+			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Errorf("task b after refused move = %+v, want unchanged at step 2 (response %d: %s)", got, resp.Code, resp.Body)
+			}
+			if got := tasks["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Errorf("task a after refused move = %+v, want unchanged at step 2", got)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Errorf("the refused backward move applied %#v, want no fact recorded", got)
+			}
+			refused(t, resp, http.StatusBadRequest, "TASK_NOT_GRANTS")
+		})
+
+		t.Run("worker of a naming a moves a", func(t *testing.T) {
+			h, _, tester := seedWorkerTwo(t)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed", "task": "a",
+			}, nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("worker backward move naming its own task = %d: %s", resp.Code, resp.Body)
+			}
+			tasks := planTasksOf(t, h, key)
+			if got := tasks["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+				t.Fatalf("task a after worker backward move = %+v, want running at step 1", got)
+			}
+			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Fatalf("task b = %+v, want unchanged at step 2", got)
+			}
+		})
+
+		t.Run("worker of a naming no task moves a", func(t *testing.T) {
+			h, _, tester := seedWorkerTwo(t)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed",
+			}, nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("worker backward move naming no task = %d: %s", resp.Code, resp.Body)
+			}
+			tasks := planTasksOf(t, h, key)
+			if got := tasks["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+				t.Fatalf("task a after worker backward move = %+v, want running at step 1", got)
+			}
+			if got := tasks["b"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+				t.Fatalf("task b = %+v, want unchanged at step 2", got)
+			}
+		})
+
+		t.Run("worker whose agent runs no step naming a is refused TASK_NOT_GRANTS", func(t *testing.T) {
+			h, facts, _ := seedWorkerTwo(t)
+			reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+				"grantId": reviewer.grant(t), "to": "implementing", "reason": "wrong task", "task": "a",
+			}, nil)
+			if got := facts.recorded(); len(got) != 0 {
+				t.Errorf("the refused backward move applied %#v, want no fact recorded", got)
+			}
+			msg := refused(t, resp, http.StatusBadRequest, "TASK_NOT_GRANTS")
+			if want := fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its agent runs no step of %s, so not %q", key, key, "a"); msg != want {
+				t.Fatalf("TASK_NOT_GRANTS message = %q, want %q", msg, want)
+			}
+		})
+	})
+
+	t.Run("merger backward move from merging without task moves the task to implementing", func(t *testing.T) {
+		h, _ := newActHarness(t, key, phase.Merging, nil,
+			ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskRunning, place: 1})
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		}); err != nil {
+			t.Fatalf("move task a to merge: %v", err)
+		}
+		merger := newLiveClaim(t, h, key, claim.RoleMerger)
+		resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
+			"grantId": merger.grant(t), "to": "implementing", "reason": "merge needs a logic fix",
+		}, nil)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("merger backward move = %d: %s", resp.Code, resp.Body)
+		}
+		if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+			t.Fatalf("task a after merger backward move = %+v, want running at step 1", got)
+		}
+	})
 }

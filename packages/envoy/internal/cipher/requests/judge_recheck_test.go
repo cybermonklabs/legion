@@ -28,6 +28,7 @@ func judgeRows(team projectaccesstest.Row) map[string]projectaccesstest.Row {
 // still of no private project is granted, and so is any request on a broker with no project-access
 // client, as at the merge base.
 func TestTheJudgesDecisionChecksTheProjectRuleAgain(t *testing.T) {
+	t.Parallel()
 	const reason = "TEAM-7: rotate the deploy key"
 	for _, c := range []struct {
 		name string
@@ -49,7 +50,7 @@ func TestTheJudgesDecisionChecksTheProjectRuleAgain(t *testing.T) {
 			}
 			c.turn(t, m, enr, dispatch)
 
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if !errors.Is(err, record.ErrNotApprover) {
 				t.Fatalf("the judge's approval once %s = %+v, %v; want record.ErrNotApprover", c.name, dec, err)
 			}
@@ -77,7 +78,7 @@ func TestTheJudgesDecisionChecksTheProjectRuleAgain(t *testing.T) {
 				m.Projects = nil
 			}
 			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.State != "granted" || dec.GrantID == "" {
 				t.Fatalf("the judge's approval, %s = %+v, %v; want it granted, as at the merge base", c.name, dec, err)
 			}

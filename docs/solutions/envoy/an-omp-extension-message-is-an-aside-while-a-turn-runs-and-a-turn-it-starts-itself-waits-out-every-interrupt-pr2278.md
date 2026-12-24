@@ -31,13 +31,11 @@ For an extension that sends messages into a live Oh My Pi session (pinned
   is emitted unawaited, and `session_compact`/`auto_compaction_end` can arrive in either order.
   A message is read when an assistant message that ends a model turn (not a tool call, not an
   error) follows it in `sessionManager.getBranch()`.
-- **Never start a turn by yourself while an interrupt is in effect.** An extension sees an
-  interrupt only as an assistant message with `stopReason: "aborted"` and `errorMessage`
-  `"Interrupted by user"`, `auto_compaction_end` with `aborted: true`, or `auto_retry_end` with
-  `finalError` `"Retry cancelled"`; hold the flag until the next `agent_start`. Treat "host busy,
-  no `agent_start` since the last `agent_end`" (prompt setup, a `willContinue` gap) as an
-  interrupt you cannot see: never wake a message sent in that window. A message that was waiting
-  for some other turn obeys the same rule.
+- **[Superseded] The rule "never start a turn by yourself while an interrupt is in effect" no
+  longer holds.** The product owner ruled that a message which arrives after a person interrupts
+  a session starts its turn, and the person interrupts again where needed; pi-envoy dropped its
+  interrupt flag. What stays: a message sent while the host sets a prompt up, before its run's
+  `agent_start`, is the host's to start a turn for, so the plugin sends it no wake.
 - **Track whether a run is active by reading `ctx.isIdle()` at events, never by pairing or
   counting events.** A new or resumed session and a manual compaction disconnect from the agent
   before aborting, so the run's `agent_end` never reaches extensions. Clear "run active" when
@@ -50,7 +48,7 @@ For an extension that sends messages into a live Oh My Pi session (pinned
 ## Evidence
 
 - `packages/pi-envoy/src/card-wake.ts` (`CardWake.deliveryFor`, `unreadCards`, `endsModelTurn`,
-  the interrupt flag, `noteIfIdle`) holds every rule above; `src/card-wake.test.ts` pins them.
+  `noteIfIdle`) holds every rule above but the superseded one; `src/card-wake.test.ts` pins them.
 - The interrupt rule regressed in three forms across #2278's review rounds: a card sent during
   prompt setup (commit b72b1fd5), a run dropped behind a disconnect (655b7ac0, then 5741f678,
   which replaced an automatic-compaction counter that depended on event order), and a card

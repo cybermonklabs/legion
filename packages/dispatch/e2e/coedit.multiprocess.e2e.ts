@@ -1,3 +1,6 @@
+/** @stack real two people edit one document, each page pinned to a different Dispatch process on
+ *  one Postgres, and each sees the other's text and cursor over its own live document socket within
+ *  a second */
 import { baseUrl, createIssue, createProject } from "./api";
 import {
   connectedDot,
@@ -12,39 +15,17 @@ import type { ProxiedSocket } from "./round-robin-proxy";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 import { signIn } from "./users";
 
-/**
- * Two people on one document, each served by a different Dispatch process on one Postgres, as two
- * pods behind a load balancer serve them: alice's page is pinned to Dispatch A and bob's to B.
- * Each sees what the other types and the other's cursor within one second, and neither page's
- * document socket is closed or replaced on the way: one `/ws/doc/` socket per page, open from
- * start to end, and a connection dot that never leaves "connected".
- *
- * It runs in two-process mode (`bun run e2e:multiprocess`, DISPATCH_E2E_PROCESSES=2) alone, as
- * every `*.multiprocess.e2e.ts` does (e2e/playwright.config.ts): it reads the round-robin proxy's
- * socket log (`GET /_proxy/sockets`) and pins each page with the proxy's cookie.
- */
-
-/** What a page must show within this long of the keystroke that caused it. */
 const liveWithin = 1000;
 
-/** How often each page reads its own connection dot. */
 const samplingInterval = 100;
 
-// No heading: the editor gives each heading an id of its own as it opens a document, an update
-// that would land on one process while the other loads the room.
 const spec = "Use SQLite for the cache.\n\nEnd of spec.\n";
 
-// The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
-// is not in the database, so it is cleared here.
 test.beforeEach(async () => {
   const reset = await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" });
   expect(reset.status, "POST /_proxy/reset").toBe(204);
 });
 
-/** A context signed in as `login` whose every request, the document socket's included, goes to
- *  `process`. The pin is set before the sign-in, so the sign-in is that process's too. Viewport
- *  and device are the project's (Desktop Chrome, 1280 px wide), as doc.e2e.ts's cursor test runs
- *  in: below a 1280 px editor the document has no awareness (ProofDocument.tsx). */
 async function pinnedUser(
   browser: Browser,
   login: string,
@@ -59,36 +40,26 @@ async function pinnedUser(
 async function documentSockets(): Promise<ProxiedSocket[]> {
   const response = await fetch(new URL("/_proxy/sockets", baseUrl));
   expect(response.status, "GET /_proxy/sockets").toBe(200);
-  // The proxy's own answer, the rows round-robin-proxy.ts writes.
   const sockets = (await response.json()) as ProxiedSocket[];
   return sockets.filter(({ path }) => path.startsWith("/ws/doc/"));
 }
 
 interface ConnectionReading {
-  /** Milliseconds since the page started reading. */
   readonly at: number;
-  /** The dot's title (ConnectionDot.tsx: the state's label, then any pending-edit notice), or
-   *  "absent" when the page shows no dot. */
   readonly label: string;
 }
 
 interface ConnectionReadings {
   readonly samples: number;
-  /** Every reading whose state is not "connected", sampled or seen changing. */
   readonly outages: ConnectionReading[];
 }
 
-/** What a page keeps while it watches its connection dot. */
 interface ConnectionWatch {
   samples: number;
   outages: ConnectionReading[];
   stop(): void;
 }
 
-/** Has `page` read its own connection dot every `samplingInterval`, and on every change to it in
- *  between, until `stop`. The page reads it, not this process: a Playwright round trip per reading
- *  is slower than the interval on a busy machine. The dot is the document's `role="status"`
- *  element whose title starts with one of `connectionLabel`'s states (features/doc/connection.ts). */
 async function watchConnection(page: Page): Promise<{ stop(): Promise<ConnectionReadings> }> {
   const watch = await page.evaluateHandle((interval): ConnectionWatch => {
     const states = [
@@ -148,7 +119,6 @@ test("two people on two processes see each other's typing and cursor within a se
   const bob = await pinnedUser(browser, "bob", "b");
 
   try {
-    // Each page's connection dot is read from the moment it first connects to the end.
     const alicePage = await alice.newPage();
     const aliceSockets = countDocumentSockets(alicePage);
     await alicePage.goto(`/issues/${issue.key}/spec`);
@@ -165,8 +135,6 @@ test("two people on two processes see each other's typing and cursor within a se
     await expect(connectedDot(bobPage)).toHaveText("connected");
     const bobConnection = await watchConnection(bobPage);
 
-    // Every behaviour check below is soft, so a run that breaks several names every one. Alice's
-    // socket is A's and Bob's is B's: the only document sockets, one per page.
     await expect.poll(async () => (await documentSockets()).length).toBeGreaterThanOrEqual(2);
     const opened = await documentSockets();
     const onePerPage = [
@@ -183,7 +151,6 @@ test("two people on two processes see each other's typing and cursor within a se
     expect.soft(aliceSockets(), "document sockets alice's page opened").toBe(1);
     expect.soft(bobSockets(), "document sockets bob's page opened").toBe(1);
 
-    // Each wait starts at the last keystroke, so what it allows is the time from that keystroke.
     await typeAtEnd(alicePage, "Alice types on A.");
     await expect
       .soft(bobEditor, "bob's page on B shows alice's typing within 1 s of her last keystroke")
@@ -192,9 +159,6 @@ test("two people on two processes see each other's typing and cursor within a se
       .soft(cursorLabel(bobPage, "alice"), "bob's page on B shows alice's cursor within 1 s")
       .toBeVisible({ timeout: liveWithin });
 
-    // Somewhere other than Alice's caret: a peer's caret on the focused local caret is not drawn.
-    // Each page's text is matched up to the other's caret, whose label the editor draws inline
-    // right after what that person typed.
     await placeCaret(bobPage, "after", "Use SQLite");
     await bobPage.keyboard.type(" and Postgres");
     await expect
@@ -204,7 +168,6 @@ test("two people on two processes see each other's typing and cursor within a se
       .soft(cursorLabel(alicePage, "bob"), "alice's page on A shows bob's cursor within 1 s")
       .toBeVisible({ timeout: liveWithin });
 
-    // A second turn each: the first edit from the other process left each room live, not stale.
     await alicePage.keyboard.type(" Then Bob answers.");
     await expect
       .soft(bobEditor, "bob's page on B shows alice's second edit within 1 s")
@@ -235,7 +198,6 @@ test("two people on two processes see each other's typing and cursor within a se
         .toEqual([]);
     }
 
-    // The same two sockets, still open, and no other: neither page reconnected.
     const closing = await documentSockets();
     expect
       .soft(

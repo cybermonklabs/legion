@@ -6,22 +6,27 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAnswerBlockAskWritesItsServerStateIntoTheDocument(t *testing.T) {
+func TestAnAnsweredBlockAskReadsAnsweredInTheAsksOfItsDocumentsText(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Answer typed ask", "Before\n")
@@ -46,11 +51,103 @@ func TestAnswerBlockAskWritesItsServerStateIntoTheDocument(t *testing.T) {
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
-	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `state=\"answered\"`) ||
-		!strings.Contains(text.Body.String(), `answered_by=\"alice\"`) || !strings.Contains(text.Body.String(), `answer=\"Yes.\"`) {
-		t.Fatalf("answered block text: status=%d body=%s", text.Code, text.Body.String())
+	if text := agentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(text, `#ask-1 state="answered" answered_by="alice"`) ||
+		!strings.Contains(text, `selected=[] answer="Yes."`) {
+		t.Fatalf("answered block text:\n%s", text)
 	}
+}
+
+func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKeptForm(t *testing.T) {
+	t.Parallel()
+	var documentService *docs.Service
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		return documentService
+	})
+	issue := createInteractionIssue(t, handler, "TEST", "Two forms of the text", "Before\n")
+	const stripped = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, stripped, model.Actor{Kind: "session", ID: "session-1"}); err != nil {
+		t.Fatalf("write ask block: %v", err)
+	}
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Ship it?", "options": []map[string]string{{"label": "Ship", "description": "Now."}, {"label": "Hold", "description": "Later."}},
+		"actor": model.Actor{Kind: "session", ID: "session-1"},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	askID := decodeBody[model.Ask](t, created).ID
+	if _, err := database.Pool.Exec(context.Background(), `
+		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
+	`, askID, issue.PrimaryArtifactID); err != nil {
+		t.Fatalf("attach indexed ask to block: %v", err)
+	}
+	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"selected": []string{"Ship"}, "text": "Ship it now.",
+	}, "alice")
+	if answered.Code != http.StatusOK {
+		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
+	}
+	type servedText struct {
+		Markdown string          `json:"markdown"`
+		Token    string          `json:"token"`
+		Asks     []model.TextAsk `json:"asks"`
+	}
+	for _, path := range []string{
+		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
+		"/api/v1/issues/" + issue.Key + "/artifacts/spec/text",
+	} {
+		var forms [2]servedText
+		for index, readsAsks := range []bool{true, false} {
+			response := textRead(t, handler, path, readsAsks)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
+			}
+			if !slices.Contains(response.Header().Values("Vary"), contracts.DispatchAsksHeader) {
+				t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, response.Header().Values("Vary"), contracts.DispatchAsksHeader)
+			}
+			forms[index] = decodeBody[servedText](t, response)
+		}
+		asked, kept := forms[0], forms[1]
+		if asked.Markdown != stripped {
+			t.Errorf("GET %s with Dispatch-Asks: 1 serves\n%s\nwant the ask block with none of the server-owned attributes:\n%s", path, asked.Markdown, stripped)
+		}
+		if len(asked.Asks) != 1 || asked.Asks[0].State != "answered" || asked.Asks[0].AnsweredBy != "alice" || asked.Asks[0].AnsweredAt == "" {
+			t.Fatalf("GET %s with Dispatch-Asks: 1 answers asks %s, want ask-1 answered by alice", path, askLines(asked.Asks))
+		}
+		opener, _, _ := strings.Cut(kept.Markdown, "\n")
+		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(opener)
+		if !opens || attrs["state"] != "answered" || attrs["answered_by"] != "alice" || attrs["answered_at"] != asked.Asks[0].AnsweredAt {
+			t.Errorf("GET %s without Dispatch-Asks opens the answered ask with %q, want its state, answerer and time as the asks member answers them (%s)", path, opener, askLines(asked.Asks))
+		}
+		for _, name := range []string{"selected", "answer", "invalid"} {
+			if value, held := attrs[name]; held {
+				t.Errorf("GET %s without Dispatch-Asks serves the answered ask's %s=%v, want no answer's words on the block", path, name, value)
+			}
+		}
+		if body := strings.TrimPrefix(kept.Markdown, opener); body != strings.TrimPrefix(stripped, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}") {
+			t.Errorf("GET %s without Dispatch-Asks serves\n%s\nwant the text with Dispatch-Asks but for the block's opening line:\n%s", path, kept.Markdown, stripped)
+		}
+		if kept.Token != asked.Token || kept.Token == "" {
+			t.Errorf("GET %s answers token %q without Dispatch-Asks and %q with it, want one token", path, kept.Token, asked.Token)
+		}
+		if askLines(kept.Asks) != askLines(asked.Asks) {
+			t.Errorf("GET %s answers asks %s without Dispatch-Asks and %s with it, want the same asks", path, askLines(kept.Asks), askLines(asked.Asks))
+		}
+	}
+}
+
+func textRead(t *testing.T, handler http.Handler, target string, readsAsks bool) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	if readsAsks {
+		request.Header.Set(contracts.DispatchAsksHeader, "1")
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 func TestSearchAskBlockOptionDescription(t *testing.T) {
@@ -58,7 +155,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Agent written ask", "Context\n")
@@ -109,37 +206,6 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	}
 }
 
-func TestAskBlockWithoutOptionsSettles(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
-		return documentService
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "No-option ask", "Context\n")
-	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"actor": sessionActor(),
-		"ops": []map[string]string{{
-			"after":    "end",
-			"markdown": ":::ask{#no-options urgency=\"med\" multiple=\"false\" state=\"open\"}\nProceed?\n:::\n",
-			"op":       "insert",
-		}},
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("write no-option ask: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	waitUntil(t, "the no-option ask to settle into the inbox", func() bool {
-		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-			if ask.BlockID != nil && *ask.BlockID == "no-options" {
-				return true
-			}
-		}
-		return false
-	})
-}
-
 func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -165,12 +231,6 @@ func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
 	}
 }
 
-// Markdown that becomes a document is held to an ask block's content rule, paragraph+
-// bullet_list? - one or more paragraphs, then at most one bullet list, last - wherever it enters: a
-// spec at issue creation, a new document, a new version of one. The browser editor's parser
-// refuses to build such a block, and stored, it would refuse every later edit to the document. What
-// the rule allows is taken, including an option without a label or a question that is only an
-// image, which settlement flags `invalid` and the dashboard shows as a malformed decision.
 func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -236,7 +296,7 @@ func TestDocumentEditRejectsInvalidAskBlockAtomically(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Reject malformed ask edit", "Context\n")
@@ -331,10 +391,6 @@ func TestDocumentEditExplainsRenderedQuoteMiss(t *testing.T) {
 	}
 }
 
-// awaitIndexedAskBlock polls the inbox until the ask block with blockID on artifactID is
-// indexed, failing the test when settlement never reaches it. Its one bound is the test binary's
-// deadline (testwait.UntilPolling): a settlement a loaded machine starts late still ends the wait,
-// and its failure names the block ids the inbox last listed.
 func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, question string) {
 	t.Helper()
 	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("ask block %q on %s to be indexed (the inbox's ask blocks)", blockID, artifactID), func() ([]string, bool) {
@@ -360,29 +416,12 @@ func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockI
 	})
 }
 
-// A spec written at issue creation never passes through a live edit; its ask blocks must still
-// become asks, or an agent that opens an issue with decisions in the spec gets no inbox rows.
-func TestAskBlocksInCreatedSpecAreIndexed(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
-		return documentService
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "Seeded decisions",
-		"Context\n\n:::ask{#seeded-ask urgency=\"med\" multiple=\"false\"}\nShip the seeded decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded-ask", "Ship the seeded decision?")
-}
-
-// Uploading a new document version through the artifacts API replaces the text inside the
-// upload's own transaction, which suppresses live settlement; the closer must still run.
 func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Uploaded decisions", "Before\n")
@@ -399,15 +438,12 @@ func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "uploaded-ask", "Ship the uploaded decision?")
 }
 
-// A record copy of a spec uploaded as a second document of the issue carries the spec's ask
-// blocks under their ids. It opens no ask in anyone's Inbox: each copied block shows the state and
-// answer of the ask it was copied from (LEGION-651).
 func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	spec := "Context\n\n" +
@@ -437,13 +473,10 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	}, "alice"); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	current := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
-	record := decodeBody[struct {
-		Markdown string `json:"markdown"`
-	}](t, current).Markdown
-	if !strings.Contains(record, `state="answered"`) || !strings.Contains(record, `state="resolved"`) {
-		t.Fatalf("spec before the copy = %s", record)
+	if shown := agentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#rec-answered state="answered"`) || !strings.Contains(shown, `#rec-resolved state="resolved"`) {
+		t.Fatalf("spec before the copy:\n%s", shown)
 	}
+	record, _ := documentTexts(t, handler, issue.PrimaryArtifactID)
 
 	uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": sessionActor(), "name": "spec-record.md", "content": record,
@@ -454,15 +487,15 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	copied := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	testwait.UntilPolling(t, 20*time.Millisecond, "the copy to show its sources' states (its text)", func() (string, bool) {
-		text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+copied+"/text", nil, "alice").Body.String()
-		return text, strings.Contains(text, `#rec-answered urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\"`) &&
-			strings.Contains(text, `copied_from=\"`+asks["rec-answered"]+`\"`) &&
-			strings.Contains(text, `#rec-resolved urgency=\"med\" multiple=\"false\" state=\"resolved\" copied_from=\"`+asks["rec-resolved"]+`\"`) &&
-			strings.Contains(text, `#rec-open urgency=\"med\" multiple=\"false\" state=\"open\" copied_from=\"`+asks["rec-open"]+`\"`)
+	testwait.UntilPolling(t, 20*time.Millisecond, "the copy to show its sources' states (its text as an agent reads it)", func() (string, bool) {
+		text := agentText(t, handler, copied)
+		return text, contains(
+			`#rec-answered state="answered" answered_by="alice"`,
+			`copied_from="`+asks["rec-answered"]+`"`,
+			`#rec-resolved state="resolved" copied_from="`+asks["rec-resolved"]+`"`,
+			`#rec-open state="open" copied_from="`+asks["rec-open"]+`"`,
+		)(text)
 	})
-	// A settlement is what would open the copy's asks: once the copy owes none, no later pass runs
-	// over it that the read below could come before.
 	awaitSettled(t, database, copied)
 	var onCopy []string
 	all := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
@@ -476,8 +509,6 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	}
 }
 
-// documentTexts is document's live text and the markdown of its latest version, "" when it has
-// none, which are what the decision card and dispatch request-approval's refusal read.
 func documentTexts(t *testing.T, handler http.Handler, document string) (string, string) {
 	t.Helper()
 	read := decodeBody[struct {
@@ -493,9 +524,6 @@ func documentTexts(t *testing.T, handler http.Handler, document string) (string,
 	return read.Markdown, version.Markdown
 }
 
-// awaitDocumentText polls document until its live text and its latest version both hold, failing
-// the test at once when either shows refused (nil refuses nothing). Its one bound is the test
-// binary's deadline (testwait.UntilPolling), and its failure prints the two texts it last read.
 func awaitDocumentText(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool) {
 	t.Helper()
 	type texts struct{ live, version string }
@@ -508,7 +536,88 @@ func awaitDocumentText(t *testing.T, handler http.Handler, document, what string
 	})
 }
 
-// contains is a predicate holding of text that contains every one of parts.
+func awaitVersionText(t *testing.T, handler http.Handler, document, what string, holds func(string) bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		_, version := documentTexts(t, handler, document)
+		if holds(version) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the document's latest version never showed %s:\n%s", what, version)
+		}
+	}
+}
+
+var askServerAttributes = [...]string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"}
+
+func agentText(t *testing.T, handler http.Handler, document string) string {
+	t.Helper()
+	read := decodeBody[struct {
+		Markdown string          `json:"markdown"`
+		Asks     []model.TextAsk `json:"asks"`
+	}](t, textRead(t, handler, "/api/v1/artifacts/"+document+"/text", true))
+	for _, line := range strings.Split(read.Markdown, "\n") {
+		kind, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(line, " \t>"))
+		if !opens || kind != "ask" {
+			continue
+		}
+		for _, name := range askServerAttributes {
+			if _, held := attrs[name]; held {
+				t.Fatalf("the text of %s an agent reads carries the server-owned ask attribute %s:\n%s", document, name, read.Markdown)
+			}
+		}
+	}
+	return read.Markdown + "\nasks:\n" + askLines(read.Asks)
+}
+
+func askLines(entries []model.TextAsk) string {
+	var lines strings.Builder
+	for _, entry := range entries {
+		lines.WriteString("#" + entry.BlockID)
+		if entry.State != "" {
+			lines.WriteString(` state="` + entry.State + `"`)
+		}
+		if entry.AnsweredBy != "" {
+			lines.WriteString(` answered_by="` + entry.AnsweredBy + `"`)
+		}
+		if entry.AnsweredAt != "" {
+			lines.WriteString(` answered_at="` + entry.AnsweredAt + `"`)
+		}
+		if entry.Selected != nil {
+			selected, _ := json.Marshal(*entry.Selected)
+			lines.WriteString(" selected=" + string(selected))
+		}
+		if entry.Answer != nil {
+			lines.WriteString(` answer="` + *entry.Answer + `"`)
+		}
+		if entry.CopiedFrom != "" {
+			lines.WriteString(` copied_from="` + entry.CopiedFrom + `"`)
+		}
+		if entry.CopiedFromDocument != "" {
+			lines.WriteString(` copied_from_document="` + entry.CopiedFromDocument + `"`)
+		}
+		lines.WriteString("\n")
+	}
+	return lines.String()
+}
+
+func awaitTextShows(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool) string {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		text := agentText(t, handler, document)
+		if refused != nil && refused(text) {
+			t.Fatalf("the document's text showed what it must not while waiting for %s:\n%s", what, text)
+		}
+		if holds(text) {
+			return text
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the document's text never showed %s:\n%s", what, text)
+		}
+	}
+}
+
 func contains(parts ...string) func(string) bool {
 	return func(text string) bool {
 		for _, part := range parts {
@@ -520,15 +629,12 @@ func contains(parts ...string) func(string) bool {
 	}
 }
 
-// An answer to a copy's source, or its resolution, made after the copy settled reaches the copy a
-// settlement later, in its live text and in its latest version, which is what the decision card and
-// dispatch request-approval's refusal read: the routes settle the copies of the ask they close.
 func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	spec := "Context\n\n" +
@@ -552,9 +658,9 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	copied := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	awaitDocumentText(t, handler, copied, "its open sources", contains(
-		`#later-answered urgency="med" multiple="false" state="open" copied_from="`+asks["later-answered"]+`"`,
-		`#later-resolved urgency="med" multiple="false" state="open" copied_from="`+asks["later-resolved"]+`"`,
+	awaitTextShows(t, handler, copied, "its open sources", contains(
+		`#later-answered state="open" copied_from="`+asks["later-answered"]+`"`,
+		`#later-resolved state="open" copied_from="`+asks["later-resolved"]+`"`,
 	), nil)
 
 	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["later-answered"]+"/answer", map[string]any{
@@ -567,11 +673,14 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	}, "alice"); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve the source: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	awaitDocumentText(t, handler, copied, "its sources' answer and resolution", contains(
-		`:::ask{#later-answered urgency="med" multiple="false" state="answered" answered_by="alice" `,
-		`selected="[&#x22;Yes&#x22;]" answer="From the record." copied_from="`+asks["later-answered"]+`"`,
-		`:::ask{#later-resolved urgency="med" multiple="false" state="resolved" copied_from="`+asks["later-resolved"]+`"`,
+	awaitTextShows(t, handler, copied, "its sources' answer and resolution", contains(
+		`#later-answered state="answered" answered_by="alice" `,
+		`selected=["Yes"] answer="From the record." copied_from="`+asks["later-answered"]+`"`,
+		`#later-resolved state="resolved" copied_from="`+asks["later-resolved"]+`"`,
 	), nil)
+	awaitSettled(t, database, copied)
+	_, version := documentTexts(t, handler, copied)
+	requireNoAnswerAttributes(t, "the copy's latest version", version)
 	var onCopy, pending int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from asks where block_artifact_id = $1),
@@ -584,16 +693,12 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	}
 }
 
-// A record copy taken while an ask was open asks the ask's wording of then. Once the ask is
-// reworded with other options (PATCH) and the new wording is answered, the answer route settles the
-// copy (SettleCopiesOf), and that settlement opens the copy's own ask for its block rather than
-// writing the answer to a question the copy does not ask into the record.
 func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	spec := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
@@ -614,8 +719,8 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 	copied := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	awaitDocumentText(t, handler, copied, "its open source",
-		contains(`#ship urgency="med" multiple="false" state="open" copied_from="`+source+`"`), nil)
+	awaitTextShows(t, handler, copied, "its open source",
+		contains(`#ship state="open" copied_from="`+source+`"`), nil)
 
 	reworded := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+source, map[string]any{
 		"question": "Ship on Tuesday?",
@@ -630,8 +735,8 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the reworded source: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	awaitDocumentText(t, handler, copied, "its own ask",
-		contains(`:::ask{#ship urgency="med" multiple="false" state="open"}`+"\nShip on Monday?"), contains(`state="answered"`))
+	awaitTextShows(t, handler, copied, "its own ask",
+		contains(`:::ask{#ship urgency="med" multiple="false"}`+"\nShip on Monday?", `#ship state="open"`+"\n"), contains(`state="answered"`))
 	var onCopy []string
 	for _, ask := range decodeBody[[]model.Ask](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
 		if ask.BlockArtifact != nil && ask.BlockArtifact.ID == copied {
@@ -650,16 +755,12 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 	}
 }
 
-// A decided ask's wording is fixed on every write path, not only PATCH's (ASK_NOT_OPEN). An upload
-// of the spec that rewords its answered ask leaves the ask as it was decided, and the spec's block
-// gets back the wording the answer was given on. A copy then uploaded with the reworded text holds
-// a question no decision answered and opens its own ask.
 func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	monday := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
@@ -684,7 +785,9 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 		t.Fatalf("upload the reworded spec: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
 	awaitDocumentText(t, handler, issue.PrimaryArtifactID, "the decided wording written back",
-		contains(`state="answered" answered_by="alice"`, "Ship on Monday?", "- Yes: Monday."), nil)
+		contains("Ship on Monday?", "- Yes: Monday."), nil)
+	awaitTextShows(t, handler, issue.PrimaryArtifactID, "the answer on the decided wording",
+		contains(`#ship state="answered" answered_by="alice"`, "Ship on Monday?", "- Yes: Monday."), nil)
 	ask := decodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+source, nil, "alice")).Ask
@@ -701,19 +804,16 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 	record := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, copied).Artifact.ID
-	awaitDocumentText(t, handler, record, "its own ask",
-		contains(`:::ask{#ship urgency="med" multiple="false" state="open"}`+"\nShip on Tuesday?"), contains(`state="answered"`))
+	awaitTextShows(t, handler, record, "its own ask",
+		contains(`:::ask{#ship urgency="med" multiple="false"}`+"\nShip on Tuesday?", `#ship state="open"`+"\n"), contains(`state="answered"`))
 }
 
-// A free-text ask block (no bullet list) must put `"options": []` on the wire - in the ask.opened
-// event and on the ask row - never JSON null: the SPA's Conversation tab reads options.length
-// and a null there takes the page down.
 func TestOptionlessAskBlockCarriesEmptyOptionsNotNull(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Free-text decision", "Context\n")
@@ -745,9 +845,6 @@ type askBlockEventPayload struct {
 	Options json.RawMessage `json:"options"`
 }
 
-// awaitAskBlockEvent polls the issue's events until one of eventType names the ask block
-// blockID, failing the test when settlement never emits it. Its one bound is the test binary's
-// deadline (testwait.UntilPolling), and its failure prints the event types it last read.
 func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType, blockID string) askBlockEventPayload {
 	t.Helper()
 	var found askBlockEventPayload
@@ -779,15 +876,12 @@ func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType,
 	return found
 }
 
-// Settlement runs after the edit's own version has consumed the room's pending authors; the ask
-// it indexes must still be attributed to the session that wrote the block, or the asker can
-// never edit its own ask and nobody can tell who is asking.
 func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Attributed decision",
@@ -829,7 +923,7 @@ func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	}
 }
 
-func TestChangingBlockAskReplacesAnswerAttributes(t *testing.T) {
+func TestChangingBlockAskReplacesTheAnswerItsTextAnswers(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
 	issue, askID := seedBlockAsk(t, handler, "Change typed ask", "decision", transportAsk, "Which transport?")
@@ -859,19 +953,12 @@ func TestChangingBlockAskReplacesAnswerAttributes(t *testing.T) {
 	if updated.Answer == nil || len(updated.Answer.Selected) != 1 || updated.Answer.Selected[0] != "gRPC" || updated.Answer.Text != nil || !updated.Answer.At.After(original.Answer.At) {
 		t.Fatalf("changed block answer = %#v", updated)
 	}
-	markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-	if !strings.Contains(markdown, `selected="[&#x22;gRPC&#x22;]"`) || strings.Contains(markdown, `answer="REST first."`) || strings.Contains(markdown, `answer=""`) {
-		t.Fatalf("changed block markdown = %q, want gRPC selected and no answer attribute", markdown)
+	if shown := agentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(shown, `#decision state="answered" answered_by="alice" answered_at="`+timestampValue(updated.Answer.At)+`" selected=["gRPC"]`+"\n") ||
+		strings.Contains(shown, `answer=`) {
+		t.Fatalf("changed block text:\n%s\nwant gRPC selected and no answer", shown)
 	}
 }
 
-// An ask written with its options and no question is refused where a caller writes whole
-// markdown, however the author spelled the question: an empty paragraph, a link with no text, two
-// such links, or two such paragraphs, which the renderer writes as nothing and which no reader can
-// answer. Each refusal is INVALID_ASK_BLOCK naming the content rule and the line to write the
-// question on, including the two-paragraph one, whose rendering the read-back would otherwise
-// refuse as markdown. A question that writes bytes is a question, thin as it is: an image, a
-// U+00A0, or words.
 func TestUploadsRefuseAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

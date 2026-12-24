@@ -16,23 +16,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// replayLimits are the deployment's budget limits as a runtime under test took them from its
-// supervisor (attach): every failure fact it applies carries them.
 var replayLimits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
 
-// terminalClaims is n claims of project, each its own issue's planner at generation 1, every
-// other one ready and the rest failed, as a boot reads them. A failed one carries the cause and
-// the counters its failure left on it, as the store kept them, so the fact its replay applies
-// carries them too.
 func terminalClaims(t *testing.T, project string, n int) []supervise.Claim {
 	t.Helper()
 	claims := make([]supervise.Claim, n)
@@ -55,12 +51,6 @@ func terminalClaims(t *testing.T, project string, n int) []supervise.Claim {
 	return claims
 }
 
-// A boot replays the ready or failure fact of every stored claim in either state, and nearly all
-// were applied when they happened. Those duplicates must not queue on the fact lock behind a live
-// fact: a boot over hundreds of them, each waiting there in turn on its budget, ran out of it and
-// exited with `serialize fact supervise/…: context deadline exceeded`. Here a live fact holds
-// the lock for the whole replay; the replay of facts already applied finishes anyway and applies
-// nothing again, and a claim's fact no daemon applied is still applied, once the lock is free.
 func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -74,14 +64,12 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 		t.Fatalf("the first replay applied %d facts, want %d", got, len(claims))
 	}
 
-	live, err := pool.BeginTx(context.Background(), pgx.TxOptions{})
+	live, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A failed assertion below must not leave the lock held: the pool's close at cleanup waits for
-	// this connection.
 	defer func() { _ = live.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), live); err != nil {
+	if err := testpg.TakeExclusive(context.Background(), live); err != nil {
 		t.Fatalf("take the fact lock as a live fact does: %v", err)
 	}
 	started := time.Now()
@@ -97,9 +85,6 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// The next boot's claims mix every state a boot reads: a working claim, a launch the boot left
-	// uncertain and the controller's ready, none of them a workflow fact, then the 300 applied, then
-	// one ready claim no daemon applied, which alone is applied.
 	project := "legion"
 	working, _ := claim.NewToken(project, "LEGION-901", claim.RoleImplementer)
 	uncertain, _ := claim.NewToken(project, "LEGION-902", claim.RoleTester)
@@ -123,19 +108,11 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	}
 }
 
-// The boot's replay counts each budget from the moment its transaction holds a connection: a
-// replay that waits in the pool's queue behind other work is not cut for the wait. Here the pool
-// has one connection, which another transaction holds for 1.5 s, three times the replay's 500 ms
-// budget, as the restored claims' live failures held a loaded boot's pool. Before, the budget
-// counted the wait too, and the replay's first read failed with "read which supervise facts are
-// applied: context deadline exceeded" (internal/daemon's
-// TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget on main's CI, job
-// 137780475678).
 func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const budget, held = 500 * time.Millisecond, 1500 * time.Millisecond
-	config, err := store.PoolConfig(testpg.ClonePool(t, "legion_replay_queue_test").Config().ConnString())
+	config, err := pg.PoolConfig(testpg.ClonePool(t, "legion_replay_queue_test").Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +121,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	handler := &outboxFactHandler{}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger()}
@@ -152,13 +129,13 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 
 	holding, ended := make(chan time.Time, 1), make(chan error, 1)
 	go func() {
-		ended <- store.Transact(store.ForConcurrentWorker(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ended <- store.Transact(pg.Worker(ctx, pg.ClassSupervise), pool, func(ctx context.Context, tx pgx.Tx) error {
 			holding <- time.Now()
 			_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
 			return err
 		})
 	}()
-	heldAt := <-holding
+	heldAt := testwait.Receive(t, "the transaction to hold the pool's connection", holding)
 	if err := w.replayTerminal(ctx, claims, budget); err != nil {
 		t.Fatalf("a replay waiting %s behind the pool's one connection, on a %s budget = %v, want it done: the wait is not the budget's", held, budget, err)
 	}
@@ -173,8 +150,6 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	}
 }
 
-// slowFactHandler is a workflow handler each of whose facts takes delay to apply, as a handler's
-// reads and writes take time on a loaded database, and that counts the facts it applied.
 type slowFactHandler struct {
 	delay time.Duration
 	mu    sync.Mutex
@@ -199,19 +174,6 @@ func (h *slowFactHandler) applied(fact intake.Fact) int {
 	return h.seen[fact]
 }
 
-// A boot must not die on the number of terminal facts no daemon applied. Those it replays one at a
-// time, each taking the fact lock, and each may wait there behind live facts: here 100 restored
-// claims fail while the replay runs, and their failures (terminal) apply beside it. The 800
-// replayed facts and the 100 live ones take more than the replay's budget between them (900 ×
-// 20 ms at the least); the replay still finishes, since the budget is each fact's own, and every
-// fact, replayed or live, is applied exactly once.
-//
-// One budget has to cover the longest single wait, which is the live burst: the 100 live facts
-// start first, and the first replayed fact takes its pool's turn behind all of them
-// (store.Pool.FactTurn), so its budget covers the whole burst, 100 facts one after another. The
-// read of which facts are applied waits for none of them: they wait for the turn outside the pool,
-// and the read takes a free connection. At 15 s a fact of the burst may cost 150 ms, more than
-// seven times its 20 ms, and the 900 facts still outlast the budget.
 func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 15 * time.Second
@@ -241,7 +203,7 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	}
 	err := w.replayTerminal(context.Background(), replayed, budget)
 	took := time.Since(started)
-	live.Wait()
+	testwait.Returns(t, "the live failures' terminal facts to be applied", live.Wait)
 	if err != nil {
 		t.Fatalf("the replay of %d unapplied facts beside %d live failures = %v after %s, want it finished", len(replayed), len(failing), err, took)
 	}
@@ -270,9 +232,6 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	}
 }
 
-// bootReconcileHeld is the fake runtime holding the boot's orphan reconciliation, the step of
-// supervision.start before the terminal replay and the release of held hellos, until every shim
-// the test runs has sent its hello, so no hello arrives only after the boot has settled.
 type bootReconcileHeld struct {
 	*fake.Runtime
 	once  sync.Once
@@ -289,13 +248,6 @@ func (r *bootReconcileHeld) ReconcileOrphans(ctx context.Context, known []runtim
 	return r.Runtime.ReconcileOrphans(ctx, known, grace)
 }
 
-// A restart brings every live shim back at once. Each admitted hello costs the database a second
-// resolve of its boot token and its machine a claim write, and each machine that then fails applies
-// a fact under the fact lock, so a boot whose terminal replay ran after hellos were admitted
-// replayed behind all of that, on its 30 s budget, and exited when the budget ran out. The boot
-// settles first: no hello is acknowledged until the replay has applied every stored claim's ready
-// fact. Here every one of 200 ready claims' shims has sent its hello before the boot's orphan
-// reconciliation returns, and each, as its hello_ack arrives, finds all 200 facts applied.
 func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	t.Parallel()
 	const n = 200
@@ -305,7 +257,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -340,8 +292,6 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		events[i] = terminalEventID(c, c.State)
 	}
 
-	// The 200 shims count through a few connections of their own: a pool sized by the host's CPUs
-	// would open one per shim and can exhaust the test server's max_connections.
 	counting, err := pgxpool.ParseConfig(cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -363,6 +313,8 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		err     error
 	}
 	results := make(chan acked, n)
+	rem := testwait.Remaining(t)
+	answerBy := time.Now().Add(rem / 2)
 	var said sync.WaitGroup
 	said.Add(n)
 	go func() {
@@ -371,9 +323,8 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	}()
 	go func() {
 		var address string
-		for deadline := time.Now().Add(60 * time.Second); address == ""; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				// The daemon never built its runtime; startDaemonWithin fails the test.
+		for ; address == ""; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(answerBy) {
 				return
 			}
 			record.mu.Lock()
@@ -382,13 +333,13 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		}
 		for _, bootToken := range bootTokens {
 			go func() {
-				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events)
+				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events, answerBy)
 				results <- acked{conn: conn, applied: applied, err: err}
 			}()
 		}
 	}()
 
-	startDaemonWithin(t, cfg, o, quietLogger(), 60*time.Second)
+	startDaemonLogging(t, cfg, o, quietLogger())
 
 	var conns []net.Conn
 	t.Cleanup(func() {
@@ -398,7 +349,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	})
 	var early []int
 	for range n {
-		got := <-results
+		got := testwait.Receive(t, "a shim's hello answered", results)
 		if got.conn != nil {
 			conns = append(conns, got.conn)
 		}
@@ -415,10 +366,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	}
 }
 
-// helloCountingApplied dials the worker stream at address as a shim does, says hello with
-// bootToken, marks said, and waits for the daemon's hello_ack; then it counts how many of events
-// the store holds as applied at that moment.
-func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string) (net.Conn, int, error) {
+func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string, answerBy time.Time) (net.Conn, int, error) {
 	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
 	if err != nil {
 		said.Done()
@@ -429,7 +377,7 @@ func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reade
 	if err != nil {
 		return conn, 0, fmt.Errorf("say hello: %w", err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(answerBy); err != nil {
 		return conn, 0, err
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')

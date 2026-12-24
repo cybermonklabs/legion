@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"net"
@@ -15,9 +14,9 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeClock is a clock the test moves by hand, so a connection ages without the test sleeping.
 type fakeClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -35,23 +34,18 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// startConnAgeServer serves a 200 handler on the server main runs (newHTTPServer),
-// under clock's time.
 func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
 	t.Helper()
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(ok, clock.Now)
+	server.Config = newHTTPServer(ok, clock.Now, nil)
 	server.Start()
 	t.Cleanup(server.Close)
 	return server
 }
 
-// getOnConn sends a GET carrying header and reads its response to the end, so the connection is
-// back in the client's pool before it returns. reused says whether the request went out on a
-// connection an earlier request had used.
 func getOnConn(t *testing.T, client *http.Client, url string, header http.Header) (resp *http.Response, reused bool) {
 	t.Helper()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
@@ -152,9 +146,6 @@ func TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade(t *testing.T) {
 	}
 }
 
-// An aged connection must close after a normal response, but the age header must not reach a
-// websocket that takes the connection. ygo's document upgrade (/ws/doc) and /ws/live both upgrade
-// this way: the upgrader hijacks before it writes the 101 itself.
 func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 	t.Parallel()
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -175,7 +166,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 		_ = socket.Close()
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, clock.Now, nil)
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
@@ -220,11 +211,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 	if response.Close || strings.EqualFold(response.Header.Get("Connection"), "close") {
 		t.Fatalf("hijacked websocket carried Connection: close: %v", response.Header)
 	}
-	select {
-	case <-upgraded:
-	case <-time.After(time.Second):
-		t.Fatal("server did not hold the websocket after the handshake")
-	}
+	testwait.Receive(t, "the server to hold the websocket after the handshake", upgraded)
 }
 
 func TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime(t *testing.T) {
@@ -241,11 +228,6 @@ func TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime(t *testing.T) {
 	}
 }
 
-// TestServerClosesConnectionsAfterShutdownBegins proves that the server main runs
-// (newHTTPServer), with the connection age handler in front, leaves shutdown to net/http: once
-// Server.Shutdown has begun, a handler still running writes its response with Connection: close
-// (keep-alives are off while the server is shutting down), so a draining process sheds every
-// connection as its last response goes out, however young the connection.
 func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	t.Parallel()
 	shutdownBegun := make(chan struct{})
@@ -257,7 +239,7 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	})
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, clock.Now, nil)
 	server.Config.RegisterOnShutdown(func() { close(shutdownBegun) })
 	server.Start()
 	t.Cleanup(server.Close)
@@ -276,13 +258,12 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 		got <- result{resp, err}
 	}()
 
-	<-entered
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	testwait.Receive(t, "the product server (newHTTPServer) to enter the handler", entered)
+	ctx := testwait.Context(t)
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- server.Config.Shutdown(ctx) }()
 
-	r := <-got
+	r := testwait.Receive(t, "the GET through the product server to answer", got)
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
@@ -291,5 +272,44 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	}
 	if err := <-shutdown; err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+const loadBalancerBackendKeepalive = 600 * time.Second
+
+func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
+	idle := server.IdleTimeout
+	if idle == 0 {
+		idle = server.ReadTimeout
+	}
+	if idle > 0 && idle <= loadBalancerBackendKeepalive {
+		return fmt.Errorf("the server closes a connection idle for %v, no longer than the %v an internal Application Load Balancer keeps one open, so the balancer can send a request on a connection the server has closed and get a 502", idle, loadBalancerBackendKeepalive)
+	}
+	return nil
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(t *testing.T) {
+	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now, nil)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheIdleCheckFailsAtOrBelowSixHundredSeconds(t *testing.T) {
+	for _, row := range []struct {
+		idle   time.Duration
+		passes bool
+	}{
+		{120 * time.Second, false},
+		{600 * time.Second, false},
+		{time.Nanosecond, false},
+		{601 * time.Second, true},
+		{650 * time.Second, true},
+	} {
+		err := idleTimeoutOutlastsTheBalancer(&http.Server{IdleTimeout: row.idle})
+		if passes := err == nil; passes != row.passes {
+			t.Errorf("a server whose IdleTimeout is %v passes the idle check: %t (%v), want %t", row.idle, passes, err, row.passes)
+		}
 	}
 }

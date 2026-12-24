@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The event horizon, which live event streams and `GET /api/v1/references?since=` wait for, no
+  longer waits on a maintenance lock, such as VACUUM's, or on a prepared transaction that writes no
+  event. It waits only on transactions that hold a write lock on the `events` table of Dispatch's
+  own database; a prepared transaction that wrote an event, and a write lock whose transaction has
+  no id yet, still hold it back. The read of the event just appended names PostgreSQL's own
+  `pg_catalog` sequence functions, so a function of the same name earlier on the search path cannot
+  draw an id in its place. A migration takes its transaction id before its first write, so the
+  horizon's fast path does not answer while a migration runs. Local developer Postgres
+  (`scripts/dev-postgres.sh`) creates `dispatch-pg` with `max_prepared_transactions=10` and refuses
+  to reuse a server that reports fewer than 10, printing the commands that change the setting in
+  place or move its databases to a new container.
+time: 2026-12-09T06:14:12.230222724Z
+custom:
+    Issue: pr8015

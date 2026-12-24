@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,51 +12,54 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
-	// testProject is the claim project token (Options.Project): claim tokens, tree lifecycles and
-	// the controller record are keyed by it.
-	testProject = "legion"
-	// testDispatchProject is the Dispatch project key (Options.DispatchProject) the same project's
-	// issues and mirror rows are filed under. It deliberately differs from testProject, as a
-	// deployment's two always do — Dispatch keys are uppercase and the claim token is their
-	// lowercase — so a route that reads a Dispatch-keyed row with the claim token finds nothing
-	// and its test fails instead of passing on one string that happens to serve as both.
+	testProject         = "legion"
 	testDispatchProject = "LEGION"
 	testOperatorToken   = "operator-bearer-for-tests"
 )
 
-// testPromptAgents is what the harness's server answers as the task agents a role's prompts
-// dispatch (Options.PromptAgents).
 var testPromptAgents = []string{"deep-worker", "oracle", "plan-gap-analyst"}
 
-// testStore is a migrated database of the test's own on the devbox or CI Postgres, cloned from
-// the package's template: the routes are held to what a real store records, and tests never see
-// each other's rows.
 func testStore(t *testing.T) *store.Store {
 	t.Helper()
 	return testpg.CloneStore(t, "legion_api_test")
 }
 
-// stillClock is time that never moves: a machine's timers are armed and never fire, so a route
-// test sees only what its own requests did.
+func snapshotClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshot(ctx, st, project)
+}
+
+func snapshotClaimsTx(ctx context.Context, st *store.Store, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshotTx(ctx, st, tx, project)
+}
+
 type stillClock struct{}
 
 func (stillClock) Now() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
@@ -70,85 +74,149 @@ type stopped struct{}
 
 func (stopped) Stop() bool { return true }
 
-// fixedSpecs is a launch the fake runtime accepts: the machine fills in who it is for.
 type fixedSpecs struct{}
 
 func (fixedSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
 	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
 }
 
-// testSupervisor is the daemon's claim directory as the routes see it, over real machines and a
-// real store.
 type testSupervisor struct {
-	ctx      context.Context
-	deps     supervise.Deps
-	store    *store.Store
-	mu       sync.Mutex
-	machines map[claim.Token]*supervise.Machine
-	prompts  map[claim.Token]string
-	// stepErr is what the step read answers instead of the store's record, for a test about a
-	// refused read (refuseStep); nil while the store answers.
-	stepErr error
+	ctx                         context.Context
+	deps                        supervise.Deps
+	store                       *store.Store
+	mu                          sync.Mutex
+	machines                    map[claim.Token]*supervise.Machine
+	prompts                     map[claim.Token]string
+	stepErr                     error
+	read                        []string
+	beforeCreate, beforeMachine func()
+	onRelease                   func()
+}
+
+func (s *testSupervisor) noteRead(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf(format, args...))
+}
+
+func (s *testSupervisor) claimsReads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.read
+	s.read = nil
+	return read
+}
+
+func (s *testSupervisor) once(at *func()) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hook := *at
+	*at = nil
+	return hook
 }
 
 func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
+	if hook := s.once(&s.beforeMachine); hook != nil {
+		hook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.machines[token]
 	return m, ok
 }
 
-func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+func (s *testSupervisor) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {
+		s.mu.Lock()
+		hook := s.onRelease
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}, true, nil
+}
+
+func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
+	if hook := s.once(&s.beforeCreate); hook != nil {
+		hook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
-		return m, false, nil
+		return m, func() {}, false, nil
 	}
 	bound, err := s.deps.Store.AdmitClaim(ctx, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	c = bound
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	s.machines[c.Token] = m
 	s.prompts[c.Token] = rolePrompt
-	return m, true, nil
+	return m, func() {}, true, nil
 }
 
-// restart rebuilds a claim's machine from the store, as a daemon restart re-adopting it does:
-// everything the machine held only in memory is gone.
 func (s *testSupervisor) restart(t *testing.T, token claim.Token) *supervise.Machine {
 	t.Helper()
-	claims, err := s.store.Claims(s.ctx)
+	c, found, err := s.store.ClaimOfProject(s.ctx, testProject, token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token != token {
-			continue
-		}
-		m, err := supervise.NewMachine(s.ctx, s.deps, c)
-		if err != nil {
-			t.Fatalf("rebuild the machine: %v", err)
-		}
-		s.mu.Lock()
-		s.machines[token] = m
-		s.mu.Unlock()
-		return m
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
 	}
-	t.Fatalf("no stored claim for %s", token)
-	return nil
+	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	if err != nil {
+		t.Fatalf("rebuild the machine: %v", err)
+	}
+	s.mu.Lock()
+	s.machines[token] = m
+	s.mu.Unlock()
+	return m
 }
 
-func (s *testSupervisor) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	return s.store.Claims(ctx)
+func (s *testSupervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	s.noteRead("ShownClaims()")
+	return s.store.ShownClaims(ctx, testProject, testDispatchProject, time.Now().UTC())
 }
 
-// Step is the narrow read behind every operator answer about one claim, the store's own
-// (store.Store.ClaimStep), unless a test has had the store refuse it (refuseStep).
+func (s *testSupervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	s.noteRead("ShownClaimsPage(%s, %d)", after, limit)
+	return s.store.ShownClaimsPage(ctx, testProject, testDispatchProject, time.Now().UTC(), after, limit)
+}
+
+func (s *testSupervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.noteRead("ClaimOfProject(%s)", token)
+	return s.store.ClaimOfProject(ctx, testProject, token)
+}
+
+func (s *testSupervisor) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	s.noteRead("IssueClaims(%s)", issue)
+	return s.store.IssueClaims(ctx, testProject, issue)
+}
+
+func (s *testSupervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	s.noteRead("TreeLiveClaims(%s)", tree)
+	return s.store.TreeLiveClaims(ctx, testProject, tree)
+}
+
+func (s *testSupervisor) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	s.noteRead("GrantClaim(%s, %s, %s)", issue, tree, session)
+	return s.store.GrantClaim(ctx, testProject, issue, tree, session)
+}
+
+func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.noteRead("ReadClaim(%s)", token)
+	return s.store.ReadClaim(ctx, token)
+}
+
 func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	s.mu.Lock()
 	refused := s.stepErr
@@ -159,9 +227,6 @@ func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise
 	return s.store.ClaimStep(ctx, token)
 }
 
-// refuseStep has every later read of one claim's step record fail with err, as a store that
-// refuses that narrow read does. The claims read the listing makes is a different read and is
-// left alone: a route about one claim makes this one and no other.
 func (s *testSupervisor) refuseStep(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,43 +234,30 @@ func (s *testSupervisor) refuseStep(err error) {
 }
 
 type harness struct {
-	t          *testing.T
-	ctx        context.Context
-	store      *store.Store
-	runtime    *fake.Runtime
-	conns      *fake.Conns
-	tokens     *BootTokens
-	supervisor *testSupervisor
-	handler    http.Handler
-	// readied is each claim ClaimReady was told of, in order.
-	readied *[]supervise.Claim
-	// reported is each capability report CapabilityReported was told of, in order, and
-	// reportedContextErr the Err of the context each was told on, so a test can see whether that
-	// context was the agent's request's or one that outlives its connection.
+	t                  *testing.T
+	ctx                context.Context
+	store              *store.Store
+	runtime            *fake.Runtime
+	conns              *fake.Conns
+	tokens             *BootTokens
+	supervisor         *testSupervisor
+	handler            http.Handler
+	rankHandlers       []intake.Handler
+	readied            *[]supervise.Claim
 	reported           *[]capabilities.Report
 	reportedContextErr *[]error
-	// roleHolders is each claim RoleHoldersChanged was told of, in order, as the route handed it
-	// over, and roleHoldersErr what the hook answers: nil takes the call, an error is a queue the
-	// store refused.
-	roleHolders    *[]supervise.Claim
-	roleHoldersErr *error
-	// podUpdateRounds is what Options.PodUpdateRounds answers, which a test writes before it lists
-	// the claims: the sweep that fills it in production is the daemon's, which this package has
-	// none of.
-	podUpdateRounds *PodUpdateRounds
-	// handoffs is the Dispatch a completion route's harness reads handoff records from
-	// (newHandoffHarness), which writeHandoff fills; nil for a harness serving no completion.
-	handoffs *statusRecorder
-	// serverLog is every line the server's own logger wrote (Options.Log), as text.
-	serverLog *lockedLog
+	roleHolders        *[]supervise.Claim
+	roleHoldersErr     *error
+	podUpdateRounds    *PodUpdateRounds
+	handoffs           *statusRecorder
+	completions        workflowcore.CompletionRunner
+	serverLog          *lockedLog
 }
 
-// lockedLog is a text log a handler writes while a test reads it.
 type lockedLog struct {
 	testlog.Buffer
 }
 
-// lines is every line of the log that holds each of parts.
 func (l *lockedLog) lines(parts ...string) []string {
 	var matched []string
 	for _, line := range strings.Split(l.String(), "\n") {
@@ -224,19 +276,10 @@ func newHarness(t *testing.T) *harness {
 	return newHarnessDeps(t, true)
 }
 
-// newHarnessUnrelaunchable is newHarness's negative control for the stale-caller refusals
-// (LEGION-164): its supervise deps can relaunch nothing (Kubernetes's degraded mode, no
-// plugin source known), so the server's own PluginRelaunchable is false too — the claim it names
-// is never refused on this account, whatever contract it is recorded at.
 func newHarnessUnrelaunchable(t *testing.T) *harness {
 	return newHarnessDeps(t, false)
 }
 
-// newHarnessDeps is newHarness with control over whether this daemon can relaunch a stale-plugin
-// claim at all (PluginRelaunchable, wired identically onto supervise.Deps and Options so the two
-// always agree, as daemon.go wires them in production). PluginContract is always this daemon's own
-// (DaemonAPIVersion): the stale-plugin trigger lives in internal/supervise, exercised by its own
-// tests.
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -256,7 +299,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 			PluginContract:     DaemonAPIVersion(),
 			PluginRelaunchable: relaunchable,
 			RefreshGate:        supervise.NewRefreshGate(0),
-			// The daemon's own wiring: a tree a workflow issue backs does not close here.
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
 				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -291,7 +333,7 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
-		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
+		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable,
 		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
@@ -310,9 +352,38 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	return h
 }
 
-// request sends one request through the server's own handler. A nil body sends none; a string is
-// sent as it is, anything else as its JSON.
+func (h *harness) serveWith(options Options) {
+	h.rankHandlers = options.Handlers
+	h.completions = options.Completions
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
+func workflowCompletions(h *harness, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return coreRunner(h.store.Pool(), records, engine)
+}
+
+func coreRunner(pool *store.Pool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, workflowcore.New(records, engine))
+}
+
+func (h *harness) applyCompletion(key string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+	h.t.Helper()
+	if h.completions == nil {
+		h.t.Fatal("the harness's server has no completion runner to apply a completion through")
+	}
+	return intake.ApplyFact(context.Background(), h.store.Pool(), "api", key, fact,
+		append([]intake.Handler{workflowcore.Completion(h.completions, key)}, handlers...)...)
+}
+
 func (h *harness) request(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
+	h.t.Helper()
+	recorder := h.requestUnsettled(method, target, body, header)
+	settleOwedPasses(h.t, h.store.Pool(), h.rankHandlers...)
+	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
+	return recorder
+}
+
+func (h *harness) requestUnsettled(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
 	h.t.Helper()
 	var reader io.Reader
 	switch body := body.(type) {
@@ -340,7 +411,6 @@ func (h *harness) operator(method, target string, body any) *httptest.ResponseRe
 	return h.request(method, target, body, http.Header{"Authorization": {"Bearer " + testOperatorToken}})
 }
 
-// treeCleanup is whether tree's cleanup was reserved, and whether it was confirmed.
 func (h *harness) treeCleanup(tree string) (started, confirmed bool) {
 	h.t.Helper()
 	if err := h.store.Pool().QueryRow(h.ctx, `select cleanup_started, cleanup_confirmed_at is not null from tree_lifecycles
@@ -350,28 +420,26 @@ func (h *harness) treeCleanup(tree string) (started, confirmed bool) {
 	return started, confirmed
 }
 
-// launch creates a claim the way the spawn route does and launches it, returning its token and
-// the boot token its launch minted.
 func (h *harness) launch(issue string, role claim.Role) (claim.Token, string) {
 	h.t.Helper()
 	return h.launchIn(issue, issue, role)
 }
 
-// launchIn is launch for an issue of tree: a sub-architect or a worker on a child. The tree's
-// lifecycle is opened first under the workflow's own authority, as admission's promotion of the
-// root opens it: that row is what says the tree runs (record.TreeLive), so a fixture whose tree
-// must be live opens it the way the daemon does. A test about a tree the operator holds opens
-// its own row under that authority instead.
 func (h *harness) launchIn(tree, issue string, role claim.Role) (claim.Token, string) {
 	h.t.Helper()
 	token, err := claim.NewToken(testProject, issue, role)
 	if err != nil {
 		h.t.Fatalf("token: %v", err)
 	}
+	return h.launchAs(tree, issue, role, token)
+}
+
+func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Token) (claim.Token, string) {
+	h.t.Helper()
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {
@@ -383,7 +451,6 @@ func (h *harness) launchIn(tree, issue string, role claim.Role) (claim.Token, st
 	return token, h.bootToken(token)
 }
 
-// bootToken is the boot token the claim's latest launch carried.
 func (h *harness) bootToken(token claim.Token) string {
 	h.t.Helper()
 	calls := h.runtime.Calls()
@@ -396,8 +463,6 @@ func (h *harness) bootToken(token claim.Token) string {
 	return ""
 }
 
-// relaunch has the claim's process found gone, so the machine launches it again at the next
-// generation, and returns the new launch's boot token.
 func (h *harness) relaunch(token claim.Token) string {
 	h.t.Helper()
 	m, _ := h.supervisor.Machine(token)
@@ -413,25 +478,19 @@ func (h *harness) relaunch(token claim.Token) string {
 
 func (h *harness) stored(token claim.Token) supervise.Claim {
 	h.t.Helper()
-	claims, err := h.store.Claims(h.ctx)
+	c, found, err := h.store.ReadClaim(h.ctx, token)
 	if err != nil {
-		h.t.Fatalf("read the claims: %v", err)
+		h.t.Fatalf("read claim %s: %v", token, err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		h.t.Fatalf("the store holds no claim %s", token)
 	}
-	h.t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
+	return c
 }
 
-// recordIssue writes a workflow issue, as admission would have.
 func (h *harness) recordIssue(issue record.Issue) {
 	h.t.Helper()
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutIssue(h.ctx, tx, issue) }); err != nil {
-		h.t.Fatalf("record issue %s: %v", issue.Key, err)
-	}
+	recordtest.Seed(h.t, h.store.Pool(), issue, issue.Phase)
 }
 
 func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder {
@@ -442,7 +501,6 @@ func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder
 	}, nil)
 }
 
-// registered registers session on the launch bootToken names and returns what the agent learned.
 func (h *harness) registered(bootToken, session string) claim.RegisterResponse {
 	h.t.Helper()
 	recorder := h.register(bootToken, session)
@@ -454,8 +512,6 @@ func (h *harness) registered(bootToken, session string) claim.RegisterResponse {
 	return response
 }
 
-// ready registers session on the claim's latest launch and has its agent say it is ready, at the
-// generation that launch carried.
 func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	h.t.Helper()
 	registered := h.registered(h.bootToken(token), session)
@@ -466,14 +522,6 @@ func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	}
 }
 
-// registerContract registers session on the launch bootToken names, declaring contract as the
-// plugin's. A current contract (DaemonAPIVersion) is accepted, returning what the agent learned,
-// exactly as registered does. A contract that differs is recorded too — register writes
-// PluginContract before supervise.staleRegistration decides anything — but a harness whose
-// supervise deps can relaunch it (relaunchable true) relaunches that claim onto the current
-// contract at once and refuses the registration itself with the 409 pi-legion exits on, so the
-// caller gets no secret for it; a harness built with no relaunch (newHarnessUnrelaunchable)
-// records the stale contract and answers 200 instead, since nothing here relaunches it.
 func (h *harness) registerContract(bootToken, session string, contract int, relaunchable bool) claim.RegisterResponse {
 	h.t.Helper()
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -495,13 +543,6 @@ func (h *harness) registerContract(bootToken, session string, contract int, rela
 	return response
 }
 
-// makeStale seeds token's claim as the API's stale-caller rule reads it: recorded at contract
-// rather than the daemon's own, live and holding a capability — exactly the window between the
-// daemon finding a process stale (at boot, or at the registration that recorded the mismatch) and
-// its relaunch taking effect (supervise.refreshPlugin, supervise.staleRegistration), before
-// Machine.persist clears the capability a relaunched claim never keeps (supervise.HoldsCapability). The
-// claim is written to the store directly and the machine rebuilt from it (testSupervisor.restart),
-// as a daemon restart re-adopting a claim recorded this way would.
 func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret string, contract int) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(token)
@@ -527,7 +568,6 @@ func decodeInto(t *testing.T, recorder *httptest.ResponseRecorder, into any) {
 	}
 }
 
-// wantRefusal holds a response to the status and the sentence of one refusal.
 func wantRefusal(t *testing.T, recorder *httptest.ResponseRecorder, status int, message string) {
 	t.Helper()
 	if recorder.Code != status {
@@ -554,20 +594,41 @@ func sortedTokens(claims []OperatorClaim) []string {
 	return tokens
 }
 
-// openTree opens tree's lifecycle under the workflow's authority, as admission's promotion of a
-// root does. That row, and not a slot, is what says a tree runs (record.TreeLive) now that a
-// slot counts one issue at work, so every fixture that seeds a running tree opens it. project is
-// the Dispatch project key the tree's issues are recorded under.
 func (h *harness) openTree(t *testing.T, project, tree string) {
 	t.Helper()
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, tree, treelifecycle.AuthorityWorkflow)
+	if err := store.TransactScoped(context.Background(), h.store.Pool(), "open a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
+	}
+}
+
+var owedPassDelivery atomic.Uint64
+
+func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
+	t.Helper()
+	for _, handler := range handlers {
+		a, ok := handler.(*admit.Admission)
+		if !ok {
+			continue
+		}
+		for applied := 0; ; applied++ {
+			owed, paid, last := a.OwedPasses()
+			if owed <= paid {
+				break
+			}
+			if applied == 3 {
+				t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
+			}
+			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassAPI), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+				t.Fatalf("apply %s: %v", id, err)
+			}
+		}
 	}
 }

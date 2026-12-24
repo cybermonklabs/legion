@@ -1,68 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2317 # Bun code uses literal template syntax; cleanup is trap-invoked
-# e2e-local.sh — Runs the local Envoy webhook, delivery, and renderer acceptance path.
-#
-# Builds and starts a NATS server of its own (internal/testnats/cmd/natsd) and the
-# listener, then leaves evidence in out/e2e/.
-# ENVOY_CI_DEBOUNCE=250ms keeps this bounded acceptance run responsive while retaining the
-# production settle logic.
-#
-# Role messages: the run proves the listener's kept lane end to end. A publish to a role nobody
-# holds is kept rather than refused and answered 202 with kept_reason unclaimed; that kept message
-# then reaches the session stand-in that claims the role exactly once, as a frame of its own
-# consumer carrying kept_at. A publish to a role whose holder's registration is gone is kept too,
-# since no live session holds it while that claim stands: it is answered 202 with kept_reason
-# holder_lapsed naming the holder and the end of the copy's hour as kept_until, and the copy
-# reaches that session exactly once when it registers and claims the role again. A publish to a
-# role that live session holds still answers 200 naming the holder, with no kept field.
-#
-# Ports: the OS chooses each one, and each URL is built from the port its own process reports
-# (natsd's "Listening for client connections on" line, the listener's "envoy-listener listening"
-# addr). E2E_NATS_PORT and E2E_PORT set a port explicitly; it is used as given, and one already in
-# use fails with "address already in use". The session opens no port of its own: it takes its
-# messages from its session consumer over NATS, as every shipped plugin does. It keeps two records
-# of its own. The offers file takes every frame as the transport offers it, so a frame offered
-# twice is two lines there and the absence of a second offer can be read at all. The frames file
-# is the session's own, deduped by the sequence half of what a real session keeps: a frame is
-# written only when its stream sequence is above the highest it has written of that stream. A real
-# client drops more than that - it keys its ledger by the message's own identity as well
-# (`alreadyWritten` over `ledger.delivered`, packages/envoy-client/src/consumer-delivery.ts) - so
-# the stand-in is the stricter witness: it still counts a second, distinct store of one event,
-# which a real session would drop. Each assertion below reads the record its own words mean: a
-# tally of what the session took reads the frames, and anything about a re-offer reads the offers.
-#
-# E2E_SESSION_ACK_DELAY_MS (0 by default) holds each session's `done` answer back by that many
-# milliseconds, which moves the consumer ack floor behind what the session has already written.
-# The clean stop below records that floor, and the registration that follows with no resume point
-# starts there, so the frames the session took and had not acked are offered again - at-least-once
-# above the floor, which is what keeps a session that comes back from losing anything. Each of the
-# two runs asserts its own case, so each is a control over the other: with no delay every sequence
-# is offered exactly once, and a floor that ignored the acks would show a second offer and fail;
-# with the delay the no-cursor window's frame is offered again exactly once and the ledger drops
-# it, and a dedupe that dropped nothing would show two frames written. Without the ledger the
-# delayed run fails on the tallies the frames file pins, both lanes counting above the 2 and 3
-# that are wanted (dispatch://INFRA-771, the red at b76508ae).
-#
-# The delay is 0 or a value from 1000 to 2500, and the run refuses anything else by name. The two
-# ends are measured rather than chosen: below 1000 the ack can reach the server before the clean
-# stop reads the floor, so the run asserts the re-offer case and a correct build fails it (1 ms
-# does, review round 33), and above 2500 a window's own waits run out on the injection. In the
-# no-delay case the ordering is not left to chance at all: the run waits until the server says the
-# consumer owes no ack for what the transport offered it (wait_for_acks_settled) before each
-# delete.
 set -euo pipefail
-# This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
-# no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
-# NATS_NKEY_SEED or NATS_NKEY_SEED_FILE.
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
-# The delay this run was given, read once, refused here rather than inside the window it would
-# break. The two ends are the header's, held in constants the check and its refusal both read, and
-# the pattern takes a decimal of at most four digits written plainly: bash reads a leading zero as
-# octal, so `08` is no number to it at all and `02000` is 1024 where the stand-in would sleep
-# 2000 ms, and a value of more digits than the range can hold wraps in bash's 64-bit arithmetic
-# while the stand-in reads it whole, so `18446744073709552616` would pass a check that read it as
-# 1000 and then sleep for about 1.8e19 ms (review rounds 34 and 35).
 readonly ack_delay_min_ms=1000
 readonly ack_delay_max_ms=2500
 readonly ack_delay_ms="${E2E_SESSION_ACK_DELAY_MS:-0}"
@@ -74,9 +14,16 @@ if [[ ! "$ack_delay_ms" =~ ^(0|[1-9][0-9]{0,3})$ ]] ||
   exit 2
 fi
 
+readonly consumer_names="${ENVOY_CONSUMER_NAMES:-fixed}"
+if [[ "$consumer_names" != fixed && "$consumer_names" != fresh ]]; then
+  printf 'ERR: ENVOY_CONSUMER_NAMES is %s; it must be fixed or fresh (unset means fixed).\n' "$consumer_names" >&2
+  exit 2
+fi
+
 usage() {
   cat <<'EOF'
-Usage: e2e-local.sh [--help]
+Usage: e2e-local.sh [--binaries DIR] [--help]
+       e2e-local.sh --merge-state [e2e-merge-state.sh option...]
 
 Boot a throwaway NATS and the local Envoy listener, submit signed public GitHub
 fixtures plus three direct messages to a session that takes them from its own
@@ -90,14 +37,32 @@ has lapsed is kept the same way and reaches that holder once it claims the role
 again, and a role a live session holds still answers 200 — prove what a clean
 stop comes to: a session that registers again with no resume point is offered
 the stored message it already took, which only a client's own ledger drops —
-and write raw and rendered acceptance evidence to
+prove that project wakes are stored on shared and project subjects, unknown
+projects wake only the shared subject and are counted, and project wake
+publishes are refused — and write raw and rendered acceptance evidence to
 packages/envoy/out/e2e/. NATS is a server of this checkout's own build
 (internal/testnats/cmd/natsd), so no container runtime is needed.
+
+--merge-state runs e2e-merge-state.sh beside this script instead: the same
+stack with envoy-dispatch's merge-state reader and a GitHub stand-in, proving
+that a session subscribed to a pull request's topics is told once when a push
+makes its head conflict with its base. It needs LEGION_TEST_PG_DSN.
 EOF
 }
 
+binaries_dir=""
 case "${1:-}" in
   "") ;;
+  --merge-state)
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/e2e-merge-state.sh" "${@:2}"
+    ;;
+  --binaries)
+    if [[ $# != 2 || ! -d "$2" ]]; then
+      printf 'ERR: --binaries needs a directory containing listener, natsd and fixturebuckets.\n' >&2
+      exit 2
+    fi
+    binaries_dir="$(cd "$2" && pwd)"
+    ;;
   --help|-h)
     usage
     exit 0
@@ -124,45 +89,25 @@ webhook_secret="e2e-local"
 readonly webhook_secret
 session_id="ses_e2e_local"
 readonly session_id
-# The destination of the refused send: an id nothing registers in this run, so the store cannot
-# hold it however late the assertion runs.
 absent_session_id="ses_e2e_local_absent"
 readonly absent_session_id
 
-# The no-cursor window's own session (the window below the assertions): an id of its own, so its
-# registration, its clean stop and the message it is offered twice are no part of any count this
-# run pins for ses_e2e_local.
 nocursor_session_id="ses_e2e_local_nocursor"
 readonly nocursor_session_id
 
 readonly envelopes_file="${out_dir}/envelopes.jsonl"
-# The listener's own record of where a deleted session consumer stopped, one line per record as
-# `<subject> <json>`: no envelope, so the capture keeps it apart from the envelopes, and the run
-# reads it to show the deregistration below recorded the session's floor.
 readonly resume_records_file="${out_dir}/resume-records.txt"
 readonly session_frames_file="${out_dir}/session-frames.jsonl"
-# What the transport offered the session, one line per frame as it arrives, before the ledger
-# decides whether the session writes it: the stream's identity and the frame's sequence. Why the
-# run keeps this beside the frames file, and which assertion reads which, is this file's header.
 readonly session_offers_file="${out_dir}/session-offers.jsonl"
-# The session's resume ledger: the stream the frames came from and the sequence of the last frame
-# the stand-in answered done, rewritten after each one. A shipped plugin persists exactly this and
-# sends it with every registration (packages/envoy-client/src/consumer-delivery.ts, the resume of
-# ConsumerDeliverySnapshotSchema), so the relaunch below sends it too.
 readonly session_cursor_file="${out_dir}/session-cursor.json"
 readonly rendered_ts_file="${out_dir}/rendered-ts.txt"
 readonly direct_response_file="${out_dir}/direct-send-response.json"
-# The two sends that carry an expects_reply. Each is answered in its sender's own dialect, so the
-# two answers are kept apart rather than read from one file.
 readonly no_reply_false_response_file="${out_dir}/no-reply-false-send-response.json"
 readonly no_reply_none_response_file="${out_dir}/no-reply-none-send-response.json"
 readonly registry_session_response_file="${out_dir}/registry-session-response.json"
 readonly registry_missing_response_file="${out_dir}/registry-missing-response.json"
 readonly subscribe_response_file="${out_dir}/subscribe-response.json"
 readonly subscribe_relaunch_response_file="${out_dir}/subscribe-relaunch-response.json"
-# The answer to the registration the session makes again after its deregistration: its
-# delivery.consumer_start is where the listener created its consumer, which the floor the delete
-# recorded is read against.
 readonly resubscribe_response_file="${out_dir}/resubscribe-response.json"
 readonly unwired_response_file="${out_dir}/unwired-subscribe-response.json"
 readonly port_registration_response_file="${out_dir}/port-registration-response.json"
@@ -175,12 +120,15 @@ readonly lapsed_role_response_file="${out_dir}/lapsed-role-response.json"
 readonly lapsed_role_lookup_response_file="${out_dir}/lapsed-role-lookup-response.json"
 readonly lapsed_role_reclaim_response_file="${out_dir}/lapsed-role-reclaim-response.json"
 readonly keep_false_role_response_file="${out_dir}/keep-false-role-response.json"
+readonly sessionless_role_response_file="${out_dir}/sessionless-role-response.json"
 readonly listener_log_file="${out_dir}/listener.log"
+readonly stream_listener_log_file="${out_dir}/listener-stream.log"
 readonly session_log_file="${out_dir}/session.log"
 readonly subscriber_log_file="${out_dir}/subscriber.log"
 readonly nats_log_file="${out_dir}/nats.log"
 readonly listener_binary="${out_dir}/listener"
 readonly nats_binary="${out_dir}/natsd"
+readonly fixturebuckets_binary="${out_dir}/fixturebuckets"
 readonly nats_store_dir="${out_dir}/nats-store"
 readonly lock_file="${out_dir}/run.lock"
 readonly session_ready_fifo="${out_dir}/session-ready.fifo"
@@ -191,9 +139,11 @@ readonly bus_down_headers_file="${out_dir}/bus-down-send-headers.txt"
 readonly bus_down_result_file="${out_dir}/bus-down-send-result.txt"
 readonly bus_down_client_file="${out_dir}/bus-down-client-error.json"
 
-# The no-cursor window's own evidence: the frames its session takes, the resume point its stand-in
-# keeps and the window never sends, and the answers to its registration, its send, its clean stop
-# and the relaunch that carries no resume.
+readonly wake_stream_file="${out_dir}/wake-stream.jsonl"
+readonly wake_http_file="${out_dir}/wake-http.jsonl"
+readonly wake_start_metrics_file="${out_dir}/wake-metrics-start.txt"
+readonly wake_unknown_metrics_file="${out_dir}/wake-metrics-unknown.txt"
+
 readonly nocursor_frames_file="${out_dir}/nocursor-session-frames.jsonl"
 readonly nocursor_offers_file="${out_dir}/nocursor-session-offers.jsonl"
 readonly nocursor_cursor_file="${out_dir}/nocursor-session-cursor.json"
@@ -208,21 +158,9 @@ listener_pid=""
 session_pid=""
 subscriber_pid=""
 nats_pid=""
-# The stand-in start_session_standin started last, which its caller copies into a name of its own
-# once that stand-in is ready; cleanup kills both, since a TERM between the two leaves only this.
 standin_pid=""
 nocursor_session_pid=""
 
-# cleanup stops what this run started and exits with rc, the status the trap that ran it passes:
-# the script's own for EXIT, and the conventional 128 plus the signal's number for INT and TERM, so
-# a run that was interrupted never reports success: inside a signal's trap, $? is the status of the
-# last command that finished, usually 0, not the signal's.
-#
-# It ends every job of this shell, not only the pids it records: each server is started with
-# `… &` and its pid recorded on the next command, and a trap runs between commands, so a signal
-# delivered in that gap leaves a child unrecorded. An unrecorded child holds the inherited lock
-# descriptor (below) for as long as it lives, which left out/e2e locked after a run stopped with
-# TERM. A pid that appears in both lists is killed once; the second kill -0 finds it gone.
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
@@ -237,20 +175,17 @@ cleanup() {
   exit "$rc"
 }
 
-for command in bun curl flock go jq openssl; do
+commands=(bun curl flock jq openssl)
+if [[ -z "$binaries_dir" ]]; then
+  commands+=(go)
+fi
+for command in "${commands[@]}"; do
   command -v "$command" >/dev/null || {
     printf 'ERR: required command is unavailable: %s\n' "$command" >&2
     exit 3
   }
 done
 
-# out/e2e belongs to one run at a time. Everything below removes what is in it — the evidence, the
-# logs, the binaries and the JetStream store — so this run claims it first, and a second run of this
-# script in the same checkout is refused before it touches anything a running first run is using.
-# The lock is held by this shell, and the servers it starts, for as long as they live, and needs no
-# cleanup of its own; a directory left by a run that is gone holds no lock and is cleaned as usual.
-# After a SIGKILL of this script, which runs no cleanup, the natsd and listener it started inherit
-# the lock's descriptor and outlive it, so a later run is refused until they are gone.
 
 mkdir -p "$out_dir"
 exec {lock_fd}>"$lock_file"
@@ -268,12 +203,13 @@ rm -f "$envelopes_file" "$session_frames_file" "$session_offers_file" "$session_
   "$lapsed_role_claim_response_file" "$lapsed_registry_response_file" "$lapsed_role_response_file" "$lapsed_role_lookup_response_file" "$lapsed_role_reclaim_response_file" \
   "$keep_false_role_response_file" \
   "$absent_session_response_file" "$bus_down_response_file" "$bus_down_headers_file" "$bus_down_result_file" "$bus_down_client_file" \
+  "$wake_stream_file" "$wake_http_file" "$wake_start_metrics_file" "$wake_unknown_metrics_file" \
   "$registry_session_response_file" "$registry_missing_response_file" \
   "$nocursor_frames_file" "$nocursor_offers_file" "$nocursor_cursor_file" "${nocursor_cursor_file}.tmp" \
   "$nocursor_subscribe_response_file" "$nocursor_send_response_file" "$nocursor_registry_response_file" \
   "$nocursor_relaunch_response_file" "$nocursor_session_log_file" "$nocursor_ready_fifo" \
-  "$listener_log_file" "$session_log_file" "$subscriber_log_file" "$nats_log_file" \
-  "$listener_binary" "$nats_binary" "$session_ready_fifo" "$subscriber_ready_fifo"
+  "$listener_log_file" "$stream_listener_log_file" "$session_log_file" "$subscriber_log_file" "$nats_log_file" \
+  "$listener_binary" "$nats_binary" "$fixturebuckets_binary" "$session_ready_fifo" "$subscriber_ready_fifo"
 rm -rf "$nats_store_dir"
 : >"$envelopes_file"
 : >"$resume_records_file"
@@ -281,32 +217,33 @@ rm -rf "$nats_store_dir"
 : >"$session_offers_file"
 : >"$nocursor_frames_file"
 : >"$nocursor_offers_file"
-# Every log file is created before the process that writes it, so a wait that reads one cannot
-# race the redirect that creates it: wait_for_listener's jq and wait_for_nats's grep would
-# otherwise read a file that is not there yet — jq exits non-zero on it, which under set -e ends
-# the whole run at "waiting for the listener address". The waits themselves are untouched: each
-# still fails the moment its own process is gone, and still fails on its own deadline.
 : >"$nats_log_file"
 : >"$listener_log_file"
+: >"$stream_listener_log_file"
 : >"$session_log_file"
 : >"$subscriber_log_file"
 : >"$nocursor_session_log_file"
 mkfifo "$session_ready_fifo" "$subscriber_ready_fifo" "$nocursor_ready_fifo"
 
-printf 'building listener and NATS server\n'
-(
-  cd "$envoy_dir"
-  go build -o "$listener_binary" ./cmd/listener
-  go build -o "$nats_binary" ./internal/testnats/cmd/natsd
-)
+if [[ -n "$binaries_dir" ]]; then
+  printf 'using prebuilt listener, NATS server and fixturebuckets\n'
+  cp "$binaries_dir/listener" "$listener_binary"
+  cp "$binaries_dir/natsd" "$nats_binary"
+  cp "$binaries_dir/fixturebuckets" "$fixturebuckets_binary"
+else
+  printf 'building listener, NATS server and fixturebuckets\n'
+  (
+    cd "$envoy_dir"
+    go build -o "$listener_binary" ./cmd/listener
+    go build -o "$nats_binary" ./internal/testnats/cmd/natsd
+    go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
+  )
+fi
 
 printf 'starting NATS\n'
 "$nats_binary" -p "${E2E_NATS_PORT:--1}" -store_dir "$nats_store_dir" >"$nats_log_file" 2>&1 &
 nats_pid=$!
 
-# stop_nats ends this run's NATS, and is the one way it is ended: the bus-down step below calls it,
-# and the cleanup trap kills the same pid, which is a no-op once this has run. The in-process
-# server (internal/testnats/cmd/natsd) is this script's own child, so a signal is the whole of it.
 stop_nats() {
   if [[ -n "$nats_pid" ]] && kill -0 "$nats_pid" 2>/dev/null; then
     kill "$nats_pid" 2>/dev/null || true
@@ -315,15 +252,9 @@ stop_nats() {
   nats_pid=""
 }
 
-# wait_for_nats returns once the server this script started is answering, and sets nats_port to the
-# port that server reports; it fails otherwise. It must never pass on another server: something
-# already holding an E2E_NATS_PORT — a run left behind, or another program — greets a connection
-# exactly as ours would, while ours exits with "address already in use". So the port is read from
-# our own server's log once it says it is ready, and the wait ends the moment our own process is
-# gone.
 wait_for_nats() {
   local deadline=$((SECONDS + 30))
-  local banner port
+  local banner address
   while ((SECONDS < deadline)); do
     if ! kill -0 "$nats_pid" 2>/dev/null; then
       printf 'ERR: the NATS server this script started ended before it was ready.\n' >&2
@@ -331,18 +262,15 @@ wait_for_nats() {
       return 1
     fi
     if grep -q 'Server is ready' "$nats_log_file"; then
-      port="$(sed -n 's/.*Listening for client connections on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$nats_log_file")"
-      if [[ ! "$port" =~ ^[0-9]+$ ]]; then
-        printf 'ERR: the NATS server this script started is ready but named no client port.\n' >&2
+      address="$(sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$nats_log_file" | head -n1)"
+      if [[ ! "$address" =~ ^[^:]+:[0-9]+$ ]]; then
+        printf 'ERR: the NATS server this script started is ready but named no client address.\n' >&2
         cat "$nats_log_file" >&2
         return 1
       fi
-      # A NATS server greets every connection it accepts with its INFO line; curl's telnet
-      # scheme reads that greeting, then waits out its own --max-time, so only the text proves
-      # the port answers.
-      banner="$(curl -s --max-time 1 "telnet://127.0.0.1:${port}" </dev/null 2>/dev/null || true)"
+      banner="$(curl -s --max-time 1 "telnet://${address}" </dev/null 2>/dev/null || true)"
       if [[ "$banner" == 'INFO '* ]]; then
-        nats_port="$port"
+        nats_url="nats://${address}"
         return 0
       fi
     fi
@@ -355,25 +283,59 @@ wait_for_nats() {
 
 printf 'waiting for NATS\n'
 wait_for_nats
-readonly nats_port
-nats_url="nats://127.0.0.1:${nats_port}"
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
-printf 'starting listener\n'
-PORT="${E2E_PORT:-0}" \
-  ENVOY_MACHINE_ID=e2e-local \
-  NATS_URLS="$nats_url" \
-  ENVOY_WEBHOOKS=github \
-  ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
-  ENVOY_REVIEWER_APP_ID=1 \
-  ENVOY_CI_DEBOUNCE=250ms \
-  "$listener_binary" >"$listener_log_file" 2>&1 &
-listener_pid=$!
+printf 'provisioning NATS with the buckets a listener copies\n'
+"$fixturebuckets_binary" -url "$nats_url"
 
-# wait_for_listener returns once the listener this script started logs the address it is bound to,
-# and sets listener_url from it; it fails the moment that process is gone, as it is when E2E_PORT
-# is already in use.
+start_listener() {
+  PORT="${E2E_PORT:-0}" \
+    ENVOY_MACHINE_ID=e2e-local \
+    NATS_URLS="$nats_url" \
+    ENVOY_WEBHOOKS=github \
+    ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
+    ENVOY_VERDICT_APP_ID=2 \
+    ENVOY_CI_DEBOUNCE=250ms \
+    ENVOY_CONSUMER_NAMES="$consumer_names" \
+    "$listener_binary" >"$1" 2>&1 &
+  listener_pid=$!
+}
+
+make_session_bucket() {
+  local sentinel
+  sentinel="$(
+    cd "$repo_root/scripts"
+    exec env E2E_NATS_URL="$nats_url" bun -e '
+      import { connect } from "nats";
+      import { createSessionBucket } from "./e2e/lib/nats-stream.ts";
+
+      const connection = await connect({ servers: process.env.E2E_NATS_URL, name: "envoy-e2e-session-bucket" });
+      const state = await createSessionBucket(connection, "ENVOY_NOTIFICATIONS", 30);
+      await connection.close();
+      process.stdout.write(`${JSON.stringify(state)}\n`);
+    '
+  )" || {
+    printf 'ERR: the session consumer selection bucket could not be made.\n' >&2
+    cat "$1" >&2
+    exit 1
+  }
+  printf 'session consumer selection bucket envoy_session_consumers made, sentinel %s\n' "$sentinel"
+}
+
+if [[ "$consumer_names" == fresh ]]; then
+  printf 'starting a first listener to create ENVOY_NOTIFICATIONS\n'
+  start_listener "$stream_listener_log_file"
+  printf 'making the session consumer selection bucket\n'
+  make_session_bucket "$stream_listener_log_file"
+  kill "$listener_pid" 2>/dev/null || true
+  wait "$listener_pid" 2>/dev/null || true
+  listener_pid=""
+fi
+
+printf 'starting listener\n'
+start_listener "$listener_log_file"
+
 wait_for_listener() {
   local deadline=$((SECONDS + 30))
   local addr
@@ -417,24 +379,208 @@ wait_for_health() {
 printf 'waiting for listener health\n'
 wait_for_health
 
-# The session: a NATS consumer stand-in, which is what every shipped plugin is. The listener opens
-# no connection to a session at all, so the session takes each stored message of its agent subject
-# and its followed topics as a relay frame of its own durable consumer, on the deliver subject
-# (bus.DeliverSubjectPrefix; packages/envoy-client/src/consumer-delivery.ts and
-# packages/envoy/loadtest/relay.go are the two clients this follows). Each frame is answered
-# `received` at once, its data — the stored envelope — is appended to the frames file, and it is
-# answered `done`, which is what acks the message and moves the resume point. That point — the
-# frame's stream id and its stream sequence — is written to the cursor file, as a plugin writes it
-# to its persisted snapshot, so a registration this script sends after the session's consumer is
-# gone resumes where this one stopped.
-#
-# The stand-in holds that NATS connection, and nothing else: no session answers a receipt for a
-# role forward any more, so neither it nor the capture subscriber below replies to one.
-#
-# start_session_standin starts one stand-in for standin_session_id, waits until it holds that
-# subscription, and sets standin_pid to the process it started. The run starts two of them: its
-# own session, and the no-cursor window's below, each with an offers file, a frames file and a
-# cursor file of its own, so neither session's offers or frames are ever counted as the other's.
+printf 'checking stored project and shared wakes\n'
+(
+  cd "$repo_root/scripts"
+  E2E_NATS_URL="$nats_url" E2E_LISTENER_URL="$listener_url" \
+    E2E_WAKE_STREAM_FILE="$wake_stream_file" E2E_WAKE_HTTP_FILE="$wake_http_file" \
+    E2E_WAKE_START_METRICS_FILE="$wake_start_metrics_file" \
+    E2E_WAKE_UNKNOWN_METRICS_FILE="$wake_unknown_metrics_file" bun -e '
+    import assert from "node:assert/strict";
+    import { appendFileSync, writeFileSync } from "node:fs";
+    import { isDeepStrictEqual } from "node:util";
+    import { connect, StringCodec } from "nats";
+
+    const baseURL = process.env.E2E_LISTENER_URL;
+    const streamFile = process.env.E2E_WAKE_STREAM_FILE;
+    const httpFile = process.env.E2E_WAKE_HTTP_FILE;
+    const shared = "notifications.legion.wake";
+    const project = "notifications.legion.acme.wake";
+    const role = "legion-acme-acme-1-reviewer";
+    const knownProjectSession = "ses_e2e_wake_acme";
+    const unknownProjectSession = "ses_e2e_wake_unknown";
+    const codec = StringCodec();
+    const connection = await connect({
+      servers: process.env.E2E_NATS_URL,
+      name: "envoy-e2e-stored-wakes",
+      timeout: 2000,
+    });
+    let step;
+
+    const requestJSON = async (method, path, body) => {
+      const response = await fetch(`${baseURL}${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(5000),
+      });
+      const text = await response.text();
+      appendFileSync(httpFile, `${JSON.stringify({ step, method, path, status: response.status, body: text })}\n`);
+      return { status: response.status, body: JSON.parse(text) };
+    };
+    const api = async (subject, body, deadline) => {
+      const remaining = deadline - Date.now();
+      assert(remaining > 0, `stored wakes step ${step}: stream read exceeded its 15 s bound`);
+      const reply = await connection.request(subject, codec.encode(JSON.stringify(body)), {
+        timeout: Math.min(2000, remaining),
+      });
+      const answer = JSON.parse(codec.decode(reply.data));
+      assert(!answer.error, `stored wakes step ${step}: ${subject} refused: ${JSON.stringify(answer.error)}`);
+      return answer;
+    };
+    const readStored = async (deadline = Date.now() + 15000) => {
+      const info = await api("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", {
+        subjects_filter: "notifications.legion.>",
+      }, deadline);
+      const counts = info.state.subjects ?? {};
+      const messages = {};
+      for (const subject of Object.keys(counts)) {
+        const stored = await api("$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", {
+          last_by_subj: subject,
+        }, deadline);
+        const envelope = JSON.parse(Buffer.from(stored.message.data, "base64").toString("utf8"));
+        assert.equal(stored.message.subject, subject, `stored wakes step ${step}: wrong stored subject`);
+        assert.equal(envelope.topic, subject, `stored wakes step ${step}: envelope topic differs from stored subject`);
+        messages[subject] = { ...stored, envelope };
+      }
+      const snapshot = { step, info, counts, messages };
+      appendFileSync(streamFile, `${JSON.stringify(snapshot)}\n`);
+      return snapshot;
+    };
+    const waitForStored = async (matches) => {
+      const deadline = Date.now() + 15000;
+      let last;
+      while (Date.now() < deadline) {
+        last = await readStored(deadline);
+        if (matches(last)) return last;
+        await Bun.sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+      }
+      throw new Error(`stored wakes step ${step}: expected wake not stored within 15 s; last read: ${JSON.stringify(last)}`);
+    };
+    const hasReport = (snapshot, subject, expected) => {
+      const envelope = snapshot.messages[subject]?.envelope;
+      if (!envelope || envelope.source !== "envoy" || !envelope.event_id) return false;
+      const report = JSON.parse(envelope.payload);
+      return Object.entries(expected).every(([key, value]) => report[key] === value);
+    };
+    const sameCounts = (snapshot, expected) => isDeepStrictEqual(snapshot.counts, expected);
+    const assertPair = (snapshot) => {
+      assert.deepStrictEqual(
+        { ...snapshot.messages[shared].envelope, topic: project },
+        snapshot.messages[project].envelope,
+        `stored wakes step ${step}: the shared and project envelopes differ beyond topic`,
+      );
+    };
+    const readCounter = async (file) => {
+      const response = await fetch(`${baseURL}/metrics`, { signal: AbortSignal.timeout(5000) });
+      const text = await response.text();
+      writeFileSync(file, text);
+      assert.equal(response.status, 200, `stored wakes step ${step}: /metrics HTTP status`);
+      const samples = text.split("\n").filter((line) =>
+        line.startsWith("envoy_listener_wakes_without_project_total{") &&
+        line.includes(`kind="agent_message"`) && line.includes(`cause="no_entry"`));
+      assert.equal(samples.length, 1, `stored wakes step ${step}: expected one agent_message/no_entry counter series`);
+      const value = Number(samples[0].trim().split(/\s+/).at(-1));
+      assert(Number.isInteger(value) && value >= 0, `stored wakes step ${step}: invalid counter sample ${samples[0]}`);
+      return value;
+    };
+
+    try {
+      step = 1;
+      console.log("case: stored wakes step 1 — retained listener_ready and starting counter");
+      await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 1 }) &&
+        hasReport(snapshot, shared, { kind: "listener_ready" }));
+      const initialCounter = await readCounter(process.env.E2E_WAKE_START_METRICS_FILE);
+      assert.equal(initialCounter, 0, "stored wakes step 1: agent_message/no_entry must start at zero");
+      console.log("PASS: stored wakes step 1 — listener_ready is shared-only; agent_message/no_entry starts at 0");
+
+      step = 2;
+      console.log("case: stored wakes step 2 — unheld role with keep false");
+      const unheld = await requestJSON("POST", "/v1/messages/publish", {
+        topic: `notifications.role.${role}`,
+        source_session: "e2e-wake-sender",
+        message: "Stored role wake acceptance.",
+        keep: false,
+      });
+      assert.equal(unheld.status, 404, "stored wakes step 2: unheld role HTTP status");
+      assert.equal(unheld.body.reason, "unclaimed", "stored wakes step 2: role must be unheld");
+      const roleWake = await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 2, [project]: 1 }) &&
+        hasReport(snapshot, shared, { kind: "role_message", role }) &&
+        hasReport(snapshot, project, { kind: "role_message", role }));
+      assertPair(roleWake);
+      console.log("PASS: stored wakes step 2 — role wake stored on shared and acme subjects, equal except topic");
+
+      step = 3;
+      console.log("case: stored wakes step 3 — registry project with no answering daemon or session record");
+      // This writes only the Legion entry: no project answering record, session registration or
+      // known-session record has been written to this fresh server for either target.
+      const entry = await requestJSON("PUT", `/v1/legion/agents/sessions/${knownProjectSession}`, {
+        session_id: knownProjectSession,
+        legion_project: "acme",
+        issue: "ACME-1",
+        role: "reviewer",
+        role_token: role,
+        title: "Stored agent wake acceptance",
+        harness: "omp",
+        started_at: new Date().toISOString(),
+      });
+      assert.equal(entry.status, 200, "stored wakes step 3: registry PUT HTTP status");
+      const registered = await requestJSON("GET", `/v1/legion/agents/sessions/${knownProjectSession}`);
+      assert.equal(registered.status, 200, "stored wakes step 3: registry GET HTTP status");
+      assert.equal(registered.body.legion_project, "acme", "stored wakes step 3: registry project");
+      assert.equal(registered.body.answering, false, "stored wakes step 3: project must not answer");
+      assert.equal(registered.body.live, false, "stored wakes step 3: session must not be registered");
+      const send = await requestJSON("POST", "/v1/messages/send", {
+        source: "agent", source_session: "e2e-wake-sender",
+        target_session: knownProjectSession, message: "Stored agent wake acceptance.",
+      });
+      assert.equal(send.status, 404, "stored wakes step 3: unregistered session send HTTP status");
+      const agentWake = await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 3, [project]: 2 }) &&
+        hasReport(snapshot, shared, { kind: "agent_message", session: knownProjectSession }) &&
+        hasReport(snapshot, project, { kind: "agent_message", session: knownProjectSession }));
+      assertPair(agentWake);
+      console.log("PASS: stored wakes step 3 — agent wake uses its registry project; copies equal except topic");
+
+      step = 4;
+      console.log("case: stored wakes step 4 — never-seen session with no registry entry");
+      const unknown = await requestJSON("POST", "/v1/messages/send", {
+        source: "agent", source_session: "e2e-wake-sender",
+        target_session: unknownProjectSession, message: "Stored unknown-project wake acceptance.",
+      });
+      assert.equal(unknown.status, 404, "stored wakes step 4: never-seen session send HTTP status");
+      const unknownWake = await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 4, [project]: 2 }) &&
+        hasReport(snapshot, shared, { kind: "agent_message", session: unknownProjectSession }));
+      assert.deepStrictEqual(unknownWake.messages[project], agentWake.messages[project],
+        "stored wakes step 4: unknown project changed the stored project wake");
+      const finalCounter = await readCounter(process.env.E2E_WAKE_UNKNOWN_METRICS_FILE);
+      assert.equal(finalCounter, initialCounter + 1, "stored wakes step 4: agent_message/no_entry must rise by one");
+      console.log("PASS: stored wakes step 4 — unknown-project wake is shared-only; agent_message/no_entry rose from 0 to 1");
+
+      step = 5;
+      console.log("case: stored wakes step 5 — publish route refuses the project wake subject");
+      const refused = await requestJSON("POST", "/v1/messages/publish", {
+        topic: project, source_session: "e2e-wake-sender", message: "Refused project wake acceptance.",
+      });
+      // Read even a wrongly accepted publish, so the control keeps its stored-message evidence.
+      const afterRefusal = await readStored();
+      assert.equal(refused.status, 400, "stored wakes step 5: project wake publish HTTP status");
+      assert(typeof refused.body.error === "string" && refused.body.error.includes(project),
+        "stored wakes step 5: refusal must name the project wake subject");
+      assert.deepStrictEqual(afterRefusal.counts, unknownWake.counts,
+        "stored wakes step 5: a refused publish changed the stored subject counts");
+      assert.deepStrictEqual(afterRefusal.messages, unknownWake.messages,
+        "stored wakes step 5: a refused publish changed a stored wake");
+      console.log("PASS: stored wakes step 5 — HTTP 400 names the project subject; no new wake stored");
+    } finally {
+      await connection.close();
+    }
+  '
+)
+
 start_session_standin() {
   local standin_session_id=$1
   local frames_file=$2
@@ -444,7 +590,7 @@ start_session_standin() {
   local offers_file=$6
   local ready
   (
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_FRAMES_FILE="$frames_file" \
       E2E_SESSION_CURSOR_FILE="$cursor_file" E2E_SESSION_OFFERS_FILE="$offers_file" \
       E2E_SESSION_ID="$standin_session_id" bun -e '
@@ -482,7 +628,7 @@ start_session_standin() {
       for await (const message of frames) {
         // The send route probes a target whose entry records consumer delivery on this subject
         // with the one header Envoy-Probe: 1 and no body (bus.ConnectionProbeHeader, and
-        // RelayHeader.probe in packages/envoy-client/src/consumer-delivery.ts). It is no frame,
+        // RelayHeader.probe in packages/envoy-client/src/relay-frame.ts). It is no frame,
         // so it is answered done, as a plugin answers it before it decodes anything, and is
         // written to no file.
         if (message.headers?.get("Envoy-Probe") === "1") {
@@ -532,7 +678,7 @@ start_session_standin "$session_id" "$session_frames_file" "$session_cursor_file
 session_pid=$standin_pid
 
 (
-  cd "$repo_root"
+  cd "$repo_root/scripts"
   exec env E2E_NATS_URL="$nats_url" E2E_ENVELOPES_FILE="$envelopes_file" E2E_RESUME_RECORDS_FILE="$resume_records_file" bun -e '
     import { appendFileSync } from "node:fs";
     import { connect, StringCodec } from "nats";
@@ -577,12 +723,6 @@ if ! IFS= read -r -t 5 subscriber_ready <"$subscriber_ready_fifo" || [[ "$subscr
   exit 3
 fi
 
-# Every registration below asks for the session's own consumer, as a plugin does: a registration
-# that asks for none is refused 409 not_requested, and nothing at all is written for it
-# (dispatch://INFRA-771). None of them names a port, since one above 0 is refused below. The epoch
-# is the random string a plugin mints for one NATS connection, and one run of this script is one
-# such connection, so both registrations send the same one: the second is the first session's
-# heartbeat, not another connection's.
 delivery_request="$(jq -nc --arg epoch "e2e-local-$$" '{consumer:true,epoch:$epoch}')"
 readonly delivery_request
 
@@ -601,10 +741,6 @@ jq -e '.delivery.mode == "consumer"' "$subscribe_response_file" >/dev/null || {
   exit 1
 }
 
-# The run's negative control. This listener opens no connection to a session, so a registration
-# naming a port is refused by name rather than stored: were it accepted, a session could still ask
-# to be pushed to and then wait forever, and every consumer assertion below would prove nothing
-# about what such a session receives.
 printf 'posting a registration that names a port\n'
 port_registration_body="$(jq -nc --arg session_id "ses_e2e_local_ported" \
   '{session_id:$session_id,topics:[],port:1}')"
@@ -619,14 +755,6 @@ fi
 printf 'port registration: HTTP %s %s (expected %s)\n' "$port_registration_status" \
   "$(jq -r '.error' "$port_registration_response_file")" "$(jq -rc '.expected' "$port_registration_response_file")"
 
-# The same session's heartbeat, naming one more topic: a repository the stream holds no event of.
-# The answer is read for that repository's wiring warning, which is what this step exists for. It
-# carries everything the registration above did -- its directory, title, driving flag and consumer
-# request -- because each registration's own body is the whole of the
-# session entry it writes (sessionEntryFromSubscribe), and the assertions below read that entry.
-# The relay subject the answer names is the one the stand-in above already holds, and every
-# assertion below reads the frames it took there, this run's capture of the bus, or the listener's
-# log.
 unwired_subscribe_body="$(jq -nc \
   --arg session_id "$session_id" \
   --arg dir "/tmp/envoy-e2e-local" \
@@ -688,15 +816,6 @@ wait_for_topic_count() {
   return 1
 }
 
-# wait_for_consumer_frame_count returns once a session has taken at least expected frames of its
-# consumer: one line of its frames file per frame it took. The stand-in writes that line when the
-# frame arrives and answers done after it, so this wait says the frames reached the session and
-# says nothing about their acks; wait_for_acks_settled below is what reads those.
-# The file is the run's own session's unless one is named, as the no-cursor window below names its
-# own. The budget is 20 seconds and, under E2E_SESSION_ACK_DELAY_MS, one delay per frame on top: a
-# run that holds each answer back to drive the repeat above the recorded floor (the stand-in)
-# takes that long to reach the same count, and a budget that did not carry it would fail the run
-# on its own injection.
 wait_for_consumer_frame_count() {
   local expected=$1
   local frames_file=${2:-$session_frames_file}
@@ -714,35 +833,6 @@ wait_for_consumer_frame_count() {
   return 1
 }
 
-# wait_for_acks_settled returns once the server says a session consumer has nothing left to ack
-# and its ack floor covers the last frame the transport offered the session. That is what the
-# no-delay case of this run needs before it deletes a consumer, for the reason this file's header
-# gives; under E2E_SESSION_ACK_DELAY_MS it returns at once, since there the delete is meant to
-# land before the ack. Every caller calls it the same way and reads nothing back: it prints the
-# line that says what the session acked, and ends the run by name when the acks never settle, so
-# no caller carries a branch of its own.
-#
-# What proves settlement is the consumer's own num_ack_pending standing at 0: while a frame it
-# delivered is unacked that count is 1 or more, whatever this wait was told to expect, so the
-# refusal below holds even against a target set too low. The target is the second check, and it
-# is the highest sequence of the session's offers file, which the stand-in writes as each frame
-# arrives and so before the frames wait that precedes this call returns; the cursor file is not
-# read here, since the stand-in writes that one after it answers done, which is the very event
-# this waits for. An offers file this cannot read a sequence from ends the run by name, since the
-# target would otherwise be a number this wait invented (review round 34).
-#
-# The observable is the consumer own state, read with a JetStream CONSUMER.INFO request over the
-# NATS connection this helper opens ($JS.API.CONSUMER.INFO.<stream>.<consumer>), which is the
-# request a monitoring endpoint answers from as well. It is read this way rather than from a
-# monitor port because it needs no second listening socket, no flag of natsd and no parse of a log
-# line for a port: the rig already speaks this protocol, and the answer is the consumer record
-# itself. A request that fails to answer is asked again - a timeout, a server that answers
-# nothing, a connection that drops - so a slow or lost answer under load costs a retry rather than
-# the run; an answer the server did send and this cannot use ends the wait at once instead, a
-# JetStream error such as "consumer not found" and a reply that is no JSON alike, since asking
-# again would meet the same answer. The deadline is read after the connection is made and a
-# request already under way runs its own 2 s out, with a 100 ms pause behind it, so a wait that
-# runs out ends about 17 seconds after it starts, by name rather than by hanging.
 wait_for_acks_settled() {
   local settle_session_id=$1
   local offers_file=$2
@@ -756,9 +846,11 @@ wait_for_acks_settled() {
     exit 1
   fi
   settled="$(
-    cd "$repo_root"
-    exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" bun -e '
+    cd "$repo_root/scripts"
+    exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" \
+      E2E_CONSUMER_NAMES="$consumer_names" bun -e '
       import { connect, StringCodec } from "nats";
+      import { readCurrent } from "./e2e/lib/nats-stream.ts";
 
       const url = process.env.E2E_NATS_URL;
       const sessionID = process.env.E2E_SESSION_ID;
@@ -767,7 +859,12 @@ wait_for_acks_settled() {
       const target = Number(process.env.E2E_TARGET_SEQ);
       const codec = StringCodec();
       const connection = await connect({ servers: url, name: `envoy-e2e-acks-${sessionID}` });
-      const subject = `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-${sessionID}`;
+      let subject = `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-${sessionID}`;
+      if (process.env.E2E_CONSUMER_NAMES === "fresh") {
+        const current = await readCurrent(connection, sessionID);
+        if (current === "") throw new Error(`the selection record of ${sessionID} names no current consumer`);
+        subject = `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.${current}`;
+      }
       const deadline = Date.now() + 15000;
       let last = "no answer";
       while (Date.now() < deadline) {
@@ -818,13 +915,6 @@ jq -e --arg recipient "$session_id" --arg message "$direct_message" \
   exit 1
 }
 
-# The two spellings of "no reply wanted", sent one after the other to the session already
-# registered above. The envelope's expects_reply is the JSON literal false; a plugin build older
-# than that change writes the string "none" for the same thing and cannot parse the literal back.
-# Nothing else in this repository proves the three claims that split apart against a real
-# listener, a real bus and the renderer a session reads: the listener answers each sender in the
-# dialect it spoke, it puts one vocabulary on the bus whichever arrived, and a session is shown
-# one spelling.
 printf 'posting the two spellings of a message that wants no reply\n'
 no_reply_false_message="No-reply direct message written false."
 no_reply_false_body="$(jq -nc \
@@ -833,8 +923,6 @@ no_reply_false_body="$(jq -nc \
   '{source:"agent",source_session:"octocat",target_session:$session_id,message:$message,expects_reply:false}')"
 curl -fsS -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/send" -d "$no_reply_false_body" >"$no_reply_false_response_file"
-# jq's == tells the literal false from the string "false", so this fails on an answer that quotes
-# it as surely as on one that writes the old word back to a sender that never used it.
 jq -e --arg message "$no_reply_false_message" \
   '.payload_summary == $message and .expects_reply == false' \
   "$no_reply_false_response_file" >/dev/null || {
@@ -850,9 +938,6 @@ no_reply_none_body="$(jq -nc \
   '{source:"agent",source_session:"octocat",target_session:$session_id,message:$message,expects_reply:"none"}')"
 curl -fsS -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/send" -d "$no_reply_none_body" >"$no_reply_none_response_file"
-# The older sender gets its own word back. Its envelope schema holds the three-word enum and
-# refuses the literal, so an answer written false is one it cannot parse: its send would be
-# reported unconfirmed and sent again, and its publish would throw.
 jq -e --arg message "$no_reply_none_message" \
   '.payload_summary == $message and .expects_reply == "none"' \
   "$no_reply_none_response_file" >/dev/null || {
@@ -861,10 +946,6 @@ jq -e --arg message "$no_reply_none_message" \
   exit 1
 }
 
-# A send to a session id nothing registered. The store holds no key for it, so the listener refuses
-# the send by name instead of publishing into a topic no one reads: the sender is told which
-# session is gone, and can route around that pane. `curl -fsS` cannot assert a refusal (it prints
-# no body and exits non-zero), so this takes the status from -w as the unheld-role publish above does.
 printf 'posting a direct message to an unregistered session\n'
 absent_summary="Absent session acceptance summary."
 absent_body="$(jq -nc \
@@ -882,25 +963,24 @@ if [[ "$absent_status" != 404 ]] || ! jq -e --arg session_id "$absent_session_id
   exit 1
 fi
 
-# Why this step reads the listener's own log, which nothing in this script read before: a refused
-# send publishes nothing at all, so no envelope, no stream entry and no "listener received" line
-# will ever name it, and this record is the only server-side trace it leaves. The issue exists
-# because that trace did not: a send never attempted, one lost on the way and one refused by name
-# all left the same silence in the log.
+direct_event_id="$(jq -er '.event_id | strings | select(length > 0)' "$direct_response_file")"
+
 count_listener_records() {
   local selector=$1
-  # The records are JSON lines, but the log also carries the Go standard logger's plain lines
-  # ("2026/10/25 03:19:15 github sender login=..."), and jq's fromjson reads the leading 2026 of
-  # one of those as a number rather than refusing it. Keeping only the objects drops both shapes
-  # of non-record line instead of failing the whole read over them.
   jq -R 'fromjson? // empty | select(type == "object")' "$listener_log_file" \
     | jq -s --arg session_id "$session_id" --arg absent_session_id "$absent_session_id" \
-      "[.[] | select(${selector})] | length"
+      --arg direct_event_id "$direct_event_id" '
+      def caller_metadata:
+        .credential == "none" and .principal == ""
+        and ((.request_id // "") | test("^[0-9a-f]{32}$"))
+        and ((.peer // "") | test("^127\\.0\\.0\\.1:[1-9][0-9]*$"))
+        and ((has("message") or has("payload") or has("payload_summary") or has("payload_ref")) | not);
+      [.[] | select('"${selector}"')]
+      | if all(.[]; caller_metadata) then length
+        else error("listener caller record is missing metadata or contains a message field")
+        end'
 }
 
-# Each record is written after its response is sent, so the assertion can reach the log a moment
-# before the line lands: wait for the first match rather than racing it, and fail on anything but
-# exactly one, a second line being as wrong as none.
 wait_for_listener_record() {
   local description=$1
   local selector=$2
@@ -923,19 +1003,12 @@ printf 'asserting the listener request records\n'
 wait_for_listener_record 'accepted send' \
   '.msg == "listener send" and .level == "INFO" and .outcome == "accepted" and .status == 200
    and .target_session == $session_id and .source == "agent" and .source_session == "octocat"
-   and .payload_summary == "Direct acceptance summary." and (.event_id | length) > 0'
+   and .route == "/v1/messages/send" and .event_id == $direct_event_id'
 wait_for_listener_record 'refused send' \
   '.msg == "listener send" and .level == "WARN" and .outcome == "no_live_session" and .status == 404
    and .target_session == $absent_session_id and .source == "agent" and .source_session == "octocat"
-   and .payload_summary == "Absent session acceptance summary." and (.event_id | length) > 0'
+   and .route == "/v1/messages/send" and (.event_id | length) > 0'
 
-# The one question a caller holding a session id asks before it addresses that session: is this
-# session live? The per-session registry read answers with the row GET /v1/sessions would carry,
-# and an id that never registered is refused with the exact reason Dispatch classifies on.
-# dispatch://INFRA-392 gives that refusal the state it was decided on beside the kept "no live
-# session <id>" prefix (listenerwire.NoLiveSessionRefusal), and a last_seen only when the
-# listener still remembers a registration: an id nothing ever registered is "gone" with none, so
-# the whole body is the error and that state.
 registry_status="$(curl -sS -o "$registry_session_response_file" -w '%{http_code}' \
   "${listener_url}/v1/registry/${session_id}")"
 if [[ "$registry_status" != 200 ]] || ! jq -e --arg session_id "$session_id" \
@@ -954,20 +1027,7 @@ if [[ "$missing_status" != 404 ]] || ! jq -e --arg session_id "$missing_session_
   exit 1
 fi
 
-# The kept lane. A role message no live session holds is not lost and the sender is not left to
-# queue it: the listener keeps the message and hands it to the next session that holds the role
-# live within the hour. Both windows a give-up reaches are proved here, each on a role of its own:
-# (i) nobody holds the role, where the session stand-in then claims the role and must be handed
-# the kept message exactly once, carrying kept_at, the time the listener took it in; and (ii) a
-# holder whose registration is gone, its claim lapsed and still standing, where the same session
-# registers and claims the role again and must be handed the message kept while it was gone
-# exactly once, the same way.
 
-# count_session_frames reports how many frames of its own consumer the session took that carry
-# event_id. The drain forwards a kept copy to the holder's agent subject, which the stream stores
-# and the session's consumer delivers, so this counts the session's own deliveries of one message,
-# which is what exactly once is about: the bus holds two copies of a kept message — the one on the
-# kept lane and the forward the drain made of it — and only the second reaches the session.
 count_session_frames() {
   local event_id=$1
   jq -rs --arg event_id "$event_id" \
@@ -975,10 +1035,6 @@ count_session_frames() {
     "$session_frames_file"
 }
 
-# count_kept_forwards reports how many captured frames are the drain's forward of event_id: the
-# copy handed to the role's new holder carries kept_at, the time the stream stored the kept copy,
-# under the role arbiter's forward dedupe key, while the copy on the kept lane itself carries no
-# kept_at and keeps the key the publish gave it.
 count_kept_forwards() {
   local event_id=$1
   jq -rs --arg event_id "$event_id" \
@@ -986,11 +1042,6 @@ count_kept_forwards() {
     "$envelopes_file"
 }
 
-# wait_for_kept_delivery proves one window of the kept lane: the message the kept answer named
-# reaches the session that has just claimed the role, exactly once and carrying kept_at. The
-# capture of the forward and the session's own frame are written by two processes of their own, so
-# this waits for both to arrive rather than racing either, and then fails on any count but one — a
-# control notice delivered twice is as wrong as one never delivered.
 wait_for_kept_delivery() {
   local window=$1
   local event_id=$2
@@ -1018,13 +1069,6 @@ wait_for_kept_delivery() {
   printf '%s: kept message %s reached the session exactly once, carrying kept_at\n' "$window" "$event_id"
 }
 
-# wait_for_unregistered returns once the listener reports a session's registration gone, into
-# response_file; both default to the run's own session and the lapsed window's evidence file, and
-# the no-cursor window below names its own.
-# The registry read and the publish route's first resolution of a role's holder read a session the
-# same way (liveSessionEntry, through a cache the delete evicts), so this is the point from which
-# a claim that names that session is a lapsed one rather than a live holder, and the point from
-# which a clean stop has taken the session's consumer with its record.
 wait_for_unregistered() {
   local unregistered_session_id=${1:-$session_id}
   local response_file=${2:-$lapsed_registry_response_file}
@@ -1044,15 +1088,12 @@ wait_for_unregistered() {
   return 1
 }
 
-# Window (i): nobody holds the role. The publish is answered 202 with the envelope the listener
-# kept, kept true and kept_reason unclaimed, on the role topic it was sent to — not the 404 every
-# sender needed a fallback of its own for.
 printf 'publishing to a role nobody holds\n'
 role="e2e-reviewer"
 unheld_status="$(curl -sS -o "$unheld_role_response_file" -w '%{http_code}' \
   -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/publish" \
-  -d "{\"topic\":\"notifications.role.${role}\",\"message\":\"Role delivery.\"}")"
+  -d "{\"topic\":\"notifications.role.${role}\",\"source_session\":\"e2e-sender\",\"message\":\"Role delivery.\"}")"
 if [[ "$unheld_status" != 202 ]] || ! jq -e --arg role "$role" \
   '.kept == true and .kept_reason == "unclaimed" and .topic == ("notifications.role." + $role) and (.event_id | length) > 0' \
   "$unheld_role_response_file" >/dev/null; then
@@ -1071,19 +1112,31 @@ jq -e --arg session_id "$session_id" '.session_id == $session_id' "$role_claim_r
 }
 wait_for_kept_delivery 'unclaimed-role window' "$unheld_event_id"
 
-# The control for the kept window above, on the same route and the same unheld state: a sender
-# that keeps its own queue asks for keep false and gets exactly today's refusal, and the listener
-# stores nothing for the role. The Legion daemon's notice publisher sends this
-# (packages/daemon/internal/notify/notify.go).
+printf 'publishing to a role nobody holds, naming no sender session\n'
+sessionless_role="e2e-sessionless"
+sessionless_status="$(curl -sS -o "$sessionless_role_response_file" -w '%{http_code}' \
+  -X POST -H 'Content-Type: application/json' \
+  "${listener_url}/v1/messages/publish" \
+  -d "{\"topic\":\"notifications.role.${sessionless_role}\",\"message\":\"Sessionless role delivery.\"}")"
+if [[ "$sessionless_status" != 404 ]] || ! jq -e --arg role "$sessionless_role" \
+  '. == {error: ("no holder for role " + $role + "; nothing was kept, because the publish names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender"), reason: "unclaimed", claim_revision: 0}' \
+  "$sessionless_role_response_file" >/dev/null; then
+  printf 'ERR: a publish naming no sender session to a role nobody holds answered HTTP %s, not the 404 that says nothing was kept and why.\n' \
+    "$sessionless_status" >&2
+  cat "$sessionless_role_response_file" >&2
+  exit 1
+fi
+wait_for_listener_record 'sessionless role publish' \
+  '.msg == "listener publish" and .level == "WARN" and .outcome == "role_no_source_session" and .status == 404
+   and .topic == ("notifications.role.e2e-sessionless") and .source_session == ""
+   and .route == "/v1/messages/publish" and (.event_id | length) > 0'
+
 printf 'publishing to a role nobody holds, asking for nothing to be kept\n'
 keep_false_role="e2e-unkept"
 keep_false_status="$(curl -sS -o "$keep_false_role_response_file" -w '%{http_code}' \
   -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/publish" \
   -d "{\"topic\":\"notifications.role.${keep_false_role}\",\"message\":\"Unkept role delivery.\",\"keep\":false}")"
-# The body carries claim_revision as well since sjawhar/legion#2610's conditional role claim:
-# every 404 role answer reports the revision a lookup would, 0 for a role with no claim record
-# at all. The assertion stays an exact object, so a field that appears or goes is seen here.
 if [[ "$keep_false_status" != 404 ]] || ! jq -e --arg role "$keep_false_role" \
   '. == {error: ("no holder for role " + $role), reason: "unclaimed", claim_revision: 0}' \
   "$keep_false_role_response_file" >/dev/null; then
@@ -1092,16 +1145,10 @@ if [[ "$keep_false_status" != 404 ]] || ! jq -e --arg role "$keep_false_role" \
   cat "$keep_false_role_response_file" >&2
   exit 1
 fi
-# Nothing was kept, so claiming the role hands the claimant nothing. The claim below is the same
-# call the kept window is drained by; the assertion that nothing arrived is made after the
-# consumer's own frame count has settled (wait_for_consumer_frame_count), so the drain this claim
-# started has had its chance and no fixed sleep is needed here.
 curl -fsS -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/roles/set" \
   -d "{\"session_id\":\"${session_id}\",\"role\":\"${keep_false_role}\"}" >/dev/null
 
-# A role a live session holds answers as it always did, beside the kept answers of the two windows,
-# so no one of the three can be read for another: 200 naming the holder, and no kept field at all.
 held_status="$(curl -sS -o "$held_role_response_file" -w '%{http_code}' \
   -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/publish" \
@@ -1115,15 +1162,6 @@ if [[ "$held_status" != 200 ]] || ! jq -e --arg session_id "$session_id" \
   exit 1
 fi
 
-# Window (ii): a claim that lapsed. The session claims a role of its own, and then its
-# registration is removed through the listener, rather than waiting out the window a claim takes
-# to go stale. A registration and a role claim are separate records, and removing the first
-# leaves the second naming a session nothing can reach: the role has a holder on paper and none
-# to deliver to. That claim stands - no resolution of this build releases one, and the role-claim
-# reaper is the one caller that ever does (dispatch://INFRA-392) - and the message is kept for the
-# next session that holds the role live, as it is for a role nobody holds: the publish is answered
-# 202 with kept_reason holder_lapsed, naming the holder and its state as the 404 the sender gets
-# with keep false would, and the end of the copy's hour as kept_until.
 printf 'publishing to a role whose holder has gone\n'
 lapsed_role="e2e-escalation"
 curl -fsS -X POST -H 'Content-Type: application/json' \
@@ -1133,15 +1171,6 @@ jq -e --arg session_id "$session_id" '.session_id == $session_id' "$lapsed_role_
   printf 'ERR: the session did not claim the role whose claim is about to lapse.\n' >&2
   exit 1
 }
-# Five frames were stored for this session before the window opens - the three direct messages and
-# both reviewer-role forwards - and the cursor the relaunch below resumes from names the last of
-# them, so the delete waits until every one has reached the session. The delete takes the session's
-# consumer away with its record, so a frame still in flight to that consumer would otherwise move
-# the cursor after the registration had read it.
-#
-# With no ack delay the delete must also follow those frames' acks, since the floor it records is
-# the consumer ack floor; under the delay it must land before them. The wait below decides which
-# of the two this run is and orders the delete itself (wait_for_acks_settled, above).
 wait_for_consumer_frame_count 5
 wait_for_acks_settled "$session_id" "$session_offers_file" "its deregistration"
 curl -fsS -X DELETE "${listener_url}/v1/sessions/${session_id}" >/dev/null
@@ -1149,7 +1178,7 @@ wait_for_unregistered
 lapsed_status="$(curl -sS -o "$lapsed_role_response_file" -w '%{http_code}' \
   -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/messages/publish" \
-  -d "{\"topic\":\"notifications.role.${lapsed_role}\",\"message\":\"Lapsed-claim role delivery.\"}")"
+  -d "{\"topic\":\"notifications.role.${lapsed_role}\",\"source_session\":\"e2e-sender\",\"message\":\"Lapsed-claim role delivery.\"}")"
 if [[ "$lapsed_status" != 202 ]] || ! jq -e --arg session_id "$session_id" --arg role "$lapsed_role" \
   '.kept == true and .kept_reason == "holder_lapsed" and .holder == $session_id and .holder_state == "gone"
     and (.kept_until | type) == "number" and .kept_until > 0
@@ -1161,8 +1190,6 @@ if [[ "$lapsed_status" != 202 ]] || ! jq -e --arg session_id "$session_id" --arg
   exit 1
 fi
 lapsed_event_id="$(jq -r '.event_id' "$lapsed_role_response_file")"
-# The keep took nothing from the claim: the role's lookup still names the session as its lapsed
-# holder, with its claim retained.
 lapsed_lookup_status="$(curl -sS -o "$lapsed_role_lookup_response_file" -w '%{http_code}' \
   "${listener_url}/v1/roles/${lapsed_role}")"
 if [[ "$lapsed_lookup_status" != 404 ]] || ! jq -e --arg session_id "$session_id" \
@@ -1175,20 +1202,6 @@ if [[ "$lapsed_lookup_status" != 404 ]] || ! jq -e --arg session_id "$session_id
 fi
 printf 'lapsed-claim window: the publish was kept for the role, 202 holder_lapsed naming %s, and the claim stands\n' "$session_id"
 
-# The session registers again, with the registration it first made and its own resume point, and
-# claims the role again: its own claim never left it, so the claim answers as the same session's,
-# and that claim hands the session the message kept while it was gone (runKeptRoleDrain).
-#
-# The resume point is the cursor the stand-in keeps (session_cursor_file): the stream the frames
-# it took came from, and the sequence of the last one it answered done. A real session sends the
-# same two fields from its plugin's ledger on every registration. They matter here because the
-# delete above removed the session's consumer with its record: this registration creates a new
-# one, which the listener starts at seq + 1 when resume names the stream it still relays
-# (sessionDelivery.consumerFor). Without the resume - or with one naming another stream, which is
-# no position at all - the new consumer starts at the floor the delete recorded on the session's
-# resume lane (bus.SessionResumeSubject), and at the first message the stream holds on the
-# session's agent subject only when no record stands. Either way a relaunched session reads none
-# of the three direct messages or the two role forwards a second time, and neither does this one.
 [[ -s "$session_cursor_file" ]] || {
   printf 'ERR: the session took frames but left no resume point in %s, so its relaunch has no cursor to send.\n' \
     "$session_cursor_file" >&2
@@ -1197,13 +1210,8 @@ printf 'lapsed-claim window: the publish was kept for the role, 202 holder_lapse
 relaunch_subscribe_body="$(jq -c --slurpfile resume "$session_cursor_file" \
   '.delivery.resume = $resume[0]' <<<"$subscribe_body")"
 readonly relaunch_subscribe_body
-# First with no resume point of its own, which is what a session whose plugin kept no ledger
-# sends: the consumer it is given starts at the floor the delete recorded, read below.
 curl -fsS -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/interests/subscribe" -d "$subscribe_body" >"$resubscribe_response_file"
-# Then with the cursor, as a relaunched session sends it. The answer names the stream the
-# listener relays: a resume naming another one is given no position, so a mismatch here is the
-# replay the counts below would otherwise report as a routing fault.
 curl -fsS -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/interests/subscribe" -d "$relaunch_subscribe_body" >"$subscribe_relaunch_response_file"
 jq -e --slurpfile resume "$session_cursor_file" \
@@ -1222,12 +1230,6 @@ jq -e --arg session_id "$session_id" '.session_id == $session_id' "$lapsed_role_
 }
 wait_for_kept_delivery 'lapsed-claim window' "$lapsed_event_id"
 
-# The deregistration above deleted the session's consumer, and before deleting it the listener
-# recorded where that consumer stopped on a lane of its own (notifications.envoy.resume.<session
-# id>, bus.SessionResumeSubject): one record, carrying a floor and the stream's identity, and no
-# envelope, which is why the capture keeps it out of the envelopes. The registration just made
-# carries no resume point of its own, so the consumer it created starts at that floor plus one -
-# which is what keeps a session that comes back from losing what the stream still holds for it.
 resume_record="$(grep -F "notifications.envoy.resume.${session_id} " "$resume_records_file" | tail -n 1)" || true
 if [[ -z "$resume_record" ]]; then
   printf 'ERR: the deregistration deleted the session consumer without recording its resume floor; the records seen were:\n' >&2
@@ -1265,30 +1267,20 @@ wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks
 post_github check_run "${fixture_dir}/check-run-cancelled.json"
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 3
 
-# The pass-6 trace. Before: build 2002 completed 03:17 (the head's latest
-# completion) and integration 2005 cancelled 03:16 (the head's highest run id).
-# A newer build attempt 2004 completed at 03:15 — created after 2002 yet
-# finished earlier — supersedes 2002: the attempt set advances while both the
-# head's highest run id (2005) and its latest completion (03:17 -> 03:16) do
-# not rise. A consumer ordering by the set accepts it; one ordering by scalar
-# maxima would drop it forever.
 post_github check_run "${fixture_dir}/check-run-superseding.json"
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 4
 
 post_github pull_request "${fixture_dir}/pull-request-closed-merged.json"
 post_github workflow_run "${fixture_dir}/workflow-run-with-pr.json"
 post_github workflow_run "${fixture_dir}/workflow-run-without-pr.json"
+post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-schedule.json"
+post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-push.json"
+post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
 post_github push "${fixture_dir}/push.json"
-# Nineteen frames: the five before window (ii) (three direct messages, two reviewer-role forwards),
-# the escalation role's kept copy its claim was handed after the relaunch, and the thirteen GitHub
-# deliveries the tally below names.
-wait_for_consumer_frame_count 19
+wait_for_consumer_frame_count 24
 
-# The keep-false control, read now the consumer's frame count has settled: its claim went in
-# before the lapsed window, so a drain of the unkept role would have run by now. The session was
-# handed nothing for it, and the bus holds no copy of it either.
 if grep -q 'Unkept role delivery.' "$session_frames_file"; then
   printf 'ERR: a message published with keep false reached the role claimant; nothing should have been kept.\n' >&2
   exit 1
@@ -1299,18 +1291,8 @@ if jq -e 'select(.payload_summary == "Unkept role delivery.")' "$envelopes_file"
 fi
 printf 'keep-false control: the unheld role answered 404, nothing was stored and its claimant was handed nothing\n'
 
-# What the session itself took, which is the whole point of a consumer: every GitHub delivery, the
-# three direct messages and the three role forwards reached it as frames of its own consumer, each
-# exactly once, with no connection opened to it from anywhere. Two of the role forwards are the
-# reviewer role's - the copy kept while nobody held it and the publish its live holder took - and
-# one is the escalation role's: the copy kept while its holder's claim stood with the holder gone,
-# handed to that session when it claimed the role again. The unkept role has no frame, since its
-# own publish asked for nothing to be kept.
 printf 'consumer frames by topic:\n'
 jq -r '.topic' "$session_frames_file" | sort | uniq -c
-# The two no-reply sends are checked on the bus here rather than at the session's card: whichever
-# spelling a sender wrote, the envelope the stream carries holds the one vocabulary, the literal
-# false. An answer written "none" is the listener's alone and never leaves it.
 jq -es --arg session_id "$session_id" --arg role_topic "notifications.role.${role}" \
   --arg lapsed_role_topic "notifications.role.${lapsed_role}" \
   --arg unkept_role_topic "notifications.role.${keep_false_role}" --arg message "$direct_message" \
@@ -1321,19 +1303,28 @@ jq -es --arg session_id "$session_id" --arg role_topic "notifications.role.${rol
   and (map(select(.topic == $role_topic)) | length) == 2
   and (map(select(.topic == $lapsed_role_topic)) | length) == 1
   and (map(select(.topic == $unkept_role_topic)) | length) == 0
-  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 13
+  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 18
 ' "$session_frames_file" >/dev/null || {
   printf 'ERR: the session did not take its GitHub deliveries, its three direct messages carrying one expects_reply vocabulary, its two reviewer-role forwards and the one copy kept for the lapsed role from its consumer, with nothing for the unkept one.\n' >&2
   exit 1
 }
 
-# What the transport offered this session, read on the offers file as this file's header says.
-# The session's consumer was deleted and created again twice in this run - the deregistration
-# above, then the registration carrying no resume and the one carrying its cursor - so every
-# repeat the recorded floor and that cursor are meant to prevent would show here.
-#
-# Which case this run is, and why the two counts differ under the delay alone, is this file's
-# header.
+jq -es --arg prefix "notifications.github.example-org.example-repo." '
+  def taken($delivery): map(select(.dedupe_key == "github.e2e-workflow_run-" + $delivery));
+  (taken("e2e-workflow-run-default-branch-schedule")
+    | map(.topic) == [$prefix + "default_branch.workflow.e2e_yaml.completed.schedule", $prefix + "workflow.e2e_yaml.completed"]
+      and (map(.event_id) | unique | length) == 1)
+  and (taken("e2e-workflow-run-default-branch-push")
+    | map(.topic) == [$prefix + "default_branch.workflow.release-envoy-listener_yaml.completed.push", $prefix + "workflow.release-envoy-listener_yaml.completed"]
+      and (map(.event_id) | unique | length) == 1)
+  and (taken("e2e-workflow-run-other-branch-dispatch")
+    | map(.topic) == [$prefix + "workflow.dispatch-browser-nightly_yaml.completed"])
+' "$session_frames_file" >/dev/null || {
+  printf 'ERR: the session did not take each default-branch run as its copy and then its workflow envelope under one event id, and the other-branch run once on its workflow topic; the workflow runs it took:\n' >&2
+  jq -c 'select(.dedupe_key | startswith("github.e2e-workflow_run-e2e-")) | {topic, dedupe_key, event_id}' "$session_frames_file" >&2
+  exit 1
+}
+
 session_offer_repeats="$(jq -s 'group_by([.stream_id, .seq]) | map(select(length > 1)) | length' \
   "$session_offers_file")"
 if ((ack_delay_ms == 0)) && [[ "$session_offer_repeats" != "0" ]]; then
@@ -1538,42 +1529,11 @@ E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
     console.log("PASS: topic set, structured payloads, checks settlement, and what renderInbound shows a session match the local acceptance contract");
   '
 
-# The no-cursor window, beside the relaunch above and after every assertion above has been made:
-# what a clean stop plus a registration carrying no resume point comes to. It runs on a session of
-# its own, which follows no topic of its own, so nothing it registers, is sent or takes is part
-# of a count this run pins for ses_e2e_local.
-#
-# A clean stop deletes the session's consumer with the record it belongs to (sessionDelivery
-# .deleteConsumer, on the DELETE /v1/sessions route), and that one call records the consumer's ack
-# floor on the session's own resume lane before the delete takes it and answers the floor it wrote
-# (bus.SessionConsumers.Delete, recordResumeFloorAt, bus.SessionResumeSubject). So the
-# registration that follows, which sends no resume of its own, is given a new consumer starting at
-# the sequence after that floor: the session is handed nothing it had acked, and everything it had
-# not.
-#
-# The assertions below read the recorded floor, require the new consumer's start to be floor+1,
-# require the floor itself to stand where this run's own acks put it, and read what the transport
-# offered. Which case each run asserts, and why, is this file's header.
-#
-# What the session had NOT taken is not lost by that start: the floor is the old consumer's ack
-# floor, so everything stored above it is still delivered when the session comes back. The live
-# delivery proof drives that half (scripts/e2e/envoy-session-delivery.sh, window g,
-# dispatch://INFRA-2365): a cleanly stopped session takes, once, on its return, everything the
-# stream held for it while it was down.
-#
-# A session whose client keeps a ledger sends a cursor instead - ConsumerDeliverySnapshotSchema in
-# packages/envoy-client/src/consumer-delivery.ts, whose resumePoint() produces the cursor the
-# relaunch above sends. The stand-in here writes that same point to a cursor file of its own and
-# this window sends none of it, so its two registrations differ from a relaunch that continues in
-# the one field a ledger fills: delivery.resume.
 printf 'opening the no-cursor window on %s\n' "$nocursor_session_id"
 start_session_standin "$nocursor_session_id" "$nocursor_frames_file" "$nocursor_cursor_file" \
   "$nocursor_ready_fifo" "$nocursor_session_log_file" "$nocursor_offers_file"
 nocursor_session_pid=$standin_pid
 
-# The window's own epoch: a plugin mints one per NATS connection, and the stand-in above holds a
-# connection of its own. The body is built once and sent twice, so the registration after the
-# clean stop differs from the one before it in nothing at all.
 nocursor_delivery_request="$(jq -nc --arg epoch "e2e-local-nocursor-$$" '{consumer:true,epoch:$epoch}')"
 readonly nocursor_delivery_request
 nocursor_subscribe_body="$(jq -nc \
@@ -1608,23 +1568,11 @@ curl -fsS -X POST -H 'Content-Type: application/json' \
 wait_for_consumer_frame_count 1 "$nocursor_frames_file"
 printf 'no-cursor window: %s took the message as one frame of its own consumer\n' "$nocursor_session_id"
 
-# The clean stop, which is how most sessions end: the registration goes, and the session's
-# consumer, whose ack floor the listener records on the session's resume lane before it deletes
-# it (bus.SessionResumeSubject), goes with it.
-#
-# The settle wait is what orders the stop against the ack this window reads, rather than the stop
-# happening to win a race it never waited out (review round 33).
 wait_for_acks_settled "$nocursor_session_id" "$nocursor_offers_file" "the clean stop of the no-cursor window"
 curl -fsS -X DELETE "${listener_url}/v1/sessions/${nocursor_session_id}" >/dev/null
 wait_for_unregistered "$nocursor_session_id" "$nocursor_registry_response_file"
 printf 'no-cursor window: the clean stop removed the registration of %s\n' "$nocursor_session_id"
 
-# The relaunch sends that same body again, which carries no delivery.resume: this session kept no
-# ledger to take one from. The consumer it is given starts at the sequence after the floor the
-# delete recorded, so the message the session had taken AND ACKED is not offered a second time -
-# which is what the recorded floor buys a session whose client keeps no ledger of its own. A
-# message it had not acked is offered again on purpose, which is what this run drives under
-# E2E_SESSION_ACK_DELAY_MS.
 curl -fsS -X POST -H 'Content-Type: application/json' \
   "${listener_url}/v1/interests/subscribe" -d "$nocursor_subscribe_body" >"$nocursor_relaunch_response_file"
 jq -e '.delivery.mode == "consumer"' "$nocursor_relaunch_response_file" >/dev/null || {
@@ -1646,10 +1594,6 @@ if [[ -z "$nocursor_floor" || "$nocursor_start" != "$((nocursor_floor + 1))" ]];
   cat "$nocursor_relaunch_response_file" >&2
   exit 1
 fi
-# 5 seconds of the window's own: a frame offered again would arrive well inside it, since the
-# first took milliseconds, and this window's assertions are the ones that read an absence. Under
-# E2E_SESSION_ACK_DELAY_MS it also covers the delay itself, so the session's own cursor below is
-# the one its ack wrote.
 sleep 5
 if [[ "$(wc -l <"$nocursor_frames_file")" != "1" ]]; then
   printf 'ERR: %s wrote %s frames after a registration carrying no resume, not the one this window pins: it took a message twice. A session writes a frame once, whatever the transport offers it.\n' \
@@ -1657,15 +1601,6 @@ if [[ "$(wc -l <"$nocursor_frames_file")" != "1" ]]; then
   cat "$nocursor_frames_file" >&2
   exit 1
 fi
-# The absence itself, read on the offers file, which is the record that can hold it; this file's
-# header says why, and that the case is chosen by the run's own input rather than by the floor the
-# run reads. Here that is: with no ack delay the run waited for the ack before the clean stop, so
-# the floor stands at the frame the session acked and the frame is offered once - a floor that
-# ignored acks would stand below it and this run would see a second offer. Under
-# E2E_SESSION_ACK_DELAY_MS the stop lands before the ack, so the floor stands one below and the
-# frame is offered again, exactly once, which is what keeps a session that comes back from losing
-# what it had not acked (dispatch://INFRA-2365); the ledger drops that repeat, which is why the
-# frames file still holds one line.
 nocursor_taken_stream="$(jq -r '.stream_id' "$nocursor_cursor_file")"
 nocursor_taken_seq="$(jq -r '.seq' "$nocursor_cursor_file")"
 nocursor_offers="$(jq -s --arg stream "$nocursor_taken_stream" --argjson seq "$nocursor_taken_seq" \
@@ -1707,15 +1642,9 @@ printf 'no-cursor window: the clean stop of %s recorded floor %s, its registrati
   "$nocursor_session_id" "$nocursor_floor" "$nocursor_start" "$(jq -rs '.[0].event_id' "$nocursor_frames_file")" \
   "$nocursor_taken_seq" "$nocursor_offers" "$nocursor_offer_rule"
 
-# Last of all, because it ends this rig's NATS and every step above needs the bus. A send the bus
-# cannot serve has to be refused by name inside the sender's own attempt, rather than left to the
-# sender's timeout: a timeout says nothing about whether the message was taken.
 printf 'stopping NATS for the bus-down answers\n'
 stop_nats
 
-# --max-time 5 is the sending client's own per-attempt deadline (LISTENER_CALL_TIMEOUT_MS in
-# packages/contracts/src/envoy-session.ts): an answer that arrives after it is, to that caller, no
-# answer at all. The listener's own budget (sendRequestBudget, 3.5 s) is what keeps it inside.
 printf 'posting a direct message with the bus down\n'
 curl --max-time 5 -sS -o "$bus_down_response_file" -D "$bus_down_headers_file" \
   -w '%{http_code}\n%{time_total}\n' \
@@ -1732,27 +1661,17 @@ jq -e '.error | startswith("envoy: the message bus did not answer")' "$bus_down_
   cat "$bus_down_response_file" >&2
   exit 1
 }
-# Retry-After is what separates a bus that did not answer from bytes or a subject NATS refuses
-# however often they are sent: only the first is worth sending down this same route again.
 grep -qiE '^retry-after:[[:space:]]*1[[:space:]]*$' "$bus_down_headers_file" || {
   printf 'ERR: the bus-down answer carries no Retry-After: 1 header.\n' >&2
   cat "$bus_down_headers_file" >&2
   exit 1
 }
-# Whole seconds only: curl prints time_total with a fraction (behind whichever separator the
-# locale asks for), and all that is asserted is that the answer beat the client deadline.
 if ((${bus_down_seconds%%[.,]*} >= 5)); then
   printf 'ERR: the bus-down answer took %s seconds, past the sending client deadline.\n' "$bus_down_seconds" >&2
   exit 1
 fi
 printf 'bus-down send: HTTP %s in %s seconds\n' "$bus_down_status" "$bus_down_seconds"
 
-# The same refusal through the client a session actually sends with. It retries a >= 500 answer
-# once, after 250 ms (packages/envoy-client/src/transport.ts), so two refusals and one wait are
-# expected here; what has to hold is that the send ends in a named refusal rather than in a
-# timeout, which is why this asserts what was thrown and never how long it took. A 5xx may follow
-# a stored copy, so the client reports the send as not confirmed delivered, naming the key a resend
-# reuses, with the listener's 503 as its last answer.
 printf 'sending through the real client with the bus down\n'
 (
   cd "$repo_root/packages/envoy-client"

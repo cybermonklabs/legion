@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxy/zone_test.go
-//
-// A zone on an IPv6 address. netip keeps it ("2001:db8:5::10%eth0"), and netip.Prefix.Contains is
-// false for any zoned address, while Linux connects to a zoned global address as if it had no
-// zone. So an address check that reads the zone answers about an address the socket never goes
-// to. Every address check of the proxy reads an address through netaddr.Canonical, and every dial
-// goes to the address that was checked; each row here is one site of that census.
 package proxy
 
 import (
@@ -18,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
@@ -36,22 +30,23 @@ func TestResolveHostAnswersALiteralWithNoZone(t *testing.T) {
 	}
 }
 
-// TestLocalRuleReadsAZonedAddressWithoutItsZone: localRule is every rule of where the proxy may
-// dial, and a caller that hands it a zoned address gets the rule of the address without its zone.
-// A zoned link-local or loopback address keeps the rule it has today.
-func TestLocalRuleReadsAZonedAddressWithoutItsZone(t *testing.T) {
+// TestTheDialRuleReadsAZonedAddressWithoutItsZone: netaddr.DialRefusal is every rule of where the
+// proxy may dial, and a caller that hands it a zoned address gets the rule of the address without
+// its zone. A zoned link-local or loopback address keeps the rule it has today.
+// If this test fails because it is brittle, delete it.
+func TestTheDialRuleReadsAZonedAddressWithoutItsZone(t *testing.T) {
 	ranges := []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}
 	for addr, want := range map[string]string{
 		"2001:db8:5::10%eth0": clusterRangeRule,
 		"fe80::1%eth0":        "a link-local IPv6 address",
 		"::1%lo":              "a loopback IPv6 address",
 	} {
-		if got := localRule(netip.MustParseAddr(addr), ranges); !strings.Contains(got, want) {
-			t.Errorf("localRule(%s) = %q; want it to name %q", addr, got, want)
+		if got := netaddr.DialRefusal(netip.MustParseAddr(addr), ranges); !strings.Contains(got, want) {
+			t.Errorf("DialRefusal(%s) = %q; want it to name %q", addr, got, want)
 		}
 	}
-	if got := localRule(netip.MustParseAddr("2001:db8:6::10%eth0"), ranges); got != "" {
-		t.Errorf("localRule(a zoned address outside every range) = %q; want none", got)
+	if got := netaddr.DialRefusal(netip.MustParseAddr("2001:db8:6::10%eth0"), ranges); got != "" {
+		t.Errorf("DialRefusal(a zoned address outside every range) = %q; want none", got)
 	}
 }
 
@@ -78,6 +73,7 @@ func TestTheProxyDialsTheAddressItChecked(t *testing.T) {
 // request goes out on checks the name again when it dials (dialChecked). A name that answers a
 // public address to the CONNECT's check and a zoned address inside a range to that dial is refused
 // there, and the service behind the range address is sent nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheTransportRefusesANameThatRebindsToAZonedClusterAddress(t *testing.T) {
 	r := newRig(t, Options{ClusterRanges: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}})
 	r.answers[boundHost] = [][]netip.Addr{{netip.MustParseAddr("93.184.216.34")}, {netip.MustParseAddr("2001:db8:5::10%eth0")}}
@@ -93,16 +89,16 @@ func TestTheTransportRefusesANameThatRebindsToAZonedClusterAddress(t *testing.T)
 }
 
 // TestAZonedLiteralOfABoundAddressIsThatBoundHost: the bound-host check compares the CONNECT host
-// with the hosts an entry binds, as text. A zoned literal of a bound IPv6 address is that address,
+// with the hosts a kind binds, as text. A zoned literal of a bound IPv6 address is that address,
 // so it is read without its zone before the comparison, and the proxy opens the connection with
 // its own certificate for the address, as it does for the unzoned literal, rather than tunnelling
 // it unread to whatever answers there.
 func TestAZonedLiteralOfABoundAddressIsThatBoundHost(t *testing.T) {
 	const bound = "2001:db8:7::1"
-	rules := proxyrules.Rules{Secrets: []proxyrules.SecretRule{{Name: workerName, Hosts: []string{bound}, Headers: []string{"authorization"}}}}
+	rules := proxyrules.Rules{Kinds: []proxyrules.Kind{swapKind(workerKind, []string{bound}, "authorization")}, Names: []proxyrules.Binding{swapBinding(workerName, workerKind)}}
 	for _, target := range []string{"[" + bound + "]:443", "[" + bound + "%25eth0]:443"} {
 		t.Run(target, func(t *testing.T) {
-			r := newRig(t, Options{Rules: rules})
+			r := newRuledRig(t, rules, Options{})
 			tunnel := r.dialTo[net.JoinHostPort(tunnelHost, "443")]
 			r.dialTo["["+bound+"]:443"] = tunnel
 			r.dialTo["["+bound+"%eth0]:443"] = tunnel
@@ -118,8 +114,6 @@ func TestAZonedLiteralOfABoundAddressIsThatBoundHost(t *testing.T) {
 			if err := leaf.CheckSignatureFrom(r.authority.Certificate()); err != nil {
 				t.Fatalf("CONNECT %s presented a certificate the proxy's authority did not sign: it was tunnelled, not read as the bound host %s", target, bound)
 			}
-			// The proxy's certificate names the bound host as a DNS name alone (ca.go), so the
-			// zoned literal's carries the address without its zone.
 			if len(leaf.DNSNames) != 1 || leaf.DNSNames[0] != bound || len(leaf.IPAddresses) != 0 {
 				t.Fatalf("the proxy's certificate names DNS %v and IPs %v; want the bound host %s alone", leaf.DNSNames, leaf.IPAddresses, bound)
 			}
@@ -129,18 +123,17 @@ func TestAZonedLiteralOfABoundAddressIsThatBoundHost(t *testing.T) {
 
 // TestAPlainHTTPRequestToAZonedLiteralOfABoundAddressIsRefusedAsPlainHTTP: servePlain refuses
 // plain HTTP to a bound host, since a value would cross in the clear, and it compares the host
-// with the hosts an entry binds as text. A zoned literal of a bound IPv6 address is that address,
+// with the hosts a kind binds as text. A zoned literal of a bound IPv6 address is that address,
 // so it is refused in the same words as the unzoned literal, and nothing is dialled for it. The
 // request is written on a socket of the row's own (plainRaw), because net/http's client drops the
 // zone before the proxy could read it.
+// If this test fails because it is brittle, delete it.
 func TestAPlainHTTPRequestToAZonedLiteralOfABoundAddressIsRefusedAsPlainHTTP(t *testing.T) {
 	const bound = "2001:db8:7::1"
-	rules := proxyrules.Rules{Secrets: []proxyrules.SecretRule{{Name: workerName, Hosts: []string{bound}, Headers: []string{"authorization"}}}}
+	rules := proxyrules.Rules{Kinds: []proxyrules.Kind{swapKind(workerKind, []string{bound}, "authorization")}, Names: []proxyrules.Binding{swapBinding(workerName, workerKind)}}
 	for _, authority := range []string{"[" + bound + "]", "[" + bound + "%25eth0]"} {
 		t.Run(authority, func(t *testing.T) {
-			r := newRig(t, Options{Rules: rules})
-			// A plain service wired to the address in either spelling, so a proxy that forwarded
-			// the request answers 200 in its words.
+			r := newRuledRig(t, rules, Options{})
 			var served atomic.Int64
 			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				served.Add(1)

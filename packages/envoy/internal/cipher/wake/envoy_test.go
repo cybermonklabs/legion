@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -14,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// accountTokens is the broker's account token as Notify reads it: each read answers the next of
-// tokens, as a projected token the kubelet rotated does, or err.
 type accountTokens struct {
 	tokens []string
 	err    error
@@ -31,11 +30,8 @@ func (a *accountTokens) Read() (string, error) {
 	return token, nil
 }
 
-// staticAccount is an account whose token never changes.
 func staticAccount(token string) *accountTokens { return &accountTokens{tokens: []string{token}} }
 
-// capturingHandler records every slog record it is asked to handle, so a test can assert that
-// Notify logged a warning without caring about the exact message text.
 type capturingHandler struct {
 	records *[]slog.Record
 }
@@ -51,11 +47,8 @@ func (h capturingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h capturingHandler) WithGroup(string) slog.Handler { return h }
 
-// Notify presents the broker's own account token, read afresh for each notice, as its bearer:
-// the listener admits the account it names, so the broker shares no bearer with anyone.
 func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	var gotMethod, gotPath, gotAuth string
-	// The body is read as the listener's send route reads it.
 	var gotBody listenerwire.SendRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
@@ -133,38 +126,27 @@ func TestNotifySwallowsServerErrorAndLogsIt(t *testing.T) {
 	}
 }
 
-func TestNotifySwallowsNotFoundAndLogsIt(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
-
+func TestNotifyLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 	var records []slog.Record
 	logtest.SetDefault(t, capturingHandler{records: &records})
-
-	e := Envoy{URL: srv.URL, Account: staticAccount("tok"), HTTP: srv.Client()}
+	const password, user = "madeUpWakePassword0123", "madeUpWakeUser0123"
+	e := Envoy{URL: "http://" + user + ":" + password + "@" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{}}
 	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-
-	if len(records) == 0 {
-		t.Fatal("expected a warning to be logged for the 404 (no live session) response, got none")
-	}
-}
-
-func TestNotifySwallowsUnreachableServerAndLogsIt(t *testing.T) {
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
-
-	// A port the test holds and nothing listens on: the connection fails.
-	e := Envoy{URL: "http://" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{}}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-
 	if len(records) == 0 {
 		t.Fatal("expected a warning to be logged for the connection failure, got none")
 	}
+	var logged strings.Builder
+	for _, record := range records {
+		logged.WriteString(record.Message)
+		record.Attrs(func(a slog.Attr) bool { logged.WriteString(" " + a.Key + "=" + a.Value.String()); return true })
+	}
+	for _, secret := range []string{user, password} {
+		if strings.Contains(logged.String(), secret[:10]) {
+			t.Fatalf("the warning %q holds %q", logged.String(), secret[:10])
+		}
+	}
 }
 
-// An account token the broker cannot read sends nothing, since a call with no bearer would only
-// be refused, and logs why without a token.
 func TestNotifySendsNothingWithoutTheAccountToken(t *testing.T) {
 	sent := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

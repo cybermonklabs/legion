@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/brokercall_test.go
 //go:build linux
 
 package helper
@@ -11,6 +10,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,23 +19,14 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The broker-call ops (login, enroll-session-key, unenroll-session-key) against server_test.go's
-// fake broker: which failures are known and which unknown, the bound and its timer, the stop, and
-// unregister, whose revoke goes on after its answer.
-
-// settleCause opens the cause of every unknown outcome requestReach.settle marked
-// (mayHaveReachedCause). The answer brokerCall's timer gives says "did not end in" instead.
 const settleCause = "the request may have reached the broker, but the helper did not get its result ("
 
-// wantSettled fails the row unless resp, the answer to what, is code saying the outcome is unknown
-// with settle's cause, given within before (elapsed is the time the call took): an answer from
-// brokerCall's timer, which says the operation did not end, fails, though it says that the
-// outcome is unknown as well. The cause and the time are checked apart, so a failing row reports
-// each that is wrong.
-func wantSettled(t *testing.T, what string, resp Response, code string, elapsed, before time.Duration) {
+func wantSettled(t *testing.T, what string, resp Response, code string) {
 	t.Helper()
 	if resp.OK || resp.Code != code || !strings.Contains(resp.Error, "the outcome is unknown") {
 		t.Fatalf("%s: %+v; want %s saying the outcome is unknown", what, resp, code)
@@ -42,59 +34,40 @@ func wantSettled(t *testing.T, what string, resp Response, code string, elapsed,
 	if !strings.Contains(resp.Error, settleCause) || strings.Contains(resp.Error, "did not end in") {
 		t.Errorf("%s: error %q; want settle's cause %q, not the timer's \"did not end in\"", what, resp.Error, settleCause)
 	}
-	if elapsed >= before {
-		t.Errorf("%s: answered after %s; want settle's answer, within %s", what, elapsed, before)
+}
+
+func armBrokerCall(t *testing.T, clock *clocktest.Fake, replies <-chan callAnswer, what string) {
+	t.Helper()
+	now := clock.Now()
+	timer := now.Add(DefaultBrokerCallBound + DefaultBrokerCallSlack)
+	want := []time.Time{now.Add(DefaultBrokerCallBound), timer, timer.Add(brokerCallConnSpare)}
+	if armed := clock.AwaitArmed(t, what+": the op's bound, brokerCall's timer and the connection's deadline", len(want)); !slices.EqualFunc(armed, want, time.Time.Equal) {
+		t.Fatalf("%s: the server armed %v; want the op's bound at %v, brokerCall's timer at %v and the connection's deadline at %v", what, armed, want[0], want[1], want[2])
+	}
+	select {
+	case reply := <-replies:
+		t.Fatalf("%s: answered before the server's clock moved: %+v %v", what, reply.resp, reply.err)
+	default:
 	}
 }
 
-// timerSlack is how long after the bound brokerCall's timer answers in the rows that tell the
-// op's own answer at its bound from the timer's (slowTimer). At production's 1 s the op's answer
-// and the timer's are a second apart, and a loaded machine can move the op's past the timer's, so
-// the timer answers first and the row fails for no fault of the helper. At 20 s no load does.
-const timerSlack = 20 * time.Second
-
-// answerMargin is how long after an op's context ends (at its bound, or at the helper's stop) its
-// own answer may come in the rows that read that answer: counted from the op's start in the rows
-// whose bound ends it, and from the lock's release or from the stop in the rows that end it so.
-// The op returns as soon as its context ends, so its answer is due then; the margin is load's
-// allowance and nothing more, and it holds the answer on its own, apart from the slowed timer: an
-// op that answered seconds after its context ended would lose to production's 1 s timer, and
-// fails here.
-const answerMargin = 2 * time.Second
-
-// slowTimer bounds srv's broker-call ops at bound, with brokerCall's timer answering timerSlack
-// after it instead of 1 s after it (Server.brokerCallSlack). The op's own answer at the bound is
-// what such a row reads, within answerMargin; the timer is only the backstop it must beat, and the
-// cause it gives ("did not end in") still tells it apart.
-func slowTimer(srv *Server, bound time.Duration) {
-	srv.BrokerCallBound = bound
-	srv.brokerCallSlack = timerSlack
-}
-
-// TestAFailedRequestIsKnownOrUnknownByWhetherTheBrokerGotIt: a broker request that failed after
-// the broker got it (a 503, which a front door can send after the broker acted, or a 2xx the
-// helper cannot read, which the broker answered and so may have acted on) has an unknown outcome,
-// and one that never reached the broker (a refused dial) is a known failure. So is the broker's
-// own 503 MEMBER_KIND_UNCHECKABLE, which it answers before it writes anything. Each case answers
-// one code; each unknown answer says that the outcome is unknown, and no known one does.
 func TestAFailedRequestIsKnownOrUnknownByWhetherTheBrokerGotIt(t *testing.T) {
 	t.Parallel()
 	enroll := Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}
 	unenroll := Request{Op: "unenroll-session-key", EnrollmentID: "enr-1"}
 	login := Request{Op: "login"}
 	for _, tc := range []struct {
-		name string
-		req  Request
-		// refuse points the helper at a broker URL that refuses the dial.
-		refuse bool
-		// fail sets the fake's failure (a 503, or a 2xx with none of what the helper needs), under
-		// its lock.
+		name    string
+		req     Request
+		refuse  bool
 		fail    func(f *fakeBroker)
 		code    string
 		unknown bool
 	}{
 		{name: "a 503 on the enrollment is unknown", req: enroll, fail: func(f *fakeBroker) { f.failFirst = 1 }, code: CodeEnrollUnknown, unknown: true},
 		{name: "the broker's 503 MEMBER_KIND_UNCHECKABLE on the enrollment is a known failure", req: enroll, fail: func(f *fakeBroker) { f.enrollUncheckable = true }, code: CodeEnrollFailed},
+		{name: "a front door's 408 on the enrollment is unknown", req: enroll, fail: func(f *fakeBroker) { f.enrollPage = http.StatusRequestTimeout }, code: CodeEnrollUnknown, unknown: true},
+		{name: "a front door's 429 on the enrollment is a known failure", req: enroll, fail: func(f *fakeBroker) { f.enrollPage = http.StatusTooManyRequests }, code: CodeEnrollFailed},
 		{name: "a 200 with no enrollment_id on the enrollment is unknown", req: enroll, fail: func(f *fakeBroker) { f.enrollEmpty2xx = true }, code: CodeEnrollUnknown, unknown: true},
 		{name: "a refused dial on the enrollment is a known failure", req: enroll, refuse: true, code: CodeEnrollFailed},
 		{name: "a 503 on the revoke is unknown", req: unenroll, fail: func(f *fakeBroker) { f.revokeFailFirst = 1 }, code: CodeUnenrollUnknown, unknown: true},
@@ -109,17 +82,14 @@ func TestAFailedRequestIsKnownOrUnknownByWhetherTheBrokerGotIt(t *testing.T) {
 				r.login(t)
 			}
 			if tc.refuse {
-				r.srv.Broker.URL = cipheraddr.New("http://127.0.0.1:1")
+				r.srv.Broker.URL = cipheraddr.New("http://" + testport.Refused(t))
 			}
 			if tc.fail != nil {
 				r.fake.mu.Lock()
 				tc.fail(r.fake)
 				r.fake.mu.Unlock()
 			}
-			resp, err := Call(r.sock, tc.req, BrokerCallWait)
-			if err != nil {
-				t.Fatalf("%s: %v", tc.req.Op, err)
-			}
+			resp := r.call(t, tc.req)
 			if resp.OK || resp.Code != tc.code {
 				t.Fatalf("%s: %+v; want %s", tc.req.Op, resp, tc.code)
 			}
@@ -133,10 +103,6 @@ func TestAFailedRequestIsKnownOrUnknownByWhetherTheBrokerGotIt(t *testing.T) {
 	}
 }
 
-// heldSignIns is a person's sign-in whose Current waits until release is closed, whatever its
-// context says: a lock that does not watch the op's context, which cipherclient.SignInAuthority's
-// no longer is (ctxlock), so this row proves brokerCall's timer and not the sign-in. Then it
-// answers no sign-in, so the enrolment goes on under the machine's own credential.
 type heldSignIns struct{ release <-chan struct{} }
 
 func (s *heldSignIns) Current(context.Context) (*cipherclient.Authority, error) {
@@ -146,41 +112,32 @@ func (s *heldSignIns) Current(context.Context) (*cipherclient.Authority, error) 
 
 func (s *heldSignIns) Refused(context.Context, string) error { return nil }
 
-// TestAnOpHeldOnALockAnswersUnknownAtTheBoundAndSendsNothingAfter: an enroll-session-key held on
-// a lock that does not watch the op's context is answered by the timer, ENROLL_OUTCOME_UNKNOWN,
-// at its bound plus 1 s, not left open. Once the lock is released the op goes on, but its context
-// ended at the bound, so it sends the broker nothing: when the helper answers, no request of the
-// op is in flight and none can start. The timer's answer comes at 2 s and the row fails it only at
-// 4 s, a margin of 2 s, so it runs beside the package's other tests.
+func (s *heldSignIns) SignedIn() (string, string, error) { return "", "", nil }
+
 func TestAnOpHeldOnALockAnswersUnknownAtTheBoundAndSendsNothingAfter(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
-	r := newLoggedRig(t, "", slog.New(slog.NewTextHandler(&out, nil)))
+	r := newLoggedRigOn(t, "", slog.New(slog.NewTextHandler(&out, nil)))
 	r.login(t)
 	release, open := testGate(t)
 	r.srv.Broker.SignIns = &heldSignIns{release: release}
-	const bound = time.Second
-	r.srv.BrokerCallBound = bound
 
-	start := time.Now()
-	resp, err := Call(r.sock, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}, BrokerCallWait)
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("enroll-session-key: %v", err)
-	}
+	const what = "enroll-session-key held on a lock past its bound"
+	replies := sendCall(t, r.sock, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
+	armBrokerCall(t, r.clock, replies, what)
+	r.clock.Advance(DefaultBrokerCallBound + time.Second)
+	resp := replyOf(t, replies, what)
 	if resp.OK || resp.Code != CodeEnrollUnknown || !strings.Contains(resp.Error, "the outcome is unknown") {
-		t.Fatalf("enroll-session-key held on a lock past its bound: %+v; want %s saying the outcome is unknown", resp, CodeEnrollUnknown)
+		t.Fatalf("%s: %+v; want %s saying the outcome is unknown", what, resp, CodeEnrollUnknown)
 	}
-	if elapsed < bound || elapsed >= 4*time.Second {
-		t.Fatalf("enroll-session-key held on a lock answered after %s; want the timer's answer, at the %s bound plus 1 s", elapsed, bound)
+	if !strings.Contains(resp.Error, "did not end in") {
+		t.Fatalf("%s: error %q; want the timer's answer, that the operation did not end in its bound", what, resp.Error)
 	}
 
-	// Once the lock is released the op ends at once: its context ended at the bound.
 	open()
-	// The op logs its result once it ends; by then any request it made has reached the fake.
 	ended := `msg="a broker call answered as unknown has ended" op=enroll-session-key`
-	waitUpTo(t, answerMargin, func() bool { return strings.Contains(out.String(), ended) },
-		fmt.Sprintf("the op did not end within %s of the lock it waited on being released, though its context had ended at the bound", answerMargin))
+	waitUpTo(t, func() bool { return strings.Contains(out.String(), ended) },
+		"the op did not end once the lock it waited on was released, though its context had ended at the bound")
 	r.fake.mu.Lock()
 	arrivals := r.fake.enrollArrivals
 	r.fake.mu.Unlock()
@@ -189,44 +146,32 @@ func TestAnOpHeldOnALockAnswersUnknownAtTheBoundAndSendsNothingAfter(t *testing.
 	}
 }
 
-// TestALoginPastTheBoundEndsItsDeviceAuthorizationAndAnswersUnknown: the broker holds the device
-// authorization until the request ends. The op's bound ends that request, which the broker sees,
-// and login answers LOGIN_FAILED saying the outcome is unknown, with settle's cause, at the bound
-// and before brokerCall's timer would answer (slowTimer).
 func TestALoginPastTheBoundEndsItsDeviceAuthorizationAndAnswersUnknown(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, "")
-	// A helper that left the request running would hold the fake's handler until its Close, which
-	// waits for it; closing the connections first lets this row fail rather than hang.
+	r := newRigOn(t, "")
 	t.Cleanup(r.fake.srv.CloseClientConnections)
 	r.fake.mu.Lock()
 	r.fake.deviceAuthHold = true
 	r.fake.mu.Unlock()
-	const bound = time.Second
-	slowTimer(r.srv, bound)
 
-	start := time.Now()
-	resp, err := Call(r.sock, Request{Op: "login"}, BrokerCallWait)
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("login: %v", err)
-	}
-	wantSettled(t, "login past its bound", resp, CodeLoginFailed, elapsed, bound+answerMargin)
-	if elapsed < bound {
-		t.Fatalf("login past its bound answered after %s; want about the %s bound", elapsed, bound)
-	}
+	const what = "login past its bound"
+	replies := sendCall(t, r.sock, Request{Op: "login"})
+	armBrokerCall(t, r.clock, replies, what)
+	waitFor(t, func() bool {
+		r.fake.mu.Lock()
+		defer r.fake.mu.Unlock()
+		return r.fake.deviceAuthHeld == 1
+	})
+	r.clock.Advance(DefaultBrokerCallBound)
+	wantSettled(t, what, replyOf(t, replies, what), CodeLoginFailed)
 	ended := func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.deviceAuthEnded == 1
 	}
-	waitUpTo(t, 5*time.Second, ended, "the broker never saw the device authorization's request end; the bound must end it")
+	waitUpTo(t, ended, "the broker never saw the device authorization's request end; the bound must end it")
 }
 
-// TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns: the helper stops (the Serve context
-// ends) while an enroll-session-key waits on the broker. The op's context ends with it, the client
-// gets ENROLL_OUTCOME_UNKNOWN rather than an empty reply, and Serve returns only once that answer
-// is written, so a helper process that exits when Serve returns never cuts the answer off.
 func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -254,14 +199,7 @@ func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 	})
 
 	r.cancel()
-	// The op's context ended with Serve's, so the op answers at once and Serve returns then.
-	select {
-	case <-r.served:
-	case <-time.After(answerMargin):
-		t.Fatalf("Serve did not return within %s of its context ending: the op it waits on must answer once its context ends", answerMargin)
-	}
-	// Serve has returned, so the answer must already be on the connection: read what is there now,
-	// without waiting for more. A Serve that returned before the answer was written leaves nothing.
+	testwait.Receive(t, "Serve to return once its context ended", r.served)
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		t.Fatal(err)
@@ -278,13 +216,14 @@ func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 	if n <= 0 {
 		t.Fatalf("Serve returned before the helper answered: nothing was on the connection (%d, %v)", n, readErr)
 	}
-	// The helper closed the connection before Serve returned, so the rest, if any, ends at once.
-	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+	if at, bounded := testwait.GiveUpAt(t); bounded {
+		if err := conn.SetReadDeadline(at); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rest, err := io.ReadAll(conn)
 	if err != nil {
-		t.Fatalf("read the rest of the answer: %v", err)
+		t.Fatalf("read the rest of the answer: %v; the helper must close the connection before Serve returns", err)
 	}
 	answer := append(buf[:n], rest...)
 	var resp Response
@@ -297,26 +236,19 @@ func TestAStoppingHelperAnswersItsBrokerCallBeforeServeReturns(t *testing.T) {
 	open()
 }
 
-// TestARegisterWaitingForItsEnrollmentDoesNotHoldTheStop: the stop waits for the broker-call
-// ops alone. A register whose wait_seconds is still running when the Serve context ends gives its
-// place in that wait back once its request is read (handle's release), because its wait does not
-// watch the context: the broker holds the session's enrollment, so the register would otherwise
-// hold Serve until its whole wait ran out. Serve returns within the stop's own time instead.
 func TestARegisterWaitingForItsEnrollmentDoesNotHoldTheStop(t *testing.T) {
 	t.Parallel()
 	const wait = 6 * time.Second
-	r := startRig(t, "")
-	gate, _ := testGate(t) // its cleanup opens the gate; the rig's cleanup ends the register's wait
+	r := newRigOn(t, "")
+	r.login(t)
+	gate, _ := testGate(t)
 	r.fake.mu.Lock()
 	r.fake.enrollGate = gate
 	r.fake.mu.Unlock()
 	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
 
-	go func() {
-		_, _ = Call(r.sock, Request{Op: "register", WaitSeconds: int(wait / time.Second)}, wait+10*time.Second)
-	}()
-	// The broker holds the session's enrollment, so the register is in its wait.
+	sendCall(t, r.sock, Request{Op: "register", WaitSeconds: int(wait / time.Second)})
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
@@ -325,17 +257,10 @@ func TestARegisterWaitingForItsEnrollmentDoesNotHoldTheStop(t *testing.T) {
 
 	stopped := time.Now()
 	r.cancel()
-	select {
-	case <-r.served:
-		t.Logf("Serve returned %s after its context ended, with a register still in its %s wait", time.Since(stopped), wait)
-	case <-time.After(wait / 2):
-		t.Fatalf("Serve did not return within %s of its context ending: the register still in its %s wait held the stop", wait/2, wait)
-	}
+	testwait.Receive(t, fmt.Sprintf("Serve to return with a register still in its %s wait", wait), r.served)
+	t.Logf("Serve returned %s after its context ended, with a register still in its %s wait", time.Since(stopped), wait)
 }
 
-// TestUnregisterAnswersBeforeItsRevokeEnds: unregister answers with what it decides, the session
-// retired, while the broker still holds the revoke of the session's enrollment; the revoke goes
-// on, and the DELETE of that enrollment lands once the broker lets it.
 func TestUnregisterAnswersBeforeItsRevokeEnds(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -350,28 +275,25 @@ func TestUnregisterAnswersBeforeItsRevokeEnds(t *testing.T) {
 	r.fake.revokeGate = gate
 	r.fake.mu.Unlock()
 
-	// The DELETE is held until open, so an answer here is an answer before the revoke ends.
 	un := r.call(t, Request{Op: "unregister"})
 	if !un.OK {
 		t.Fatalf("unregister with its revoke held: %+v", un)
 	}
-	// The revoke unregister fired off reaches the broker and waits there, after the answer.
 	held := func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.revokeAttempts == 1
 	}
-	waitUpTo(t, 5*time.Second, held, "unregister answered, but its revoke never reached the broker")
+	waitUpTo(t, held, "unregister answered, but its revoke never reached the broker")
 	if _, deletes, _ := r.fake.snapshot(); len(deletes) != 0 {
 		t.Fatalf("a DELETE landed while the fake held every DELETE: %v", deletes)
 	}
 
 	open()
-	revoked := func() bool {
+	testwait.Until(t, "the revoke unregister fired off to land once the broker let it", func() ([]string, bool) {
 		_, deletes, _ := r.fake.snapshot()
-		return len(deletes) == 1
-	}
-	testwait.Holds(5*time.Second, testwait.Poll, revoked)
+		return deletes, len(deletes) == 1
+	})
 	if _, deletes, _ := r.fake.snapshot(); len(deletes) != 1 || deletes[0] != reg.EnrollmentID {
 		t.Fatalf("the revoke after unregister deleted %v once the broker let it; want %s", deletes, reg.EnrollmentID)
 	}

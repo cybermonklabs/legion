@@ -1,13 +1,3 @@
-// broker_test.go drives the client under dispatch_token_broker against the real secrets broker
-// (packages/envoy's own httptest server, mounted through ciphertest.NewRig) and a stand-in for
-// Dispatch that records what reaches it. It skips without BROKER_TEST_DATABASE_URL (the rig's own
-// skip), except on GitHub Actions, where the daemon's test job sets it and a skip would hide that
-// it stopped (newBrokerRig).
-//
-// It is the only file of this package that imports anything under github.com/sjawhar/envoy/...,
-// and only through the public facades, because Go's internal-package rule refuses this module an
-// import under github.com/sjawhar/envoy/internal/...: the client itself takes a RoundTripper and
-// imports none of it.
 package dispatch
 
 import (
@@ -27,31 +17,22 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// TestMain runs the package's tests through ciphertest.Main, which drops the test binary's own
-// database every broker rig here makes its schema in. It lives in this file, which alone imports
-// from github.com/sjawhar/envoy/... (see above).
-func TestMain(m *testing.M) { os.Exit(ciphertest.Main(m)) }
-
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: the daemon-go job of .github/workflows/ci-job-daemon-go.yaml
-// names its Postgres service there, and a silent skip would let this test stop running unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the daemon-go job of .github/workflows/ci-job-daemon-go.yaml names its Postgres service")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
 	}
 	return ciphertest.NewRig(t)
 }
 
-// wireRequest is one request as the stand-in for Dispatch received it: everything the daemon's
-// request carries that the change of transport could touch.
 type wireRequest struct {
 	Method, URL, Accept, Authorization, ContentType, Proof, Body string
 }
 
-// recordingDispatch is a stand-in for Dispatch that answers every request 200 `{}` and keeps it.
 type recordingDispatch struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -80,7 +61,6 @@ func newRecordingDispatch(t *testing.T) *recordingDispatch {
 	return d
 }
 
-// last is the request the stand-in received last.
 func (d *recordingDispatch) last(t *testing.T) wireRequest {
 	t.Helper()
 	d.mu.Lock()
@@ -91,13 +71,6 @@ func (d *recordingDispatch) last(t *testing.T) wireRequest {
 	return d.requests[len(d.requests)-1]
 }
 
-// TestTheDaemonCallsDispatchWithItsOwnBrokerToken: under dispatch_token_broker the daemon's client
-// presents a token the broker traded for the daemon's own pod identity, as `Authorization: DPoP
-// <token>` beside a proof of the call's own method and URL whose ath is that token's hash, and the
-// broker reads that token back as the session legion-daemon:EXAMPLE, the daemon's session of the
-// project its entry names. With the setting off, the same call reaches Dispatch with `Bearer <the
-// file's token>` and is otherwise the request it always was: method, URL, Accept, Content-Type and
-// body, and no proof.
 func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	rig := newBrokerRig(t)
 	server := newRecordingDispatch(t)
@@ -127,7 +100,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := New(server.URL, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostMessage(context.Background(), key, notice); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the broker's token: %v", err)
 	}
 	brokered := server.last(t)
@@ -144,9 +117,8 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 		t.Fatalf("the broker reads the daemon's token back as %+v, want a live token of the session legion-daemon:EXAMPLE", read)
 	}
 
-	// The control: the setting off, and the bearer dispatch_token_file names.
 	const fileToken = "dispatch-file-token"
-	if err := New(server.URL, BearerTransport(fileToken, http.DefaultTransport)).PostMessage(context.Background(), key, notice); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(fileToken, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the file's bearer: %v", err)
 	}
 	bearer := server.last(t)
@@ -163,8 +135,6 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	}
 }
 
-// proofClaims is a DPoP proof's claims, read without checking its signature: the broker's own
-// tests judge whether a proof verifies, and this one what it names.
 func proofClaims(t *testing.T, compact string) map[string]any {
 	t.Helper()
 	parts := strings.Split(compact, ".")

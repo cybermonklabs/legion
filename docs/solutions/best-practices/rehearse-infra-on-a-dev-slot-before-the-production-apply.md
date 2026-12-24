@@ -31,18 +31,11 @@ have printed the error twenty hours earlier. The bootstrap task also had no log 
 production failure surfaced only as `exit status 3` and the real error had to be recovered by
 re-registering the task definition by hand with awslogs.
 
-## The rule (Sami, 2026-09-13 00:48Z, verbatim)
+## The implementer's proof
 
-> This should be obvious: the agent that developed it is responsible for testing, and they
-> should be responsible for testing before it gets to production. There's this problem where
-> we keep thinking that the proper way to develop things is to merge them and then test it,
-> and that's obviously unacceptable. They need to test everything in a production-like
-> environment before merging, and it is the agent that develops the feature that is
-> responsible for doing that. If there's anything blocking that, we need to fix it: if it's
-> infrastructure, we need to fix it; if it's tooling, we need to develop it; if it's skills,
-> we need to fix the skills. Maybe using Legion will help with this, but it should not require
-> deploying to production to realize your feature doesn't work. Also, the agent that developed
-> it should be responsible for testing in production.
+The [LEGION-53 merge review](https://github.com/cybermonklabs/legion/pull/1028#pullrequestreview-5191786550)
+records the rule: the implementer proves the change before merge, records the proof in the handoff,
+and checks production after merge.
 
 ## What to do
 

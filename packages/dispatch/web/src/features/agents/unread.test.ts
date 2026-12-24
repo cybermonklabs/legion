@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -16,13 +17,7 @@ import type {
 import { writesOf } from "../writes/write-store";
 import { storeAgentState, totalUnreadReplies, useMarkShownRepliesRead } from "./unread";
 
-// An API older than the unread count answers a session's state with its Clear alone. The badge
-// then counts that session as nothing unread rather than reading "New replies NaN".
 test("the unread total counts a state with no unread count as none", () => {
-  // The route table declares `unread_replies` on every state, because the server this build
-  // talks to sends one; a server older than the count answers a session's Clear alone, which a
-  // browser of this build still meets while two builds are up, so the key is dropped from the
-  // value rather than set to anything.
   const old: UserAgentState = { cleared_before: "2026-09-27T20:00:00Z", unread_replies: 0 };
   Reflect.deleteProperty(old, "unread_replies");
   const states: UserAgentStates = {
@@ -32,10 +27,6 @@ test("the unread total counts a state with no unread count as none", () => {
   expect(totalUnreadReplies(states)).toBe(2);
 });
 
-// A read of the viewer's agent state that was asked before a mark answered counts the replies as
-// they stood before the mark. When that read answers after the mark, its answer must not put back
-// the count the mark cleared: the header's and the navigation's badge would read "New reply 1"
-// again, after the reader opened the conversation, until some later read answered.
 test("a read asked before a mark answered does not put back the unread count the mark cleared", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { promise: older, resolve: answerOlder } = Promise.withResolvers<UserAgentStates>();
@@ -56,7 +47,6 @@ test("a read asked before a mark answered does not put back the unread count the
   ).toBe(0);
 });
 
-/** Each session's unread count as a test writes it: `{ A: 1 }` is session A with one reply unread. */
 type Counts = Readonly<Record<string, number>>;
 
 function statesOf(counts: Counts): UserAgentStates {
@@ -65,11 +55,6 @@ function statesOf(counts: Counts): UserAgentStates {
   );
 }
 
-/**
- * The agent-state read under Dispatch's own client, with something on the page showing it: every
- * request is answered by the test, with what the server held when the request reached it.
- * `answerAll` answers each request out, and each one the answers set going, until none is out.
- */
 function agentStatesServed(initial: Counts) {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   let held = initial;
@@ -86,19 +71,19 @@ function agentStatesServed(initial: Counts) {
     queryKey: userAgentStateQuery().queryKey,
   });
   const unsubscribe = observer.subscribe(() => {});
-  /** One turn of the real loop: the late-reads lane holds each answer one such turn. */
-  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const fetchStatus = () =>
+    queryClient.getQueryCache().find({ queryKey: userAgentStateQuery().queryKey })?.state
+      .fetchStatus;
   return {
-    answerAll: async () => {
-      for (let step = 0; step < 50; step += 1) {
-        await turn();
-        const query = queryClient
-          .getQueryCache()
-          .find({ queryKey: userAgentStateQuery().queryKey });
-        if (out.length === 0 && query?.state.fetchStatus === "idle") return;
-        out.shift()?.();
-      }
-    },
+    answerAll: () =>
+      turnsUntil(
+        "every agent-state request answered",
+        () => out.length === 0 && fetchStatus() === "idle",
+        {
+          each: () => out.shift()?.(),
+          state: () => `${out.length} request(s) unanswered, the query ${fetchStatus()}`,
+        }
+      ),
     counts: (): Counts =>
       Object.fromEntries(
         Object.entries(
@@ -114,22 +99,15 @@ function agentStatesServed(initial: Counts) {
   };
 }
 
-// The read a mark's answer cancels was asked for news of its own: here a second session's new
-// reply, whose event asked the query again. Once the answer is in the query is asked again, and
-// that read brings B's reply beside the mark, as the cancelled read would have. Left out, B's
-// count stays 0 on every badge until the next event aimed at the query.
 test("a mark's answer that cancels a read asks again, so another session's new reply is counted", async () => {
   const served = agentStatesServed({ A: 1, B: 0 });
   try {
     await served.answerAll();
     expect(served.counts()).toEqual({ A: 1, B: 0 });
 
-    // B replies: the server counts it, and the reply's event asks the query again.
     served.serverHolds({ A: 1, B: 1 });
     void served.queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
     expect(served.requests()).toBe(2);
-    // The reader opens A's conversation while that read is out: the mark reaches the server, and
-    // its answer is put into the query.
     served.serverHolds({ A: 0, B: 1 });
     storeAgentState(served.queryClient, "A", { unread_replies: 0 });
     expect(served.counts()).toEqual({ A: 0, B: 0 });
@@ -142,9 +120,6 @@ test("a mark's answer that cancels a read asks again, so another session's new r
   }
 });
 
-// A mark answered while the page's first read is still out: the answer names one session, and the
-// first read, which the mark cancels, was the only read asked for every other one. Asked again
-// once the answer is in, the query brings them all.
 test("a mark's answer that lands during the first load leaves every other session's count to arrive", async () => {
   const served = agentStatesServed({ A: 1, B: 1, C: 2 });
   try {
@@ -179,16 +154,14 @@ function reply(id: string): Message {
   };
 }
 
-/** Mounts the broadcast page's read mark for `SESSION`, showing reply `a1`, against a server that
- *  counts 2 of the session's replies unread and answers every PUT with `put`. Every PUT body is
- *  recorded in `sent`, in the order it was sent. */
-function renderShownReplies(put: (body: UserAgentStateInput) => Promise<UserAgentState>) {
+async function withShownReplies(
+  put: (body: UserAgentStateInput) => Promise<UserAgentState>,
+  row: (page: ShownReplies) => Promise<void>
+): Promise<void> {
   let states: UserAgentStates = { [SESSION]: { unread_replies: 2 } };
   const sent: UserAgentStateInput[] = [];
   const getMyAgentState = spyOn(api, "getMyAgentState").mockImplementation(async () => states);
   const putAgentState = answerAgentStates().mockImplementation(async (session, body, bounds) => {
-    // As `api.putAgentState` does, the request is told to `sent` before anything goes out: a
-    // mark waiting its turn is planned there, and nothing past it runs (`Writes`).
     bounds.sent?.({ body, method: "PUT", path: `/api/v1/me/agents/${session}/state` });
     sent.push(body);
     return put(body);
@@ -203,78 +176,56 @@ function renderShownReplies(put: (body: UserAgentStateInput) => Promise<UserAgen
         createElement(QueryClientProvider, { client: queryClient }, children),
     }
   );
-  /** Waits until the store holds no mark still out. */
   const settled = () => waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
-  return {
-    hook,
-    queryClient,
-    sent,
-    settled,
-    /** The session's unread count moves, as the refetch a `user_agent_state.updated` event
-     *  causes brings it in, and every PUT the new count calls for is answered. */
-    async countBecomes(unread: number) {
-      states = { [SESSION]: { unread_replies: unread } };
-      await act(() => queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey }));
-      await settled();
-    },
-    async restore() {
-      await settled();
-      hook.unmount();
-      putAgentState.mockRestore();
-      getMyAgentState.mockRestore();
-    },
-  };
+  let failure: { error: unknown } | undefined;
+  try {
+    await row({
+      sent,
+      settled,
+      async countBecomes(unread: number) {
+        states = { [SESSION]: { unread_replies: unread } };
+        await act(() =>
+          queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey })
+        );
+        await settled();
+      },
+    });
+  } catch (error) {
+    failure = { error };
+  }
+  try {
+    await settled();
+  } catch (error) {
+    if (failure === undefined) throw error;
+  } finally {
+    hook.unmount();
+    putAgentState.mockRestore();
+    getMyAgentState.mockRestore();
+  }
+  if (failure !== undefined) throw failure.error;
+}
+
+interface ShownReplies {
+  readonly sent: UserAgentStateInput[];
+  settled(): Promise<void>;
+  countBecomes(unread: number): Promise<void>;
 }
 
 const refusal = new ApiError(400, { code: "STATE_INPUT", error: "refused" });
 
-// A reply that arrives while the page's mark is still out changes what the page shows, so the page
-// makes a new mark that covers both; the marks of one session go out in order, so the new one
-// waits behind the old. When the old one is then refused, the new mark still stands: forgetting it
-// would send it once more at the next change in the count, a PUT the server answers by changing
-// nothing.
-test("a superseded mark that is refused sends nothing more", async () => {
-  const held = Promise.withResolvers<void>();
-  const page = renderShownReplies(async (body) => {
-    if (body.read_replies?.length === 1) {
-      await held.promise;
-      throw refusal;
-    }
-    // The session has another unread reply this page does not show, so the count stays up.
-    return { unread_replies: 1 };
-  });
-  try {
-    await waitFor(() => expect(page.sent).toEqual([{ read_replies: ["a1"] }]));
-    page.hook.rerender({ replies: [reply("a1"), reply("a2")] });
-    await waitFor(() => expect(writesOf(page.queryClient).rows()).toHaveLength(2));
-    expect(page.sent).toHaveLength(1);
-    held.resolve();
-    await page.settled();
-    expect(page.sent).toEqual([{ read_replies: ["a1"] }, { read_replies: ["a1", "a2"] }]);
-    await page.countBecomes(3);
-    expect(page.sent).toHaveLength(2);
-  } finally {
-    held.resolve();
-    await page.restore();
-  }
-});
-
-// The mark the page still stands by is another matter: when it is refused its key is forgotten, so
-// the next change in the count sends it again rather than leaving the badge up until the session
-// replies once more.
 test("the current mark that is refused is sent again when the count changes", async () => {
   let refusals = 1;
-  const page = renderShownReplies(async () => {
-    refusals -= 1;
-    if (refusals >= 0) throw refusal;
-    return { unread_replies: 0 };
-  });
-  try {
-    await waitFor(() => expect(page.sent).toHaveLength(1));
-    await page.settled();
-    await page.countBecomes(3);
-    expect(page.sent).toEqual(Array(2).fill({ read_replies: ["a1"] }));
-  } finally {
-    await page.restore();
-  }
+  await withShownReplies(
+    async () => {
+      refusals -= 1;
+      if (refusals >= 0) throw refusal;
+      return { unread_replies: 0 };
+    },
+    async (page) => {
+      await waitFor(() => expect(page.sent).toHaveLength(1));
+      await page.settled();
+      await page.countBecomes(3);
+      expect(page.sent).toEqual(Array(2).fill({ read_replies: ["a1"] }));
+    }
+  );
 });

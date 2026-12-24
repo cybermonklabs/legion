@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	t.Parallel()
 	documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "spec.md", Version: 2, RequestedVersion: 2}}
@@ -24,8 +25,6 @@ func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	}
 }
 
-// A request naming a spec and its issue's Verification document asks for both, each at its own
-// version, and the summary parses back out of that question too.
 func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	t.Parallel()
 	documents := []model.AskApprovalDocument{
@@ -40,20 +39,12 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("two-document summary = %q, %v", summary, err)
 	}
-	// The release before the documents list rewords such a request to name its first document
-	// alone; the summary still parses back out, so a move or a hand-back after it keeps working.
 	ask.Question = ApprovalQuestion(documents[:1], "Both describe the live sync.")
 	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("summary after an older release reworded the question = %q, %v", summary, err)
 	}
 }
 
-// A rewording in a transaction no ledger joined is refused and changes nothing. With no ledger
-// the update would run at once while the ask.edited event the rewording appends reached no ledger
-// to publish it, so the request would read differently and nobody watching it would be told; the
-// refusal keeps the row and its event together. A settlement's ledger and the block-id backfill's
-// are in the context of the writes they own, so the only context refused here is one with no
-// ledger at all.
 func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -65,8 +56,6 @@ func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing
 		t.Fatalf("encode the approval: %v", err)
 	}
 	question := ApprovalQuestion(documents, "The first cut.")
-	// The request belongs to the document's issue, as every ask on an issue's document does; the
-	// document it asks about is the artifact its approval names.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into asks (issue_key, author, question, kind, approval)
 		values ('DOC-1', '{"kind":"session","id":"planner"}', $1, 'approval', $2)
@@ -84,10 +73,8 @@ func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing
 		t.Fatalf("read the open approval request = %v, %v", ask, err)
 	}
 	mover := model.Actor{Kind: "user", ID: "alice"}
-	// What a version move would reword the request to: its one document at a second version,
-	// with the version its agent last handed to the human unchanged.
 	moved := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: 2, RequestedVersion: 1}}
-	if err := RewriteApprovalAsk(ctx, tx, events.NewBroker(), ask, mover, moved, "The second cut.", "https://dispatch.example"); !errors.Is(err, errUnjoined) {
+	if err := RewriteApprovalAsk(ctx, tx, events.NewBroker(), ask, mover, moved, "The second cut.", testOrigins); !errors.Is(err, errUnjoined) {
 		t.Fatalf("rewording an approval request with no ledger = %v, want errUnjoined", err)
 	}
 	var stored string

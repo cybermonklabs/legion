@@ -2,18 +2,16 @@ package config
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// The cluster's names as the sandbox tests write them, each a placeholder.
 const (
 	testWorkloadPool     = "example-project.svc.id.goog"
 	testIdentityProvider = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
 )
 
-// metadataLines is a `metadata` block under `runtime.kubernetes.sandbox.microvm`, at that block's
-// indent, with the two members given; an empty one is left out.
 func metadataLines(pool, provider string) string {
 	lines := "        metadata:\n"
 	if pool != "" {
@@ -25,36 +23,25 @@ func metadataLines(pool, provider string) string {
 	return lines
 }
 
-// poolAudienceLines is a `runtime.kubernetes.agent_secrets` block whose member (audience or
-// exchange_audience) is the Workload Identity pool the metadata tests name.
 func poolAudienceLines(member string) string {
 	return "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile + "      " + member + ": " + testWorkloadPool + "\n"
 }
 
-// computeClassRequired is the refusal of a sandbox that runs an issue pod in a microVM and names no
-// ComputeClass for it.
 const computeClassRequired = "runtime.kubernetes.sandbox.microvm.compute_class is required while runtime.kubernetes.sandbox.type is microvm" +
 	" or runtime.kubernetes.sandbox.canary_issues names an issue: the ComputeClass whose nodes run the microVM pods"
 
-// Each shape of `runtime.kubernetes.sandbox` the loader refuses, read the way
-// `legion config check` reads a whole file (LoadForValidation, cmd/legion's checkConfig), so each
-// refusal is what the operator reads there. Every message names the whole dotted key at fault.
-// The rules that read scheduling, pod and the broker's block too fire only while an issue pod runs
-// in a microVM.
+const runtimeClassNameRefusal = "runtime.kubernetes.sandbox.microvm.runtime_class is no RuntimeClass's name: a RuntimeClass is named with lowercase letters," +
+	" digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters"
+
 func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	const microVM = "    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n"
 	const canary = "    sandbox:\n      canary_issues: [LEGSMOKE-7]\n      microvm:\n        compute_class: example-microvm\n"
 	inert := func(pool, provider string) string {
 		return "    sandbox:\n      microvm:\n" + metadataLines(pool, provider)
 	}
-	poolRefusal := func(pool string) string {
-		return `runtime.kubernetes.sandbox.microvm.metadata.workload_pool "` + pool + `" must be the cluster's Workload Identity pool, <PROJECT_ID>.svc.id.goog`
-	}
-	providerRefusal := func(provider string) string {
-		return `runtime.kubernetes.sandbox.microvm.metadata.identity_provider "` + provider + `" must be the cluster's identity provider,` +
-			" https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>"
-	}
-	// audienceRefusal is the refusal of a broker audience that is the Workload Identity pool.
+	const poolRefusal = "runtime.kubernetes.sandbox.microvm.metadata.workload_pool must be the cluster's Workload Identity pool, <PROJECT_ID>.svc.id.goog"
+	const providerRefusal = "runtime.kubernetes.sandbox.microvm.metadata.identity_provider must be the cluster's identity provider," +
+		" https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>"
 	audienceRefusal := func(member string) string {
 		return "runtime.kubernetes.agent_secrets." + member + " must differ from runtime.kubernetes.sandbox.microvm.metadata.workload_pool (both " + testWorkloadPool + ")" +
 			" while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one"
@@ -88,11 +75,11 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		},
 		{
 			name: "a canary entry that is no issue key", block: "    sandbox: {canary_issues: [legsmoke-7], microvm: {compute_class: example-microvm}}\n",
-			key: "runtime.kubernetes.sandbox.canary_issues", want: `runtime.kubernetes.sandbox.canary_issues entry "legsmoke-7" is not an issue key, such as LEGION-208`,
+			key: "runtime.kubernetes.sandbox.canary_issues", want: `runtime.kubernetes.sandbox.canary_issues entry 1 is not an issue key, such as LEGION-208`,
 		},
 		{
-			name: "a canary entry that is a project", block: "    sandbox: {canary_issues: [LEGSMOKE], microvm: {compute_class: example-microvm}}\n",
-			key: "runtime.kubernetes.sandbox.canary_issues", want: `runtime.kubernetes.sandbox.canary_issues entry "LEGSMOKE" is not an issue key, such as LEGION-208`,
+			name: "a canary entry that is a project", block: "    sandbox: {canary_issues: [LEGSMOKE-7, LEGSMOKE], microvm: {compute_class: example-microvm}}\n",
+			key: "runtime.kubernetes.sandbox.canary_issues", want: `runtime.kubernetes.sandbox.canary_issues entry 2 is not an issue key, such as LEGION-208`,
 		},
 		{
 			name: "a canary entry named twice", block: "    sandbox: {canary_issues: [LEGSMOKE-7, LEGSMOKE-8, LEGSMOKE-7], microvm: {compute_class: example-microvm}}\n",
@@ -124,6 +111,46 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 			want: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool is required: the cluster's Workload Identity pool, <PROJECT_ID>.svc.id.goog",
 		},
 		{
+			name: "a blank runtime class", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: \" \"}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: "runtime.kubernetes.sandbox.microvm.runtime_class must not be empty",
+		},
+		{
+			name: "an empty runtime class", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: \"\"}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: "runtime.kubernetes.sandbox.microvm.runtime_class must not be empty",
+		},
+		{
+			name: "a runtime class that is no string", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: [legion-microvm-roomy]}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: "runtime.kubernetes.sandbox.microvm.runtime_class must be a string",
+		},
+		{
+			name: "a runtime class that is no RuntimeClass's name", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: Legion_MicroVM}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: runtimeClassNameRefusal,
+		},
+		{
+			name: "a runtime class written with spaces around it", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: \" microvm \"}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: runtimeClassNameRefusal,
+		},
+		{
+			name: "a default memory of zero", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, default_memory: 0}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.default_memory", want: "runtime.kubernetes.sandbox.microvm.default_memory must be a positive integer",
+		},
+		{
+			name: "a negative default memory", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, default_memory: -1}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.default_memory", want: "runtime.kubernetes.sandbox.microvm.default_memory must be a positive integer",
+		},
+		{
+			name: "a default memory written as a quantity", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, default_memory: 256Mi}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.default_memory", want: "runtime.kubernetes.sandbox.microvm.default_memory must be an integer",
+		},
+		{
+			name: "a default memory that is no whole number", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, default_memory: 256.5}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.default_memory", want: "runtime.kubernetes.sandbox.microvm.default_memory must be an integer",
+		},
+		{
+			name: "a default memory quoted", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, default_memory: \"256\"}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.default_memory", want: "runtime.kubernetes.sandbox.microvm.default_memory must be an integer",
+		},
+		{
 			name: "metadata with no workload pool", block: inert("", testIdentityProvider),
 			key:  "runtime.kubernetes.sandbox.microvm.metadata.workload_pool",
 			want: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool is required: the cluster's Workload Identity pool, <PROJECT_ID>.svc.id.goog",
@@ -136,39 +163,39 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		},
 		{
 			name: "a workload pool that is a service account", block: inert("legion@example-project.iam.gserviceaccount.com", testIdentityProvider),
-			key: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool", want: poolRefusal("legion@example-project.iam.gserviceaccount.com"),
+			key: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool", want: poolRefusal,
 		},
 		{
 			name: "a workload pool with no project", block: inert(".svc.id.goog", testIdentityProvider),
-			key: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool", want: poolRefusal(".svc.id.goog"),
+			key: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool", want: poolRefusal,
 		},
 		{
 			name: "a workload pool that is a project alone", block: inert("example-project", testIdentityProvider),
-			key: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool", want: poolRefusal("example-project"),
+			key: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool", want: poolRefusal,
 		},
 		{
 			name: "an identity provider on another host", block: inert(testWorkloadPool, "https://iam.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"),
 			key:  "runtime.kubernetes.sandbox.microvm.metadata.identity_provider",
-			want: providerRefusal("https://iam.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"),
+			want: providerRefusal,
 		},
 		{
 			name: "an identity provider over http", block: inert(testWorkloadPool, "http://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"),
 			key:  "runtime.kubernetes.sandbox.microvm.metadata.identity_provider",
-			want: providerRefusal("http://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"),
+			want: providerRefusal,
 		},
 		{
 			name: "an identity provider with an empty location", block: inert(testWorkloadPool, "https://container.googleapis.com/v1/projects/example-project/locations//clusters/example-cluster"),
 			key:  "runtime.kubernetes.sandbox.microvm.metadata.identity_provider",
-			want: providerRefusal("https://container.googleapis.com/v1/projects/example-project/locations//clusters/example-cluster"),
+			want: providerRefusal,
 		},
 		{
 			name: "an identity provider with a segment past the cluster", block: inert(testWorkloadPool, testIdentityProvider+"/nodePools/default"),
-			key: "runtime.kubernetes.sandbox.microvm.metadata.identity_provider", want: providerRefusal(testIdentityProvider + "/nodePools/default"),
+			key: "runtime.kubernetes.sandbox.microvm.metadata.identity_provider", want: providerRefusal,
 		},
 		{
 			name: "an identity provider with no cluster", block: inert(testWorkloadPool, "https://container.googleapis.com/v1/projects/example-project/locations/us-central1"),
 			key:  "runtime.kubernetes.sandbox.microvm.metadata.identity_provider",
-			want: providerRefusal("https://container.googleapis.com/v1/projects/example-project/locations/us-central1"),
+			want: providerRefusal,
 		},
 		{
 			name:  "the operator's node selector on sandbox.gke.io/runtime with a microVM project",
@@ -223,12 +250,6 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	}
 }
 
-// Each shape of `runtime.kubernetes.sandbox` the loader accepts, and what it settles to. A file
-// that names no block runs every issue pod in gVisor. A microvm block's storage class is
-// runtime.kubernetes.storage_class (gp2 here) when the block names none. A microvm block while no
-// issue pod runs in a microVM is accepted and does nothing: the operator's own sandbox.gke.io/runtime
-// selector and GCE_METADATA_HOST variable stand beside it, as a revert of a canary leaves them, and
-// so does a broker audience that is the block's Workload Identity pool.
 func TestTheSandboxBlockSettlesEachAcceptedShape(t *testing.T) {
 	metadata := &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
 	for _, tc := range []struct {
@@ -243,45 +264,67 @@ func TestTheSandboxBlockSettlesEachAcceptedShape(t *testing.T) {
 		},
 		{
 			name: "a microVM project with its compute class", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm}}\n",
-			want: SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "gp2"}},
+			want: SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2",
+			}},
+		},
+		{
+			name:  "a microVM project with a runtime class of its own",
+			block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: legion-microvm-roomy}}\n",
+			want: SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{
+				ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 256, StorageClass: "gp2",
+			}},
+		},
+		{
+			name:  "a microVM project with a default memory of its own",
+			block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, default_memory: 512}}\n",
+			want: SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 512, StorageClass: "gp2",
+			}},
 		},
 		{
 			name:  "a microVM project with a storage class of its own",
 			block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, storage_class: example-microvm-disk}}\n",
-			want:  SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "example-microvm-disk"}},
+			want: SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "example-microvm-disk",
+			}},
 		},
 		{
 			name:  "a canary list on a gVisor project",
 			block: "    sandbox: {canary_issues: [LEGSMOKE-7, LEGSMOKE-12], microvm: {compute_class: example-microvm}}\n",
 			want: SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{"LEGSMOKE-7", "LEGSMOKE-12"},
-				MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "gp2"}},
+				MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2"}},
 		},
 		{
 			name:  "a canary list on a microVM project",
 			block: "    sandbox: {type: microvm, canary_issues: [LEGSMOKE-7], microvm: {compute_class: example-microvm}}\n",
 			want: SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGSMOKE-7"},
-				MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "gp2"}},
+				MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2"}},
 		},
 		{
 			name:  "a microVM project with the metadata endpoint",
 			block: "    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n" + metadataLines(testWorkloadPool, testIdentityProvider),
-			want:  SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "gp2", Metadata: metadata}},
+			want: SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVMConfig{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2", Metadata: metadata,
+			}},
 		},
 		{
 			name:  "an inert microvm block with metadata and no microVM issue",
 			block: "    sandbox:\n      canary_issues: []\n      microvm:\n        compute_class: example-microvm\n" + metadataLines(testWorkloadPool, testIdentityProvider),
-			want:  SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "gp2", Metadata: metadata}},
+			want: SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVMConfig{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2", Metadata: metadata,
+			}},
 		},
 		{
 			name: "an inert microvm block with no compute class beside the operator's own selector and variable",
 			block: "    scheduling: {node_selector: {sandbox.gke.io/runtime: gvisor}}\n    pod: {env: {GCE_METADATA_HOST: metadata.internal.example}}\n" +
 				"    sandbox:\n      microvm:\n" + metadataLines(testWorkloadPool, testIdentityProvider),
-			want: SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVMConfig{StorageClass: "gp2", Metadata: metadata}},
+			want: SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVMConfig{RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2", Metadata: metadata}},
 		},
 		{
 			name:  "an inert microvm block with metadata beside a broker audience that is its pool",
 			block: poolAudienceLines("audience") + "    sandbox:\n      microvm:\n" + metadataLines(testWorkloadPool, testIdentityProvider),
-			want:  SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVMConfig{StorageClass: "gp2", Metadata: metadata}},
+			want:  SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVMConfig{RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp2", Metadata: metadata}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,11 +339,11 @@ func TestTheSandboxBlockSettlesEachAcceptedShape(t *testing.T) {
 	}
 }
 
-// sandboxString is c with its pointers followed, for a failure message.
 func sandboxString(c SandboxConfig) string {
 	text := string(c.Type) + " canary=" + strings.Join(c.CanaryIssues, ",")
 	if c.MicroVM != nil {
-		text += " microvm={compute_class=" + c.MicroVM.ComputeClass + " storage_class=" + c.MicroVM.StorageClass
+		text += " microvm={compute_class=" + c.MicroVM.ComputeClass + " runtime_class=" + c.MicroVM.RuntimeClass +
+			" default_memory=" + strconv.Itoa(c.MicroVM.DefaultMemory) + " storage_class=" + c.MicroVM.StorageClass
 		if c.MicroVM.Metadata != nil {
 			text += " metadata={" + c.MicroVM.Metadata.WorkloadPool + " " + c.MicroVM.Metadata.IdentityProvider + "}"
 		}
@@ -309,9 +352,6 @@ func sandboxString(c SandboxConfig) string {
 	return text
 }
 
-// AnyMicroVM is true while any issue pod runs in a microVM: the project's type is microvm, or the
-// canary list names an issue. Which issue's pod runs where is the runtime's rule
-// (internal/runtime/sandbox's SandboxConfig.Of), tested there.
 func TestSandboxAnyMicroVMWhileAnIssuePodRunsInAMicroVM(t *testing.T) {
 	gVisorProject := SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{"LEGSMOKE-7"}}
 	microVMProject := SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGSMOKE-7"}}

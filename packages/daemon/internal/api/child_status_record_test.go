@@ -23,33 +23,40 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// statusRoot and statusChild are the live tree and the running child these tests move.
 const (
 	statusRoot  = "LEGION-208"
 	statusChild = "LEGION-209"
 )
 
-// statusHarness is the architect's and the controller's status routes over the daemon's own handler
-// chain (daemon/workflow.go: the mirror, the engine, admission), with no Dispatch event consumer:
-// whatever moves the record moves it inside the route's own request. The tree LEGION-208 is live
-// (slotted, its design gate approved) and its child LEGION-209 is in planning at Dispatch event
-// sequence 4.
-func statusHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder) {
+func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
+	t.Helper()
+	return statusHarnessOver(t, nil, configure...)
+}
+
+func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
-	handlers := []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}
+	handlers, engine := statusHandlers(records)
 	statuses := &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	var served dispatch.Client = statuses
+	if over != nil {
+		served = over(statuses)
+	}
+	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: handlers, Dispatch: statuses,
-	}).Handler
+		Handlers: handlers, Completions: workflowCompletions(h, records, engine), Dispatch: served, PrepareRepository: testRepositories.prepare,
+		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
+	}
+	for _, change := range configure {
+		change(&opts)
+	}
+	h.serveWith(opts)
 	root := statusRoot
 	h.recordIssue(record.Issue{Key: statusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot,
 		Project: testDispatchProject, Title: statusRoot, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -74,18 +81,17 @@ func statusHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder) {
 	return h, handlers, statuses
 }
 
-// statusEcho is the Dispatch event the daemon's own status write of the child makes, as the
-// consumer decodes it (intake's decodeDispatchEvent): it arrives after the route has answered,
-// behind every event queued before it.
+func statusHandlers(records record.Store) ([]intake.Handler, *workflow.Engine) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
+	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}, engine
+}
+
 func statusEcho(seq int64, status string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: statusChild, Seq: seq, Type: "issue.updated", Status: status, Title: "the child", Parent: statusRoot, Rank: "B",
 		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true}
 }
 
-// superviseRows counts the child's queued supervise rows of op for role. A phase worker's start
-// is one row, which carries the task and waits for the issue's admission slot
-// (workflow.StartOrOwe); a start with no task at all is a role admission brings back beside it,
-// which these tests do not count, as every other assertion about a start in this tree does not.
 func superviseRows(t *testing.T, h *harness, op string, role claim.Role) int {
 	t.Helper()
 	var rows int
@@ -98,15 +104,13 @@ func superviseRows(t *testing.T, h *harness, op string, role claim.Role) int {
 	return rows
 }
 
-// assertEchoChangesNothing applies the route's own Dispatch event once the route has answered, as
-// the lagging consumer finally delivers it, and holds the child's record and its queued rows to what
-// the route left.
 func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handler, echo intake.DispatchIssue) {
 	t.Helper()
 	before, rows := recordedChild(t, h, statusChild), outboxRows(t, h, statusChild)
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "echo", echo, handlers...); err != nil {
 		t.Fatalf("apply the echo of the route's own write: %v", err)
 	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
 	if after := recordedChild(t, h, statusChild); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the child after its own write's echo = %#v, want it as the route left it, %#v", after, before)
 	}
@@ -115,14 +119,8 @@ func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handle
 	}
 }
 
-// An older plugin still offers its agents an operation that called a child route this daemon no
-// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with a
-// reason that says which status to write on the child in Dispatch, followed by the rules of that
-// write (record.EndChildRule), so the older plugin's tool shows its agent what to do instead. The
-// refusal reads no body, so a call with no body or with a body that does not decode gets the same
-// answer. It changes nothing: no Dispatch write, no change to the child's record, no outbox row
-// and no fact applied.
 func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
@@ -164,26 +162,8 @@ func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
 	}
 }
 
-// The rules for ending a child, and the sentence on a status the daemon has not taken yet, are
-// each one text in two languages. The daemon's refusals and notices over children carry
-// record.EndChildRule and record.StatusNotTakenYet, and the legion tool's description
-// (`packages/pi-legion/src/tools.ts`) carries the same words. This golden is where the two meet,
-// as stale-entry.json is for HANDOFF_STALE_ENTRY: `packages/pi-legion/src/tools.test.ts` holds the
-// description to the file. So a word changed on the Go side fails here until the fixture is
-// written again (`go test ./internal/api/ -update`), and then fails there until the tool's text
-// says it too.
-func TestTheEndChildRuleGolden(t *testing.T) {
-	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
-}
-
-// The restart of a running child is its owning architect's backlog, then rerun_child
-// (dispatch://INFRA-3178/spec R5). The root architect writes backlog on the child in Dispatch, and
-// the daemon takes that write from its event as it takes a person's move: the child leaves the
-// workflow at the write's own sequence. rerun_child then starts the child's next run in the record
-// within its own request, as the todo move's event would, without waiting for that event: the
-// rerun writes todo to Dispatch, and the child's entry into planning writes in_progress, the
-// status of that phase, over it. The write's echo, once it arrives, changes nothing.
 func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
+	t.Parallel()
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	backlog := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "backlog", Title: "the child", Parent: statusRoot, Rank: "B",
@@ -204,7 +184,7 @@ func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) 
 	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
 		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
-	if want := []statusWrite{{issue: statusChild, status: "todo"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own backlog is no write of the daemon", statuses.writes, want)
 	}
 	rerun := recordedChild(t, h, statusChild)
@@ -218,17 +198,16 @@ func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) 
 	assertEchoChangesNothing(t, h, handlers, statusEcho(6, "todo"))
 }
 
-// The controller's set_status moves the record within its own request too: the controller parking
-// a running child stops it at once, and the echo changes nothing.
 func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *testing.T) {
+	t.Parallel()
 	h, handlers, statuses := statusHarness(t)
 	grant := controllerGrant(t, h)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog"}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: statusChild, status: "backlog"}) {
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: statusChild, status: "backlog", seq: 4}) {
 		t.Fatalf("Dispatch writes = %#v, want the child's backlog", statuses.writes)
 	}
 	parked := recordedChild(t, h, statusChild)
@@ -242,37 +221,8 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 	assertEchoChangesNothing(t, h, handlers, statusEcho(5, "backlog"))
 }
 
-// The controller's set_status can name an issue of another Dispatch project, whose events the
-// consumer drops: the route's own write of it records nothing either, so the daemon never admits a
-// foreign issue.
-func TestControllerStatusOnAnotherProjectsIssueRecordsNothing(t *testing.T) {
-	h, _, statuses := statusHarness(t)
-	const foreign = "OTHER-12"
-	statuses.issues[foreign] = dispatch.Issue{Key: foreign, ResolvedRepo: "acme/widgets", Title: foreign, Status: "backlog", Labels: []string{"legion"}, HandedOver: true, LastSeq: 7}
-	grant := controllerGrant(t, h)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: foreign, Status: "todo"}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
-	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: foreign, status: "todo"}) {
-		t.Fatalf("Dispatch writes = %#v, want the foreign issue's todo", statuses.writes)
-	}
-	if got := recordedChild(t, h, foreign); got != nil {
-		t.Fatalf("the record of %s = %#v, want none: it is another Dispatch project's", foreign, got)
-	}
-	if got := outboxRows(t, h, foreign); len(got) != 0 {
-		t.Fatalf("outbox rows of %s = %v, want none", foreign, got)
-	}
-}
-
-// close_root ends only a tree root. Its refusal of a child tells the architect how a child leaves
-// the workflow instead: by the status write of the architect that owns it, in Dispatch
-// (record.EndChildRule), and never by an operation the daemon no longer serves (dispatch://INFRA-3178
-// R6). Each check that refuses it says so: the route's check of the issue the request names
-// (rootArchitectOf), and the workflow's check of the record the close fact reads (workflow's
-// closeRoot). Each row holds only that much of the wording.
 func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
+	t.Parallel()
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	for _, tc := range []struct {

@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/rig_test.go
-//
-// The world a row runs in, and nothing that asserts anything about it: the proxy on a loopback
-// listener, the fake GrantSource behind it, the stand-in service behind the bound host, the two
-// tunnelled services, the certificate authority the rows sign with, and the log they read back.
-// proxy_test.go, aws_test.go, azure_test.go, upgrade_test.go and h2_test.go each build one with
-// newRig, and ca_test.go takes the authority helpers alone. Why the rig is built out of real
-// listeners and real TLS rather than mocks is in proxy_test.go's own comment.
-//
-// TestMain runs the whole suite twice: once with every rig's client speaking HTTP/1.1 to a bound
-// host, and once speaking HTTP/2 alone, as a gRPC client does (rig.protocol).
 package proxy
 
 import (
@@ -18,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -40,13 +30,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The grant every row but the two-name one is served by: one secret, bound to one host, whose
-// value may travel in Authorization alone and only on /v1/.
+// The grant every row but the two-name one is served by: one secret, bound to one host by its
+// kind, whose value may travel in Authorization alone and only on /v1/.
 const (
 	boundHost    = "example.com"
 	tunnelHost   = "tunnel.example.net"
@@ -74,7 +65,7 @@ const (
 )
 
 // suiteProtocol is the protocol every rig's client speaks unless its row names one: TestMain sets
-// it before each of its two runs of the suite.
+// it before each of its runs of the suite.
 var suiteProtocol = protocolHTTP1
 
 // TestMain runs every row of this package under each protocol a client may speak to a bound host,
@@ -83,30 +74,80 @@ var suiteProtocol = protocolHTTP1
 // request handling whichever framing carried the request. A row that speaks to the proxy on a
 // socket of its own - a CONNECT written by hand, an upgrade, a frame written by hand - runs the
 // same bytes in both runs. The banner before each run names the protocol of the run below it.
-// Both runs go through storetest.Run, which drops the test binary's own database the rows'
-// schemas are made in once both have ended.
+//
+// AIRLOCK_PROXY_TEST_PROTOCOL, set to http/1.1 or h2, runs that one protocol alone, and any other
+// value that is not empty runs nothing and exits 2. scripts/airlock-mutants.sh sets it so that each
+// named test of a mutant has a run of its own, with a deadline of its own, under each protocol.
+// Under one go test of the whole suite, a row whose wait gives up in the HTTP/1.1 run takes that
+// run to its deadline, every later row of the run fails at once on the spent deadline, and go test
+// kills the binary a minute past its -timeout, in the h2 run, before that run gives a verdict.
 func TestMain(m *testing.M) {
-	os.Exit(storetest.Run(func() int {
-		code := 0
-		for _, protocol := range []string{protocolHTTP1, protocolH2} {
-			suiteProtocol = protocol
-			fmt.Printf("proxy: every rig's client speaks %s to a bound host in the run below\n", protocol)
-			if run := m.Run(); run != 0 {
-				code = run
-			}
+	protocols := []string{protocolHTTP1, protocolH2}
+	switch protocol := os.Getenv("AIRLOCK_PROXY_TEST_PROTOCOL"); protocol {
+	case "":
+	case protocolHTTP1, protocolH2:
+		protocols = []string{protocol}
+	default:
+		fmt.Fprintf(os.Stderr, "AIRLOCK_PROXY_TEST_PROTOCOL is %q, want %q or %q\n", protocol, protocolHTTP1, protocolH2)
+		os.Exit(2)
+	}
+	flag.Parse()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(testwait.Run(m))
+	}
+
+	code := 0
+	for _, protocol := range protocols {
+		suiteProtocol = protocol
+		fmt.Printf("proxy: every rig's client speaks %s to a bound host in the run below\n", protocol)
+		if run := testwait.Run(m); run != 0 {
+			code = run
 		}
-		return code
-	}))
+	}
+	os.Exit(code)
 }
 
-// testRules is the rules file every row but the two-name one runs under.
+// workerKind is the kind of the profiles file the rig's one name is served behind: its proxy tag
+// names it.
+const workerKind = "worker"
+
+// testRules is the airlock's rules every row but the two-name one runs under: one kind on the
+// bound host, whose credential travels in Authorization on GET and POST under /v1/, and the rig's
+// one name bound to it, a stored value swapped in with no allow of a profile's own.
 func testRules() proxyrules.Rules {
-	return proxyrules.Rules{Secrets: []proxyrules.SecretRule{{
-		Name:    workerName,
-		Hosts:   []string{boundHost},
-		Headers: []string{"authorization"},
-		Allow:   []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/v1/"}, {Method: http.MethodPost, PathPrefix: "/v1/"}},
-	}}}
+	return proxyrules.Rules{
+		Kinds: []proxyrules.Kind{{
+			Name:    workerKind,
+			Hosts:   []string{boundHost},
+			Headers: []string{"authorization"},
+			Ways:    []string{proxyrules.WaySwap},
+			Allow:   []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/v1/"}, {Method: http.MethodPost, PathPrefix: "/v1/"}},
+		}},
+		Names: []proxyrules.Binding{{Name: workerName, Kind: workerKind, Way: proxyrules.WaySwap}},
+	}
+}
+
+// swapKind is a kind of its own for a row's name: the hosts and headers it names, every method and
+// path, and a stored value swapped in. A row with two names on one host gives each a kind of its
+// own, since the headers a credential travels in are its kind's.
+func swapKind(name string, hosts []string, headers ...string) proxyrules.Kind {
+	return proxyrules.Kind{Name: name, Hosts: hosts, Headers: headers, Ways: []string{proxyrules.WaySwap}}
+}
+
+// swapBinding binds name to kind as a stored value swapped in, with no allow of a profile's own.
+func swapBinding(name, kind string) proxyrules.Binding {
+	return proxyrules.Binding{Name: name, Kind: kind, Way: proxyrules.WaySwap}
+}
+
+// twoNameRules is the airlock's rules of a grant of two stored values on the one bound host: alpha
+// travels in Authorization under the kind alpha, and beta in X-Beta under the kind beta, each kind
+// allowing every method and path, so a row reads which name a request was handled for by the
+// header its value went into.
+func twoNameRules(alpha, beta string) proxyrules.Rules {
+	return proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind("alpha", []string{boundHost}, "authorization"), swapKind("beta", []string{boundHost}, "x-beta")},
+		Names: []proxyrules.Binding{swapBinding(alpha, "alpha"), swapBinding(beta, "beta")},
+	}
 }
 
 // testConnection is what the fake answers for the proxy's password: one live grant holding the
@@ -188,6 +229,17 @@ type fakeGrants struct {
 	// broker's own table holds it: minted once and answered again after.
 	access      map[string]string
 	accessCalls int
+	// enrollmentCalls counts the reads of every live grant of an enrollment, and enrollmentErr
+	// is what each of them answers when a row sets it: a read that did not happen. grantErrs is
+	// the answer of a read that reaches one grant, by its id: that grant's own check failing, as
+	// its project check does while Dispatch cannot answer, fails the whole read.
+	enrollmentCalls int
+	enrollmentErr   error
+	grantErrs       map[string]error
+	// rules is the airlock's rules the fake answers (AirlockRules), as the broker's live policy
+	// holds them: testRules unless the row's rig was built with others (newRuledRig), or the row
+	// changes them (setRules) to play a retag the broker read.
+	rules proxyrules.Rules
 }
 
 func newFakeGrants() *fakeGrants {
@@ -198,7 +250,23 @@ func newFakeGrants() *fakeGrants {
 		valueCalls:  map[string]int{},
 		version:     "policy-v1",
 		access:      map[string]string{},
+		rules:       testRules(),
 	}
+}
+
+// AirlockRules is the rules the fake holds now, read under the lock as every other read is, since
+// a row can change them while a connection's request reads them.
+func (f *fakeGrants) AirlockRules() proxyrules.Rules {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rules
+}
+
+// setRules replaces the rules every later request and CONNECT reads.
+func (f *fakeGrants) setRules(rules proxyrules.Rules) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = rules
 }
 
 func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
@@ -222,8 +290,6 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 	if f.valuesErr != nil {
 		return nil, "", f.valuesErr
 	}
-	// A copy, as the broker's own read answers a map of its own: a row that changes what the
-	// next read answers must not change the map a held answer is still being read from.
 	held := map[string]requests.AirlockSecret{}
 	maps.Copy(held, f.values[grantID])
 	return held, f.version, nil
@@ -309,8 +375,6 @@ func (f *fakeGrants) AirlockAccessPlaceholder(_ context.Context, grantID, name, 
 		if conn.GrantID != grantID || !carries {
 			continue
 		}
-		// Copied rather than written to: a connection already open is reading the map it was
-		// handed, and the row this mints reaches it only on its next connection.
 		slots := maps.Clone(held.Slots)
 		slots[slot] = mint
 		names := maps.Clone(conn.Names)
@@ -377,10 +441,34 @@ func (c *logCapture) writtenLines(t *testing.T) []map[string]any {
 	return logtest.JSONLines(t, c.written.String())
 }
 
-// calls is every line one call to a bound host logged that the airlock carried or failed. Records
-// answers a slice of its own, so a row reads the lines written so far while the proxy goes on
-// writing.
-func (c *logCapture) calls() []logLine { return c.lines(callMessage) }
+// calls is every line one call to a bound host logged that the airlock carried or failed, the
+// command's own calls: an owner lookup the proxy made for one of them writes a line of the same
+// message marked owner_lookup, which ownerLookups reads. Records answers a slice of its own, so a
+// row reads the lines written so far while the proxy goes on writing.
+func (c *logCapture) calls() []logLine { return c.callLines(false) }
+
+// ownerLookups is every call line of an owner lookup the proxy sent GitHub (owner_lookup).
+func (c *logCapture) ownerLookups() []logLine { return c.callLines(true) }
+
+// callLines is the call lines of owner lookups, or of every other call.
+func (c *logCapture) callLines(lookups bool) []logLine {
+	var lines []logLine
+	for _, line := range c.lines(callMessage) {
+		if (line.fields["owner_lookup"] == true) == lookups {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// ownerLookupsAtLeast is ownerLookups once there are n of them.
+func (c *logCapture) ownerLookupsAtLeast(t *testing.T, n int) []logLine {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d owner lookup lines", n), func() ([]logLine, bool) {
+		lines := c.ownerLookups()
+		return lines, len(lines) >= n
+	})
+}
 
 // refusals is every refusal record the proxy wrote (refuse), read the same way: a refused call to
 // a bound host writes one in place of its call line, and a refusal of the outer server writes
@@ -416,21 +504,13 @@ func (c *logCapture) dialFailuresAtLeast(t *testing.T, n int) []logLine {
 	return c.linesAtLeast(t, dialFailedMessage, n)
 }
 
-// linesAtLeast waits for n lines of one message, and fails t rather than hanging when they never
-// come.
+// linesAtLeast waits for n lines of one message.
 func (c *logCapture) linesAtLeast(t *testing.T, message string, n int) []logLine {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d %q lines", n, message), func() ([]logLine, bool) {
 		lines := c.lines(message)
-		if len(lines) >= n {
-			return lines
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the proxy wrote %d %q lines; want at least %d", len(lines), message, n)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return lines, len(lines) >= n
+	})
 }
 
 // lines is every line the proxy wrote under one message, with the attributes it wrote them with.
@@ -454,10 +534,13 @@ func (c *logCapture) lines(message string) []logLine {
 // answer has been copied to the client, so a client whose own read of the body has returned can
 // still be ahead of that write by a few instructions: a row that reads calls()[0] straight after
 // its request passes on an idle machine and panics on a loaded one, which is how this wait came
-// to be written. It fails the row rather than hanging when the line never comes.
+// to be written.
 func (c *logCapture) callsAtLeast(t *testing.T, n int) []logLine {
 	t.Helper()
-	return c.linesAtLeast(t, callMessage, n)
+	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d %q lines", n, callMessage), func() ([]logLine, bool) {
+		lines := c.calls()
+		return lines, len(lines) >= n
+	})
 }
 
 // rig is one row's whole world: the proxy, what it dials, what it may resolve, the stand-in
@@ -536,25 +619,37 @@ func (l *wrapListener) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
-// newRig builds the whole world. Everything of o the caller leaves zero is filled in, and each
-// wrap, where a row gives one, is applied in order to every connection the proxy port's
-// listener accepts.
+// newRig builds the whole world under testRules. Everything of o the caller leaves zero is filled
+// in, and each wrap, where a row gives one, is applied in order to every connection the proxy
+// port's listener accepts.
 func newRig(t *testing.T, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 	t.Helper()
-	r := &rig{t: t, grants: newFakeGrants(), logs: newLogCapture(), trust: x509.NewCertPool(), protocol: suiteProtocol}
+	return newRuledRig(t, testRules(), o, wrap...)
+}
 
-	// The stand-in service behind the bound host, with a certificate of its own naming that
-	// host and an authority of the rig's own behind it, which is the only thing the proxy
-	// trusts upstream.
-	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{boundHost}})
+// newRuledRig is newRig with rules as the fake grants' airlock rules, the rules the proxy reads on
+// each request (GrantSource.AirlockRules). A row that gives a grant source of its own (o.Grants)
+// has that source's rules read instead, and rules go to a fake nothing reads.
+func newRuledRig(t *testing.T, rules proxyrules.Rules, o Options, wrap ...func(net.Conn) net.Conn) *rig {
+	t.Helper()
+	return newServedRig(t, nil, rules, o, wrap...)
+}
+
+// newServedRig is newRuledRig with the stand-in service answering as each host of also, beside
+// the bound host: each resolves to a public address of its own, wired to that one service, so a
+// row whose rules bind a real service's name (api.anthropic.com) reaches the same stand-in.
+func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options, wrap ...func(net.Conn) net.Conn) *rig {
+	t.Helper()
+	r := &rig{t: t, grants: newFakeGrants(), logs: newLogCapture(), trust: x509.NewCertPool(), protocol: suiteProtocol}
+	r.grants.rules = rules
+
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: append([]string{boundHost}, also...)})
 	if err != nil {
 		t.Fatalf("the stand-in service: %v", err)
 	}
 	r.service = service
 	t.Cleanup(r.service.Close)
 
-	// The two tunnelled services: one that speaks TLS with a certificate of its own, and one
-	// plain echo the idle and drain rows run bytes through.
 	tunnelCA := newTestAuthority(t)
 	tunnelCertificate, err := tunnelCA.leaf(tunnelHost)
 	if err != nil {
@@ -578,13 +673,11 @@ func newRig(t *testing.T, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 		net.JoinHostPort(tunnelHost, "443"): tunnelAddr,
 		net.JoinHostPort(echoHost, "443"):   echoAddr,
 	}
-
-	if o.Rules.Secrets == nil {
-		o.Rules = testRules()
+	for i, host := range also {
+		r.addresses[host] = []netip.Addr{netip.AddrFrom4([4]byte{93, 184, 216, byte(50 + i)})}
+		r.dialTo[net.JoinHostPort(host, "443")] = r.service.Addr()
 	}
-	// The fake grants, unless the row gives a grant source of its own: a real broker's
-	// requests.Machine (profile_test.go, and slack_test.go's newSlackBroker), whose reads no map a
-	// row writes stands in for. r.grants is then a fake nothing reads.
+
 	if o.Grants == nil {
 		o.Grants = r.grants
 	}
@@ -592,8 +685,6 @@ func newRig(t *testing.T, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 	o.Log = slog.New(r.logs)
 	o.Dial = r.dial
 	o.Resolve = r.resolve
-	// What the proxy trusts upstream: the stand-in service's own authority, in place of the
-	// host's roots. Nothing else about the upstream side is replaced.
 	o.UpstreamRoots = r.service.Authority().Pool()
 	r.proxy = New(o)
 
@@ -601,8 +692,6 @@ func newRig(t *testing.T, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 	if err != nil {
 		t.Fatalf("bind the proxy port: %v", err)
 	}
-	// The address is the real listener's, which is what a row dials; the wrapper is only what
-	// the proxy serves on.
 	r.addr = listener.Addr().String()
 	served := &wrapListener{Listener: listener, wrap: wrap}
 	go func() {
@@ -611,9 +700,7 @@ func newRig(t *testing.T, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 		}
 	}()
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		r.proxy.Shutdown(ctx)
+		r.proxy.Shutdown(testwait.Context(t))
 	})
 	return r
 }
@@ -702,8 +789,6 @@ func (r *rig) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if ok && len(queued) > 0 {
 		next := queued[0]
 		if len(queued) > 1 {
-			// The last answer stands for every lookup after it, so a row names one answer
-			// for the check and one for everything the name is looked up for afterwards.
 			r.answers[host] = queued[1:]
 		}
 		r.answersMu.Unlock()
@@ -718,6 +803,97 @@ func (r *rig) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 
 // requests is what the stand-in service has been sent.
 func (r *rig) requests() []seenRequest { return r.service.Requests() }
+
+// awaitSent waits until the stand-in service has been sent at least one request; what names that
+// request in the wait's failure.
+func (r *rig) awaitSent(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		sent := len(r.requests())
+		return sent, sent > 0
+	})
+}
+
+// called is the outcome of one call made on a goroutine of its own (callInBackground): the answer
+// with its body read whole, or the error that ended the call before that.
+type called struct {
+	answer *http.Response
+	body   string
+	err    error
+}
+
+// callInBackground makes one request through the proxy, as do does, on a goroutine of its own,
+// and answers the channel its outcome arrives on: for a call the service holds open while the
+// row ends the grant behind it. The request is bounded as do's is (testwait.Context). The
+// goroutine fails nothing itself, since only the test's own goroutine may end it; the row reads
+// err once it has received the outcome.
+func (r *rig) callInBackground(client *http.Client, method, target, body string, headers ...string) <-chan called {
+	ctx := testwait.Context(r.t)
+	done := make(chan called, 1)
+	go func() {
+		request, err := newRequest(ctx, method, target, body, headers...)
+		if err != nil {
+			done <- called{err: err}
+			return
+		}
+		answer, err := client.Do(request)
+		if err != nil {
+			done <- called{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		read, err := io.ReadAll(answer.Body)
+		done <- called{answer: answer, body: string(read), err: err}
+	}()
+	return done
+}
+
+// fakeClock is the clock a row hands the proxy (Options.Clock) when it moves the proxy's time
+// itself: a clocktest.Fake standing at one fixed moment, so a row's times read the same in every
+// run, and no timer of the proxy fires until the row moves it.
+func fakeClock() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+}
+
+// fake is the clocktest.Fake the rig's proxy runs on, the one Options.Clock gave it, so a row that
+// moves the proxy's clock through its rig moves the one that proxy reads. It fails t at once when
+// the rig was built on any other clock.
+func (r *rig) fake(t *testing.T) *clocktest.Fake {
+	t.Helper()
+	fake, ok := r.proxy.clock.(*clocktest.Fake)
+	if !ok {
+		t.Fatalf("the rig's proxy runs on %T, not a clocktest.Fake: a row that moves the proxy's clock builds its rig with Options{Clock: fakeClock()}", r.proxy.clock)
+	}
+	return fake
+}
+
+// watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
+// carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
+// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
+// after a read has returned and its calls are checked, at the next moment of its grid
+// (publishCarried), so an arm one interval from now says the last read has returned; a row that
+// counts the reads of the tick it made still waits on the count, since the move returns before
+// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds
+// a grant's values (valueCache), at that grant's end or an hour on.
+func (r *rig) watchTick(t *testing.T) {
+	t.Helper()
+	fake := r.fake(t)
+	fake.AwaitArmedAt(t, "the watch of a grant a carried call depends on", fake.Now().Add(watchInterval))
+	fake.Advance(watchInterval)
+}
+
+// readDeadline is the deadline of every socket read or write a row makes itself rather than
+// through an HTTP client: the read of an answer or an echo on a tunnel, a joined connection or a
+// decrypted one, the read that waits for one of them to close (waitClosed, and the idle, drain
+// and tunnel rows), a frame an HTTP/2 row reads, and a raw request to the proxy port. It is the
+// moment every wait of these tests gives up (testwait.GiveUpAt), so a read whose fact never
+// comes fails its row there, in the row's own words; under -timeout 0 it is the zero time, no
+// deadline at all.
+func readDeadline(t *testing.T) time.Time {
+	deadline, _ := testwait.GiveUpAt(t)
+	return deadline
+}
 
 // answerWith is what the stand-in service answers from here on, in place of its one line: a row
 // whose point is what the service received - the signature it verifies, the token it is given,
@@ -739,12 +915,20 @@ func (r *rig) client(password string) *http.Client {
 // own needs. It speaks r.protocol to a bound host: HTTP/1.1 as net/http's client does with a TLS
 // configuration of its own, or HTTP/2 alone, whose handshake offers h2 and nothing else, as a
 // gRPC client's does, so a proxy that does not answer h2 fails the handshake rather than falling
-// back to HTTP/1.1.
+// back to HTTP/1.1. It sets no Timeout: every request a row sends through it carries the shared
+// wait's context (testwait.Context), so a request that is never answered fails its row where
+// every other wait gives up, and a streamed answer runs for as long as the row reads it.
 func (r *rig) clientAt(addr, password string) *http.Client {
 	r.t.Helper()
-	proxyURL, err := url.Parse("http://agent:" + password + "@" + addr)
+	return r.clientAs(addr, "agent", password)
+}
+
+// clientAs lets a test send an explicit proxy user to exercise caller attribution.
+func (r *rig) clientAs(addr, user, password string) *http.Client {
+	r.t.Helper()
+	proxyURL, err := url.Parse("http://" + user + ":" + password + "@" + addr)
 	if err != nil {
-		r.t.Fatalf("the proxy URL: %v", err)
+		r.t.Fatal("the proxy URL, which holds the grant's password, does not parse")
 	}
 	transport := &http.Transport{
 		Proxy:           http.ProxyURL(proxyURL),
@@ -759,7 +943,7 @@ func (r *rig) clientAt(addr, password string) *http.Client {
 	default:
 		r.t.Fatalf("the rig's protocol is %q, want %q or %q", r.protocol, protocolHTTP1, protocolH2)
 	}
-	return &http.Client{Timeout: 20 * time.Second, Transport: transport}
+	return &http.Client{Transport: transport}
 }
 
 // get is one GET on a bound host through the proxy, with the headers given as name/value pairs.
@@ -769,22 +953,13 @@ func (r *rig) get(client *http.Client, target string, headers ...string) (*http.
 }
 
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.
+// The request carries the shared wait's context (testwait.Context), so an answer that never comes
+// fails the row at the shared give-up, naming the request.
 func (r *rig) do(client *http.Client, method, target, body string, headers ...string) (*http.Response, string) {
 	r.t.Helper()
-	var reader io.Reader
-	if body != "" {
-		reader = strings.NewReader(body)
-	}
-	request, err := http.NewRequest(method, target, reader)
+	request, err := newRequest(testwait.Context(r.t), method, target, body, headers...)
 	if err != nil {
 		r.t.Fatalf("build the request: %v", err)
-	}
-	for i := 0; i+1 < len(headers); i += 2 {
-		if headers[i] == "Host" {
-			request.Host = headers[i+1]
-			continue
-		}
-		request.Header.Set(headers[i], headers[i+1])
 	}
 	answer, err := client.Do(request)
 	if err != nil {
@@ -796,6 +971,41 @@ func (r *rig) do(client *http.Client, method, target, body string, headers ...st
 		r.t.Fatalf("read the answer: %v", err)
 	}
 	return answer, string(read)
+}
+
+// newRequest is the request do and callInBackground send: method to target under ctx, with body
+// when one is given and the headers as name/value pairs, of which a "Host" pair sets the
+// request's Host.
+func newRequest(ctx context.Context, method, target, body string, headers ...string) (*http.Request, error) {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target, reader)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		if headers[i] == "Host" {
+			request.Host = headers[i+1]
+			continue
+		}
+		request.Header.Set(headers[i], headers[i+1])
+	}
+	return request, nil
+}
+
+// healthzRequest is a GET of the proxy port's /healthz, sent straight to the port rather than
+// through the proxy, so it is no proxy request at all: the request the port refuses before it
+// reads any credential. It carries the shared wait's context (testwait.Context), so a port that
+// never answers fails the row at the shared give-up.
+func (r *rig) healthzRequest(t *testing.T) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+r.addr+"/healthz", nil)
+	if err != nil {
+		t.Fatalf("build the request to the proxy port: %v", err)
+	}
+	return request
 }
 
 // connectRaw writes one CONNECT on a connection of its own and answers what came back, with the
@@ -843,7 +1053,7 @@ func (r *rig) requestRaw(method, target, host string, headers ...string) (*http.
 		r.t.Fatalf("dial the proxy: %v", err)
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	conn.SetDeadline(readDeadline(r.t))
 	request := method + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\n" + strings.Join(headers, "") + "Connection: close\r\n\r\n"
 	if _, err := conn.Write([]byte(request)); err != nil {
 		r.t.Fatalf("write the %s: %v", method, err)
@@ -876,8 +1086,14 @@ func bodyOf(t *testing.T, answer *http.Response) string {
 // does.
 func newTestAuthority(t *testing.T) *Authority {
 	t.Helper()
+	return newTestAuthorityOn(t, nil)
+}
+
+// newTestAuthorityOn is newTestAuthority signing by clock, and nil is the system's.
+func newTestAuthorityOn(t *testing.T, clock Clock) *Authority {
+	t.Helper()
 	certFile, keyFile := writeCAFiles(t)
-	authority, err := NewAuthority(certFile, keyFile)
+	authority, err := NewAuthority(certFile, keyFile, AuthorityOptions{Clock: clock})
 	if err != nil {
 		t.Fatalf("the test certificate authority: %v", err)
 	}

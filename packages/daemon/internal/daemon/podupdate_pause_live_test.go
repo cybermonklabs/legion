@@ -9,28 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// dispatch://INFRA-4109, the tester's round at fc21b037: a round over a pod with a process in it
-// keeps the pod for the launch that a project's pause still owes, whether or not that launch
-// still records its role's session. The pause stopped the implementer, suspended released, and
-// its resume ended the hold of the pod a minute before the round opened (recordPause), so the
-// pause still owes the implementer a launch (podHolds.owes). The tester runs in the pod. The
-// round opens over the pod and asks the tester. The implementer's held start runs, and its launch
-// stops inside the runtime with no process recorded:
-//
-//   - with its session: the resume of the implementer's session holds.
-//   - with its session forgotten: no session store holds the implementer's session, so the launch
-//     forgets it and spawns a fresh agent in the same try (supervise's startFresh). The runtime
-//     refuses that spawn, which is a charged launch failure, and the retry of the spawn holds.
-//     The claim is then launching with no session and no process, as it is for the whole backoff
-//     between the two tries (launchBackoffFirst), when the claim holds no launch turn of the pod.
-//
-// The tester answers, and the sweeps run. In both cases the pause owes the implementer a launch
-// and no process of the implementer runs in the pod, so the pod is the pause's to keep for the
-// implementer's work (decision 12 of dispatch://INFRA-3759). The round asks no claim with no
-// session (roundAsks), so a keep read only through the round's sets keeps nothing for the second
-// case, and the replacement through the tester's process deletes the pod that the pause keeps.
-// No read of the workspace is made either, since the round passed over no claim with a session
-// (passedOverClaims), so the issue is not told what the implementer left on the disk.
 func TestALiveRoundKeepsThePodForTheLaunchAPauseOwesWhetherOrNotItKeepsItsSession(t *testing.T) {
 	t.Parallel()
 	const stopped = pauseStoppedRole
@@ -65,7 +43,7 @@ func TestALiveRoundKeepsThePodForTheLaunchAPauseOwesWhetherOrNotItKeepsItsSessio
 			rig.signal(claim.RoleTester, "a1b2c3d")
 			tester, _ := rig.sup.Machine(rig.tokens[claim.RoleTester])
 			for range 3 {
-				tester.Wait()
+				testwait.Returns(t, "the tester's machine's decisions in flight to end", tester.Wait)
 				testwait.Eventually(t, "the tester to be deciding nothing", func() bool { return tester.Deciding() == nil })
 				rig.tick()
 			}

@@ -11,13 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// retagOnAsk is a projectaccess.Access that, once armed, runs retag the first time it is asked
-// about project, before it passes the question on: a policy refresh that lands while the page's
-// pending list asks Dispatch about one of its rows. It runs on the broker's handler goroutine, so
-// it keeps retag's error for the test to read rather than failing t there.
 type retagOnAsk struct {
 	inner   projectaccess.Access
 	project string
@@ -46,13 +42,6 @@ func (r *retagOnAsk) States(ctx context.Context, projects []string) (map[string]
 	return r.inner.States(ctx, projects)
 }
 
-// TestThePagePrintsNoOtherRequestOnAPolicyItsRuleDidNotCheck is the post-merge review's second
-// finding on cybermonklabs/legion#4135 at the page: two of ben's requests for SHARED_SECRET wait
-// on his page, the other naming TEAM-1, and ben is on no list of PRIV's. While the pending list
-// asks Dispatch about TEAM for that other request, the policy tags SHARED_SECRET with PRIV. The
-// page then prints that request nowhere and says nothing of PRIV, since the record it would print
-// is read on the policy its person rule checks (requests.Machine.ReadRecordFor), not on one read
-// after the list's rule did.
 func TestThePagePrintsNoOtherRequestOnAPolicyItsRuleDidNotCheck(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		privProject: {Visibility: "private", Owner: ada},
@@ -62,7 +51,7 @@ func TestThePagePrintsNoOtherRequestOnAPolicyItsRuleDidNotCheck(t *testing.T) {
 	front.retag = func() error {
 		tagged := policytest.Secret("SHARED_SECRET", policy.OwnerShared, policy.TierHuman, "shared-v1")
 		tagged.Tags[policy.TagProject] = privProject
-		r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local).Put(tagged)
+		r.machine.Secrets.(*memory.Store).Put(tagged)
 		return r.machine.Policy.Refresh(context.Background())
 	}
 	mainSession, mainKey := r.benSession(t, "ben-main-box")

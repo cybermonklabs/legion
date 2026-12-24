@@ -2,23 +2,22 @@ package shimwire
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The bug socket-writer.ts exists for (socket-writer.ts:19-25): an ~350 KiB rpc_chunk line
-// against a unix socket buffer of roughly 200 KiB. A writer that let the transport take only
-// what fits would deliver a truncated, unparseable frame. Here the reader deliberately waits
-// until the buffer is full before it starts draining.
 func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 	line := chunkLine(t)
 	listener, err := net.Listen("unix", testtmp.Socket(t, "w.sock"))
@@ -43,8 +42,6 @@ func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	// Let the writer fill the kernel buffer and park before anything is read from it.
-	time.Sleep(100 * time.Millisecond)
 	got, err := NewReader(conn).ReadLine()
 	if err != nil {
 		t.Fatalf("ReadLine: %v", err)
@@ -57,8 +54,6 @@ func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 	}
 }
 
-// Two goroutines share one stream in the shim (the wrapped process's stdout and the daemon's own
-// answers). Two frames must never interleave on the wire, and neither may lose its newline.
 func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
@@ -87,8 +82,7 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 					ID:      fmt.Sprintf("w%d-%d", w, i),
 					Command: TypePrompt,
 					Success: true,
-					// Long enough that a partial write would land inside another frame.
-					Data: json.RawMessage(`"` + strings.Repeat("x", 4096) + `"`),
+					Data:    json.RawMessage(`"` + strings.Repeat("x", 4096) + `"`),
 				}
 				if err := writer.WriteFrame(frame); err != nil {
 					t.Errorf("WriteFrame: %v", err)
@@ -97,7 +91,7 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 			}
 		}()
 	}
-	writers.Wait()
+	testwait.Returns(t, "the 8 writers to write their frames", writers.Wait)
 	client.Close()
 
 	seen := map[string]bool{}
@@ -117,8 +111,6 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 	}
 }
 
-// A newline inside a line would split one frame into two on the wire. JSON escapes its own, so a
-// caller that hands one over has a bug worth naming rather than a stream to desynchronise.
 func TestALineCarryingItsOwnNewlineIsRefused(t *testing.T) {
 	var sink bytes.Buffer
 	err := NewWriter(&sink).WriteLine([]byte("{\"type\":\"agent_start\"}\n{\"type\":\"agent_end\"}"))
@@ -130,8 +122,6 @@ func TestALineCarryingItsOwnNewlineIsRefused(t *testing.T) {
 	}
 }
 
-// The plain-frame limit is the peer's read limit too (worker-rpc.ts:8-12): a frame over it never
-// arrives, so it is refused at the source and chunked instead.
 func TestAFrameOverThePlainFrameLimitIsRefusedRatherThanSent(t *testing.T) {
 	var sink bytes.Buffer
 	err := NewWriter(&sink).WriteLine(bytes.Repeat([]byte("x"), MaxFrameBytes))
@@ -143,8 +133,6 @@ func TestAFrameOverThePlainFrameLimitIsRefusedRatherThanSent(t *testing.T) {
 	}
 }
 
-// Every frame is one line terminated by exactly one newline — the framing the reader on the
-// other side splits on (socket-writer.ts:51).
 func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 	var sink bytes.Buffer
 	writer := NewWriter(&sink)
@@ -156,6 +144,102 @@ func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 	want := "{\"type\":\"shutdown\"}\n{\"type\":\"agent_start\",\"deliveryId\":\"d1\"}\n{\"type\":\"agent_end\"}\n"
 	if sink.String() != want {
 		t.Fatalf("wrote %q, want %q", sink.String(), want)
+	}
+}
+
+func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
+	dst := &heldWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	writer := NewWriter(dst)
+	first := returnOf(func() error { return writer.WriteFrame(AgentStart{DeliveryID: "d1"}) })
+	select {
+	case <-dst.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first write did not reach its destination")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waiting := newDoneWatch(ctx)
+	second := returnOf(func() error { return writer.WriteFrameContext(waiting, AgentEnd{}) })
+	select {
+	case <-waiting.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write did not wait on its context while another frame held the writer")
+	}
+	cancel()
+	err := awaitReturn(t, second, "the write did not return after its context ended")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WriteFrameContext after its context ended = %v, want context.Canceled", err)
+	}
+	if got := dst.lines(); len(got) != 1 {
+		t.Fatalf("the destination saw %d writes while the first held the writer, want only the first: %q", len(got), got)
+	}
+
+	close(dst.release)
+	if err := awaitReturn(t, first, "the first write did not return once its destination took it"); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
+	}
+	if err := writer.WriteFrame(Shutdown{}); err != nil {
+		t.Fatalf("WriteFrame after the ended wait: %v", err)
+	}
+	want := []string{"{\"type\":\"agent_start\",\"deliveryId\":\"d1\"}\n", "{\"type\":\"shutdown\"}\n"}
+	if got := dst.lines(); !slices.Equal(got, want) {
+		t.Fatalf("the destination saw %q, want %q", got, want)
+	}
+}
+
+type heldWriter struct {
+	entered, release chan struct{}
+	mu               sync.Mutex
+	writes           []string
+}
+
+func (w *heldWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.writes = append(w.writes, string(p))
+	first := len(w.writes) == 1
+	w.mu.Unlock()
+	if first {
+		close(w.entered)
+		<-w.release
+	}
+	return len(p), nil
+}
+
+func (w *heldWriter) lines() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.writes)
+}
+
+type doneWatch struct {
+	context.Context
+	asked chan struct{}
+	once  sync.Once
+}
+
+func newDoneWatch(ctx context.Context) *doneWatch {
+	return &doneWatch{Context: ctx, asked: make(chan struct{})}
+}
+
+func (c *doneWatch) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.asked) })
+	return c.Context.Done()
+}
+
+func returnOf(call func() error) <-chan error {
+	result := make(chan error, 1)
+	go func() { result <- call() }()
+	return result
+}
+
+func awaitReturn(t *testing.T, result <-chan error, failure string) error {
+	t.Helper()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal(failure)
+		return nil
 	}
 }
 

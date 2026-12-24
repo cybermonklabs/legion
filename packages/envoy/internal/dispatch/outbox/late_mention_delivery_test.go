@@ -29,6 +29,7 @@ import (
 // sent, as an attempt that settled before its comment was read leaves it, and the receipt's
 // batch states its delivery once more. The store gains no row.
 func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *testing.T) {
+	t.Parallel()
 	const reached, unreached = "session-late-reader", "session-never-reached"
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -84,6 +85,7 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 // attempt sent and the receipt beside it. The delivery is stated once, under the receipt, and the
 // comment's own event states no second row of it.
 func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
+	t.Parallel()
 	const reached = "session-early-reader"
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -114,6 +116,7 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 // its receipt records the delivered_to tuple and no page of the session: the session stays
 // part_of its role and nothing else.
 func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.T) {
+	t.Parallel()
 	// The holder is the session recordingPublisher acknowledges a role forward to, so the routed
 	// message is published and its record written like any other.
 	const role, holder = "late-mention-role", roleHolder
@@ -129,7 +132,7 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 	}
 	// The claim store names the session and its record was written now, so every resolution of
 	// the role reads it live and holding.
-	claim := roleClaimStub{holder: holder, lastSeen: time.Now().UnixMilli()}
+	claim := liveClaim(holder)
 	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: claim, Sessions: claim})
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -170,7 +173,7 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 }
 
 // settleMention settles the pending attempt of commentID's mention of session as the API's sender
-// settles it once its send is answered (api's completeCommentDelivery and settleDeliveryAttempt):
+// settles it once its send is answered (api's settleRelayIntent and settleDeliveryAttempt):
 // in one transaction, under the comment's owner lock, the row is set sent, or failed with
 // failure when that is not empty; the attempt's comment.delivery receipt is appended; and the
 // session a sent attempt reached is made a node under that receipt (graphstore.QueueReached). It
@@ -265,7 +268,7 @@ func history(t *testing.T, database *store.Store, fromKind, fromID, kind string)
 // requireLiveNode fails unless the store holds the node live, and returns it.
 func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graphstore.Node {
 	t.Helper()
-	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, kind, id)
 	if err != nil {
 		t.Fatalf("read node %s %s: %v", kind, id, err)
 	}
@@ -278,7 +281,7 @@ func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graph
 // requireNoNode fails if the store holds the node.
 func requireNoNode(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
-	if _, held, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, kind, id); err != nil || held {
 		t.Fatalf("the store holds node %s %s %t (err %v), want none", kind, id, held, err)
 	}
 }

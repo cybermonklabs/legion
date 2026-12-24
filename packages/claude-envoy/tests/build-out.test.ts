@@ -1,15 +1,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { cp, lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const buildScript = join(packageRoot, "scripts", "build.ts")
+const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
 
-/** Runs scripts/build.ts on the Bun running this test (the pinned one), from outside the repo. */
 async function build(...args: string[]): Promise<{ exitCode: number; stderr: string }> {
   const run = Bun.spawn([process.execPath, buildScript, ...args], {
     cwd: tmpdir(),
@@ -22,42 +24,54 @@ async function build(...args: string[]): Promise<{ exitCode: number; stderr: str
 
 let scratch = ""
 let out = ""
+let copy = ""
 
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-out-"))
   out = join(scratch, "plugin")
   const result = await build("--out", out)
   expect(result).toMatchObject({ exitCode: 0 })
+  copy = await mkdtemp(
+    join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-build-out-run-"),
+  )
+  for (const part of ["bin", "dist"]) {
+    await cp(join(out, part), join(copy, part), { recursive: true })
+  }
 }, 120_000)
 
 afterAll(async () => {
-  await rm(scratch, { recursive: true, force: true })
-})
+  for (const directory of [scratch, copy]) {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 120_000)
 
-test("--out copies the skills as files, not links, and generates the Legion plugin", async () => {
+// If this test fails because it is brittle, delete it.
+test("--out copies the skills as files, not links, and generates each role's plugins", async () => {
   expect((await lstat(join(out, "skills", "dispatch-first", "SKILL.md"))).isFile()).toBe(true)
   expect((await lstat(join(out, "skills", "dispatch-first"))).isDirectory()).toBe(true)
-  expect(existsSync(join(out, "legion", ".claude-plugin", "plugin.json"))).toBe(true)
+  for (const plugin of SKILL_SOURCES) {
+    expect(
+      existsSync(join(out, "legion", "roles", "tester", plugin, ".claude-plugin", "plugin.json")),
+    ).toBe(true)
+  }
 })
 
 test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {
   const shim = join(out, "bin", "dispatch")
   expect((await stat(shim)).mode & 0o111).toBe(0o111)
-  const run = Bun.spawn([shim, "--help"], {
+  const run = Bun.spawn([join(copy, "bin", "dispatch"), "--help"], {
     cwd: scratch,
-    env: { PATH: process.env["PATH"] ?? "", HOME: scratch, ...NO_TRANSPILER_CACHE },
+    env: { PATH: bunFirstPath, HOME: scratch, ...NO_TRANSPILER_CACHE },
     stdout: "pipe",
     stderr: "pipe",
   })
   expect(await run.exited).toBe(0)
 }, 30_000)
 
-// A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
-// directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
 test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", async () => {
-  const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", out], {
+  const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", copy], {
     cwd: scratch,
-    env: { PATH: process.env["PATH"] ?? "", HOME: scratch, CDPATH: "." },
+    env: { PATH: bunFirstPath, HOME: scratch, CDPATH: "." },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -96,6 +110,7 @@ test("--out refuses an existing directory that is not empty and leaves it as it 
   }
 }, 30_000)
 
+// If this test fails because it is brittle, delete it.
 test("with no mode, more than one, --out without a directory, or a mode that writes the package's own files the script exits 2", async () => {
   expect((await build()).exitCode).toBe(2)
   expect((await build("--check", "--out", join(scratch, "two-modes"))).exitCode).toBe(2)

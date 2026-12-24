@@ -11,31 +11,6 @@ import (
 	"unicode/utf8"
 )
 
-// decodeJSON decodes data, one JSON value, into v, and form is the format as a person reads it,
-// such as approvedForm, which it names for a value of another type. It is the one reader of each
-// JSON file of a format of this package, approved.json (ApprovedFile), and it refuses each text
-// that the format does not hold:
-//
-//   - a byte that is not UTF-8 (RFC 8259 §8.1: JSON text "MUST be encoded using UTF-8"): "it is not
-//     UTF-8";
-//   - a member that v's type does not name, also one whose name differs from the format's in the
-//     case of a letter, since encoding/json/v2 matches a name to a field with regard to case:
-//     "member "<JSON pointer>" is not in the format";
-//   - a member name that one object gives two times: "member "<JSON pointer>" is in one object two
-//     times";
-//   - no value, or text after the value: "it holds no JSON value", "text after the JSON value";
-//   - a value of another type than the form needs, such as a string in the place of a number or a
-//     time that time.Time does not read as RFC 3339: "it is not in the form <form>: the value at
-//     "<JSON pointer>" is of another type", and "it is not in the form <form>" for the whole text.
-//     The words are the package's, since encoding/json/v2 names a Go type, and picks its verb,
-//     "cannot" or "unable to", once in each process;
-//   - in each of those lines, "<JSON pointer>" is the place as quoted prints it: whole up to 100
-//     bytes, else its first and its last 50 bytes with … between them, since a map of a format
-//     takes the names that its writer picks, and a long name would make the line as long;
-//   - a text that is not JSON, in the words of encoding/json/jsontext, which name the place too.
-//
-// The report of go test -json is no format of this package: ReadGoTestJSON reads it as go test
-// writes it, and passes over the members that it does not name.
 func decodeJSON(data []byte, v any, form string) error {
 	if !utf8.Valid(data) {
 		return errors.New("it is not UTF-8")
@@ -61,39 +36,69 @@ func decodeJSON(data []byte, v any, form string) error {
 	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 		return errors.New("text after the JSON value")
 	}
+	switch place, null, err := nullPlace(data); {
+	case err != nil:
+		return err
+	case null && place == "":
+		return fmt.Errorf("it is not in the form %s: it is null", form)
+	case null:
+		return fmt.Errorf("it is not in the form %s: the value at %s is null", form, quoted(place))
+	}
 	return nil
 }
 
-// decodeJSONFrom reads all of r and decodes it with decodeJSON.
+func nullPlace(data []byte) (place string, null bool, err error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := dec.ReadToken()
+		switch {
+		case errors.Is(err, io.EOF):
+			return "", false, nil
+		case err != nil:
+			return "", false, err
+		case token.Kind() == 'n':
+			return string(dec.StackPointer()), true, nil
+		}
+	}
+}
+
 func decodeJSONFrom(r io.Reader, v any, form string) error {
-	data, err := io.ReadAll(r)
+	data, err := readBounded(r, fileBound)
 	if err != nil {
 		return err
 	}
 	return decodeJSON(data, v, form)
 }
 
-// quotedBound is the most bytes of a value of the input that quoted prints whole. encoding/json/v2
-// and encoding/json/jsontext cut a JSON pointer to about 100 bytes in their own errors
-// (jsonwire.TruncatePointer(pointer, 100) in Go 1.27's src/encoding/json), so a refusal in the
-// package's words is no longer than the library's was, and still names the place.
+const fileBound = 16 << 20
+
+func readBounded(r io.Reader, bound int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(bound)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > bound {
+		return nil, fmt.Errorf("it holds more than %d bytes, the most that the reader reads of such a file", bound)
+	}
+	return data, nil
+}
+
 const quotedBound = 100
 
-// quoted is s, a value of the input that a refusal prints, such as a JSON pointer or a node id, as
-// a Go string literal: whole when it holds at most quotedBound bytes, else its first and its last
-// quotedBound/2 bytes, each cut at a whole UTF-8 character, with … in place of the rest. So the
-// start of the value and its last part stay, the line grows with no name of the input, and each
-// control character in it is an escape, as %q writes it.
-func quoted(s string) string {
-	if len(s) > quotedBound {
-		start, end := quotedBound/2, len(s)-quotedBound/2
-		for start > 0 && !utf8.RuneStart(s[start]) {
-			start--
-		}
-		for end < len(s) && !utf8.RuneStart(s[end]) {
-			end++
-		}
-		s = s[:start] + "…" + s[end:]
+func Cut(s string) string {
+	if len(s) <= quotedBound {
+		return s
 	}
-	return strconv.Quote(s)
+	start, end := quotedBound/2, len(s)-quotedBound/2
+	for start > 0 && !utf8.RuneStart(s[start]) {
+		start--
+	}
+	for end < len(s) && !utf8.RuneStart(s[end]) {
+		end++
+	}
+	return s[:start] + "…" + s[end:]
+}
+
+func quoted(s string) string {
+	return strconv.Quote(Cut(s))
 }

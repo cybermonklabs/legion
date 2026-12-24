@@ -22,9 +22,7 @@
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
 -- database stopped, since it drops tables each WriteIssue of this release reads, before the
 -- earlier image is pinned, with <PROJECT> the key of the project whose daemon rolls back.
--- docs/kubernetes.md carries the same block under "Rolling back the release whose owner's plan
--- picks the steps": internal/textcheck's TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide
--- holds the two to one text, and internal/store's owner_steps_way_back_test.go runs this one.
+-- internal/store's owner_steps_way_back_test.go runs it.
 --
 -- The release before this one boots without the drops: its phases reads and writes name each
 -- column they touch, and it names none of the three tables. They are owed to the roll forward.
@@ -33,6 +31,9 @@
 -- With the tables and columns dropped and the row deleted, store.apply runs this file again, and
 -- each issue the earlier release moved has no plan rows and walks today's line. What the way back
 -- costs is every plan given before the rollback, which its owner gives again.
+-- The drop of plan_tasks takes with it plan_tasks.parent_ref, which a later migration,
+-- 20261124022547_plan_tasks_parent_ref, adds. So the block deletes that migration's version row
+-- too, and store.apply runs that file again after this one, which adds the column again.
 --
 -- The deletes and the update are owed to the release before: it decodes a notice, a controller
 -- notice and a supervise row strictly, knows no notice of the kinds task-stopped, retro-held and
@@ -43,7 +44,7 @@
 -- escalated and refuses the whole state for another, so the update clears the reasons this release
 -- writes, task-stopped and children: each issue held for either is a plain hold after it, which a
 -- retry of either release releases, the stopped step started again and a parent's next phase
--- started while the issues beneath it may still run (docs/kubernetes.md says what to do of each).
+-- started while the issues beneath it may still run (docs/rollbacks/20261117034837_issue_plans.md says what to do of each).
 -- The outbox and the issue records are shared by every project's daemon on the database, so each
 -- delete and the update take the rows of the project that rolls back alone. The tables and the
 -- columns are the database's, so every project's daemon on it rolls back too, and the block runs
@@ -58,6 +59,7 @@
 -- delete from outbox where kind = 'supervise' and payload->>'op' = 'step_stop' and split_part(issue, '-', 1) = '<PROJECT>';
 -- update issues set hold_reason = null where hold_reason in ('task-stopped', 'children') and split_part(key, '-', 1) = '<PROJECT>';
 -- delete from schema_version where version = 20261117034837;
+-- delete from schema_version where version = 20261124022547;
 -- commit;
 create table issue_plans (
   issue text not null,

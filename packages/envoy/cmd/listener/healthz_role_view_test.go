@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,42 +8,39 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// healthzRoleViewRig is a listener's /healthz over a live bus, a complete role claim view and a
-// bound durable: the state every test here starts from, with the handler reached as the listener
-// mounts it. It answers the request and the decoded body.
 func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]any), *store.Registry, *bus.Client) {
 	t.Helper()
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	ctx := testwait.Context(t)
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	readyCtx, readyCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer readyCancel()
-	if err := registry.WaitForCacheReady(readyCtx); err != nil {
+	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
-	if err := sessions.WaitForCacheReady(readyCtx); err != nil {
+	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer})
-	handler := healthzHandler(&state, nil)
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer})
+	handler := healthzHandler(&state, nil, nil, nil)
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -58,9 +54,23 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 	return get, registry, client
 }
 
-// breakRoleClaimView leaves registry's role claim view where a listener start leaves it before
-// its first complete read of the role bucket: the watcher runs, the buckets answer, and the view
-// refuses every read (refuseRoleClaimView).
+func TestHealthzReportsTheConsumerNamesUnknownWhenTheDurableReadFails(t *testing.T) {
+	t.Parallel()
+	const consumer = "listener-healthz-names-unknown"
+	get, _, client := healthzRoleViewRig(t, consumer)
+	if code, body := get(); code != http.StatusOK || body["consumer_names"] != "fixed" {
+		t.Fatalf("control: /healthz = %d %v; want 200 with consumer_names fixed", code, body)
+	}
+	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+		t.Fatal(err)
+	}
+	code, body := get()
+	why, _ := body["consumer_names_unknown"].(string)
+	if code != http.StatusServiceUnavailable || body["consumer_names"] != "UNKNOWN" || !strings.Contains(why, "durable consumer") || !strings.Contains(why, "fixed") {
+		t.Fatalf("/healthz after the durable's read failed = %d %v; want 503 with consumer_names UNKNOWN naming the failed read and the configured mode", code, body)
+	}
+}
+
 func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 	t.Helper()
 	refuseRoleClaimView(t, registry)
@@ -69,16 +79,6 @@ func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 	}
 }
 
-// A listener whose role claim view completes no scan serves: its buckets answer, its watchers run,
-// and the two routes that report a session's roles - GET /v1/sessions and GET
-// /v1/registry/<session_id> - answer 503 all the same, because that view refuses every read until
-// its watcher has delivered every claim. /healthz says so, as a 200 "degraded" naming the role
-// claim view, where before it answered "healthy": Ping reads the buckets and the watchers'
-// terminal errors, and a scan that has not completed is neither. It is 200, so a readiness check
-// (curl -f or -sf against /healthz) still passes, and the view fills itself through its watcher's
-// own rescan - a 503 here would take a serving listener out of a load balancer for a state that
-// repairs itself. The answer keeps the fields the healthy one carries, so a reader of the session
-// counts or the durable's backlog loses none of them while the view fills.
 func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 	t.Parallel()
 	get, registry, _ := healthzRoleViewRig(t, "listener-healthz-role-view")
@@ -99,16 +99,14 @@ func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 	}
 }
 
-// The role claim view repairs itself and a lost durable consumer does not, so a listener whose
-// view is incomplete must still report the durable as unhealthy: a readiness check passes a 200,
-// so reporting that fault as the view's degraded 200 would leave a listener that receives nothing
-// in service. The view is therefore reported last, after every check that answers 503.
 func TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete(t *testing.T) {
 	t.Parallel()
 	const consumer = "listener-healthz-role-view-durable"
 	get, registry, client := healthzRoleViewRig(t, consumer)
 	breakRoleClaimView(t, registry)
-	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("delete the durable: %v", err)
 	}
 

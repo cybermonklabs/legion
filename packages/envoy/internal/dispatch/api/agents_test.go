@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,11 +9,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,7 +33,8 @@ func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 		Envoy:       envoy.New(envoyURL),
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -62,12 +64,15 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}
 }
 
-// GET /api/v1/agents carries each session's real machine (host) wherever the listener reported
-// it, and keeps machine_id (the listener that owns the session's delivery) untouched beside it.
-func TestAgentsReportsHostFromListener(t *testing.T) {
+// GET /api/v1/agents carries the machine label the listener answered for a session, beside its
+// host, which stays where its process runs, and leaves the key out for a session with none, which
+// the Agents page lists under its host.
+func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","host":"example-host-a","last_seen":100}]`))
+		_, _ = w.Write([]byte(`[` +
+			`{"session_id":"pod","title":"planner","machine_id":"example-listener","host":"example-pod-a","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"box","title":"reviewer","machine_id":"example-hub","host":"example-box","last_seen":100}]`))
 	}))
 	defer listener.Close()
 
@@ -76,128 +81,14 @@ func TestAgentsReportsHostFromListener(t *testing.T) {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
 	rows := decodeBody[[]map[string]any](t, response)
-	if rows[0]["machine_id"] != "example-listener" {
-		t.Fatalf("machine_id = %v, want the routing listener's own machine unchanged", rows[0]["machine_id"])
+	if len(rows) != 2 {
+		t.Fatalf("rows = %v, want the two sessions", rows)
 	}
-	if rows[0]["host"] != "example-host-a" {
-		t.Fatalf("host = %v, want the listener-reported host", rows[0]["host"])
+	if rows[0]["session_id"] != "pod" || rows[0]["machine_label"] != "example-devpods" || rows[0]["host"] != "example-pod-a" {
+		t.Fatalf("labelled row = %v, want machine_label example-devpods beside host example-pod-a", rows[0])
 	}
-}
-
-// A listener that predates the "host" field answers with none; Dispatch must still show a
-// machine rather than an empty one during a partial rollout.
-func TestAgentsFallsBackToMachineIDWhenListenerReportsNoHost(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","last_seen":100}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	if rows[0]["host"] != "example-listener" {
-		t.Fatalf("host = %v, want the machine_id fallback", rows[0]["host"])
-	}
-}
-
-// tmuxPlaceWire is the ten-member place object, written once on this side of the wire. The same
-// literal is parsed through the Agent contract in packages/contracts/src/dispatch-api.test.ts
-// ("carries a session's whole tmux place"), so the two sides can only agree on these names: a
-// member renamed, added or dropped in Go alone fails the key-set assertion below, and one
-// renamed in TypeScript alone fails that file's typecheck. Keep the two literals identical.
-const tmuxPlaceWire = `{` +
-	`"socket":"/tmp/tmux-1000/default",` +
-	`"server_pid":"4242",` +
-	`"session_name":"legion",` +
-	`"window_id":"@7",` +
-	`"window_index":3,` +
-	`"window_name":"infra-883",` +
-	`"pane_id":"%12",` +
-	`"pane_index":1,` +
-	`"layout":"a1b2,180x44,0,0,7",` +
-	`"zoomed":true` +
-	`}`
-
-// GET /api/v1/agents carries a session's tmux place from the listener untouched, member for
-// member and name for name: the pages that draw a machine's panes read these names and nothing
-// else, so a key answered under another name draws nothing and raises no error anywhere.
-func TestAgentsTmuxPlaceIsAnsweredMemberForMember(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","last_seen":100,"tmux_place":` + tmuxPlaceWire + `}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	answered, named := rows[0]["tmux_place"].(map[string]any)
-	if !named {
-		t.Fatalf("row = %v, want a tmux_place object", rows[0])
-	}
-	var sent map[string]any
-	if err := json.Unmarshal([]byte(tmuxPlaceWire), &sent); err != nil {
-		t.Fatalf("decode the place the listener sent: %v", err)
-	}
-	if !reflect.DeepEqual(answered, sent) {
-		t.Fatalf("tmux_place = %v, want the listener's place unchanged: %v", answered, sent)
-	}
-}
-
-// A session in no pane - one in Kubernetes, or any process started outside tmux - must be
-// answered with no tmux_place key at all, so a cluster that runs no tmux pays no bytes per row
-// and a reader never takes an empty place for a pane.
-func TestAgentsTmuxPlaceIsAbsentForASessionOutsideTmux(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","host":"example-host-a","last_seen":100}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	if _, named := rows[0]["tmux_place"]; named {
-		t.Fatalf("row = %v, want no tmux_place key for a session outside tmux", rows[0])
-	}
-}
-
-// A listener that predates the field names no place for any session, and its rows must be
-// answered exactly as they are today: no tmux_place key, and every other field untouched.
-func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","dir":"/w/planner","machine_id":"example-listener","roles":["planner"],"capabilities":["btw"],"last_seen":100,"state":"live"}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	want := map[string]any{
-		"session_id":    "a",
-		"title":         "planner",
-		"dir":           "/w/planner",
-		"machine_id":    "example-listener",
-		"host":          "example-listener",
-		"roles":         []any{"planner"},
-		"capabilities":  []any{"btw"},
-		"last_seen":     float64(100),
-		"state":         "live",
-		"open_asks":     float64(0),
-		"last_activity": nil,
-	}
-	if !reflect.DeepEqual(rows[0], want) {
-		t.Fatalf("row = %v, want the answer this release already gives: %v", rows[0], want)
+	if label, named := rows[1]["machine_label"]; named {
+		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
 	}
 }
 
@@ -213,8 +104,6 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// TEST-2's open ask on a closed issue is what a close by a release older than the withdrawal
-	// leaves during a roll, until the repair withdraws it: the counts still leave it out.
 	for _, query := range []string{
 		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values ('TEST-1', 'TEST', 1, 'Test issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
@@ -289,16 +178,20 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 		"body": "hi", "delivery": "btw",
 		"actor": map[string]string{"kind": "session", "id": "s2"},
 	})
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), codeScopeRequired)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
-	for name, envoyURL := range map[string]string{"refused": "http://127.0.0.1:1", "unconfigured": ""} {
+	for name, envoyURL := range map[string]func(t *testing.T) string{
+		"refused":      func(t *testing.T) string { return "http://" + testport.Refused(t) },
+		"unconfigured": func(*testing.T) string { return "" },
+	} {
 		t.Run(name, func(t *testing.T) {
-			response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+			t.Parallel()
+			response := dispatchRequest(t, agentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())
 			}
@@ -306,7 +199,24 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	}
 }
 
-// agentIDs reads GET /api/v1/agents and answers the session ids it lists, in its order.
+// A listener URL holding a made-up token as its user name, with nothing listening: the agents
+// list answers 503 ENVOY_UNAVAILABLE carrying the fetch's error, and that answer, which any API
+// caller reads, holds no part of the token, though net/http's error quotes the request URL with
+// only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
+func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpEnvoyToken0123"
+	envoyURL := "http://" + token + "@" + testport.Refused(t)
+	response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	body := response.Body.String()
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) {
+		t.Fatalf("status %d: %s, want 503 ENVOY_UNAVAILABLE", response.Code, body)
+	}
+	if strings.Contains(body, token[:10]) {
+		t.Errorf("the 503 answer %s holds part of the token", body)
+	}
+}
+
 func agentIDs(t *testing.T, handler http.Handler) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
@@ -323,8 +233,6 @@ func agentIDs(t *testing.T, handler http.Handler) []string {
 	return ids
 }
 
-// sessionsListener is a listener whose GET /v1/sessions answers the JSON list answer. calls counts
-// the requests that reached it.
 func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.Int32) {
 	t.Helper()
 	calls = &atomic.Int32{}
@@ -336,7 +244,7 @@ func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.In
 		calls.Add(1)
 		_, _ = w.Write([]byte(answer))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL, calls
 }
 
@@ -348,8 +256,7 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	// A minute, not the deployment's five seconds, so a slow machine's reads stay inside it.
-	served.rosters.ttl = time.Minute
+	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
 
@@ -372,14 +279,14 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 // A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE with the fetch's own
 // error, and is asked once within the silence window: the second list answers the kept failure
 // without asking again. A list after the window asking the listener again is the cache's own
-// rule (issue_route_status_cache_test.go). The window is a minute, so a loaded machine's second
-// list still lands inside it.
+// rule (issue_route_status_cache_test.go). The window is pastTheRun, so it never closes during the
+// run however slow the machine's second list is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	roster.down.Store(true)
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	served.rosters.ttl, served.rosters.silenceTTL = time.Minute, time.Minute
+	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	before := roster.lookups.Load()
 
 	for read := 1; read <= 2; read++ {
@@ -408,7 +315,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		{"session_id":"c","title":"newest","machine_id":"box-c","last_seen":300}
 	]`)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
-	served.rosters.ttl = time.Minute
+	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 
 	const readers = 8
@@ -430,7 +337,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		}()
 	}
 	close(start)
-	done.Wait()
+	testwait.Returns(t, "the concurrent agents lists and issue reads to return", done.Wait)
 
 	type agentRow struct {
 		SessionID string `json:"session_id"`
@@ -490,7 +397,6 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	}()
 	awaitCalls(t, calls, 1)
 	cancel()
-	// The fetch is held until the release below, so a list that waited on it would never answer.
 	testwait.Receive(t, "the agents list to answer once its request ended", answered)
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
@@ -516,7 +422,6 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	listenerURL, _ := sessionsListener(t, `[{"session_id":"ses-live","title":"worker","last_seen":100}]`)
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
-	// The process's lifetime has already ended: the server is draining after a shutdown.
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
 	register(mux, lifetime, Deps{Store: database, Identity: headerIdentity(database), Envoy: envoy.New(listenerURL)})
@@ -528,8 +433,6 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	}
 }
 
-// answerListRefilling writes the listener's refusal of a list it cannot serve (cmd/listener
-// writeListRefilling), with the given Retry-After ("" sends none).
 func answerListRefilling(w http.ResponseWriter, retryAfter string) {
 	if retryAfter != "" {
 		w.Header().Set("Retry-After", retryAfter)
@@ -539,8 +442,6 @@ func answerListRefilling(w http.ResponseWriter, retryAfter string) {
 	})
 }
 
-// requireEnvoyRefilling requires Dispatch's refilling answer: 503 with the given Retry-After and
-// exactly the ENVOY_REFILLING body.
 func requireEnvoyRefilling(t *testing.T, response *httptest.ResponseRecorder, retryAfter string) {
 	t.Helper()
 	want := map[string]string{"code": "ENVOY_REFILLING", "error": "The agent list is refilling. Try again in a moment."}
@@ -569,7 +470,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			answerListRefilling(w, retryAfter)
 		}))
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		response := dispatchRequest(t, agentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice")
 		requireEnvoyRefilling(t, response, want)
 	}
@@ -578,7 +479,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		w.Header().Set("Retry-After", "1")
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
 	}))
-	t.Cleanup(plain.Close)
+	testcleanup.Add(t, plain.Close)
 	response := dispatchRequest(t, agentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a 503 without the refilling code: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())

@@ -1,11 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_enroll_test.go
-//
-// `enroll --pod` against a projected token file and a fake broker: what the pod reads, what it
-// sends the broker, what it writes, and what it says when the file, the token or the broker
-// refuses it. The broker here is servePodBroker (pod_broker_test.go), which records the token
-// login, the enrollment and the renewal this mode makes.
 package main
 
 import (
@@ -18,23 +12,22 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEnrolAPodFromItsProjectedToken: the whole of a pod's enrollment. It logs in with the token
-// its projected file holds, enrols kind pod under the pod UID that token's own claims name,
-// carrying the token again and a launcher proof, writes key.pem and enrollment into --out, prints
-// the enrollment id alone on stdout and names the renewer on stderr. Run again on the same
-// directory it reuses key.pem, so the enrollment the broker holds live for that key is the one it
-// gets back, and it renews that lease.
 func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:42).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:46).
 	token := fakePodToken(t, testPodAccount, testPodUID)
 	tokenFile := writePodToken(t, token)
 	broker, calls := servePodBroker(t, "enrollment-of-the-pod")
@@ -49,11 +42,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if got := strings.TrimSpace(stdout.String()); got != "enrollment-of-the-pod" {
 		t.Fatalf("stdout = %q, want the enrollment id alone", stdout.String())
 	}
-	// The key directory is part of the command because renew reads AGENT_SECRETS_KEY_DIR and
-	// never --out. Only the shape of the line is read here, never the paths in it: both are
-	// shell-quoted, so a temporary directory holding a space or an apostrophe is correctly
-	// printed unlike itself. pod_renew_command_test.go runs the printed line from exactly such
-	// a directory, which is what proves it names the right one.
 	for _, want := range []string{"keep this lease alive with: AGENT_SECRETS_KEY_DIR=", "agent-secrets renew --pod-token-file "} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("stderr %q does not name the next command's %q", stderr.String(), want)
@@ -69,9 +57,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if got[0].body["token"] != token {
 		t.Fatalf("token login sent %q, want the projected token", got[0].body["token"])
 	}
-	// The signed request object is what the real broker verifies and reads --service from, so it
-	// is verified here rather than merely counted (record.VerifyRequestObject, as main_test.go's
-	// fake broker does for a secret request).
 	login, err := record.VerifyRequestObject(got[0].body["request"], broker.URL, time.Minute, time.Now())
 	if err != nil {
 		t.Fatalf("record.VerifyRequestObject(the pod's login request): %v", err)
@@ -98,9 +83,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if enrol.body["pod_token"] != token {
 		t.Fatalf("enrollment pod_token = %q, want the projected token", enrol.body["pod_token"])
 	}
-	// The thumbprint must be the key.pem this run wrote, and the enrollment must be signed by the
-	// login's own key, not by the session key: a broker with the real verifier refuses either
-	// mistake, so both are checked here with that verifier.
 	sessionKey, err := loadKey(filepath.Join(out, keyFile), outKeyFile)
 	if err != nil {
 		t.Fatalf("read the session key the run wrote: %v", err)
@@ -114,8 +96,8 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	}
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return sessionThumbprint, id == "enrollment-of-the-pod", nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: sessionThumbprint}, id == "enrollment-of-the-pod", nil
 		},
 		LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 			return login.Thumbprint, id == "credential-for-the-pod", nil
@@ -175,8 +157,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if renew.body["pod_token"] != token {
 		t.Fatalf("renewal pod_token = %q, want the projected token", renew.body["pod_token"])
 	}
-	// The renewal is the session key's own proof, naming the enrollment; the launcher key signs
-	// nothing after the enrollment.
 	renewal, err := verifier.Verify(context.Background(), renew.proof, http.MethodPost, broker.URL+"/v1/enrollments/enrollment-of-the-pod/renew", time.Now())
 	if err != nil {
 		t.Fatalf("verify the renewal's session proof: %v", err)
@@ -186,11 +166,31 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	}
 }
 
-// TestPodUsageRefusals: every way of naming the pod form wrongly is exit 2, and says what is
-// missing or which two flags cannot be given together. With neither mode the refusal names both,
-// so a pod that forgot --pod is told the mode exists.
+func TestAPodWithNoServiceLogsInAsAPersonsPod(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv below).
+	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
+	broker, calls := servePodBroker(t, "enrollment-of-the-person-pod")
+	t.Setenv("AGENT_SECRETS_URL", broker.URL)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := cmdEnroll([]string{"--pod", "--pod-token-file", tokenFile}, &stdout, &stderr); code != 0 {
+		t.Fatalf("enroll --pod with no --service: exit %d, stderr %q", code, stderr.String())
+	}
+	got := calls()
+	if len(got) != 2 || got[0].path != "/v1/launcher-credentials/token" {
+		t.Fatalf("broker calls = %+v, want the token login then the enrollment", got)
+	}
+	login, err := record.VerifyRequestObject(got[0].body["request"], broker.URL, time.Minute, time.Now())
+	if err != nil {
+		t.Fatalf("record.VerifyRequestObject(the pod's login request): %v", err)
+	}
+	if len(login.Details) != 1 || login.Details[0].Service != podperson.LoginService {
+		t.Fatalf("login request details = %+v, want one launcher_credential detail of the service %q", login.Details, podperson.LoginService)
+	}
+}
+
 func TestPodUsageRefusals(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:216).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:220).
 	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
 	broker, calls := servePodBroker(t, "never-reached")
 	for _, tc := range []struct {
@@ -202,12 +202,9 @@ func TestPodUsageRefusals(t *testing.T) {
 		{"no mode at all", nil, nil, "--pod"},
 		{"no mode at all names the helper", nil, nil, "--helper is required"},
 		{"--pod with --helper", []string{"--pod", "--helper", "--service", testPodService}, nil, "mutually exclusive"},
-		{"--pod with no service", []string{"--pod", "--pod-token-file", tokenFile}, nil, "--service"},
 		{"--pod with no token file", []string{"--pod", "--service", testPodService, "--pod-token-file", ""}, nil, "--pod-token-file"},
 		{"--pod with no key dir", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_KEY_DIR": ""}, "--out"},
 		{"--pod with no broker URL", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_URL": ""}, brokerURLVar},
-		// --helper's three, each refused by name rather than silently ignored, as --helper
-		// itself is beside --pod.
 		{"--pod with --runtime-id", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--runtime-id", "pod-1"}, nil, "--runtime-id is --helper's"},
 		{"--pod with --thumbprint", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--thumbprint", "tp"}, nil, "--thumbprint is --helper's"},
 		{"--pod with --session-id", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--session-id", "s-1"}, nil, "--session-id is --helper's"},
@@ -232,11 +229,8 @@ func TestPodUsageRefusals(t *testing.T) {
 	}
 }
 
-// TestAPodTokenFileThatCannotBeReadIsNamed: a pod whose projected token file is missing or blank
-// exits 1 naming the file by its flag, --pod-token-file, and not by its path, and asks the broker
-// nothing — a blank file is never sent as a token.
 func TestAPodTokenFileThatCannotBeReadIsNamed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:245).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:249).
 	missing := filepath.Join(t.TempDir(), "absent")
 	blank := writePodToken(t, "")
 	for name, path := range map[string]string{"a missing file": missing, "an empty file": blank} {
@@ -258,12 +252,8 @@ func TestAPodTokenFileThatCannotBeReadIsNamed(t *testing.T) {
 	}
 }
 
-// TestAPodTokenBoundToNoPodIsNamed: a token `kubectl create token` mints names no pod, so it
-// enrols nothing — the broker lets a login enrol only the pod its own token is bound to. The
-// refusal says so before anything is asked of the broker, rather than arriving as a 403 the
-// operator has to decode.
 func TestAPodTokenBoundToNoPodIsNamed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:269).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:273).
 	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, ""))
 	broker, calls := servePodBroker(t, "never-reached")
 	t.Setenv("AGENT_SECRETS_URL", broker.URL)
@@ -281,10 +271,8 @@ func TestAPodTokenBoundToNoPodIsNamed(t *testing.T) {
 	}
 }
 
-// TestNotAJWTInThePodTokenFileIsNamed: a file holding something that is not a JWT at all is named
-// as such, not sent to the broker to be refused there.
 func TestNotAJWTInThePodTokenFileIsNamed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:290).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:294).
 	tokenFile := writePodToken(t, "not-a-jwt")
 	broker, calls := servePodBroker(t, "never-reached")
 	t.Setenv("AGENT_SECRETS_URL", broker.URL)
@@ -300,12 +288,8 @@ func TestNotAJWTInThePodTokenFileIsNamed(t *testing.T) {
 	}
 }
 
-// TestARefusedPodLoginExitsAndNamesTheIdentity: a refusal names which pod was refused — its
-// ServiceAccount and its UID — with the HTTP status, the broker's code and message, and never the
-// token itself. POD_SELF_ENROLL_ONLY is what a login bound to another pod, or to none, is
-// answered.
 func TestARefusedPodLoginExitsAndNamesTheIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:320).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:324).
 	token := fakePodToken(t, testPodAccount, testPodUID)
 	tokenFile := writePodToken(t, token)
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -332,12 +316,8 @@ func TestARefusedPodLoginExitsAndNamesTheIdentity(t *testing.T) {
 	}
 }
 
-// TestARefusedPodLoginBesideAnAddressThatIsNotCleanPrintsItsStatusAlone: beside an
-// AGENT_SECRETS_URL that carries a credential, the refusal line still names the pod and the HTTP
-// status, and none of what the answerer wrote - the words, which repeat that credential, or the
-// code - since whoever answers at that address can fill any of them with it.
 func TestARefusedPodLoginBesideAnAddressThatIsNotCleanPrintsItsStatusAlone(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:353).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:357).
 	token := fakePodToken(t, testPodAccount, testPodUID)
 	tokenFile := writePodToken(t, token)
 	var words string
@@ -367,14 +347,8 @@ func TestARefusedPodLoginBesideAnAddressThatIsNotCleanPrintsItsStatusAlone(t *te
 	}
 }
 
-// TestARefusedEnrolmentLeavesTheRefusalBesideTheKey: a pod whose enrolment the broker refuses
-// keeps its key — a new key while the old enrollment is live is ALREADY_ENROLLED — and that
-// leaves the one state a later call cannot read on its own: key.pem with no enrollment, which
-// selectSigner reaches on the key alone and then finds no id for. So the refusal is written
-// into enrollment.error beside the key, and a later `agent-secrets` call says what the broker
-// said. A re-run that succeeds takes that file away again.
 func TestARefusedEnrolmentLeavesTheRefusalBesideTheKey(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:404); it signals the test process or changes its signal handling (main.buildSigner, main.buildChainSigner, main.selectSigner, main.signerChain, main.machineChainSource, main.registerMachine, main.registerMachineSession, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.buildSigner, main.buildChainSigner, main.selectSigner, main.signerChain, main.machineChainSource, main.registerMachine, main.registerMachineSession, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:408).
 	token := fakePodToken(t, testPodAccount, testPodUID)
 	tokenFile := writePodToken(t, token)
 	out := t.TempDir()
@@ -425,7 +399,6 @@ func TestARefusedEnrolmentLeavesTheRefusalBesideTheKey(t *testing.T) {
 		t.Fatalf("%s holds the pod's token", enrollmentErrorFile)
 	}
 
-	// What a later call now says: the broker's refusal, not a missing file.
 	if _, _, err := buildSigner(io.Discard); err == nil ||
 		!strings.Contains(err.Error(), enrollmentErrorFile) || !strings.Contains(err.Error(), "POD_SELF_ENROLL_ONLY") {
 		t.Fatalf("a later call after a refused enrolment = %v; want it to name %s and what the broker said", err, enrollmentErrorFile)
@@ -445,14 +418,8 @@ func TestARefusedEnrolmentLeavesTheRefusalBesideTheKey(t *testing.T) {
 	}
 }
 
-// TestTwoRunsOnOneDirectoryTakeTurns: a pod can run `enroll --pod` more than once over one key
-// directory, and without the lock the second logs in again — moving the launcher credential the
-// first is still enrolling under — and the two race over key.pem and enrollment. The lock is the
-// only thing holding that off, and nothing else in this package exercises it. Four runs at once
-// on one directory must leave one key, one enrollment id, and must not have made four logins
-// race: each run either made the enrollment or got that same one back.
 func TestTwoRunsOnOneDirectoryTakeTurns(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:459).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_enroll_test.go:463).
 	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
 	broker, calls := servePodBroker(t, "enrollment-of-the-pod")
 	out := filepath.Join(t.TempDir(), "keys")
@@ -486,8 +453,6 @@ func TestTwoRunsOnOneDirectoryTakeTurns(t *testing.T) {
 	if id, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || id != "enrollment-of-the-pod" {
 		t.Fatalf("the enrollment file = %q (%v), want the one id", id, err)
 	}
-	// One key, so the enrollment every run got back is the one that key holds: the first run
-	// wrote it and the rest reused it rather than writing their own.
 	thumbprints := map[string]bool{}
 	for _, call := range calls() {
 		if call.path == "/v1/enrollments" {
@@ -496,5 +461,145 @@ func TestTwoRunsOnOneDirectoryTakeTurns(t *testing.T) {
 	}
 	if len(thumbprints) != 1 {
 		t.Fatalf("the runs enrolled %d keys, want one: the lock did not serialize them", len(thumbprints))
+	}
+}
+
+func TestEnrollPodWaitsOutA503sRetryAfter(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv in its rows).
+	const enrollmentID = "enrollment-of-the-pod"
+	const login, enrolment, renewal = "/v1/launcher-credentials/token", "/v1/enrollments", "/v1/enrollments/" + enrollmentID + "/renew"
+	fixture := unreadablekeysettest.Read(t).JSONRoute
+	start := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
+	token := fakePodToken(t, testPodAccount, testPodUID)
+	for _, row := range []struct {
+		name     string
+		outage   podBrokerOutage
+		enrolled bool
+		wait     time.Duration
+	}{
+		{"login", podBrokerOutage{login, fixture.Asking("5"), 1}, false, 5 * time.Second},
+		{"enrolment", podBrokerOutage{enrolment, fixture.Asking("5"), 1}, false, 5 * time.Second},
+		{"renewal", podBrokerOutage{renewal, fixture.Asking("5"), 1}, true, 5 * time.Second},
+		{"90 s", podBrokerOutage{login, fixture.Asking("90"), 1}, false, time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := clocktest.New(start)
+			broker, calls := servePodBroker(t, enrollmentID, podBrokerClock(fake.Now), podBrokerOutages(row.outage))
+			t.Setenv("AGENT_SECRETS_URL", broker.URL)
+			tokenFile := writePodToken(t, token)
+			out := t.TempDir()
+			if row.enrolled {
+				if code, _, stderr, waits := enrolPodOnFakeClock(t, fake, tokenFile, out); code != 0 || len(waits) != 0 {
+					t.Fatalf("the first run = exit %d after waits %v, stderr %q; want it to enrol the key at once", code, waits, stderr)
+				}
+			}
+			earlier := len(calls())
+			code, stdout, stderr, waits := enrolPodOnFakeClock(t, fake, tokenFile, out)
+			if code != 0 || strings.TrimSpace(stdout) != enrollmentID {
+				t.Fatalf("enroll --pod through a 503 asking %s = exit %d, stdout %q, stderr %q; want the enrollment id", row.outage.answer.RetryAfter, code, stdout, stderr)
+			}
+			if !slices.Equal(waits, []time.Duration{row.wait}) {
+				t.Fatalf("the run waited %v on its clock through a 503 asking %s s, want %v", waits, row.outage.answer.RetryAfter, []time.Duration{row.wait})
+			}
+			var asked []podCall
+			for _, call := range calls()[earlier:] {
+				if call.path == row.outage.path {
+					asked = append(asked, call)
+				}
+			}
+			if len(asked) != 2 {
+				t.Fatalf("the run asked %s %d times, want twice: the 503, then once its wait had passed", row.outage.path, len(asked))
+			}
+			if gap := asked[1].at.Sub(asked[0].at); gap < row.wait {
+				t.Fatalf("the run asked %s again %s after the 503 on its clock, want no sooner than %s", row.outage.path, gap, row.wait)
+			}
+			if asked[1].body["request"] == asked[0].body["request"] && asked[1].proof == asked[0].proof {
+				t.Fatalf("the run sent %s again with the first try's signed request object and proof", row.outage.path)
+			}
+			if id, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || id != enrollmentID {
+				t.Fatalf("the enrollment file = %q (%v), want the enrollment id", id, err)
+			}
+		})
+	}
+	t.Run("bounded", func(t *testing.T) {
+		fake := clocktest.New(start)
+		broker, calls := servePodBroker(t, enrollmentID, podBrokerClock(fake.Now),
+			podBrokerOutages(podBrokerOutage{login, fixture.Asking("5"), 2}, podBrokerOutage{enrolment, fixture.Asking("5"), 0}))
+		t.Setenv("AGENT_SECRETS_URL", broker.URL)
+		out := t.TempDir()
+		code, stdout, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
+		if code != 1 || stdout != "" {
+			t.Fatalf("enroll --pod through a broker answering 503 every time = exit %d, stdout %q, stderr %q; want exit 1 and no enrollment id", code, stdout, stderr)
+		}
+		tried := fake.Now().Sub(start)
+		if tried != podOutageBudget-5*time.Second || len(waits) != 23 {
+			t.Fatalf("the run waited %v and ended %s after it began on its clock, want 23 waits of 5 s, ending 5 s short of the %s budget", waits, tried, podOutageBudget)
+		}
+		logins, enrolments := 0, 0
+		for _, call := range calls() {
+			switch call.path {
+			case login:
+				logins++
+			case enrolment:
+				enrolments++
+			}
+		}
+		if logins != 3 || enrolments != 22 {
+			t.Fatalf("the broker was asked %d logins and %d enrolments, want 3 and 22, all in the one budget", logins, enrolments)
+		}
+		recorded, err := os.ReadFile(filepath.Join(out, enrollmentErrorFile))
+		if err != nil {
+			t.Fatalf("read %s: %v", enrollmentErrorFile, err)
+		}
+		if strings.TrimSpace(string(recorded)) != strings.TrimSpace(stderr) {
+			t.Fatalf("%s holds %q, want the line stderr printed, %q", enrollmentErrorFile, recorded, stderr)
+		}
+		for _, words := range []string{
+			"could not enrol: the broker could not check the pod's token, because its issuer's discovery document or key set could not be read",
+			"HTTP 503 ISSUER_UNAVAILABLE",
+			"tried for 1m55s, and the wait of 5s the broker asked for runs past the 2m0s",
+		} {
+			if !strings.Contains(stderr, words) {
+				t.Errorf("stderr %q does not say %q", stderr, words)
+			}
+		}
+		if strings.Contains(strings.ToLower(stderr), "refus") {
+			t.Errorf("stderr %q reads as a refusal of the pod, which the broker never made", stderr)
+		}
+		if exists(filepath.Join(out, enrollmentFile)) {
+			t.Fatal("the run wrote an enrollment file though the broker enrolled nothing")
+		}
+	})
+}
+
+func enrolPodOnFakeClock(t *testing.T, fake *clocktest.Fake, tokenFile, out string) (code int, stdout, stderr string, waits []time.Duration) {
+	t.Helper()
+	var runOut, runErr bytes.Buffer
+	exited := make(chan int, 1)
+	go func() {
+		exited <- enrolPod(fake, testPodService, tokenFile, out, podProjects{}, brokerBaseURL(), "agent-secrets enroll", &runOut, &runErr)
+	}()
+	type step struct {
+		exited bool
+		code   int
+		until  time.Time
+	}
+	for {
+		next := testwait.Until(t, "enroll --pod to arm a wait on its clock or to exit", func() (step, bool) {
+			select {
+			case code := <-exited:
+				return step{exited: true, code: code}, true
+			default:
+			}
+			if armed := fake.Armed(); len(armed) > 0 {
+				return step{until: armed[0]}, true
+			}
+			return step{}, false
+		})
+		if next.exited {
+			return next.code, runOut.String(), runErr.String(), waits
+		}
+		waits = append(waits, next.until.Sub(fake.Now()))
+		fake.Set(next.until)
 	}
 }

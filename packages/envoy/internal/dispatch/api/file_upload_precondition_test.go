@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,27 +11,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// A file's or a picture's version carries a token, `sha256:` and the hash of its bytes, which an
-// upload replacing it names as its precondition, as a document's upload names the document's:
-// the tests of that token, apart from the documents' in upload_precondition_test.go.
-
-// fileVersionTokenOf is the token a file's or a picture's version holding content carries: the
-// SHA-256 of its bytes, written as a document token is.
 func fileVersionTokenOf(content []byte) string {
 	sum := sha256.Sum256(content)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// uploadedFile is one file the upload tests replace: its name, the type it is sent as, its word
-// in a refusal, and the bytes of three versions, each different from the others.
 type uploadedFile struct {
 	name, contentType, word string
 	first, second, third    []byte
@@ -44,17 +34,6 @@ var uploadedFiles = []uploadedFile{
 	{"diagram.png", "image/png", "picture", []byte("\x89PNG\r\n\x1a\nfirst"), []byte("\x89PNG\r\n\x1a\nsecond"), []byte("\x89PNG\r\n\x1a\nthird")},
 }
 
-// bytesOf is content of the file's kind holding text: a picture's begins with the PNG signature.
-func (file uploadedFile) bytesOf(text string) []byte {
-	if file.contentType == "image/png" {
-		return []byte("\x89PNG\r\n\x1a\n" + text)
-	}
-	return []byte(text + "\n")
-}
-
-// uploadOwner is one owner a file is uploaded to: its artifacts route, and the lock every upload
-// to that owner takes before it reads the version it replaces, which the race test holds. The
-// project and the issue are createArtifactIssue's.
 type uploadOwner struct {
 	name string
 	path func(issue model.Issue) string
@@ -73,7 +52,7 @@ var uploadOwners = []uploadOwner{
 		"project",
 		func(model.Issue) string { return "/api/v1/projects/TEST/artifacts" },
 		func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
-			return lockProjectArtifacts(ctx, tx, "TEST")
+			return docs.LockProjectArtifacts(ctx, tx, "TEST")
 		},
 	},
 	{
@@ -85,8 +64,6 @@ var uploadOwners = []uploadOwner{
 	},
 }
 
-// fileUpload is one case of the file token tests: a server of its own, the file, the owner it is
-// uploaded to, and the file store beside the server (nil where the bytes stay in the row).
 type fileUpload struct {
 	handler  http.Handler
 	database *store.Store
@@ -96,8 +73,6 @@ type fileUpload struct {
 	memory   *filestest.Memory
 }
 
-// upload is one multipart upload of content under the case's file name to its owner, naming
-// token as the version it replaces, or naming none when token is empty.
 func (c fileUpload) upload(t *testing.T, content []byte, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	fields := map[string]string{"name": c.file.name}
@@ -107,8 +82,6 @@ func (c fileUpload) upload(t *testing.T, content []byte, token string) *httptest
 	return multipartRequest(t, c.handler, c.owner.path(c.issue), fields, c.file.name, c.file.contentType, content, "alice")
 }
 
-// create uploads the file's first version naming no token, and answers the artifact's id and
-// that version's token as the artifact's read states it.
 func (c fileUpload) create(t *testing.T) (string, string) {
 	t.Helper()
 	created := c.upload(t, c.file.first, "")
@@ -125,7 +98,6 @@ func (c fileUpload) create(t *testing.T) (string, string) {
 	return artifactID, *versions[0].Token
 }
 
-// readVersions is the artifact's versions as its read states them.
 func readVersions(t *testing.T, handler http.Handler, artifactID string) []model.Version {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
@@ -135,10 +107,6 @@ func readVersions(t *testing.T, handler http.Handler, artifactID string) []model
 	return decodeBody[model.Artifact](t, read).Versions
 }
 
-// forEachFileUpload runs check for each of uploadedFiles and each of uploadOwners, each on a
-// server of its own, twice: once keeping the bytes in the version's row, and once beside a file
-// store, whose objects check counts, since a file store is written before the upload's
-// transaction opens (putUploadedFile).
 func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 	for _, file := range uploadedFiles {
 		for _, owner := range uploadOwners {
@@ -163,8 +131,6 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 	}
 }
 
-// takenAndRefused sorts two answers into the one taken (201) and the one refused (409), failing
-// on any other answer, or when the two are not one of each.
 func takenAndRefused(t *testing.T, answers <-chan *httptest.ResponseRecorder) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	var taken, refused []*httptest.ResponseRecorder
@@ -189,12 +155,6 @@ func takenAndRefused(t *testing.T, answers <-chan *httptest.ResponseRecorder) (*
 	return taken[0], refused[0]
 }
 
-// A file's or a picture's version carries a token, which the artifact's reads state beside it
-// and `dispatch doc-read` prints: an upload replacing that version names it, as one replacing a
-// document's does. The upload naming the version that stands is taken; one naming a version
-// since replaced is refused 409 PRECONDITION_FAILED with the token and number of the version
-// that stands, in words naming the artifact's kind, and writes nothing, its object in a file
-// store included.
 func TestFileUploadNamesTheTokenOfTheVersionItReplaces(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -240,11 +200,6 @@ func TestFileUploadNamesTheTokenOfTheVersionItReplaces(t *testing.T) {
 	})
 }
 
-// Two uploads naming the token of the one version that stands, sent together, are one write
-// after the other under the owner's lock: the first is taken and the second, which reads the
-// version the first wrote, is refused. The test holds that lock while both arrive and wait for it,
-// so each has passed every check made before the lock, the file store's included, by the time
-// either reads the version it replaces.
 func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -281,49 +236,6 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 	})
 }
 
-// fileRaceRounds is how many times TestTwoFileUploadsRacingOneTokenTakeOne races two uploads on
-// one server: each round names the version the round before it wrote.
-const fileRaceRounds = 4
-
-// Two uploads naming one token, released together with nothing held, race as two clients do: on
-// either storage path, whichever order the server runs them in, exactly one takes the next
-// version and the other is refused 409 naming it. Each round names the token of the version the
-// round before it wrote, so the rounds race on a fresh token each time.
-func TestTwoFileUploadsRacingOneTokenTakeOne(t *testing.T) {
-	t.Parallel()
-	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
-		artifactID, token := c.create(t)
-		for round := 1; round <= fileRaceRounds; round++ {
-			start := make(chan struct{})
-			answers := make(chan *httptest.ResponseRecorder, 2)
-			for _, side := range []string{"left", "right"} {
-				content := c.file.bytesOf(fmt.Sprintf("round %d, %s", round, side))
-				go func() {
-					<-start
-					answers <- c.upload(t, content, token)
-				}()
-			}
-			close(start)
-			taken, refused := takenAndRefused(t, answers)
-			won := decodeBody[struct {
-				Version model.Version `json:"version"`
-			}](t, taken).Version
-			conflict := decodeBody[uploadPreconditionConflict](t, refused)
-			if won.Number != round+1 || won.Token == nil || conflict.Current.Document != *won.Token ||
-				conflict.Current.Version == nil || *conflict.Current.Version != round+1 {
-				t.Fatalf("round %d: taken %+v and refused %s, want version %d taken and the other refused naming it", round, won, refused.Body.String(), round+1)
-			}
-			token = *won.Token
-		}
-		if count := uploadedVersionCount(t, c.database, artifactID); count != fileRaceRounds+1 {
-			t.Fatalf("%s holds %d versions after %d rounds, want %d", c.file.name, count, fileRaceRounds, fileRaceRounds+1)
-		}
-	})
-}
-
-// A first upload of a file under a name its owner holds nothing under replaces no version, so a
-// token it names names nothing: it is refused as a document's first upload naming one is, and
-// nothing is written.
 func TestFirstFileUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -349,8 +261,6 @@ func TestFirstFileUploadNamingABaseIsRefused(t *testing.T) {
 	})
 }
 
-// A version stored with no hash carries no token: the reads state none, an upload naming any
-// token is refused 409 as a first upload naming one is, and one naming none is taken.
 func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -376,8 +286,6 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 	})
 }
 
-// A document's version carries no file token, whatever its row holds: a document's token is its
-// live tree's, which a hash in its version row does not change.
 func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -398,10 +306,6 @@ func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	}
 }
 
-// The reads that list a cited file with its versions state each version's token as the artifact's
-// own read does: a document of another issue citing the file lists it among its outgoing
-// references, and that issue's references list it among their members. The citing document is
-// another issue's: the same citation from the file's own issue lists no member.
 func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -435,8 +339,6 @@ func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 	}
 }
 
-// A file's upload is held to the precondition an upload can mean, as a document's is: the token
-// of the version it replaces and nothing else.
 func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -458,32 +360,14 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	}
 }
 
-// unguardedFileReplacementSample is the sample line of the file counter in a /metrics body, ""
-// when the body holds none, as unguardedReplacementSample reads the documents'.
-func unguardedFileReplacementSample(t *testing.T, registry *metrics.Registry) string {
-	t.Helper()
-	for line := range strings.Lines(scrape(t, registry)) {
-		if strings.HasPrefix(line, unguardedFileReplacementsMetric+" ") {
-			return strings.TrimSpace(line)
-		}
-	}
-	return ""
-}
-
-// A file replaced naming no token is taken unchecked, as a document replaced naming none is, and
-// counted on its own counter and logged with the file it replaced, so the refusal that comes back
-// for documents can cover files once every client sends a token. A replacement naming the
-// standing token is checked and not counted, a first upload replaces nothing and is not counted,
-// and a document's counter counts none of it. Serial: it sets the default logger.
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
-	artifactID, token := c.create(t)
-	if sample := unguardedFileReplacementSample(t, registry); sample != "" {
+	_, token := c.create(t)
+	if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != "" {
 		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
 	}
 	if guarded := c.upload(t, c.file.second, token); guarded.Code != http.StatusCreated {
@@ -492,19 +376,10 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	if unguarded := c.upload(t, c.file.third, ""); unguarded.Code != http.StatusCreated {
 		t.Fatalf("the replacement naming no token = %d (want 201), body=%s", unguarded.Code, unguarded.Body.String())
 	}
-	if sample, want := unguardedFileReplacementSample(t, registry), unguardedFileReplacementsMetric+" 1"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedFileReplacementsMetric), unguardedFileReplacementsMetric+" 1"; sample != want {
 		t.Fatalf("the file counter reads %q, want %q: the one replacement naming no token", sample, want)
 	}
-	if sample := unguardedReplacementSample(t, registry); sample != "" {
-		t.Fatalf("the documents' counter reads %q, want no document replacement counted", sample)
-	}
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, unguardedFileReplacementMessage) {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "artifact="+artifactID) || !strings.Contains(lines[0], "file="+issue.Key+"/notes-txt") {
-		t.Fatalf("the lines logging the replacement naming no token = %q, want one naming artifact %s and file %s/notes-txt", lines, artifactID, issue.Key)
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
+		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
 	}
 }

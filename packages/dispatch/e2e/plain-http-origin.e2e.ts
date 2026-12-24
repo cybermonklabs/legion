@@ -1,12 +1,10 @@
+/** @stack real types into the live document over the plain-HTTP origin */
 import { createComment, createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { httpsTarget, plainHttpHost, plainHttpSkipReason } from "./plain-http-origin";
 import { expect, type Page, test } from "./test";
 import { asPlainHttpUser } from "./users";
 
-// Runs only in the `chromium-plain-http` project (e2e/playwright.config.ts, e2e/plain-http-origin.ts):
-// the page's origin is a plain-HTTP host name that is not loopback, so it is no secure context and
-// `crypto.randomUUID` is undefined there. Block ids and Markdown bodies must mint without it.
 const agent = {
   actor: { kind: "session" as const, id: "e2e-plain-http", origin: { tmux: "dispatch:1.9" } },
   as: "agent" as const,
@@ -15,15 +13,8 @@ const typed = "Typed on a plain-HTTP origin.";
 
 test.skip(httpsTarget, plainHttpSkipReason);
 
-// The default context is left signed out: this project's host name resolves only inside Chromium
-// (its `--host-resolver-rules`), and the sign-in behind that option goes through
-// `context.request`, which resolves names in Node and would answer ENOTFOUND (e2e/test.ts,
-// e2e/users.ts). The rows below sign in through a page instead, with `asPlainHttpUser`.
 test.use({ signedIn: false });
 
-/** Each test checks its own origin once its page opens. On a secure origin `crypto.randomUUID`
- * exists and both tests pass with or without the fix, so a fixture that drifted there must fail
- * here, in any run, filtered to one test or not. */
 async function expectPlainHttpOrigin(page: Page): Promise<void> {
   const url = new URL(page.url());
   expect(url.protocol).toBe("http:");
@@ -50,7 +41,6 @@ test("a document opens and takes a new paragraph with no page error", async ({ b
     await expect(connectedDot(page)).toHaveText("connected");
 
     await typeAtEnd(page, typed);
-    // Its own paragraph: a failed Enter leaves the text appended to "Ship it." instead.
     await expect(documentEditor(page).locator("p", { hasText: typed })).toHaveText(typed);
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)

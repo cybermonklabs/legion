@@ -15,64 +15,74 @@ import { MachineLoginsSection } from "./MachineLoginsSection";
 const devbox: LauncherCredentialResp = {
   approved_by: "ada@example.com",
   credential_id: "cred-devbox",
+  dispatch_scopes: null,
   expired: false,
   expires_at: "2026-10-10T12:00:00Z",
   host: "devbox.example.com",
   issued_at: "2026-10-03T12:00:00Z",
   person: null,
+  reason: "",
   service: null,
   subject: null,
 };
 const laptop: LauncherCredentialResp = {
   approved_by: "ada@example.com",
   credential_id: "cred-laptop",
+  dispatch_scopes: null,
   expired: false,
   expires_at: "2026-10-09T08:00:00Z",
   host: "laptop.example.com",
   issued_at: "2026-10-02T08:00:00Z",
   person: null,
+  reason: "",
   service: null,
   subject: null,
 };
-/** A service's login a person approved before services logged in with their own Kubernetes
- *  token, which someone other than the viewer approved: anyone signed in lists and revokes it. */
 const daemon: LauncherCredentialResp = {
   approved_by: "bob@example.com",
   credential_id: "cred-daemon",
+  dispatch_scopes: null,
   expired: false,
   expires_at: "2026-10-10T09:00:00Z",
   host: "cluster.example.com",
   issued_at: "2026-10-03T09:00:00Z",
   person: null,
+  reason: "",
   service: "legion-daemon",
   subject: null,
 };
-/** The devbox's previous login: expired, but a box it started still renews with its own key. */
 const stale: LauncherCredentialResp = {
   approved_by: "ada@example.com",
   credential_id: "cred-stale",
+  dispatch_scopes: null,
   expired: true,
   expires_at: "2026-10-03T11:00:00Z",
   host: "devbox.example.com",
   issued_at: "2026-09-26T11:00:00Z",
   person: null,
+  reason: "",
   service: null,
   subject: null,
 };
-/** A person's pod login: the token login of a pod whose Kubernetes account the broker's
- *  BROKER_POD_OPERATORS maps to ada, the viewer. The broker sets its service, the login service
- *  the account logs in as, and its subject, and names ada as its person. Only ada's list holds it,
- *  and only she may revoke it. */
 const adaPod: LauncherCredentialResp = {
   approved_by: "",
   credential_id: "cred-ada-pod",
+  dispatch_scopes: null,
   expired: false,
   expires_at: "2026-10-03T13:00:00Z",
   host: "people/ada",
   issued_at: "2026-10-03T12:00:00Z",
   person: "ada@example.com",
+  reason: "",
   service: "person-ada",
   subject: "system:serviceaccount:people:ada",
+};
+const adaRolePod: LauncherCredentialResp = {
+  ...adaPod,
+  credential_id: "cred-ada-role-pod",
+  host: "engineering/agent-session",
+  service: "person",
+  subject: "system:serviceaccount:engineering:agent-session",
 };
 
 function renderPage() {
@@ -121,8 +131,6 @@ test("an expired login whose sessions still run is listed and marked so, and Rev
   }
 });
 
-// A machine login's revoke ends every session it enrolled and with them their grants, so a page
-// showing Live grants beside the machine logins drops those grants without a reload.
 test("revoking a machine login refreshes Live grants", async () => {
   const user = userEvent.setup();
   let logins = [devbox];
@@ -184,8 +192,6 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
   const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
     credentials: live,
   }));
-  // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
-  // unit test") says.
   const revokeAnswer = Promise.withResolvers<void>();
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     await revokeAnswer.promise;
@@ -206,7 +212,6 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
         "Revoke the machine login for devbox.example.com? Every agent session it started loses its secrets at once, and the machine needs a new login.",
       ],
     ]);
-    // A mutation calls its function a few microtasks after the click; a timer runs after them all.
     await tick(0);
     expect(revokeMachineLogin).not.toHaveBeenCalled();
 
@@ -273,14 +278,8 @@ test("a service's login someone else approved is listed by its service and its a
   }
 });
 
-// A broker older than token logins sends no `subject` and no `person` at all, so while Dispatch
-// deploys first, a service's login a person approved is shown with its approver and its plain
-// Revoke, never as a token login of `undefined`.
 test("a service's login from a broker that sends no subject is shown as one a person approved", async () => {
   const user = userEvent.setup();
-  // The route table declares `subject` and `person` on every machine login, because the broker
-  // Dispatch relays today sends both; a broker older than the fields sends no such keys at all,
-  // which is what this row is, so the keys are dropped from the value rather than set to anything.
   const fromOlderBroker: LauncherCredentialResp = { ...daemon };
   Reflect.deleteProperty(fromOlderBroker, "subject");
   Reflect.deleteProperty(fromOlderBroker, "person");
@@ -349,10 +348,6 @@ test("a service's token login names its ServiceAccount, and its Revoke says what
   }
 });
 
-// A person's pod login carries a service and a subject, as a service's token login does, and
-// its person besides: the viewer, whose list alone holds it and who alone may revoke it. So it
-// reads as the viewer's own pod, and never as a service's login that anyone signed in may
-// revoke, while a service's token login beside it still reads as the service's.
 test("a person's pod login reads as the viewer's own pod, and its Revoke says the pod logs in again", async () => {
   const user = userEvent.setup();
   const serviceToken: LauncherCredentialResp = {
@@ -363,21 +358,32 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
     subject: "system:serviceaccount:legion-system:legion-daemon-legion",
   };
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [adaPod, serviceToken],
+    credentials: [adaPod, adaRolePod, serviceToken],
   });
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
-    const podRow = (await section.findByText("people/ada (your pod)")).closest("tr") as HTMLElement;
-    expect(
-      within(podRow).getByText(
-        "No one: BROKER_POD_OPERATORS maps system:serviceaccount:people:ada to you"
-      )
-    ).toBeDefined();
+    const region = await screen.findByRole("region", { name: "Machine logins" });
+    const section = within(region);
+    for (const pod of [adaPod, adaRolePod]) {
+      const podRow = (await section.findByText(`${pod.host} (your pod)`)).closest(
+        "tr"
+      ) as HTMLElement;
+      expect(
+        within(podRow).getByText(`No one: your pod's token login, as ${pod.subject}`)
+      ).toBeDefined();
+      confirm.mockClear();
+      await user.click(within(podRow).getByRole("button", { name: "Revoke" }));
+      expect(confirm.mock.calls).toEqual([
+        [
+          `Revoke the machine login for ${pod.host} (your pod)? Every session it started ends at once. The pod logs in again with its token, under a new login, while the broker still lets it act for you, and that new login is yours.`,
+        ],
+      ]);
+    }
     expect(section.queryByText(/person-ada/)).not.toBeInTheDocument();
+    expect(region.textContent).not.toContain("BROKER_POD_OPERATORS");
     const serviceRow = section
       .getByText("legion-daemon on legion-system/legion-daemon-legion")
       .closest("tr") as HTMLElement;
@@ -386,13 +392,6 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
         "No one: system:serviceaccount:legion-system:legion-daemon-legion"
       )
     ).toBeDefined();
-
-    await user.click(within(podRow).getByRole("button", { name: "Revoke" }));
-    expect(confirm.mock.calls).toEqual([
-      [
-        "Revoke the machine login for people/ada (your pod)? Every session it started ends at once. The pod logs in again with its token, under a new login, while the broker's BROKER_SERVICE_LOGINS names its Kubernetes account, and that login is yours while BROKER_POD_OPERATORS maps the account to you.",
-      ],
-    ]);
     expect(revokeMachineLogin).not.toHaveBeenCalled();
   } finally {
     cleanup();
@@ -402,9 +401,6 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
   }
 });
 
-// Two logins of one service from machines reporting one host name read alike but for their
-// credential ids, which every enrollment a login made names: each row shows its own, and Revoke on
-// the row a credential id picks ends that login and no other.
 test("two logins of one service on one host are told apart by their credential ids, and Revoke ends the one picked by its id", async () => {
   const user = userEvent.setup();
   const copy: LauncherCredentialResp = {
@@ -451,6 +447,7 @@ test("a machine login approved on the page joins the list", async () => {
     credentials: live,
   }));
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue({
+    dispatch_scopes: null,
     approver: "ada@example.com",
     decided: null,
     enrollment: null,
@@ -458,6 +455,7 @@ test("a machine login approved on the page joins the list", async () => {
     identifiers: ["devbox.example.com"],
     kind: "launcher_credential",
     lifetime_seconds: 604800,
+    machine_account: null,
     reason: "",
     record_id: "req-1",
     requested_at: "2026-10-03T12:00:00Z",
@@ -465,6 +463,7 @@ test("a machine login approved on the page joins the list", async () => {
     service: null,
     session: { enrollment: null, request: null },
     state: "pending",
+    thumbprint: null,
   });
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockImplementation(
     async () => {
@@ -490,5 +489,92 @@ test("a machine login approved on the page joins the list", async () => {
     getMachineLogins.mockRestore();
     lookupMachineCredential.mockRestore();
     approveCredentialRecord.mockRestore();
+  }
+});
+
+test("a Dispatch sign-in is marked with its approved scopes, an unknown one as its word", async () => {
+  const signIns: LauncherCredentialResp[] = [
+    { ...devbox, credential_id: "cred-dispatch", dispatch_scopes: ["person"] },
+    { ...laptop, credential_id: "cred-newer", dispatch_scopes: ["person", "triage"] },
+    { ...daemon, credential_id: "cred-none", dispatch_scopes: [], service: null },
+  ];
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: signIns,
+  });
+
+  try {
+    renderPage();
+    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const row = (await section.findByText("Dispatch sign-in: Act as you")).closest("tr");
+    expect(within(row as HTMLElement).getByText("devbox.example.com")).toBeDefined();
+    const newer = section.getByText("Dispatch sign-in: Act as you, triage").closest("tr");
+    expect(within(newer as HTMLElement).getByText("laptop.example.com")).toBeDefined();
+    const none = section.getByText("Dispatch sign-in: no scope").closest("tr");
+    expect(within(none as HTMLElement).getByText("cluster.example.com")).toBeDefined();
+  } finally {
+    cleanup();
+    getMachineLogins.mockRestore();
+  }
+});
+
+test("the list says who may revoke a login and what a revoke ends, beside what a sign-in is", async () => {
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: [devbox],
+  });
+
+  try {
+    renderPage();
+    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    for (const words of [
+      "A pod logs in as you when the broker lets it act for you: the broker maps the pod's Kubernetes account to you, or the pod runs in the namespace of a role you hold and its owner label names you.",
+      "Only you may revoke the logins of your machines and your pods, and your Dispatch sign-ins.",
+      "Anyone signed in may revoke a service's login.",
+      "every session it started loses its secrets.",
+      "A Dispatch sign-in writes in Dispatch and works on Envoy as its own session within your projects",
+    ]) {
+      expect(
+        section.getByText(
+          (_, node) => node?.tagName === "P" && (node.textContent ?? "").includes(words)
+        ),
+        words
+      ).toBeDefined();
+    }
+  } finally {
+    cleanup();
+    getMachineLogins.mockRestore();
+  }
+});
+
+test("a Dispatch sign-in's row names its reason, and its Revoke asks about the sign-in", async () => {
+  const user = userEvent.setup();
+  const signIn: LauncherCredentialResp = {
+    ...devbox,
+    credential_id: "cred-dispatch",
+    dispatch_scopes: ["person"],
+    reason: "the release tool",
+  };
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
+    credentials: [signIn],
+  });
+  const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
+  const confirm = spyOn(window, "confirm").mockReturnValue(false);
+
+  try {
+    renderPage();
+    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const row = (await section.findByText("the release tool")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("Dispatch sign-in: Act as you")).toBeDefined();
+    await user.click(within(row).getByRole("button", { name: "Revoke" }));
+    expect(confirm.mock.calls).toEqual([
+      [
+        "Revoke the Dispatch sign-in for devbox.example.com? Its Dispatch sign-in ends at once. The session or tool needs a new approval.",
+      ],
+    ]);
+    expect(revokeMachineLogin).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    confirm.mockRestore();
+    getMachineLogins.mockRestore();
+    revokeMachineLogin.mockRestore();
   }
 });

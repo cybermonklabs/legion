@@ -18,7 +18,13 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { IssueComponentsLine } from "./IssueComponentsLine";
+import {
+  ADD_SOURCE,
+  ADD_SOURCE_PATH,
+  IssueComponentsLine,
+  NO_SOURCE,
+  SOURCES_LOADING,
+} from "./IssueComponentsLine";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -114,11 +120,6 @@ const source: ArchitectureSource = {
   repo: "legion/legion",
 };
 
-// Queries are scoped to this render's container: bun runs every test file in
-// one document, and a sibling file's un-unmounted render would otherwise leak
-// its links into a `screen`-wide role query.
-/** `architecture` is the project's tree, or `undefined` for a project without a source (its
- *  source list is empty). `reasonTree` is the tree the issue read sends of a `none` reason. */
 function renderLine(
   components: IssueComponents,
   architecture: ArchitectureTree | undefined,
@@ -170,20 +171,93 @@ function renderLine(
   };
 }
 
-test("IssueComponentsLine reads Not attached, and stays read-only without an architecture source", async () => {
+test("IssueComponentsLine reads Not attached, and without an architecture source says why it is read-only and links to Settings", async () => {
   const view = renderLine(
     { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     undefined
   );
   try {
-    expect(view.q.getByTestId("issue-components").textContent).toBe("Components:Not attached");
-    expect(view.q.queryByRole("link")).not.toBeInTheDocument();
     await waitFor(() => expect(view.listProjectArchitectureSources).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(view.q.getByTestId("issue-components").textContent).toBe(
+        `Not attached${NO_SOURCE} ${ADD_SOURCE}`
+      )
+    );
+    expect(view.q.getByRole("link", { name: ADD_SOURCE })).toHaveAttribute("href", ADD_SOURCE_PATH);
     expect(
       view.q.queryByRole("button", { name: "Edit components of CORE-7" })
     ).not.toBeInTheDocument();
-    // No source: the tree is never asked for.
     expect(view.getArchitecture).not.toHaveBeenCalled();
+  } finally {
+    view.unmountAll();
+  }
+});
+
+function renderOverSources(read: () => Promise<ArchitectureSource[]>) {
+  const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
+  listProjectArchitectureSources.mockImplementationOnce(read);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <IssueComponentsLine
+          issue={{
+            components: {
+              mode: "inherit",
+              ids: [],
+              unknown: [],
+              reason: null,
+              inherited_from: null,
+            },
+            key: "CORE-7",
+            project: "CORE",
+            status: "todo",
+            title: "Ship",
+          }}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    listProjectArchitectureSources,
+    q: within(view.container),
+    unmountAll: () => {
+      view.unmount();
+      listProjectArchitectureSources.mockRestore();
+    },
+  };
+}
+
+test("while the sources read is out the line says it is loading and offers no control", async () => {
+  const answer = Promise.withResolvers<ArchitectureSource[]>();
+  const view = renderOverSources(() => answer.promise);
+  try {
+    expect(view.q.getByRole("status")).toHaveTextContent(SOURCES_LOADING);
+    expect(view.q.queryByRole("button")).not.toBeInTheDocument();
+    answer.resolve([source]);
+    expect(await view.q.findByRole("button", { name: "Edit components of CORE-7" })).toBeDefined();
+    expect(view.q.queryByText(SOURCES_LOADING)).not.toBeInTheDocument();
+  } finally {
+    view.unmountAll();
+  }
+});
+
+test("a failed source read says Components unavailable with Retry, and a retried answer offers the picker", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArchitectureSource[]>();
+  const view = renderOverSources(() => answer.promise);
+  const { q } = view;
+  try {
+    answer.reject(
+      new NetworkError("/api/v1/projects/CORE/architecture-sources", new Error("offline"))
+    );
+    expect(await q.findByText(/Components unavailable/)).toBeDefined();
+    expect(q.queryByRole("button", { name: "Edit components of CORE-7" })).not.toBeInTheDocument();
+
+    view.listProjectArchitectureSources.mockResolvedValue([source]);
+    await user.click(q.getByRole("button", { name: "Retry" }));
+    expect(await q.findByRole("button", { name: "Edit components of CORE-7" })).toBeDefined();
+    expect(q.queryByText(/Components unavailable/)).not.toBeInTheDocument();
   } finally {
     view.unmountAll();
   }
@@ -222,43 +296,42 @@ test("IssueComponentsLine shows a none attachment with its reason, drawn as the 
     undefined
   );
   try {
-    // The reason draws through the one renderer, which loads its engine on the first body of the
-    // page, so the words arrive a commit after the line.
     await waitFor(() =>
       expect(view.q.getByTestId("issue-components").textContent).toBe(
-        "Components:None — hiring, not code"
+        `None — hiring, not code${NO_SOURCE} ${ADD_SOURCE}`
       )
     );
     expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe("STRONG");
-    expect(view.q.queryByRole("link")).not.toBeInTheDocument();
+    expect(view.q.getAllByRole("link").map((link) => link.textContent)).toEqual([ADD_SOURCE]);
   } finally {
     view.unmountAll();
   }
 });
 
-// The reason is a stored text its writer typed in a box with the reference picker, and the issue
-// read sends the reading the server made of it (`components_reason_tree`): the line draws that
-// tree and parses nothing on the page's thread. The tree reads differently from the markdown
-// beside it, so a line drawn from a parse of the markdown would end `not code` and count a parse.
 test("IssueComponentsLine draws a none attachment's reason from the tree the issue read sends", async () => {
   const reasonTree = displayTree("hiring, **not** code, for now");
   const parses = countEngineParses();
-  const view = renderLine(
-    { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
-    undefined,
-    reasonTree
-  );
   try {
-    await waitFor(() =>
-      expect(view.q.getByTestId("issue-components").textContent).toBe(
-        "Components:None — hiring, not code, for now"
-      )
+    const view = renderLine(
+      { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
+      undefined,
+      reasonTree
     );
-    expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe("STRONG");
-    expect(parses.count()).toBe(0);
+    try {
+      await waitFor(() =>
+        expect(view.q.getByTestId("issue-components").textContent).toBe(
+          `None — hiring, not code, for now${NO_SOURCE} ${ADD_SOURCE}`
+        )
+      );
+      expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe(
+        "STRONG"
+      );
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmountAll();
+    }
   } finally {
     parses.restore();
-    view.unmountAll();
   }
 });
 
@@ -272,15 +345,11 @@ test("with architecture sources the line offers the picker with every source's c
     view.patchIssue.mockResolvedValue({} as never);
     const trigger = await view.q.findByRole("button", { name: "Edit components of CORE-7" });
     expect(trigger.textContent).toBe("Set components");
-    // The header decides editability from the source list alone: the tree (refetched on
-    // every issue event in the project) waits for the picker.
     expect(view.getArchitecture).not.toHaveBeenCalled();
     await user.click(trigger);
     await waitFor(() => expect(view.getArchitecture).toHaveBeenCalledTimes(1));
     const option = await screen.findByRole("option", { name: "dispatch-server · Dispatch server" });
     const listbox = screen.getByRole("listbox", { name: "Components options" });
-    // Both sources' components are offered; the external one is not, since the server
-    // refuses to attach it.
     expect(
       within(listbox)
         .getAllByRole("option")
@@ -288,8 +357,6 @@ test("with architecture sources the line offers the picker with every source's c
     ).toEqual(["dispatch-server · Dispatch server", "infra-cluster · Cluster"]);
     await user.click(option);
     await user.click(screen.getByRole("option", { name: "infra-cluster · Cluster" }));
-    // The picker's own Escape handler sits on the search input, so the press has to reach it:
-    // focusing it directly leaves the open picker as the clicks left it.
     screen.getByRole("combobox", { name: "Search components" }).focus();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
@@ -305,7 +372,7 @@ test("with architecture sources the line offers the picker with every source's c
   }
 });
 
-test("an explicit set naming components of two sources shows each as a bare id chip", () => {
+test("an explicit set naming components of two sources shows each as a bare id chip", async () => {
   const view = renderLine(
     {
       mode: "explicit",
@@ -317,16 +384,16 @@ test("an explicit set naming components of two sources shows each as a bare id c
     tree
   );
   try {
-    expect(view.q.getByTestId("issue-components").textContent).toBe(
-      "Components:dispatch-serverinfra-cluster"
+    await waitFor(() =>
+      expect(view.q.getByTestId("issue-components").textContent).toBe(
+        "dispatch-serverinfra-cluster+"
+      )
     );
   } finally {
     view.unmountAll();
   }
 });
 
-// A save the reader stopped may have been made: the line says so, and that a new save is a press
-// of its own, rather than the stopped write's own words, which are a composer's, of a message.
 test("components the reader stopped say they may have been saved, not a message's words", async () => {
   const view = renderLine(
     { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },

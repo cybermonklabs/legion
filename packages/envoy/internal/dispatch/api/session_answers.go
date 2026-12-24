@@ -1,33 +1,34 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
-	// sessionAnswersWindow is the window GET /api/v1/agents/{session_id}/answers reads when the
-	// request names no since: the 72 hours every agent host carries on each model request.
-	sessionAnswersWindow = 72 * time.Hour
-	// sessionAnswersOldest bounds how far back a since may reach, so one read never walks more
-	// than a week of the events index.
-	sessionAnswersOldest = 7 * 24 * time.Hour
-	// sessionAnswersMaxChars is the largest max_chars the route takes.
+	sessionAnswersWindow   = sessionanswers.Window
+	sessionAnswersOldest   = 7 * 24 * time.Hour
 	sessionAnswersMaxChars = 100_000
 )
 
-// sessionAnswersRoute is the answers read, whose reads routeHandler times for the keyword fill's
-// pause (Deps.AnswersLatency).
-const sessionAnswersRoute = http.MethodGet + " /api/v1/agents/{session_id}/answers"
+const (
+	sessionAnswersRoute   = http.MethodGet + " /api/v1/agents/{session_id}/answers"
+	sessionAnswersV2Route = http.MethodGet + " /api/v2/agents/{session_id}/answers"
+)
 
-// timedAnswersReads serves handler, recording each request into latency from the moment the
-// handler starts to the moment it returns (sessionanswers.Latency.Begin), a panic included, as
-// the access-log line around it times the request.
+const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
+	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
+
 func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		read := latency.Begin()
@@ -36,78 +37,201 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 	}
 }
 
-// listSessionAnswers answers GET /api/v1/agents/{session_id}/answers: what people wrote that
-// Dispatch delivered to one session since the window's start (sessionanswers.List), newest
-// first, with total counting every item in the window. With max_chars the list stops after the
-// item whose words take the running sum past max_chars, in UTF-16 units as an agent host counts
-// its cap: a superset of what fits under the host's cap, and a body bounded at about that cap
-// plus one item.
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	session, err := requestSessionID(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := r.URL.Query()
-	since, err := parseSessionAnswersSince(query, time.Now().UTC())
+	if _, after := query["after"]; after {
+		s.listSessionAnswerChanges(w, r, caller, session, query)
+		return
+	}
+	now := s.clock().Now().UTC()
+	cut, atCut := asof.CutFrom(r.Context())
+	if atCut {
+		now = cut.Time()
+	}
+	since, err := parseSessionAnswersSince(query, now, atCut)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	maxChars, limited, valid := parseQueryInt(query, "max_chars", 1, sessionAnswersMaxChars)
 	if limited && !valid {
-		s.writeHandlerError(w, errorf(http.StatusBadRequest, "INVALID_QUERY",
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
 			"max_chars must be one integer from 1 to %d", sessionAnswersMaxChars))
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since)
-	if err != nil {
-		s.writeHandlerError(w, err)
+	commandOutcomes, declared, valid := parseQueryBool(query, "command_outcomes", false, false)
+	if declared && !valid {
+		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
-	response := model.SessionAnswersResponse{SessionID: session, Since: since, Total: len(items), Items: items}
-	if limited {
-		response.Items = sessionAnswersWithin(items, maxChars)
+	var cursor string
+	if !atCut && !limited {
+		horizon, err := s.sinceHorizon(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, horizon)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		cursor = position.Cursor()
 	}
+	items := []model.SessionAnswer{}
+	if !since.After(now) {
+		viewer, err := s.viewerAt(r.Context(), caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
+				leaveOut(r.Context(), "/items", "/total")
+				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
+				return
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	within := items
+	if limited {
+		within = sessionAnswersWithin(items, maxChars)
+	}
+	response := displaymodel.SessionAnswersResponse{
+		SessionID: session, Since: since, Total: len(items), Items: displaymodel.SessionAnswersWithTrees(within), Cursor: cursor,
+	}
+	trees := wantsDisplayTrees(r)
+	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items, trees); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader := s.readDisplayTrees(r.Context(), trees)
+	shapeSessionAnswers(reader, response.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// parseSessionAnswersSince reads the window's start: the request's one since, an RFC 3339 time no
-// older than sessionAnswersOldest and not after now, or sessionAnswersWindow before now.
-func parseSessionAnswersSince(query url.Values, now time.Time) (time.Time, error) {
+func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.SessionAnswerWithTrees) {
+	if reader == nil {
+		return
+	}
+	for index := range items {
+		item := &items[index]
+		reader.textIn(texttrees.ModeOfKind(item.Kind), &item.TextTree, item.Text)
+		if item.Ask != nil {
+			reader.text(&item.Ask.QuestionTree, item.Ask.Question)
+		}
+		registerSelectedLabels(reader, item.Selected, &item.SelectedTrees)
+	}
+}
+
+func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, query url.Values) {
+	values := query["after"]
+	if len(values) != 1 {
+		writeError(w, r, apicode.InvalidQuery, "after must be one cursor an answers read answered")
+		return
+	}
+	for _, parameter := range []string{"since", "max_chars"} {
+		if _, present := query[parameter]; present {
+			writeError(w, r, apicode.InvalidQuery,
+				"after reads everything that changed since the read that answered its cursor, so it takes no since and no max_chars")
+			return
+		}
+	}
+	after, err := sessionanswers.ParseCursor(values[0])
+	if err != nil {
+		writeError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
+		return
+	}
+	commandOutcomes, declared, valid := parseQueryBool(query, "command_outcomes", false, false)
+	if declared && !valid {
+		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
+		return
+	}
+	answer := displaymodel.SessionAnswersChanges{
+		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
+	}
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	horizon, err := s.sinceHorizon(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	since := s.clock().Now().UTC().Add(-sessionAnswersOldest)
+	viewer, err := s.viewerAt(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
+	if errors.Is(err, sessionanswers.ErrCursorStale) {
+		writeError(w, r, apicode.AnswersCursorStale,
+			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapeSessionAnswers(reader, answer.Changed)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time.Time, error) {
 	values, present := query["since"]
 	if !present {
 		return now.Add(-sessionAnswersWindow), nil
 	}
 	if len(values) != 1 {
-		return time.Time{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "since must be one RFC3339 timestamp")
+		return time.Time{}, errorf(apicode.InvalidQuery, "since must be one RFC3339 timestamp")
 	}
 	since, err := time.Parse(time.RFC3339, values[0])
 	if err != nil {
-		return time.Time{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "since must be an RFC3339 timestamp")
+		return time.Time{}, errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
 	}
-	since = since.UTC()
-	if since.Before(now.Add(-sessionAnswersOldest)) {
-		return time.Time{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "since must be no more than 7 days ago")
+	if atCut {
+		since = since.UTC()
+		if since.Before(now.Add(-sessionAnswersOldest)) {
+			return time.Time{}, errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
+		}
+		return since, nil
 	}
-	if since.After(now) {
-		return time.Time{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "since must not be in the future")
-	}
-	return since, nil
+	return sessionAnswersStart("since", since, now)
 }
 
-// sessionAnswersWithin is items up to and including the one whose words take the running sum
-// past maxChars, or every item when the sum never passes it. An item's words are every word it
-// serves the agent: the person's own text and, on a decline, the sentences Dispatch wrote beside
-// it, which are about 200 units and the whole of a decline the person wrote no note with, so a
-// window of declines would otherwise answer far past what the caller asked for.
+func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+	start = start.UTC()
+	if start.Before(now.Add(-sessionAnswersOldest)) {
+		return time.Time{}, errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
+	}
+	if start.After(now) {
+		return time.Time{}, errorf(apicode.InvalidQuery, "%s must not be in the future", name)
+	}
+	return start, nil
+}
+
 func sessionAnswersWithin(items []model.SessionAnswer, maxChars int) []model.SessionAnswer {
 	sum := 0
 	for index, item := range items {
-		sum += itemblocks.Units16(item.Text) + itemblocks.Units16(item.DispatchWords)
+		sum += text.Units16(item.Text) + text.Units16(item.DispatchWords)
 		if sum > maxChars {
 			return items[:index+1]
 		}

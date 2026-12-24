@@ -14,42 +14,25 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 )
 
-// OMPHome puts in home, a fresh HOME a test runs omp under, the native module omp would otherwise
-// write there on its first run: one .node file of about 123 MiB at the pin, the variant the CPU
-// runs, which omp extracts from its own binary into .omp/natives/<version> under any HOME that
-// lacks it. Oh My Pi reads that directory from elsewhere only under a variable a test would have
-// to set (getNativesDir, @oh-my-pi/pi-natives native/loader-state.js, in this order):
-// PI_NATIVES_DIR or OMP_DOWNLOAD_ROOT, which no pod or pane sets, then an existing
-// $XDG_DATA_HOME/omp, which moves its whole profile, then OMP_CONFIG_ROOT, which moves its whole
-// config root. The file is instead a hardlink to one copy per omp binary under the user's cache
-// directory, so a case writes none of them and its HOME holds nothing of the operator's own
-// ~/.omp. The copy's files are read-only: every test HOME shares their inodes, so a write through
-// one link would reach all.
-//
-// It assumes the test's environment sets none of those variables: a test that sets one reads
-// omp's natives where that variable names, and links them there itself.
-//
-// The plugins' real-binary tests keep the same copy (packages/pi-shared/test/omp-natives.ts): the
-// same directory, name, layout, lock and fill, so either language fills it for the other. A change
-// to one is a change to both.
 func OMPHome(t *testing.T, omp, home string) {
 	t.Helper()
 	cache, err := nativesCache(omp)
 	if err != nil {
 		t.Fatalf("the natives cache for %s: %v", omp, err)
 	}
-	if err := linkTree(cache, filepath.Join(home, ".omp", "natives")); err != nil {
+	if err := linkTree(cache, filepath.Join(home, ".omp", "natives"), os.Link); err != nil {
 		t.Fatalf("link %s's natives into %s: %v", omp, home, err)
 	}
 }
 
-// nativesCaches holds each omp path's one lookup in this process, since naming the cache reads the
-// whole binary.
 var nativesCaches sync.Map
 
 func nativesCache(omp string) (string, error) {
@@ -63,24 +46,6 @@ func nativesCache(omp string) (string, error) {
 	return lookup.(func() (string, error))()
 }
 
-// fillNativesCache returns the directory under root holding the natives omp extracts, named for the
-// binary's content, so another pin or another build of one version gets its own. The first process
-// to ask fills it under an exclusive lock on its own lock file, so of the test binaries that ask at
-// once (`go test ./...` runs packages together, and checkouts on one machine share the cache) one
-// runs omp and the rest wait and find it filled. omp extracts into a staging HOME, and its natives
-// directory is renamed into place whole once every file in it is one the binary embeds, at its
-// embedded size, so a directory that exists is complete. A staging directory the lock's holder
-// finds is a dead filler's, which it removes.
-//
-// Which natives a binary writes is its own choice: the pin writes only the variant its CPU
-// selects, and earlier binaries wrote every variant they embed. So the check reads what was
-// extracted rather than demanding each embedded name. What it refuses is a file that is not a
-// whole native of this binary: omp writes each native to a `.tmp.<pid>.<ms>` file and renames it
-// only once it is whole, so a failed write leaves nothing (refused as an empty extraction), or a
-// leftover temporary file when the cleanup fails too (refused by its name), and anything that is
-// not a regular file, or not at its embedded size, is refused as well. Among the fills a failed
-// write can leave, one is accepted: a failed write of the selected variant whose fallback variant
-// was then written whole. That set loads, so it is a usable cache.
 func fillNativesCache(root, omp string) (string, error) {
 	digest, embedded, err := readBinary(omp)
 	if err != nil {
@@ -104,22 +69,24 @@ func fillNativesCache(root, omp string) (string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	stale, err := filepath.Glob(cache + ".fill-*")
-	if err != nil {
-		return "", err
-	}
-	for _, dead := range stale {
+	prefix := digest + ".fill-"
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		dead := filepath.Join(root, name)
 		if err := os.RemoveAll(dead); err != nil {
 			return "", err
 		}
 	}
-	staging, err := os.MkdirTemp(root, digest+".fill-")
+	staging, err := os.MkdirTemp(root, prefix)
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(staging)
 	home := filepath.Join(staging, "home")
-	// Any command that loads the natives extracts them; this one reads a setting and calls nothing.
 	extract := exec.Command(omp, "config", "get", "compaction.remoteEndpoint", "--json")
 	extract.Dir, extract.Env = staging, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	if out, err := extract.CombinedOutput(); err != nil {
@@ -161,20 +128,21 @@ func fillNativesCache(root, omp string) (string, error) {
 	return cache, nil
 }
 
-// embeddedNative is one native file omp embeds, as pi-natives' scripts/embed-native.ts writes each
-// into the compiled binary: `{ variant: "modern", filename: "pi_natives.linux-x64-modern.node",
-// size: 185671184 },`. The scan finds each by its marker with bytes.Index, since a regexp over the
-// whole binary takes seconds.
 var (
 	embeddedMarker = []byte(`filename: "pi_natives.`)
 	embeddedNative = regexp.MustCompile(`^filename: "(pi_natives\.[^"/]+)", size: ([0-9]+)`)
 )
 
-// readBinary returns the digest that names omp's cache and the native files omp embeds, each with
-// its size, which every extracted file must match. A binary that lists none is refused, since then
-// no file it extracted could be checked.
 func readBinary(path string) (string, map[string]int64, error) {
-	file, err := os.Open(path)
+	read, err := lookpath.ResolveSessionAgent(path)
+	if err != nil {
+		return "", nil, err
+	}
+	named := path
+	if read != path {
+		named = path + " (read at " + read + ")"
+	}
+	file, err := os.Open(read)
 	if err != nil {
 		return "", nil, err
 	}
@@ -185,7 +153,7 @@ func readBinary(path string) (string, map[string]int64, error) {
 	}
 	data, err := syscall.Mmap(int(file.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
 	if err != nil {
-		return "", nil, fmt.Errorf("map %s: %w", path, err)
+		return "", nil, fmt.Errorf("map %s: %w", named, err)
 	}
 	defer func() { _ = syscall.Munmap(data) }()
 	embedded := map[string]int64{}
@@ -202,22 +170,25 @@ func readBinary(path string) (string, map[string]int64, error) {
 		name := string(match[1])
 		size, err := strconv.ParseInt(string(match[2]), 10, 64)
 		if err != nil {
-			return "", nil, fmt.Errorf("%s lists %s at size %q: %w", path, name, match[2], err)
+			return "", nil, fmt.Errorf("%s lists %s at size %q: %w", named, name, match[2], err)
 		}
 		if listed, ok := embedded[name]; ok && listed != size {
-			return "", nil, fmt.Errorf("%s lists %s at %d bytes and at %d", path, name, listed, size)
+			return "", nil, fmt.Errorf("%s lists %s at %d bytes and at %d", named, name, listed, size)
 		}
 		embedded[name] = size
 	}
 	if len(embedded) == 0 {
-		return "", nil, fmt.Errorf("%s lists no embedded natives (%s), so no file it extracted could be checked", path, embeddedNative)
+		return "", nil, fmt.Errorf("%s lists no embedded natives (%s), so no file it extracted could be checked", named, embeddedNative)
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:16]), embedded, nil
 }
 
-// linkTree makes each directory under source at destination and hardlinks each file into it.
-func linkTree(source, destination string) error {
+func linkTree(source, destination string, hardLink func(oldname, newname string) error) error {
+	source, err := filepath.Abs(source)
+	if err != nil {
+		return err
+	}
 	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -230,9 +201,9 @@ func linkTree(source, destination string) error {
 		if entry.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
-		err = os.Link(path, target)
+		err = hardLink(path, target)
 		if errors.Is(err, syscall.EXDEV) {
-			return fmt.Errorf("%w: the cache and the test's temporary directory are on different filesystems; point XDG_CACHE_HOME or TMPDIR so they share one", err)
+			return os.Symlink(path, target)
 		}
 		return err
 	})

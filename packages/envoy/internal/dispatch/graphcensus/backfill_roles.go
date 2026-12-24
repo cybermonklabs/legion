@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// roleRow is one role the store census holds to a node (addressedRoles) whose node or page the
-// store does not hold: its name, the first event that named it and that event's time, or the
-// sentinel and the run's own time for a role only a row names, and which of its two nodes the
-// store lacks.
 type roleRow struct {
 	name                 string
 	event                int64
@@ -21,23 +17,6 @@ type roleRow struct {
 	needsRole, needsPage bool
 }
 
-// backfillRoles writes the node of every role the store census holds to one and that the store
-// holds no node of, its page and the page's part_of the role, as the publisher writes them for a
-// role an event it publishes names (outbox.deliveredGraph). Its input is addressedRoles, the
-// census's own role row side, so the roles this gives a node are exactly the roles the census
-// holds to one: every route, message target and comment mention a database written before the
-// publisher wrote them holds, in a row now or in an event.
-//
-// A role, its page and that part_of have no projection row, so there is no row to name the node
-// on and no fence to take. A role the store already holds both nodes of is left alone, and the
-// write is safe beside a running publisher and on a second run: a node another write made is
-// written `do nothing`, and the part_of is a claim, appended only where the page is not part of
-// the role already (graphstore.WriteArms). The writer is the run (backfillActor), and the cause
-// and the time are the first event that named the role, or the sentinel and the run's own time
-// for a role only a row names, which no event dates.
-//
-// No arm of graph_edges answers a role, so its Complete switches nothing off: it reads whether
-// every role the census names holds its node and its page.
 func backfillRoles(ctx context.Context, database *store.Store) (KindBackfill, error) {
 	done := KindBackfill{Kind: graphstore.KindRole}
 	missing, err := readRoleRows(ctx, database)
@@ -63,11 +42,6 @@ func backfillRoles(ctx context.Context, database *store.Store) (KindBackfill, er
 	return done, nil
 }
 
-// readRoleRows reads every role addressedRoles names whose node or page the store does not hold
-// and whose address fits the store's bound, in name order. A role name past the bound is no node
-// of the store, and the page of a role whose name leaves no room for the `role/` prefix is past
-// the bound too: each is owed only where its own address fits, so a role the writers leave out on
-// purpose is neither written here nor counted as remaining (outbox.deliveredGraph).
 func readRoleRows(ctx context.Context, database *store.Store) ([]roleRow, error) {
 	rows, err := database.Pool.Query(ctx, `
 		select addressed.name, coalesce(addressed.event, $1), coalesce(e.created_at, now()),
@@ -96,20 +70,10 @@ func readRoleRows(ctx context.Context, database *store.Store) ([]roleRow, error)
 	return missing, rows.Err()
 }
 
-// writeRoleBatch writes one batch's role and page nodes and each page's part_of its role, in one
-// statement. It answers the nodes it wrote and, as the upper bound the report states, the tuples:
-// the two base attributes of each node and one part_of per page, each of which the write appends
-// only where the store does not hold it already.
 func writeRoleBatch(ctx context.Context, database *store.Store, batch []roleRow) (int64, int64, error) {
 	var nodes []graphstore.Node
 	claims := make([]graphstore.Claim, 0, len(batch))
 	for _, row := range batch {
-		// A role's facts as the publisher states them (graphstore.RoleFacts), each address held to
-		// the store's bound on its own: a role whose page is past the bound has no page node and no
-		// part_of, a claim that would key an address the store cannot hold. Of the two nodes the
-		// batch writes the ones the store lacks (readRoleRows), and leaves the other to the write
-		// that made it; the part_of is a claim, which appends nothing where the page is part of
-		// the role already.
 		stated := len(nodes)
 		nodes, claims = graphstore.RoleFacts(nodes, claims, row.name, backfillActor, row.at, row.event)
 		owed := slices.DeleteFunc(nodes[stated:], func(node graphstore.Node) bool {

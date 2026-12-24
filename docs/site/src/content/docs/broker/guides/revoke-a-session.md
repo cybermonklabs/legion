@@ -25,40 +25,36 @@ and stop it starting more, [revoke its machine login](#end-a-machines-login).
 
 ## Revoke a grant in Dispatch
 
-Dispatch's **Settings** page lists your **Live grants**: every live grant of a session you operate,
-whether it was granted automatically or approved by someone, and every grant whose approver is
-you, on anyone's session — the ones you approved, and the ones the model judge approved in your
-stead — or a Google group the broker's last read lists you in, whichever member approved it
-([A group's secret](/legion/broker/concepts/#a-groups-secret)). It lists to everyone, in the same
-way, every live grant the judge approved in anyone's
-stead: a shared secret's, whose approver is the sentinel `anyone`, so it names no person who
-could end it. It also lists, to everyone, every live grant that belongs to no person: one a
-pod or a VM got without asking, under a machine login that is a service's rather than a person's.
-Nobody operates such a session and nobody approved such a grant, so without this nobody would see
-what a pod had taken. A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person is
-that person's session here: its grants are listed to that person, as their own sessions' are
-([Concepts](/legion/broker/concepts/#a-persons-pod)). Each row names its enrollment, its secrets,
-how it was **Granted** (**Automatically**, or **Approved by** whoever decided it: an email, or
-`judge:<model id>` where the model judge decided it in an approver's stead), and when it was
-created and expires. Click
-**Revoke** to end one at once; the session's next read of it is refused `GRANT_NOT_LIVE`. The
-broker allows it when you are the grant's approver or the person its session acts for, whatever
-project the grant touches and whether or not Dispatch answers: you are named on the grant, and a
-revoke only takes access away. A grant revoked by someone it does not name is asked about first:
-one of a private Dispatch project they are not on, by a secret's project tag, a project its
-session's credential names, or an issue key its reason names, answers `404 NOT_FOUND`, as for a
-grant id no grant has, and a Dispatch that does not answer gets `503 PROJECT_ACCESS_UNAVAILABLE`,
-revoking nothing. Of the grants they may see, they end one whose approver is `anyone`, and one
-whose approver is a group the broker's last read of it lists them in, however old that read is,
-and the broker refuses them any other `NOT_APPROVER` — so a grant with no approver and no operator
-has no **Revoke** button at all. Its
-row reads **Ends with its machine login** instead: revoke the machine login that enrolled the
-session ([end a machine's login](#end-a-machines-login)), which ends every session it started,
-rather than that one row. Anyone signed in may revoke a service's login; a person's pod login only
-the person `BROKER_POD_OPERATORS` now maps the pod's account to may revoke. Whoever revokes, a
-grant that its session's new enrollments moved to another box each time the broker read it,
-three times in a row, is refused `409 GRANT_MOVING` with nothing revoked; run the same revoke
-again once the session stays on one box.
+Dispatch's **Settings** page lists your **Live grants**.
+It lists each live grant for which one of these is true:
+
+- Its recorded approver is you: a grant you approved, or one the model judge approved in your stead, on anyone's session.
+- Its recorded approver is a Google group that the broker's last read lists you in, however old that read is, whichever member approved it ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
+- A session that acts for you now holds it, whether it was granted automatically or approved by someone.
+
+It lists no other grant.
+A grant the judge approved in anyone's stead, for a shared secret, records the sentinel `anyone` as its approver, which names no person, so it is on your list only when a session that acts for you holds it.
+A grant that a pod or a VM got without asking, under a machine login that is a service's rather than a person's, has no approver, and its session acts for no person, so it is on no person's list.
+[A person's pod](/legion/broker/concepts/#a-persons-pod), one whose account the broker's `BROKER_POD_OPERATORS` maps to a person or one of a role namespace that acts for the person its owner label names, is that person's session here: its grants are listed to that person, as their own sessions' are.
+Each row names its enrollment, its secrets, how it was **Granted** (**Automatically**, or **Approved by** whoever decided it: an email, or `judge:<model id>` where the model judge decided it in an approver's stead), and when it was created and expires.
+
+Click **Revoke** to end one at once.
+The session's next read of it is refused `GRANT_NOT_LIVE`.
+The broker allows the revoke when you are the grant's approver or the person its session acts for, whatever project the grant touches and whether or not Dispatch answers: you are named on the grant, and a revoke only takes access away.
+A grant revoked by someone it does not name is asked about first.
+One of a private Dispatch project they are not on, by a secret's project tag, a project its session's credential names, or an issue key its reason names, answers `404 NOT_FOUND`, as for a grant id no grant has, and a Dispatch that does not answer gets `503 PROJECT_ACCESS_UNAVAILABLE`, revoking nothing.
+Of the grants they may see, they end one whose approver is `anyone`, and one whose approver is a group the broker's last read of it lists them in, however old that read is, and the broker refuses them any other with `NOT_APPROVER`.
+A revoke names the grant by its id, and your list does not limit it.
+You may end a grant whose approver is `anyone` when you may see it, though your list shows that grant only when a session that acts for you holds it: end it by its id with `agent-secrets grant revoke <grant id>` ([below](#revoke-a-grant-from-your-shell)).
+Such an id comes from the session that holds the grant: run `agent-secrets self --json` inside that existing session, and each `grants[].grant_id` of its answer is one of that session's live grants ([Revoke a grant from its session](#revoke-a-grant-from-its-session)).
+That command reads the session's own enrollment; it signs nobody in and makes no enrollment, request or grant.
+A grant that a service's pod or VM got without asking names no approver and no operator, so no person's revoke of it is allowed.
+It ends when it expires or when its session ends, whichever comes first.
+Its session ends when someone revokes the machine login that enrolled it ([end a machine's login](#end-a-machines-login)), which ends every session that login started, or in another way ([end a session](#end-a-session)).
+Any signed-in full member may revoke a service's login, the login of a service's pod included.
+The login of a person's pod is different: only the person the pod acts for may revoke it, the person `BROKER_POD_OPERATORS` now maps the pod's account to or, for a pod of a role namespace, the owner its label named when it logged in, also while the namespace's roster group does not list them.
+Whoever revokes, a grant that its session's new enrollments moved to another box each time the broker read it, three times in a row, is refused `409 GRANT_MOVING` with nothing revoked.
+Run the same revoke again once the session stays on one box.
 
 ```console
 $ printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" | curl -s -X POST -H @- -d '{"approver":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/grants/<grant id>/revoke-by-approver"
@@ -74,20 +70,16 @@ away, so unlike approving a secret request it needs no sign-in to the broker.)
 
 ## Revoke a grant from your shell
 
-From your own shell on a machine that is logged in (not from inside an agent session),
-`agent-secrets grant list` lists the same grants as **Live grants**, and `agent-secrets grant revoke`
-ends one as **Revoke** does, withholding included. Both call the broker under the machine's login:
-the helper signs each call with the machine's credential. It refuses that to a process inside a
-registered session's process tree (`IN_SESSION`), so an agent's own commands cannot act as you:
-`grant list` is refused there, and `grant revoke` run there is the session's own revoke instead,
-as `agent-secrets revoke` is, which ends only a grant given to the broker identity (enrollment)
-the session signs as. The check covers that process tree only. A process a session sends out of
-it, with `( cmd & )`, `setsid -f` or a tmux server the session started, passes it, and any
-process running as your user can stop the helper anyway. Through these commands such a process
-can list and revoke your own machine logins, never a service's machine login, and your grants,
-which include every grant whose approver is you, on any session, a service's pod among them —
-those you approved, and those the model judge approved in your stead — and every grant the judge
-approved in anyone's stead.
+From your own shell on a logged-in machine, `agent-secrets grant list` lists the same grants as Dispatch's **Live grants**.
+`agent-secrets grant revoke` ends a grant as **Revoke** does, including withholding an automatic grant.
+The helper signs these operator calls with the machine's credential, and refuses them to a process inside a registered session's process tree.
+`grant revoke` takes the same route as `agent-secrets revoke` when a launcher key or the helper identifies a session, or when `OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty.
+That route requires the grant's enrollment and, when known, its session.
+The helper's operator check covers only the registered process tree.
+A process that leaves the tree can pass it, and any process running as your user can stop the helper.
+Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
+It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
+It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
 `agent-secrets enroll --helper` is open to any process of your user, so such a process can also
 enroll a box and read your agent secrets.
 
@@ -165,21 +157,20 @@ source: the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 decided_by: session:2b8627f4-9a2a-4c12-85bf-910144bc0b5c
 ```
 
-The session that cancels need not be the one that asked: a request belongs to the principal that
-made it, so you cancel your own request from another box, the next pod of a Legion role cancels what
-the pod before it asked for, and a machine cancels its request after its helper restarted. Another
-person, another role of the same issue and another machine of the same fleet are refused
-`NOT_YOURS`, as is every session but the one that asked when its broker enrollment records no owner,
-which is any enrollment made before the broker recorded owners
-([Concepts](/legion/broker/concepts/#requests-and-grants)). A request of a private Dispatch project
-is the exception: a session other than the one that holds it cancels it only when its own
-credential names the project for a person still on its list, and any other session, yours
-included, gets `no such request (NOT_FOUND)`, as for an unknown id.
+Cancel from the session that made the request. If neither the caller nor its enrollment names
+a session, the CLI can cancel another request of the same owner. Calls without a body also keep
+the owner check. The owner is the person, Legion claim or machine that made the request
+([Concepts](/legion/broker/concepts/#requests-and-grants)). A mismatch is `NOT_YOURS`.
+When a caller of the same owner names a different session, the `NOT_YOURS` message names the request's session if it has one.
+The broker does not disclose the session ID on an owner or project-access mismatch.
+A request of a private Dispatch project also requires project access when the caller uses a
+different enrollment. If the caller's credential does not name the project for a person still
+on its list, the broker returns `NOT_FOUND`, as it does for an unknown ID.
 
 ## End a session
 
 Ending a session's enrollment revokes all of its grants and cancels all of its pending requests
-in one step, and the approver's Inbox drops them. A session ends in one of four ways:
+in one step, and the approver's Inbox drops them. A session ends in one of five ways:
 
 - **Its launcher revokes it.** A machine session ends when its process exits: the helper sees the
   registered process go and revokes its enrollment (it logs
@@ -196,17 +187,26 @@ in one step, and the approver's Inbox drops them. A session ends in one of four 
   ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)). The
   [configuration reference](/legion/broker/reference/config/) gives both settings' defaults.
 - **Its machine login is revoked.** Whoever may revoke the machine login that enrolled it — the
-  person who approved a person's machine login, the person `BROKER_POD_OPERATORS` maps a pod's
-  account to for that pod's login, or anyone signed in for a service's — revokes that login, which
-  ends every session it enrolled ([end a machine's login](#end-a-machines-login)).
+  person who approved a person's machine login, the person a person's pod acts for, for that pod's
+  login, or anyone signed in for a service's — revokes that login, which ends every session it
+  enrolled ([end a machine's login](#end-a-machines-login)).
 - **Its machine login ends, for a machine's own session.** A session a machine enrolled under the
   login its Google identity token traded for renews only while that login is live, so it also ends
   when that login passes its expiry — an hour from the token it was minted from, unless the machine
   trades again — or when the machine's account is dropped from the broker's `BROKER_VM_SERVICES`.
   Its next renewal is refused `ENROLLMENT_NOT_LIVE`, the broker logs `broker: machine session
-  renewal refused: its machine login has ended`, and it lapses within `BROKER_LEASE_SECONDS`. A
-  person's sign-in sessions on that box are not ended this way; they end when the sign-in is
-  revoked ([end your sign-in on a machine](#end-your-sign-in-on-a-machine)).
+  renewal refused: its machine login has ended`, and it lapses within `BROKER_LEASE_SECONDS`.
+- **Its sign-in's credential ends, for a person's sign-in session.** A session enrolled under a
+  person's sign-in on a machine renews only while the launcher credential that sign-in holds there
+  is live, so it also ends when that credential passes its expiry — an hour from the person's last
+  traded Google identity token, unless the machine trades the person's identity again, which it
+  cannot once the person's Google account is suspended or deleted — or when the machine's account
+  is dropped from `BROKER_VM_SERVICES`. Its next renewal is refused `ENROLLMENT_NOT_LIVE` ("the
+  sign-in that enrolled this session has ended"), the broker logs `broker: sign-in session renewal
+  refused: its sign-in credential has ended`, and it lapses within `BROKER_LEASE_SECONDS`. So a
+  person who leaves loses a machine's access through their sign-in within the credential's hour and
+  one lease with no revoke; revoking the sign-in ends its sessions at once ([end your sign-in on a
+  machine](#end-your-sign-in-on-a-machine)).
 
 ## End a machine's login
 
@@ -220,8 +220,9 @@ A login
 can be ended, with every session it enrolled,
 at any time: for a machine that is lost, compromised or no longer used, or a Legion daemon whose pods
 must lose their secrets now. Dispatch's machine-login page (`/credentials/machine`) lists **Machine
-logins**: every machine logged in as you, the login of each pod whose account the broker's
-`BROKER_POD_OPERATORS` maps to you, and every service's login, such as the Legion daemon's,
+logins**: every machine logged in as you, the login of each pod that acts for you (one whose account
+the broker's `BROKER_POD_OPERATORS` maps to you, or a person's pod of a role namespace whose owner
+label named you when it logged in), and every service's login, such as the Legion daemon's,
 shown as `legion-daemon on <host>`, each with its **Credential** id, who approved it (`No one:`
 and the ServiceAccount that logged in, for a daemon's token login), when its login was issued and
 when it expires. The host is the name its machine reported, so two logins can share it; the
@@ -237,16 +238,19 @@ its earlier logins included. Click **Revoke** on its row and confirm. The broker
   pending requests cancelled, and its next call is refused `PROOF_INVALID`.
 
 Only the person who approved a person's machine login may revoke it; the broker refuses anyone else
-`NOT_APPROVER`. Only the person `BROKER_POD_OPERATORS` maps a pod's account to may revoke that
-pod's login, and the broker refuses anyone else `NOT_APPROVER` too. Anyone signed in may revoke a
-service's login. A revoked login stays revoked: the machine runs `agent-secrets machine login`
+`NOT_APPROVER`.
+For a person's pod login, only the person the pod acts for may revoke it: the person `BROKER_POD_OPERATORS` now maps the pod's account to, or, for a pod of a role namespace, the owner its label named when it logged in.
+The broker refuses anyone else `NOT_APPROVER` too.
+Any signed-in full member may revoke a service's login.
+A revoked login stays revoked: the machine runs `agent-secrets machine login`
 again and its person approves the new code, while the Legion daemon logs in again with its own
 Kubernetes token, which no person approves, and enrolls the pods it launches from then on. A worker
 pod already running when its login was revoked stays without secrets until the daemon replaces it.
-A pod whose account `BROKER_POD_OPERATORS` maps to you logs in again with its own token, under a new
-credential, the next time it enrolls, so revoking its login does not keep it out. To keep a daemon
-from logging in again, remove its account from the broker's `BROKER_SERVICE_LOGINS` and redeploy
-the broker ([Operate](/legion/broker/operate/#what-to-run)).
+A pod that acts for you logs in again with its own token, under a new credential, the next time it
+enrolls, so revoking its login does not keep it out; a person's pod of a role namespace stays out
+once the namespace's roster group no longer lists you. To keep a daemon from logging in again,
+remove its account from the broker's `BROKER_SERVICE_LOGINS` and redeploy the broker
+([Operate](/legion/broker/operate/#what-to-run)).
 
 ### A machine that logs in with its own identity
 
@@ -304,8 +308,8 @@ The machine-login page lists the services' logins, the Legion daemon's, beside t
 them. This one a person approved before services logged in with their own Kubernetes token; a
 daemon's token login is listed the same way with `approved_by` empty and `subject` naming its
 ServiceAccount. `person` is null on both rows. Only a person's pod login, a token login of an
-account that `BROKER_POD_OPERATORS` maps to a person, names that person there, and only that
-person's list holds it:
+account that `BROKER_POD_OPERATORS` maps to a person or of a person's pod of a role namespace, names
+that person there, and only that person's list holds it:
 
 ```console
 $ printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" | curl -s -H @- "$AGENT_SECRETS_URL/v1/launcher-credentials?approver=ada@example.com"
@@ -374,18 +378,22 @@ when that box last used the sign-in. Click **Revoke** on a row and confirm.
 Revoking ends three things at once: the sign-in, so the box key it was made with trades no token
 for you again; every access token it already minted, so the sessions running there lose Dispatch
 within seconds; and the machine login that sign-in held, so every session it enrolled ends as
-[ending a session](#end-a-session) does. Dispatch serves a revoked access token for up to ten
-seconds: it asks the broker whether a token is live and reuses that answer for five seconds
-(`AffirmativeCacheTTL`, `packages/envoy/internal/ciphertoken/brokertoken.go`) rather than asking
-once per request. The five seconds start when the answer arrives, which can be five seconds after
-Dispatch asked (`introspectTimeout`). A live socket (`/ws/live`) the token already opened closes
-at the first check of its caller that finds the token ended. Dispatch checks every 15 seconds
-(`StreamHeartbeat`), and a check can still take the answer it reuses, so the check that finds it
-ended can come up to 15 seconds after that answer runs out and wait up to five seconds for the
-broker: up to about 30 seconds after a revoke. Your sign-ins on other machines, and the fleet's own
-machine login, are untouched — the machine goes on reading what its service owns. Nobody sees or
-revokes anyone else's sign-ins: Dispatch names the person from its own session, so another
-person's id is an id the broker does not have.
+[ending a session](#end-a-session) does. Dispatch serves a revoked access token for up to eight
+seconds: it asks the broker whether a token is live and reuses that answer for as long as the
+answer's `valid_for` says, at most eight seconds, rather than asking once per request. The eight
+seconds start when Dispatch sent the question, on its own clock, so an answer that took long to
+arrive is kept that much less. A live socket (`/ws/live`) or a document socket
+(`/ws/doc/{room}`) the token already opened is checked every second (`defaultCredentialCheck`,
+`packages/envoy/internal/dispatch/api/server.go`) against the answer Dispatch reuses for requests.
+When that answer runs out, the check asks the
+broker again and waits at most one second more for it: if the broker says the token is no longer
+live, the socket closes as revoked, and if the broker has not answered by then, the socket closes
+with the code on which its client reopens it at once, and Dispatch asks the broker afresh when it
+does. So the socket closes within about eight seconds of a revoke when the broker answers at once,
+and at most about nine seconds after it. Your sign-ins on
+other machines, and the fleet's own machine login, are untouched — the machine goes on reading what
+its service owns. Nobody sees or revokes anyone else's sign-ins: Dispatch names the person from its
+own session, so another person's id is an id the broker does not have.
 
 What it ends is the box key, not your Google grant. `agent-secrets login` keeps Google's refresh
 token on the machine beside that key, and anyone who can read that machine's files can copy both

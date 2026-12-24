@@ -3,39 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A topic that a session's consumer filter leaves out by its fourth or fifth kind
-// (sessionConsumerFilter) never leaves it silently. The registration's answer names it as not
-// registered, with the reason; the listener logs one WARN line naming the session and the topic;
-// and the interest row does not hold it, so no publish counts the session as a recipient for it
-// (recipientCounts, which reads the rows and the known-session records, the latter written from
-// the same row). Before, such a topic stayed in the row and the registration was answered 200 with
-// no word of it: a message on it was stored, counted as reaching the session, and never delivered
-// by the session's consumer.
-//
-// The fourth kind is *.team.foo, which does not begin with the literal notifications. and matches
-// notifications.team.foo, and which a registration plans (ReachesNoSession is false for it). The
-// fifth is the pair notifications.envoy.exceptions.foo.* and notifications.envoy.exceptions.*.bar,
-// which the filter's reduction merges into notifications.envoy.exceptions.>, every session's failed
-// deliveries. No subject this build compiles captures either of the pair, so a registration splits
-// each off as uncaptured before it plans (splitUncapturedTopics); a row holds them when an earlier
-// build stored them, or a newer build's subjects capture them. So the later steps store such a row:
-// a rebuild of the filter from it logs the same WARN line; before the session's next registration,
-// while the row and the known-session record an earlier build left still hold them, a publish
-// counts the session as no recipient through them; and that registration names all three and takes
-// them out of the row, though its body names none of them.
+//nolint:paralleltest // it swaps the clock and memory of registrationLeftOutLogs, the one left-out limiter every registration handler in the process shares (leftOutLogLimiter.isolate), and asserts on the WARN lines that limiter gates.
 func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 	const (
 		outside  = "*.team.foo"
@@ -47,12 +29,8 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		sesA     = "ses_left_out_a"
 		sesB     = "ses_left_out_b"
 		sesC     = "ses_left_out_c"
-		// counted follows notifications.team.foo as a registration of this build stores it, so a
-		// publish on that subject has one recipient the count must find.
-		counted = "ses_left_out_counted"
+		counted  = "ses_left_out_counted"
 	)
-	// A subject a publish can carry that each left-out topic matches, and the part of its warning
-	// that says why it went.
 	matched := map[string]string{outside: "notifications.team.foo", pairFoo: "notifications.envoy.exceptions.foo.bar", pairBar: "notifications.envoy.exceptions.foo.bar"}
 	reason := map[string]string{outside: "begin with the literal notifications.", pairFoo: merged, pairBar: merged}
 	for topic, subject := range matched {
@@ -64,8 +42,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		t.Fatalf("no stream subject captures %s, so a publish on it is refused and carries no count", matched[outside])
 	}
 
-	// The registration line is logged once per session and topic an hour (registrationLeftOutLogs);
-	// each run reads a limiter of its own, so a run after the first is told the same.
 	t.Cleanup(registrationLeftOutLogs.isolate(nil))
 	rig := newRecipientRig(t)
 	registry := rig.harness.registry
@@ -77,8 +53,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		}
 		return answer
 	}
-	// named checks that answer names each of leftOut once, as not registered and why, and names
-	// the kept topic in no warning.
 	named := func(t *testing.T, answer interestSubscribeAnswer, leftOut ...string) {
 		t.Helper()
 		for _, topic := range leftOut {
@@ -98,9 +72,6 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 			}
 		}
 	}
-	// logged checks that logs, the listener's log since a step began, holds one WARN line for
-	// sessionID and each of leftOut, written by the path from names, with the topic's kind and,
-	// for the fifth kind alone, the merged filter that made it go.
 	logged := func(t *testing.T, logs, sessionID, from string, leftOut ...string) {
 		t.Helper()
 		for _, topic := range leftOut {
@@ -118,19 +89,14 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 			}
 		}
 	}
-	// recipients is how many sessions a publish on subject from recipientSender counts
-	// (recipientCounts, read as the publish route reads it).
 	recipients := func(t *testing.T, subject string) int {
 		t.Helper()
-		total, _ := recipientCounts(t.Context(), rig.deps, subject, recipientSender)
+		total, _ := recipientCounts(t.Context(), rig.deps, subject, recipientSender, true)
 		if total == nil {
 			t.Fatalf("a publish on %s carries no count, so the count cannot be read", subject)
 		}
 		return *total
 	}
-	// outOfRow checks that sessionID's interest row holds none of leftOut and holds keptTopic, and
-	// that a publish on a subject one of leftOut matches counts the session as no recipient, while
-	// one on keptTopic, which the session alone follows, counts it, so the count sees the session.
 	outOfRow := func(t *testing.T, sessionID, keptTopic string, leftOut ...string) {
 		t.Helper()
 		row, _, err := registry.RefreshAt(context.Background(), sessionID)
@@ -186,10 +152,9 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		if _, err := kv.Put(sesB, earlier); err != nil {
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesB, err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		before := rig.harness.logs.Len()
-		if _, outcome := rig.deps.consumers.storedFilterStep(ctx, registry, sesB, "left-out test"); outcome != filterWriteLanded {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesB, "left-out test"); outcome != filterWriteLanded {
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesB, outcome)
 		}
 		logged(t, rig.harness.logs.String()[before:], sesB, "stored_row", leftOut...)
@@ -205,52 +170,31 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		const keptC = kept + "-c"
 		earlier := []string{contracts.LegacyAgentSubject(sesC), keptC, outside, pairFoo, pairBar}
 		rig.register(t, counted, []string{matched[outside]})
-		// The row and the record as an earlier build left them: a merging write, which no plan of
-		// this build's registration shapes, and the record written from that row.
 		if _, err := registry.Upsert(store.Interest{SessionID: sesC, MachineID: "other-machine"}, earlier); err != nil {
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesC, err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := rig.known.RecordWithin(ctx, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier}); err != nil {
+		ctx := testwait.Context(t)
+		if err := rig.known.RecordWithin(ctx, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier}, nil); err != nil {
 			t.Fatalf("store %s's known-session record as an earlier build stored it: %v", sesC, err)
 		}
-		deadline := time.Now().Add(10 * time.Second)
-		for {
+		testwait.Until(t, fmt.Sprintf("the caches to hold %s's earlier row and record with its left-out topics", sesC), func() (string, bool) {
 			row, cached := registry.CachedInterest(sesC)
 			record, known := rig.known.Get(sesC)
-			if cached && known && slices.Contains(row.Topics, outside) && slices.Contains(record.Topics, outside) &&
-				slices.Contains(row.Topics, pairFoo) && slices.Contains(row.Topics, pairBar) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the caches hold %s's row %v (%t) and record %v (%t), want both with %s, %s and %s: the earlier build's window is not there to test",
-					sesC, row.Topics, cached, record.Topics, known, outside, pairFoo, pairBar)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			ready := cached && known && slices.Contains(row.Topics, outside) && slices.Contains(record.Topics, outside) &&
+				slices.Contains(row.Topics, pairFoo) && slices.Contains(row.Topics, pairBar)
+			return fmt.Sprintf("row %v (%t), record %v (%t)", row.Topics, cached, record.Topics, known), ready
+		})
 		if got := recipients(t, keptC); got != 1 {
 			t.Errorf("a publish on %s, which %s alone follows, counts %d recipients, want 1, so the count does not see the session", keptC, sesC, got)
 		}
-		// No subject of this build captures the pair's lanes, so the publish route refuses a
-		// publish on one; the count it would carry is read on its own.
 		if got := recipients(t, matched[pairFoo]); got != 0 {
 			t.Errorf("a publish on %s counts %d recipients, want none: only %s's %s and %s match it", matched[pairFoo], got, sesC, pairFoo, pairBar)
 		}
-		// A real publish on notifications.team.foo counts the session that follows it as this build
-		// stores it, and not the one whose row and record match it only through *.team.foo.
 		assertCounts(t, rig.publish(t, matched[outside], "left-out-count"), 1, 1)
 	})
 }
 
-// A pair of the fifth kind reaches a registration of this build when a newer build's deployed
-// subjects capture it: the deployed stream carries notifications.envoy.exceptions.*.*, which
-// captures notifications.envoy.exceptions.foo.* and notifications.envoy.exceptions.*.bar read
-// literally, so the registration's split keeps both (splitUncapturedTopics, ReachesNoSession is
-// false) and its plan is what leaves them out (planWithoutLeftOut). The answer names each with the
-// merge that made it go, and not as uncaptured; the listener logs one WARN line for each, of the
-// fifth kind with the merged filter; the row holds neither; and a real publish on a subject the pair
-// matches, which the deployed stream stores, counts the session as no recipient.
+//nolint:paralleltest // it swaps the clock and memory of registrationLeftOutLogs, the one left-out limiter every registration handler in the process shares (leftOutLogLimiter.isolate), and asserts on the WARN lines that limiter gates.
 func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *testing.T) {
 	const (
 		newer    = "notifications.envoy.exceptions.*.*"
@@ -270,13 +214,13 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 	}
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, newer)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
+	readDeployedCaptureAfterReconnect(t, client, true, append([]string{subject}, pair...)...)
 	for _, topic := range append([]string{subject}, pair...) {
-		bustest.AwaitDeployedCapture(t, client, topic, true, 15*time.Second)
 		if client.ReachesNoSession(topic) {
 			t.Fatalf("the listener's client reads %s as reaching no session, so the registration would split it off as uncaptured", topic)
 		}
@@ -297,7 +241,7 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 				found = append(found, warning)
 			}
 		}
-		if len(found) != 1 || !strings.Contains(found[0], merged) || found[0] == contracts.UncapturedTopicRefusal(topic, sesNewer) {
+		if len(found) != 1 || !strings.Contains(found[0], merged) || found[0] == listenerwire.UncapturedTopicWarning(topic, sesNewer) {
 			t.Errorf("warnings %q name %s %d times, want once, with the merge into %s", answer.Warnings, topic, len(found), merged)
 		}
 		lines := linesIn(logs, leftLine, map[string]any{"session_id": sesNewer, "topic": topic, "from": "registration"})
@@ -317,7 +261,87 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 	if !slices.Contains(row.Topics, kept) {
 		t.Errorf("the interest row of %s holds %v, without %s", sesNewer, row.Topics, kept)
 	}
-	// The count sees the session at all: a publish on the topic it alone keeps counts it.
 	assertCounts(t, rig.publish(t, kept, "newer-kept"), 1, 1)
 	assertCounts(t, rig.publish(t, subject, "newer-pair"), 0, 0)
+}
+
+func TestOlderClientShortTopicIsRefusedRatherThanSilentlyRegistered(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_legacy_short_topic"
+	const short = "github.acme.widgets.pr.7.>"
+	const canonical = "notifications.github.acme.widgets.pr.7.>"
+	answer := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", short))
+	var interest interestSubscribeAnswer
+	if err := json.Unmarshal([]byte(answer.raw), &interest); err != nil {
+		t.Fatalf("decode answer %s: %v", answer.raw, err)
+	}
+	for _, topic := range []string{short, canonical} {
+		if slices.Contains(interest.Topics, topic) {
+			t.Errorf("answered topics %v include %s, which an older client cannot safely follow", interest.Topics, topic)
+		}
+	}
+	if !slices.ContainsFunc(answer.Warnings, func(warning string) bool {
+		return strings.HasPrefix(warning, short+" was not registered:")
+	}) {
+		t.Fatalf("warnings %v, want refusal naming %s", answer.Warnings, short)
+	}
+	row, err := rig.harness.registry.Get(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("read registered interest: %v", err)
+	}
+	if slices.Contains(row.Topics, short) || slices.Contains(row.Topics, canonical) {
+		t.Fatalf("stored topics %v contain the unprefixed or rewritten topic", row.Topics)
+	}
+}
+
+func TestOlderClientEdgeRefusalNamesItsShortTopic(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	const sessionID = "ses_legacy_short_edge"
+	token := rig.personToken(sessionID, "PRIV")
+	const short = "github.acme.priv.>"
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, short), "topic_not_in_project", short)
+}
+
+func TestUnsubscribeRemovesTheExactShortTopicInAnEarlierInterestRow(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_older_interest_remove"
+	const short = "github.acme.widgets.pr.7.>"
+	const full = "notifications.github.acme.widgets.pr.7.>"
+	const keep = "notifications.team.deploys"
+	direct := contracts.LegacyAgentSubject(sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", keep))
+	kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := json.Marshal(store.Interest{
+		SessionID: sessionID,
+		MachineID: "test-machine",
+		UpdatedAt: contracts.NowMillis(),
+		Topics:    []string{direct, keep, short, full},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(sessionID, older); err != nil {
+		t.Fatal(err)
+	}
+	checkRow := func(want []string) {
+		t.Helper()
+		row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(row.Topics, want) {
+			t.Fatalf("stored topics = %q, want %q", row.Topics, want)
+		}
+	}
+	checkRow([]string{direct, keep, short, full})
+	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+full+`"]}`)
+	checkRow([]string{direct, keep, short})
+	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+full+`","`+short+`"]}`)
+	checkRow([]string{direct, keep})
 }

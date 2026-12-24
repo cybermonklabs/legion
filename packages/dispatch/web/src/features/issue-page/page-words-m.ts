@@ -1,20 +1,92 @@
-/**
- * Part M's words for the new issue page. `page-words-parts.ts` joins them into `page-words.ts`.
- *
- * - `add` holds the part's new keys for the tables of `page-words.ts`. Key them by the table's
- *   name, and nest them as the table is: `add: { CONTROL_LABELS: { load_older: "Load older" } }`.
- * - A table of the part's own is a named export of this file. Make it with `freeze` from
- *   `./page-structure`. List it in `unasked` if the page draws it on load, or in `answers` if
- *   the page draws it only after an act of the reader. `page-words.ts` exports it again.
- * - Put a new key for a table of this file in this file, from any pull request.
- * - Import nothing from `page-words.ts`, not even a type. Import only the type `PartWords` from
- *   `./page-words-parts`, and values from `./page-structure`. A value import from
- *   `page-words.ts` or `./page-words-parts` makes an import cycle.
- */
 import type { PartWords } from "./page-words-parts";
 
 export default {
-  add: {},
+  add: {
+    EMPTY_STATE_LINES: {
+      no_collaborators: "No one has worked this issue yet.",
+    },
+    STATE_LINES: {
+      legion_record_unreadable: "Legion's record of this issue's agents could not be read.",
+      subscribers_unreadable: "Subscribed agents unavailable — Envoy listener unreachable.",
+    },
+    ANSWER_LINES: {
+      loading_history: "Loading activity…",
+      history_unreadable: "Could not load the activity.",
+      loading_older: "Loading older",
+      steps_unreadable: "Could not load the steps.",
+      loading_collaborators: "Loading collaborators…",
+      collaborators_unreadable: "Couldn't load who worked this issue.",
+      unsubscribe_failed: "Could not unsubscribe this agent.",
+      ask_thread_unreadable: "Could not load this question's edits and who it reaches.",
+    },
+    CONTROL_LABELS: {
+      collaborator_reasons: {
+        answered: "answered",
+        assignee: "assigned",
+        claimed: "claimed it",
+        posted: "wrote here",
+      },
+      collaborator_replaced_by: "replaced by",
+      collaborator_roles: {
+        architect: "architect",
+        implementer: "implementer",
+        merger: "merger",
+        planner: "planner",
+        reviewer: "reviewer",
+        tester: "tester",
+      },
+      collaborator_started: "started",
+      collaborators_legion: "Legion agents",
+      collaborators_others: "Other agents",
+      collaborators_people: "People",
+      history_list: "Issue activity",
+      history_unread: "New since you last read",
+      history_uploaded: "uploaded",
+      history_today: "Today",
+      history_yesterday: "Yesterday",
+      history_gone_block: "a block that is gone",
+      history_run: "Run",
+      steps_task: "Task",
+      step_fields: {
+        agent: "Agent",
+        attempt: "Attempt",
+        ended: "Ended",
+        model: "Model",
+        result: "Result",
+        returned_to: "Returned to",
+        role: "Role",
+        started: "Started",
+        step: "Step",
+        type: "Type",
+      },
+      step_results: {
+        failed: "failed",
+        passed: "passed",
+        running: "running",
+        stopped: "stopped",
+      },
+      step_not_started: "not started",
+      show_more: "Show more",
+      show_more_left: "left",
+      open_history: "Open the issue's history in Details",
+      open_collaborators: "Open the issue's collaborators in Details",
+      node_kind: "Kind",
+      session_id: "Session ID",
+      session_title: "Session title",
+      retry_delivery: "Delivery to an agent again",
+      handoff_fields: {
+        completed: "Completed",
+        head: "Commit",
+        issue: "Issue",
+        phase: "Phase",
+        proof: "Proof",
+        schemaVersion: "Format version",
+      },
+      unnamed_recipient: "an agent",
+      unsubscribed_from: "unsubscribed from",
+      handoff_for_step: "for",
+    },
+  },
   unasked: [],
   answers: [],
 } as const satisfies PartWords;

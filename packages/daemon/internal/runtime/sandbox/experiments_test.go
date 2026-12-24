@@ -1,8 +1,6 @@
 package sandbox
 
 import (
-	"bytes"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The two experiments every test here declares, each with one arm that names an overlay and an
-// instructions file and one control arm that names neither: alpha's files sit under alphaDir and
-// beta's under betaDir, two mounts of the operator's pod, so the order of the two in a launch's
-// values can only come from the order the project's file declares them in.
 const (
 	alphaDir = "/etc/legion-alpha"
 	betaDir  = "/etc/legion-beta"
@@ -30,9 +24,6 @@ var (
 	betaOverlays  = []string{betaDir + "/beta.yml"}
 )
 
-// twoExperimentVariants are the arms of the two experiments as the runtime is handed them
-// (Options.ExperimentVariants, experiment.DeclaredVariants' order): every arm of the first
-// experiment, then every arm of the second.
 func twoExperimentVariants() []runtime.Variant {
 	return []runtime.Variant{
 		{Experiment: "alpha", Name: "on", ConfigFiles: alphaOverlays},
@@ -42,8 +33,6 @@ func twoExperimentVariants() []runtime.Variant {
 	}
 }
 
-// mountExperiments adds to the operator's pod one ConfigMap volume per named directory, each
-// with a volume name of its own, as the operator mounts an arm's overlays.
 func mountExperiments(o *Options, dirs ...string) {
 	for _, dir := range dirs {
 		volume, mount := memoryMount(dir)
@@ -54,10 +43,6 @@ func mountExperiments(o *Options, dirs ...string) {
 	}
 }
 
-// twoExperimentRuntime is the test runtime of a deployment declaring both experiments, with
-// baselineRoleFiles as role_config_files and both ConfigMaps mounted on every pod. reversed is
-// the same deployment whose file declares beta before alpha: the negative control, which the
-// runtime is handed in that order and nothing else distinguishes.
 func twoExperimentRuntime(t *testing.T, reversed bool) *Runtime {
 	t.Helper()
 	return runtimeWithOptions(t, func(o *Options) {
@@ -70,10 +55,6 @@ func twoExperimentRuntime(t *testing.T, reversed bool) *Runtime {
 	})
 }
 
-// drawnIntoBoth is role's launch for a tree drawn into the `on` arm of both experiments, with
-// the daemon's copies of the two arms' instructions written under dir. reversed is the same
-// launch under the file that declares beta first: the arms reach the spec in the file's order,
-// which is the one thing the two differ by.
 func drawnIntoBoth(t *testing.T, dir string, role claim.Role, reversed bool) runtime.SpawnSpec {
 	t.Helper()
 	write := func(name, text string) string {
@@ -88,7 +69,10 @@ func drawnIntoBoth(t *testing.T, dir string, role claim.Role, reversed bool) run
 		{Experiment: "alpha", Name: "on", ConfigFiles: alphaOverlays},
 		{Experiment: "beta", Name: "on", ConfigFiles: betaOverlays},
 	}
-	instructions := []string{write("alpha-on.md", "Alpha instructions.\n"), write("beta-on.md", "Beta instructions.\n")}
+	instructions := []runtime.VariantInstruction{
+		{Experiment: "alpha", Arm: "on", Path: write("alpha-on.md", "Alpha instructions.\n")},
+		{Experiment: "beta", Arm: "on", Path: write("beta-on.md", "Beta instructions.\n")},
+	}
 	if reversed {
 		slices.Reverse(variants)
 		slices.Reverse(instructions)
@@ -98,22 +82,10 @@ func drawnIntoBoth(t *testing.T, dir string, role claim.Role, reversed bool) run
 		t.Fatal(err)
 	}
 	spec := testSpec(t, token, role, testTree)
-	spec.Variants, spec.Prompt.VariantInstructionsPaths = variants, instructions
+	spec.Variants, spec.Prompt.VariantInstructions = variants, instructions
 	return spec
 }
 
-// A tree drawn into an arm of each of two experiments is told, for every role of the workflow,
-// the operator's own overlays, then the role's own, then each arm's, in the order the project's
-// file declares the experiments; and the system prompt file its start command carries ends with
-// the deployment's instructions and then each arm's text in that same order. The second half of
-// the table is the negative control: the same deployment with its two experiments declared the
-// other way round produces the other order in both values, so the order comes from the file and
-// from nothing else.
-//
-// Twelve launches, two readings of each: the six roles of claim.Roles under each of the two
-// orders. The count is asserted, so a table that stopped covering a role would fail rather than
-// prove less than it says. The other runtime's twelve are its own package's
-// (runtime/tmux's experiments_test).
 func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -150,12 +122,6 @@ func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 	}
 }
 
-// A tree drawn into a control arm — one that names neither an overlay nor an instructions file —
-// launches the bytes a tree in no experiment launches, pod, process and the files its launcher
-// writes alike, its system prompt file among them, but for one value: a launch names the files its
-// arms name, and a control arm names none. The one value is the process's spend attributes,
-// which name the control arms in legion.arms, so a call of a control tree reads as control rather
-// than as a tree in no experiment.
 func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.T) {
 	t.Parallel()
 	r := twoExperimentRuntime(t, false)
@@ -186,11 +152,6 @@ func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.
 	}
 }
 
-// The controller's launch carries no arm under a deployment that declares two experiments, as
-// under one that declares none of its own and writes no `memory` block, whose memory arms name no
-// file (baselineRuntime): an experiment's unit is a tree or an issue of one, and the
-// controller runs in neither. Two controller launches are read, and the test fails below two, so
-// neither deployment can quietly drop out of the comparison.
 func TestTheControllerCarriesNoVariant(t *testing.T) {
 	t.Parallel()
 	read := 0
@@ -222,13 +183,7 @@ func TestTheControllerCarriesNoVariant(t *testing.T) {
 	}
 }
 
-// A launch over a pod built before an arm's mount was added is told none of that arm's overlays —
-// the degrade a kept pod has always had — and says so once, naming the issue, the role, the
-// experiment and the arm. The other arm, whose mount the pod does hold, still reaches the role.
-// The launch's spend attributes name only that other arm in legion.arms, so each model call of
-// the generation records that it ran outside the arm it was drawn into; a launch that builds its
-// own pod, the control, names both arms there.
-func TestAKeptPodMissingOneArmsMountDropsThatArmAndLogsIt(t *testing.T) {
+func TestAKeptPodMissingOneArmsMountDropsThatArmAndLeavesItOut(t *testing.T) {
 	t.Parallel()
 	before := runtimeWithOptions(t, func(o *Options) {
 		mountExperiments(o, alphaDir)
@@ -254,36 +209,31 @@ func TestAKeptPodMissingOneArmsMountDropsThatArmAndLogsIt(t *testing.T) {
 	if got, want := arms(after.roleOperatorEnv(launchOf(t, after, spec))), "alpha%3Aon%2Cbeta%3Aon"; got != want {
 		t.Errorf("a launch that builds its pod names %s=%q, want %q", runtime.SpendArmsAttribute, got, want)
 	}
-	s := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Spec: podOf(t, before, spec)}}}
+	s := &sandbox{Spec: sandboxSpec{PodTemplate: before.podTemplate(launchOf(t, before, spec))}}
 	l := launchOf(t, after, spec)
 	kept, readable := after.keptBy(s, "", l)
 	if !readable {
 		t.Fatal("keptBy could not read the pod's template")
 	}
-	if !slices.Equal(kept.variantFiles, alphaOverlays) {
-		t.Fatalf("the kept pod holds %q, want alpha's alone: %q", kept.variantFiles, alphaOverlays)
+	told := slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, baselineRoleFiles[claim.RoleTester], alphaOverlays)
+	if !slices.Equal(kept.told, told) {
+		t.Fatalf("the kept pod's role is told %q, want the operator's, its own and alpha's alone: %q", kept.told, told)
+	}
+	if len(kept.leftOut) != 1 || !strings.HasSuffix(kept.leftOut[0], betaOverlays[0]+": "+addedSinceReason) {
+		t.Errorf("the kept launch leaves out %q, want beta's file alone, %s, since no mount of the pod holds it", kept.leftOut, betaOverlays[0])
+	}
+	if want := []string{"beta/on"}; !slices.Equal(kept.notCarried, want) {
+		t.Errorf("the kept launch does not carry %q, want %q: beta's overlays are not in its pod", kept.notCarried, want)
+	}
+	if want := spec.Variants[:1]; !reflect.DeepEqual(kept.carried, want) {
+		t.Errorf("the kept launch carries %+v, want alpha's arm alone, %+v: its mount the pod holds", kept.carried, want)
 	}
 	l.kept = &kept
-	logs := &bytes.Buffer{}
-	after.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	env := after.roleOperatorEnv(l)
-	want := strings.Join(slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, baselineRoleFiles[claim.RoleTester], alphaOverlays), ":")
-	if got := envOf(corev1.Container{Env: env})["PI_CONFIG_FILES"]; got != want {
+	if got, want := envOf(corev1.Container{Env: env})["PI_CONFIG_FILES"], strings.Join(told, ":"); got != want {
 		t.Errorf("the kept launch's PI_CONFIG_FILES = %q, want %q", got, want)
 	}
 	if got, want := arms(env), "alpha%3Aon"; got != want {
 		t.Errorf("the kept launch names %s=%q, want %q: beta's overlays are not in its pod", runtime.SpendArmsAttribute, got, want)
-	}
-	line := logs.String()
-	for _, named := range []string{"issue=" + spec.Issue, "role=tester", "experiment=beta", "variant=on", betaOverlays[0]} {
-		if !strings.Contains(line, named) {
-			t.Errorf("the launch logged\n%s\nwant one line naming %s", line, named)
-		}
-	}
-	if n := strings.Count(line, "experiment=beta"); n != 1 {
-		t.Errorf("the launch logged beta's drop %d times, want once:\n%s", n, line)
-	}
-	if strings.Contains(line, "experiment=alpha") {
-		t.Errorf("the launch logged a drop of alpha, whose mount the pod holds:\n%s", line)
 	}
 }

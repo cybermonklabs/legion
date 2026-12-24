@@ -17,10 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// assertHeldForChildren holds that key stands held before its retro for the issues beneath it,
-// with no retro started: why is the step of the case it is read after.
 func assertHeldForChildren(t *testing.T, pool *pgxpool.Pool, key, why string) {
 	t.Helper()
 	if got := issue(t, pool, key); !record.HeldForChildren(got) {
@@ -31,8 +30,6 @@ func assertHeldForChildren(t *testing.T, pool *pgxpool.Pool, key, why string) {
 	}
 }
 
-// assertRetroStarted holds that key's hold before its retro ended and its retro started once:
-// the issue stands in retro with no hold, and its implementer is started in retro once.
 func assertRetroStarted(t *testing.T, pool *pgxpool.Pool, key, why string) {
 	t.Helper()
 	if got := issue(t, pool, key); got.Phase != phase.Retro || got.Hold != nil {
@@ -43,20 +40,8 @@ func assertRetroStarted(t *testing.T, pool *pgxpool.Pool, key, why string) {
 	}
 }
 
-// A parent whose plan has no acceptance step is held before its retro while an issue beneath it
-// is in the workflow (record.HoldForChildren), and its retro starts once nothing beneath it is.
-// A leave of the last issue beneath it is one way the set empties; each row here is another,
-// and none of them is a leave beneath the parent in a tree that runs:
-//   - a re-parent in Dispatch moves the last issue beneath it under another issue of the tree
-//     (admission's recordObservation);
-//   - the last issue beneath it leaves while the tree lingers after its root's close, and a person
-//     reopens the root, whose promotion runs the tree again;
-//   - the linger of its closed root ends, the parent is handed over as a root of its own with its
-//     hold and its plan (readmit), and the promotion of that root opens its tree.
-//
-// In each the retro starts in the fact that leaves nothing open beneath the parent in a tree
-// that runs, and not before: the premise of each row is read at the step before it.
 func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *testing.T) {
+	t.Parallel()
 	t.Run("a re-parent in Dispatch moves the last issue beneath it away", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
@@ -96,8 +81,8 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet)
-		until := fixedNow.Add(time.Hour)
+			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+		until := fixedNow.Add(-time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
@@ -110,15 +95,15 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			for _, put := range []error{
-				records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(ctx, tx, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),
-				records.PutIssue(ctx, tx, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: beneath, Parent: &parentKey, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: parent, Tree: root, Generation: 1}),
-				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)
@@ -126,9 +111,6 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 			}
 		})
 
-		// The hand-over's own todo re-admits the parent as a root of its own, carrying its hold and
-		// its plan, and promotes it, which opens its tree: the parent's former children stand in the
-		// old tree, so nothing stands beneath it there.
 		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 			Title: parent, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
 		if got := issue(t, pool, parent); got.Tree != parent || got.Generation != 2 || got.HandedOverFrom != "" {
@@ -141,17 +123,13 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 	})
 }
 
-// assertRetriesRefused applies to key, a parent held before its retro for its children, the
-// operator's retry of the hold (`legion claims retry`, which names no architect) and the operator's
-// restart of its implementer, and holds that each is refused 409 HELD_FOR_CHILDREN with want and
-// leaves key held with no retro started.
 func assertRetriesRefused(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key, want string) {
 	t.Helper()
 	for i, fact := range []intake.Fact{
 		intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "try again"},
 		intake.RestartPhase{Issue: key, Role: claim.RoleImplementer},
 	} {
-		result, err := intake.ApplyFact(context.Background(), pool, "api", fmt.Sprintf("retry-%s-%d", key, i), fact, engine, admission)
+		result, err := applyRankedFact(t, context.Background(), pool, "api", fmt.Sprintf("retry-%s-%d", key, i), fact, engine, admission)
 		if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HELD_FOR_CHILDREN" || result.Refusal.Message != want {
 			t.Fatalf("the release %T of %s = %+v, %v; want 409 HELD_FOR_CHILDREN %q", fact, key, result.Refusal, err, want)
 		}
@@ -159,13 +137,8 @@ func assertRetriesRefused(t *testing.T, pool *pgxpool.Pool, admission *Admission
 	}
 }
 
-// A retry of a parent held before its retro for its children is refused, and where nothing
-// beneath the parent is open, the retro waits only for the parent's tree to run (workflow's
-// startHeldRetro). Then the refusal says why the tree runs nothing, and lists no issue:
-//   - the last issue beneath it left while the tree lingers after its root's close;
-//   - the parent, handed over as a root of its own with its hold and its plan, waits in the line
-//     for its tree to be opened while its project is paused, which promotes nothing.
 func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
+	t.Parallel()
 	t.Run("its tree lingers with nothing open beneath it", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
@@ -179,8 +152,8 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		}
 		assertHeldForChildren(t, pool, inRetro, "while its tree lingers")
 
-		assertRetriesRefused(t, pool, admission, engine, inRetro, inRetro+" waits before its retro, and nothing beneath it is open: its tree "+finishedRoot+
-			" lingers after its root left the workflow, and Legion starts the retro once the tree runs again. This retry changed nothing.")
+		assertRetriesRefused(t, pool, admission, engine, inRetro, inRetro+" waits before its retro, and no issue holds it any longer: its tree "+finishedRoot+
+			" lingers after its root left the workflow, and Legion starts its retro once the tree runs again. This retry changed nothing.")
 	})
 
 	t.Run("it waits in the line as a root of its own with nothing beneath it", func(t *testing.T) {
@@ -190,8 +163,8 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet)
-		until := fixedNow.Add(time.Hour)
+			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+		until := fixedNow.Add(-time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
@@ -201,20 +174,19 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 			{Issue: parent, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: parent, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
-		// The operator paused the project, so nothing promotes the parent once it is a root.
 		pauseTestProject(t, pool, fixedNow)
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			for _, put := range []error{
-				records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(ctx, tx, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),
-				records.PutIssue(ctx, tx, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: beneath, Parent: &parentKey, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: parent, Tree: root, Generation: 1}),
-				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)
@@ -229,13 +201,10 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		}
 		assertHeldForChildren(t, pool, parent, "while it waits in the line")
 
-		waits := parent + " waits before its retro, and nothing beneath it is open: its tree " + parent +
-			" waits in the line to be opened, and Legion starts the retro once the tree runs."
+		waits := parent + " waits before its retro, and no issue holds it any longer: its tree " + parent +
+			" waits in the line to be opened, and Legion starts its retro once the tree runs."
 		assertRetriesRefused(t, pool, admission, engine, parent, waits+" This retry changed nothing.")
 
-		// A person moves the waiting root and sets it to todo again. The todo leaves the hold, and
-		// the board is set back at the root's status with the same why beside it, so the person
-		// reads why the todo went back (workflow's heldParentWait).
 		apply(t, pool, admission, "person-moves", intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "in_progress",
 			Title: parent, Parent: root, Rank: "B", HandedOver: true}, engine)
 		apply(t, pool, admission, "person-todo", intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo",

@@ -1,29 +1,4 @@
 #!/usr/bin/env bash
-# smoke-registration-stall.sh — manual live smoke for the registration-stall fix (INFRA-246).
-#
-# No unit test can show a real pane's listener record surviving the listener's own 300 s expiry,
-# so this drives a real headless `omp` pane against a real Envoy listener and watches the live
-# registry. Two arms, each with a negative control that must fail the way the bug failed:
-#
-#   --arm stall    a pane whose registration post is wedged forever is detected, bounded, keeps
-#                  refreshing past one live window, and says so exactly once.
-#   --arm recover  a pane unregistered while its process runs re-registers itself, with no human
-#                  and no write from this script beyond the one delete.
-#
-# The two numbers every budget below is measured in — the pane's refresh interval and the
-# listener's live window — are read at run time from `@legion/contracts`
-# (`SESSION_HEARTBEAT_MS` and `SESSION_LIVE_WINDOW_MS`, declared once each in
-# packages/contracts/src/envoy-session.ts), never copied here: a copy would go stale the moment
-# either moves and this smoke would measure against a budget the tree no longer has.
-#
-# The listener is the operator's (ENVOY_URL and ENVOY_TOKEN_FILE), or `--local-stack` builds
-# natsd and the listener from this checkout with `go build` and runs both on loopback ports of
-# its own, as scripts/smoke-role-takeover.sh does, so the run needs no deployment and no bearer.
-# Its one remaining live dependency is then the model provider the real `omp` pane turns on,
-# which the pane inherits from the caller's environment.
-#
-# Manual only, like scripts/smoke-delivery.sh and scripts/smoke-btw.sh: it needs a model provider
-# and is never wired into CI. See scripts/README.md.
 set -euo pipefail
 
 readonly wedge_at=3
@@ -31,8 +6,6 @@ readonly poll_s=15
 readonly fast_poll_s=5
 readonly curl_connect_timeout=5
 readonly curl_max_time=20
-# How long a single check keeps retrying a list read that failed (the listener's refilling 503
-# asks for a retry after 5 s) before it fails for want of a list.
 readonly list_read_budget_s=60
 
 refuse() {
@@ -49,17 +22,9 @@ readonly script_dir
 repo_root="$(cd -- "${script_dir}/../../.." && pwd)"
 readonly repo_root
 
-# The loopback stack --local-stack brings up, shared with scripts/smoke-role-takeover.sh: the
-# ports, the two builds, what each service is run as and when it is up. `pick_port` reports an
-# exhausted range the way everything else here refuses.
-local_stack_fail=refuse
 # shellcheck source=packages/pi-envoy/scripts/local-stack.sh
 source "${script_dir}/local-stack.sh"
 
-# The refresh interval and the live window, read from @legion/contracts — the one declaration
-# of each, which both languages are generated from — rather than scraped out of a source file,
-# since no pattern over program text can tell a live declaration from one inside a comment. bun
-# runs in this package's directory, where its own @legion/contracts dependency resolves from.
 command -v bun >/dev/null 2>&1 || refuse "bun is required"
 contracts_timing="$(cd -- "${repo_root}/packages/pi-envoy" &&
   bun -e 'import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts";
@@ -68,8 +33,6 @@ console.log(SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS);')" ||
 [[ "$contracts_timing" =~ ^[0-9]+[[:space:]][0-9]+$ ]] ||
   refuse "@legion/contracts answered \"${contracts_timing}\" for SESSION_HEARTBEAT_MS and SESSION_LIVE_WINDOW_MS, which is not two whole numbers"
 read -r default_heartbeat_ms live_window_ms <<<"$contracts_timing"
-# Rounded up, as the refresh interval below is: live_window_s is a budget the session must
-# outlive, so a window with a sub-second remainder must not be waited out short.
 live_window_s=$(((live_window_ms + 999) / 1000))
 readonly contracts_timing default_heartbeat_ms live_window_ms live_window_s
 note "read from @legion/contracts: refresh interval ${default_heartbeat_ms} ms (SESSION_HEARTBEAT_MS), live window ${live_window_s}s (SESSION_LIVE_WINDOW_MS)"
@@ -128,11 +91,6 @@ fi
 [[ -n "$plugin" ]] || plugin="${repo_root}/packages/pi-envoy/extensions/envoy.ts"
 readonly arm control heartbeat_ms base_rev local_stack
 
-# The listener this run smokes: the operator's, or one the run builds from this checkout and
-# starts on loopback ports of its own (--local-stack), which needs no deployment and no bearer.
-# This repository is public and names no deployment, so without --local-stack the operator
-# supplies both. --local-stack ignores whatever the caller's environment names, and keeps it out
-# of the pane too: the pane's listener is the one this run started.
 envoy_url="${ENVOY_URL:-}"
 token_file="${ENVOY_TOKEN_FILE:-}"
 if ((local_stack == 1)); then
@@ -160,9 +118,6 @@ for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "${tool} is required"
 done
 
-# What the pane's refresh interval will be: SESSION_HEARTBEAT_MS as @legion/contracts declares
-# it, unless the operator shortened it, which is what every "one refresh interval" budget below
-# is measured in.
 refresh_ms="${heartbeat_ms:-$default_heartbeat_ms}"
 readonly refresh_ms
 readonly refresh_s=$(((refresh_ms + 999) / 1000))
@@ -192,7 +147,6 @@ pane_fd=""
 nats_pid=""
 listener_pid=""
 
-# stop_pid PID: TERM, then KILL after 5 s. Best effort, for the services --local-stack started.
 stop_pid() {
   local pid=${1:-} i
   [[ -n "$pid" ]] || return 0
@@ -220,15 +174,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Everything this run writes goes under $TMPDIR: a hard-coded /tmp fills a container's own disk.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/smoke-registration-stall-${arm}.XXXXXX")"
 readonly fixture_log="${scratch}/fixture.log"
 readonly pane_log="${scratch}/pane.log"
 readonly sessions_json="${scratch}/sessions.json"
 readonly header_file="${scratch}/auth-header"
 : >"$fixture_log"
-# The bearer goes through a 0600 file, never argv, which /proc exposes to every local user. With
-# --local-stack there is no bearer, and every call below goes without the header.
 auth_header=()
 if [[ -n "$token_file" ]]; then
   (
@@ -238,41 +189,40 @@ if [[ -n "$token_file" ]]; then
   auth_header=(-H "@${header_file}")
 fi
 
-# --local-stack: natsd and the listener built from this checkout, on loopback ports of their own,
-# exactly as scripts/smoke-role-takeover.sh and packages/envoy-client/test/envoy-stack.ts start
-# them (scripts/local-stack.sh, which this script and the takeover smoke share). The trap above
-# stops both.
-nats_port=""
+nats_address=""
+nats_url=""
 if ((local_stack == 1)); then
-  port_range
   mkdir -p "${scratch}/bin"
-  note "building natsd and the listener from ${repo_root}/packages/envoy"
+  note "building natsd, fixturebuckets and the listener from ${repo_root}/packages/envoy"
   build_natsd "${repo_root}/packages/envoy" "${scratch}/bin/natsd" &&
+    build_fixturebuckets "${repo_root}/packages/envoy" "${scratch}/bin/fixturebuckets" &&
     build_listener "${repo_root}/packages/envoy" "${scratch}/bin/listener" ||
-    refuse "go build of natsd or the listener failed (the reason is above)"
-  pick_port nats_port
-  pick_port listener_port
-  set_natsd_argv "${scratch}/bin/natsd" "$nats_port" "" "${scratch}/nats-store"
+    refuse "go build of natsd, fixturebuckets or the listener failed (the reason is above)"
+  set_natsd_argv "${scratch}/bin/natsd" "${scratch}/nats-store"
   env -i PATH="$PATH" HOME="${scratch}/nats-home" "${natsd_argv[@]}" \
     >"${scratch}/natsd.log" 2>&1 &
   nats_pid=$!
   poll_until 30 0.2 natsd_serving "${scratch}/natsd.log" ||
     refuse "natsd did not start: $(tail -n 5 "${scratch}/natsd.log")"
-  envoy_url="http://127.0.0.1:${listener_port}"
-  set_listener_env "$listener_port" "nats://127.0.0.1:${nats_port}" "smoke-registration-stall-$$"
+  natsd_address "${scratch}/natsd.log" client nats_address ||
+    refuse "natsd named no client address: $(tail -n 5 "${scratch}/natsd.log")"
+  nats_url="nats://${nats_address}"
+  provision_natsd "${scratch}/bin/fixturebuckets" "$nats_url" "${scratch}/fixturebuckets.log" ||
+    refuse "fixturebuckets could not provision natsd: $(tail -n 5 "${scratch}/fixturebuckets.log")"
+  set_listener_env "$nats_url" "smoke-registration-stall-$$"
   env -i PATH="$PATH" HOME="${scratch}/listener-home" "${listener_env[@]}" \
     "${scratch}/bin/listener" >"${scratch}/listener.log" 2>&1 &
   listener_pid=$!
+  poll_until 60 0.2 listener_addr "${scratch}/listener.log" ||
+    refuse "the listener reported no address it serves on: $(tail -n 5 "${scratch}/listener.log")"
+  envoy_url="http://$(listener_addr "${scratch}/listener.log")"
   poll_until 60 0.2 listener_healthy "$envoy_url" ||
     refuse "the listener did not become healthy at ${envoy_url}: $(tail -n 5 "${scratch}/listener.log")"
-  note "local stack: natsd (pid ${nats_pid}) on nats://127.0.0.1:${nats_port}, listener (pid ${listener_pid}) at ${envoy_url}"
+  note "local stack: natsd (pid ${nats_pid}) on ${nats_url}, listener (pid ${listener_pid}) at ${envoy_url}"
 fi
-readonly envoy_url nats_port
+readonly envoy_url nats_url
 
 if [[ "$arm" == "stall" && "$control" == 1 ]]; then
-  # The base plugin only resolves from the directory it shipped in: it imports `../src/...` and
-  # `./envoy-message-renderer`. The dot keeps it out of every glob, the tsconfig include list and
-  # biome's walk; the trap removes it on every exit path.
   base_plugin="${repo_root}/packages/pi-envoy/extensions/.smoke-base-$$.ts"
   jj -R "$repo_root" file show -r "$base_rev" packages/pi-envoy/extensions/envoy.ts >"$base_plugin" ||
     refuse "jj file show -r ${base_rev} packages/pi-envoy/extensions/envoy.ts failed"
@@ -282,10 +232,6 @@ fi
 readonly plugin
 [[ -r "$plugin" ]] || refuse "plugin (${plugin}) is not readable"
 
-# Every listener call this script makes goes through these two, which keep their result in
-# `http_code` rather than on stdout: a command substitution would run them in a subshell and lose
-# the counters, and the recover arm's claim that nothing but one delete wrote is an assertion
-# about this script's own traffic, not a hope.
 http_code=""
 list_sessions() {
   listener_gets=$((listener_gets + 1))
@@ -301,12 +247,6 @@ delete_session() {
     "${auth_header[@]}" "${envoy_url}/v1/sessions/$1" 2>/dev/null)" || http_code="000"
 }
 
-# This run's own row among the listener's hundreds of live ones: `dir` is the scratch directory
-# the pane was launched with, which no other session can be running in. own_row returns 0 when it
-# read the list, leaving the row in `row_json` (empty when it is not listed), and 1 when it could
-# not: no answer, a non-200 such as the listener's refilling 503, or a body that is not a list. A
-# failed read says nothing about the row, so no caller may take it for absence; `list_read_error`
-# keeps the last such failure for the message.
 row_json=""
 list_read_error=""
 own_row() {
@@ -328,8 +268,6 @@ own_row() {
   return 1
 }
 
-# read_own_row retries own_row until a read of the list lands, for at most $1 seconds: 0 with the
-# row in `row_json` once one does, 1 with `list_read_error` naming the last failure when none did.
 read_own_row() {
   local deadline=$((SECONDS + $1))
   until own_row; do
@@ -343,7 +281,7 @@ last_registration() {
 }
 
 stall_lines() {
-  grep -c 'reconcile pass stalled' "$fixture_log" || true
+  grep -c '^warn envoy: reconcile pass stalled$' "$fixture_log" || true
 }
 
 pane_alive() {
@@ -354,11 +292,6 @@ pane_tail() {
   tail -n 5 "$pane_log" 2>/dev/null | tr '\n' ' '
 }
 
-# One real headless pane, loading the fixture ahead of the plugin so the fixture's `fetch` wrapper
-# is the one the plugin captures. Its stdin is a fifo this script holds open rather than a `sleep`
-# pipeline, so the pane is one process this script can signal exactly: the recover control needs a
-# SIGKILL that reaches `omp` itself, since a pane that exits cleanly deletes its own record and
-# there would then be nothing for the control to delete.
 start_pane() {
   local wedge="$1"
   local fifo="${scratch}/pane.stdin"
@@ -372,9 +305,7 @@ start_pane() {
   )
   local -a pane_unset=()
   if ((local_stack == 1)); then
-    # The listener this run started takes no bearer, and its NATS is the one it started too: a
-    # bearer or a broker the caller's environment names must not reach the pane.
-    pane_env+=("ENVOY_NATS_URL=nats://127.0.0.1:${nats_port}")
+    pane_env+=("ENVOY_NATS_URL=${nats_url}")
     pane_unset=(-u ENVOY_TOKEN -u ENVOY_TOKEN_FILE)
   else
     pane_env+=("ENVOY_TOKEN_FILE=${token_file}")
@@ -388,8 +319,6 @@ start_pane() {
   note "pane started (pid ${pane_pid}, wedge ${wedge}, refresh ${refresh_s}s) in ${scratch}"
 }
 
-# Bounded wait for this run's row to appear in `row_json`; any other outcome fails the run, and a
-# window in which no read of the list landed fails as unknown, never as an unregistered pane.
 wait_for_row() {
   local deadline=$((SECONDS + $1)) read_any=0
   while ((SECONDS < deadline)); do
@@ -439,8 +368,6 @@ run_stall() {
   wedged_last_seen="$(row_field "$row" last_seen)"
   note "registration ${wedge_at} is wedged; last_seen at the wedge is ${wedged_last_seen}"
 
-  # One live window past the wedged post plus a margin: before that, a listener record that is
-  # merely still inside the window proves nothing either way.
   local margin=60
   ((control == 0)) || margin=90
   local target=$((wedged_at + live_window_s + margin))
@@ -448,7 +375,6 @@ run_stall() {
   note "watching until $(date -u -d "@${target}" +%H:%M:%SZ) (${live_window_s}s live window + ${margin}s)"
   while (($(date +%s) < target)); do
     sleep "$poll_s"
-    # A list this poll could not read says nothing either way; own_row has noted why.
     own_row || continue
     row="$row_json"
     local regs stalls
@@ -507,8 +433,6 @@ run_recover() {
   note "registered as ${session_id} (last_seen ${before_seen}, ${regs_before} registrations posted)"
 
   if ((control == 1)); then
-    # A pane that exits cleanly deletes its own record, so the control's pane is SIGKILLed: its
-    # row outlives it, which is the row the delete then removes.
     note "SIGKILLing the pane so its record outlives it"
     kill -KILL "$pane_pid" 2>/dev/null || verdict_fail "could not SIGKILL the pane (pid ${pane_pid})"
     wait "$pane_pid" 2>/dev/null || true
@@ -546,20 +470,17 @@ run_recover() {
   fi
   note "unlisted $(($(date +%s) - deleted_at))s after the delete"
 
-  # One refresh interval is what the pane's own heartbeat needs; the margin covers the round trip.
   local budget=$((refresh_s + 45))
   local deadline=$((SECONDS + budget))
   if ((control == 1)); then
     note "watching ${budget}s: a record with no process behind it must stay gone"
     while ((SECONDS < deadline)); do
       sleep "$fast_poll_s"
-      # A list this poll could not read says nothing either way; own_row has noted why.
       own_row || continue
       [[ -z "$row_json" ]] ||
         verdict_fail "${session_id} came back $(($(date +%s) - deleted_at))s after the delete although its process was already dead; the return in the main arm would not be the pane's own refresh"
       note "still gone ($(($(date +%s) - deleted_at))s)"
     done
-    # The verdict rests on a list read at the end of the window, never on polls that all failed.
     read_own_row "$list_read_budget_s" ||
       verdict_fail "could not read the listener's session list within ${list_read_budget_s}s of the ${budget}s watch ending, so that ${session_id} stayed gone is unproven: ${list_read_error}"
     [[ -z "$row_json" ]] ||

@@ -1,12 +1,3 @@
-/**
- * Every form the server reads bare, again in code: the body that writes it inside a code span or
- * a code block, beside the body of the row of `DISPATCH_TEXT_REFERENCES` it repeats. The server
- * indexes each one there, as it indexes a `dispatch://` reference in code, so a twin cites
- * exactly what its row cites, and no renderer links inside a code span or a code block, so a
- * twin links nothing. A form added to the written rows is twinned by one line here; its facts
- * are never written a second time, since `dispatch-text-references.ts` builds each twin's row
- * from the row it repeats (`inCodeRow`).
- */
 export const IN_CODE: readonly (readonly [written: string, inCode: string])[] = [
   ["CORE-1 is blocked.", "`CORE-1` is blocked."],
   ["Blocked on CORE-1 today.", "Blocked on `CORE-1` today."],
@@ -29,7 +20,6 @@ export const IN_CODE: readonly (readonly [written: string, inCode: string])[] = 
   ["Done in CORE-1.", "Done in `CORE-1.`"],
   ["Blocked on CORE-1, then shipped.", "Blocked on `CORE-1,` then shipped."],
   ["See [the blocker](CORE-1).", "See `[the blocker](CORE-1)`."],
-  // The same key again, in a fenced code block rather than a span.
   ["CORE-1 is blocked.", "```\nCORE-1 is blocked.\n```"],
   ["See #q2 for the rollout.", "See `#q2` for the rollout."],
   ["As agreed, _see #q2_.", "As agreed, `_see #q2_`."],
@@ -72,8 +62,6 @@ export const IN_CODE: readonly (readonly [written: string, inCode: string])[] = 
     "See `dispatch://CORE-1/spec#b-5da04f23-4c71` here.",
   ],
   ["See dispatch://CORE-1/spec#b-5DA04F23 here.", "See `dispatch://CORE-1/spec#b-5DA04F23` here."],
-  // The three parties, each in a code span: cited there as every other address is, linked
-  // nowhere, so a person's twin links nothing for the second reason as well.
   [
     "Both dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551 and its dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png here.",
     "Both `dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551` and its `dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png` here.",

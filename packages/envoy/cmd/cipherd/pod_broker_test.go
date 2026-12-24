@@ -12,13 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// podBroker speaks HTTP to a running broker binary at base as a service and its pods do: a
-// service logs in with its token, its launcher credential enrolls pods that prove their accounts
-// with projected tokens the issuer signs with key for audience, and a pod asks for a secret and
-// reads a grant's values. Each step logs its request and response, and fails t when the broker
-// answers outside the protocol.
 type podBroker struct {
 	t        *testing.T
 	base     string
@@ -27,20 +23,17 @@ type podBroker struct {
 	audience string
 }
 
-// launcher is a service's launcher credential and the key that proves it.
 type launcher struct {
 	key          *ecdsa.PrivateKey
 	credentialID string
 }
 
-// pod is an enrolled pod's runtime ID, enrollment and the key that proves it.
 type pod struct {
 	runtimeID    string
 	key          *ecdsa.PrivateKey
 	enrollmentID string
 }
 
-// requestReply is the broker's answer to POST /v1/requests.
 type requestReply struct {
 	State    string          `json:"state"`
 	GrantID  *string         `json:"grant_id"`
@@ -48,7 +41,6 @@ type requestReply struct {
 	Approver json.RawMessage `json:"approver"`
 }
 
-// logIn logs service in with a token for account and returns its launcher credential.
 func (b podBroker) logIn(service, account string) launcher {
 	b.t.Helper()
 	key := proofKey(b.t)
@@ -72,13 +64,6 @@ func (b podBroker) logIn(service, account string) launcher {
 	return launcher{key: key, credentialID: login.CredentialID}
 }
 
-// enrolPod has by's credential enrol the pod runtimeID, proving with its projected token that it
-// runs as account, under the session name sessionID, "" for none: the request's session_id is a
-// pointer, so an empty name and no name differ, and "" sends no name at all. A name the pod states
-// is held under its account's principal (exchange.AccountPrincipal), as the Legion daemon enrols a
-// role's pod, and it is the name a grant follows. It answers the pod, holding the enrollment the
-// broker named on a 201, beside the broker's status and body, so a caller drives the refusal as
-// well as the enrollment.
 func (b podBroker) enrolPod(by launcher, runtimeID, account, sessionID string) (pod, int, []byte) {
 	b.t.Helper()
 	key := proofKey(b.t)
@@ -108,8 +93,6 @@ func (b podBroker) enrolPod(by launcher, runtimeID, account, sessionID string) (
 	return pod{runtimeID: runtimeID, key: key, enrollmentID: enrolled.EnrollmentID}, status, answer
 }
 
-// enroll is enrolPod held to the answer a pod must get: 201 and an enrollment its own key signs
-// for, which is what every later secrets call presents.
 func (b podBroker) enroll(by launcher, runtimeID, account, sessionID string) pod {
 	b.t.Helper()
 	enrolled, status, answer := b.enrolPod(by, runtimeID, account, sessionID)
@@ -119,8 +102,6 @@ func (b podBroker) enroll(by launcher, runtimeID, account, sessionID string) pod
 	return enrolled
 }
 
-// askRaw has p request the agent secret secretName and answers the broker's status and body,
-// for a caller proving that a session whose enrollment has ended reaches no secret at all.
 func (b podBroker) askRaw(p pod, secretName string) (int, []byte) {
 	b.t.Helper()
 	request, err := record.Sign(p.key, b.base, []record.AuthorizationDetail{
@@ -132,7 +113,6 @@ func (b podBroker) askRaw(p pod, secretName string) (int, []byte) {
 	return b.signed(p, "/v1/requests", map[string]any{"request": request, "session_id": nil})
 }
 
-// ask has p request the agent secret secretName and returns the broker's reply.
 func (b podBroker) ask(p pod, secretName string) requestReply {
 	b.t.Helper()
 	status, answer := b.askRaw(p, secretName)
@@ -144,7 +124,6 @@ func (b podBroker) ask(p pod, secretName string) requestReply {
 	return reply
 }
 
-// values has p read the values of its grant grantID.
 func (b podBroker) values(p pod, grantID string) map[string]string {
 	b.t.Helper()
 	status, answer := b.signed(p, "/v1/grants/"+grantID+"/values", nil)
@@ -158,7 +137,6 @@ func (b podBroker) values(p pod, grantID string) map[string]string {
 	return values.Values
 }
 
-// signed POSTs body to path with p's proof of its enrollment.
 func (b podBroker) signed(p pod, path string, body any) (int, []byte) {
 	b.t.Helper()
 	proofHeader, err := proof.Sign(p.key, p.enrollmentID, http.MethodPost, b.base+path, time.Now())
@@ -168,8 +146,6 @@ func (b podBroker) signed(p pod, path string, body any) (int, []byte) {
 	return b.post(path, map[string]string{"Proof": proofHeader}, body)
 }
 
-// post POSTs body as JSON to path with the auth headers, logs the exchange and returns the
-// status and response body.
 func (b podBroker) post(path string, auth map[string]string, body any) (int, []byte) {
 	b.t.Helper()
 	var payload []byte
@@ -179,7 +155,7 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 			b.t.Fatal(err)
 		}
 	}
-	request, err := http.NewRequest(http.MethodPost, b.base+path, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(testwait.Context(b.t), http.MethodPost, b.base+path, bytes.NewReader(payload))
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -187,7 +163,7 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 	for name, value := range auth {
 		request.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		b.t.Fatalf("POST %s: %v", path, err)
 	}
@@ -200,7 +176,6 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 	return response.StatusCode, answer
 }
 
-// decode unmarshals the JSON answer into into, failing t if it is not.
 func (b podBroker) decode(answer []byte, into any) {
 	b.t.Helper()
 	if err := json.Unmarshal(answer, into); err != nil {
@@ -208,10 +183,6 @@ func (b podBroker) decode(answer []byte, into any) {
 	}
 }
 
-// enrolSession has the launcher credential credentialID, held by launcherKey, enrol a session of
-// its own: the step a machine takes with the credential its token exchange minted, whose key is
-// the key its DPoP proof presented. It answers the session key it generated and the broker's
-// status and body, so a caller can drive the refusal as well as the enrollment.
 func (b podBroker) enrolSession(launcherKey *ecdsa.PrivateKey, credentialID, runtimeID string) (*ecdsa.PrivateKey, int, []byte) {
 	b.t.Helper()
 	key := proofKey(b.t)
@@ -229,8 +200,6 @@ func (b podBroker) enrolSession(launcherKey *ecdsa.PrivateKey, credentialID, run
 	return key, status, answer
 }
 
-// enrolMachine is enrolSession held to the answer a machine must get: 201 and an enrollment its
-// own key signs for, which is what every later secrets call presents.
 func (b podBroker) enrolMachine(launcherKey *ecdsa.PrivateKey, credentialID, runtimeID string) pod {
 	b.t.Helper()
 	key, status, answer := b.enrolSession(launcherKey, credentialID, runtimeID)

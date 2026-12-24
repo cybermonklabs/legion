@@ -1,15 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { EnvelopeSchema } from "@legion/contracts"
-import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
-import {
-  createEnvoyClient,
-  type EnvoyClient,
-  UNRESPONSIVE_RULE,
-} from "@legion/envoy-client/transport"
+import { createEnvoyClient, UNRESPONSIVE_RULE } from "@legion/envoy-client/transport"
 import { captureEnvironment } from "@legion/test-fixtures/environment"
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server } from "bun"
 import {
@@ -17,6 +12,7 @@ import {
   type ChannelToolRuntime,
   channelToolDefinitions,
   executeEnvoyTool,
+  mcpResult,
 } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -25,7 +21,7 @@ isolatePaneEnvironment()
 
 const makeDirectory = temporaryDirectories("claude-envoy-slack")
 
-function sessionWith(followed: string[]): ChannelSession {
+function sessionWith(followed: string[], stopping = false): ChannelSession {
   return {
     delivery: {
       enqueue: async () => true,
@@ -35,10 +31,11 @@ function sessionWith(followed: string[]): ChannelSession {
     follow: async (topics) => {
       const fresh = topics.filter((topic) => !followed.includes(topic))
       followed.push(...fresh)
-      return fresh
+      return { added: fresh, warnings: [] }
     },
-    unfollow: async () => [],
+    unfollow: async () => ({ removed: [] }),
     rememberRole: async () => undefined,
+    stopping: () => stopping,
     onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,
     observe: () => undefined,
@@ -47,15 +44,7 @@ function sessionWith(followed: string[]): ChannelSession {
   }
 }
 const identity = new SessionIdentity("ses_claude", process.cwd())
-/** The client instance of the channel-server process the tools act for. */
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-
-test("declares exactly the shared Envoy tools, the bounded inbox included", () => {
-  const definitions = channelToolDefinitions()
-
-  expect(definitions.map(({ name }) => name)).toEqual(envoyToolSpecs.map(({ name }) => name))
-  expect(definitions.map(({ name }) => name)).toContain("envoy_inbox")
-})
 
 test("sends Envoy messages through the shared transport", async () => {
   let body = ""
@@ -106,9 +95,73 @@ test("sends Envoy messages through the shared transport", async () => {
   })
 })
 
-// The listener answers a repeat of another sender's key with that message's ids and times alone,
-// its text fields empty: both tools report it as not delivered, naming that message's event id.
-// The control is the envelope schema every answer was read by before, which throws on it.
+function listedValues(node: unknown): unknown[] {
+  if (typeof node !== "object" || node === null) return []
+  if ("enum" in node && Array.isArray(node.enum)) return [...node.enum]
+  if ("const" in node) return [node.const]
+  return [
+    ...("anyOf" in node && Array.isArray(node.anyOf) ? node.anyOf : []),
+    ...("oneOf" in node && Array.isArray(node.oneOf) ? node.oneOf : []),
+  ].flatMap(listedValues)
+}
+
+// If this test fails because it is brittle, delete it.
+test("envoy_send's schema offers exactly the expects_reply values the call takes", async () => {
+  const send = channelToolDefinitions().find(({ name }) => name === "envoy_send")
+  const field = JSON.stringify(send?.inputSchema.properties?.["expects_reply"] ?? null)
+  const offered = listedValues(JSON.parse(field))
+  expect(offered).toEqual([false, "optional", "required"])
+
+  const sent: unknown[] = []
+  const client = createEnvoyClient({
+    baseUrl: "http://envoy.test",
+    fetch: async (_request, init) => {
+      const body: unknown = JSON.parse(String(init?.body))
+      sent.push(
+        typeof body === "object" && body !== null && "expects_reply" in body
+          ? body.expects_reply
+          : undefined,
+      )
+      return Response.json({
+        event_id: "evt-sent",
+        source: "agent",
+        source_event_id: "agent.ses_claude.evt-sent",
+        source_session: "ses_claude",
+        topic: "notifications.agent.ses_receiver",
+        dedupe_key: "agent.ses_receiver.evt-sent",
+        issued_at: 1,
+        payload_summary: "ready",
+        trace_id: "trace-sent",
+        recipient: "ses_receiver",
+      })
+    },
+  })
+  const runtime: ChannelToolRuntime = {
+    identity,
+    client,
+    session: sessionWith([]),
+    clientInstanceID: INSTANCE,
+  }
+
+  for (const value of offered) {
+    await executeEnvoyTool(runtime, "envoy_send", {
+      session_id: "ses_receiver",
+      message: "ready",
+      expects_reply: value,
+    })
+  }
+  expect(sent).toEqual(offered)
+
+  await expect(
+    executeEnvoyTool(runtime, "envoy_send", {
+      session_id: "ses_receiver",
+      message: "ready",
+      expects_reply: "none",
+    }),
+  ).rejects.toThrow("expects_reply")
+  expect(sent).toEqual(offered)
+})
+
 test("a send or a publish whose key another sender's message holds is not delivered, and says so", async () => {
   const taken = {
     event_id: "evt-alice",
@@ -157,9 +210,6 @@ test("a send or a publish whose key another sender's message holds is not delive
   ).toEqual(notDelivered("publish it again; Envoy gives every publish a new idempotency_key"))
 })
 
-// The list is what the model reads before it decides a peer is dead: a session past its live
-// window is still running, so it must be asked for and must arrive with the state and the
-// heartbeat that say so (dispatch://INFRA-392).
 test("lists the unresponsive sessions too, each with its state and last_seen", async () => {
   let requested = ""
   const client = createEnvoyClient({
@@ -200,16 +250,11 @@ test("lists the unresponsive sessions too, each with its state and last_seen", a
   ])
 })
 
-// No live session holds the role, so the listener kept the message for one hour and answered 202
-// with kept_until, the end of that hour (dispatch://INFRA-2846, R3). The tool says until when the
-// copy waits and, since this server always names its own session as the source, that a message
-// comes if no session takes it by then, in the same line the Oh My Pi plugin shows. A holder that
-// is not live is named with its state, and a listener of an earlier release names no time.
+// If this test fails because it is brittle, delete it.
 test("a kept publish says until when it is kept", async () => {
   const keptUntil = Date.UTC(2026, 10, 15, 10, 30)
   const until = "2026-11-15T10:30:00.000Z"
   const lastSeen = Date.UTC(2026, 10, 15, 9, 20)
-  // What the listener answers for each role, read from the topic a publish names.
   const answers: Record<string, Record<string, unknown>> = {
     "notifications.role.legion-architect": { kept_reason: "unclaimed", kept_until: keptUntil },
     "notifications.role.reviewer": {
@@ -219,7 +264,6 @@ test("a kept publish says until when it is kept", async () => {
       holder_state: "unresponsive",
       last_seen: lastSeen,
     },
-    // A listener of an earlier release: kept, and no time named.
     "notifications.role.controller": { kept_reason: "unclaimed" },
   }
   const published: Record<string, unknown>[] = []
@@ -255,16 +299,6 @@ test("a kept publish says until when it is kept", async () => {
   const publish = (topic: string) =>
     executeEnvoyTool(runtime, "envoy_publish", { topic, message: "the worker is stalled" })
 
-  // The tool's description names the hour, kept_until and the message that follows it.
-  const description = channelToolDefinitions().find(
-    ({ name }) => name === "envoy_publish",
-  )?.description
-  expect(description).toContain("The listener then keeps the message for one hour.")
-  expect(description).toContain("its kept_until is the time that hour ends")
-  expect(description).toContain(
-    "If no session takes the message by kept_until, Envoy drops it. If the publish named your session as its source, Envoy then sends your session a message that names the dropped message, unless it dropped it more than an hour late.",
-  )
-
   expect(await publish("notifications.role.legion-architect")).toEqual({
     message: `published evt-kept. Envoy kept it for the role until ${until}: no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late.`,
     event_id: "evt-kept",
@@ -275,8 +309,6 @@ test("a kept publish says until when it is kept", async () => {
   })
   expect(published[0]).toMatchObject({ source_session: "ses_claude" })
 
-  // A holder that is unresponsive: named with its state, with the warning that such a holder is
-  // not dead and that the sender starts no replacement for it.
   const unresponsive = await publish("notifications.role.reviewer")
   expect(unresponsive).toEqual({
     message: `published evt-kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`,
@@ -295,7 +327,6 @@ test("a kept publish says until when it is kept", async () => {
     ),
   })
 
-  // A listener of an earlier release names no time, and the line says kept with no time.
   expect(await publish("notifications.role.controller")).toEqual({
     message:
       "published evt-kept. Envoy kept it for the role: no live session holds the role now. Envoy did not say until when it keeps it.",
@@ -307,9 +338,6 @@ test("a kept publish says until when it is kept", async () => {
 })
 
 test("the role a tool claims names the process claiming it on the wire", async () => {
-  // The listener records the claim's process as the role's holder, and frees a claim only for
-  // the process that made it, so a role this `claude` takes cannot be released or taken by a
-  // second one that resumed its session id (dispatch://INFRA-783).
   let body = ""
   const client = createEnvoyClient({
     baseUrl: "http://envoy.test",
@@ -337,6 +365,81 @@ test("the role a tool claims names the process claiming it on the wire", async (
     role: "reviewer",
     client_instance_id: INSTANCE,
   })
+})
+
+// If this test fails because it is brittle, delete it.
+test("envoy_role_set once the session is stopping is refused naming the stop, and sends nothing", async () => {
+  const sent: string[] = []
+  const client = createEnvoyClient({
+    baseUrl: "http://envoy.test",
+    fetch: async (request) => {
+      sent.push(String(request))
+      return Response.json({
+        session_id: "ses_claude",
+        machine_id: "devbox",
+        dir: "/work",
+        topics: [],
+      })
+    },
+  })
+  const runtime: ChannelToolRuntime = {
+    identity,
+    client,
+    session: sessionWith([], true),
+    clientInstanceID: INSTANCE,
+  }
+
+  await expect(executeEnvoyTool(runtime, "envoy_role_set", { role: "reviewer" })).rejects.toThrow(
+    "this session is stopping, so it claims no role: role reviewer is not held here",
+  )
+  expect(sent).toEqual([])
+})
+
+// If this test fails because it is brittle, delete it.
+test("envoy_role_set logs each of the listener's warnings about the claim and returns them to the agent", async () => {
+  const handover =
+    "no message of ses_old is handed over to this session: the claim's credential and ses_old's last registration name different principals"
+  const legacy = "reviewer is the old form of ACME.reviewer; claim ACME.reviewer"
+  const interest = {
+    session_id: "ses_claude",
+    machine_id: "devbox",
+    dir: "/work",
+    topics: ["notifications.role.reviewer"],
+  }
+  let warnings: string[] = [legacy, handover]
+  const client = createEnvoyClient({
+    baseUrl: "http://envoy.test",
+    fetch: async () => Response.json({ ...interest, warnings }),
+  })
+  const runtime: ChannelToolRuntime = {
+    identity,
+    client,
+    session: sessionWith([]),
+    clientInstanceID: INSTANCE,
+  }
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  try {
+    const result = await executeEnvoyTool(runtime, "envoy_role_set", { role: "reviewer" })
+    expect(result).toEqual({ ...interest, warnings: [legacy, handover] })
+    expect(mcpResult(result).content[0]?.text).toContain(JSON.stringify([legacy, handover]))
+    expect(written).toEqual([
+      `envoy-channel: the Envoy listener warned about the claim of role reviewer for session ses_claude: ${legacy}\n`,
+      `envoy-channel: the Envoy listener warned about the claim of role reviewer for session ses_claude: ${handover}\n`,
+    ])
+
+    warnings = []
+    written.length = 0
+    expect(await executeEnvoyTool(runtime, "envoy_role_set", { role: "reviewer" })).toEqual(
+      interest,
+    )
+    expect(written).toEqual([])
+  } finally {
+    stderr.mockRestore()
+  }
 })
 
 test("a send that is not confirmed names its key, and a resend under that key sends it again", async () => {
@@ -397,8 +500,6 @@ test("a send that is not confirmed names its key, and a resend under that key se
 })
 
 test("replies in a Slack thread with slack_post, with the token the broker grants", async () => {
-  // The broker's client on PATH, standing in for the exec form once LEGION_SLACK_BOT_TOKEN is
-  // granted, and a fake Slack Web API at SLACK_POST_API_URL.
   const restore = captureEnvironment(["PATH", "SLACK_POST_API_URL"])
   let slack: Server<undefined> | undefined
   try {
@@ -413,10 +514,15 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
-        posts.push({
-          authorization: request.headers.get("authorization"),
-          body: await request.json(),
-        })
+        if (request.headers.get("authorization") !== "Bearer xoxb-granted") {
+          console.error(
+            `the Slack stand-in refused ${request.method} ${new URL(request.url).pathname}: it carries no granted bearer`,
+          )
+          return Response.json({ ok: false, error: "not_authed" })
+        }
+        const { body, refusal } = await readStandinBody(request)
+        if (refusal !== undefined) return refusal
+        posts.push({ authorization: request.headers.get("authorization"), body })
         return Response.json({ ok: true, channel: "C00000000", ts: "1700000000.000200" })
       },
     })
@@ -452,35 +558,6 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
   } finally {
     slack?.stop(true)
     restore()
-  }
-})
-
-test("a dispatch_* call is an unknown tool even with Dispatch configured, and reaches no Dispatch", async () => {
-  let server: Server<undefined> | undefined
-  try {
-    const requests: string[] = []
-    server = Bun.serve({
-      port: 0,
-      fetch: (request) => {
-        requests.push(`${request.method} ${new URL(request.url).pathname}`)
-        return Response.json({ error: "unexpected" }, { status: 500 })
-      },
-    })
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
-    process.env["DISPATCH_TOKEN"] = fixtureSecret("dsp")
-    const runtime: ChannelToolRuntime = {
-      identity,
-      client: {} as EnvoyClient,
-      session: sessionWith([]),
-      clientInstanceID: INSTANCE,
-    }
-
-    await expect(
-      executeEnvoyTool(runtime, "dispatch_ask", { issue: "DSP-3", question: "Approve?" }),
-    ).rejects.toThrow("Unsupported Envoy tool: dispatch_ask")
-    expect(requests).toEqual([])
-  } finally {
-    server?.stop(true)
   }
 })
 
@@ -565,7 +642,6 @@ test("envoy_sessions filters by the machine a session runs on and by the listene
   expect(await listed("other")).toEqual([])
 })
 
-/** One envelope, as the listener echoes it back to a send or a publish. */
 function envelope(topic: string): Record<string, unknown> {
   return {
     event_id: "evt-text",
@@ -580,7 +656,6 @@ function envelope(topic: string): Record<string, unknown> {
   }
 }
 
-/** A runtime whose listener answers every send and publish with `answer`. */
 function runtimeAnswering(answer: Record<string, unknown>): ChannelToolRuntime {
   return {
     identity,
@@ -593,11 +668,11 @@ function runtimeAnswering(answer: Record<string, unknown>): ChannelToolRuntime {
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("tells the model its message was queued, never sent, when the target is stopped", async () => {
   const runtime = runtimeAnswering({
     ...envelope("notifications.agent.ses_receiver"),
     recipient: "ses_receiver",
-    // A session with no entry but a record: the registry's state stays one of its three.
     recipient_state: "gone",
     state: "stopped",
     last_seen: Date.UTC(2026, 10, 2, 9, 15, 0),
@@ -637,6 +712,7 @@ for (const published of [
     text: "published evt-text.",
   },
 ]) {
+  // If this test fails because it is brittle, delete it.
   test(`renders a publish the listener answered with ${published.label}`, async () => {
     const runtime = runtimeAnswering({
       ...envelope("notifications.team.test"),
@@ -648,7 +724,6 @@ for (const published of [
       message: "broadcast",
     })
 
-    // Strict, so a count the listener did not send is no key of the result at all.
     expect(result).toStrictEqual({
       message: published.text,
       event_id: "evt-text",

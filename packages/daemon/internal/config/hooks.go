@@ -11,47 +11,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// hooksKey is `hooks`, the key every refusal of it names, each with the position of the hook in
-// the list: `hooks[0].every`.
 const hooksKey = "hooks"
 
-// HookEventWorkBack is the one event that ships: the work of an issue went back a phase, which
-// the daemon counts by its `<from>-<to>` pair (plan.MovesBackPairs).
 const HookEventWorkBack = "work_back"
 
-// HookEvents are the events a hook's `on` may name: the daemon's own set of events, which the
-// loader refuses anything outside of. The documentation lists the same set, so the two are read
-// together. A new event here is a change to Legion, which the daemon must raise and the
-// documentation must name; a new hook is a deployment's own edit of its `legion.yaml`, which
-// needs no change to this list.
 var HookEvents = []string{HookEventWorkBack}
 
-// Hook is one entry of `hooks`, the deployment's own prompt in front of named roles every Every
-// moves back. PromptFile is kept as a path: this loader reads no file it names, and boot reads
-// the words (ReadHookPrompt, daemon.readBoot).
 type Hook struct {
-	Name       string
-	On         string   // the event; work_back is the one that ships
-	Moves      []string // empty selects every backward move (`moves: any`)
-	Every      int
-	Roles      []claim.Role
-	Prompt     string // the words, inline
-	PromptFile string // or the path boot reads them from, resolved against the config directory
+	Name           string
+	On             string
+	Moves          []string
+	Every          int
+	Roles          []claim.Role
+	Prompt         string
+	PromptFile     string
+	promptUnshaped bool
 }
 
-// DefaultWorkBackPrompt is the words of the one hook a deployment that writes no `hooks:` key
-// runs (DefaultHooks). It is prose for the role that reads it, and it asks for one thing: that
-// the worker says what is in its way, so the architect can read all three answers together.
 const DefaultWorkBackPrompt = "We read no progress on this issue: its work has gone back the number of times recorded below. Report to the architect what is in your way, in your own words. The architect takes a step back, reads what each of you says, and decides the path. Carry on with the work while you wait, and say so if you read it as on track."
 
-// DefaultHooks is the hook a deployment that names no `hooks:` key runs: every fifth move back of
-// any kind puts DefaultWorkBackPrompt in front of the three roles that do the work of a round.
-// The architect is not among them, and no hook may name it: the daemon's own wake to an architect
-// is a notice. The answer is a fresh slice, so a caller that sorts or trims it leaves the next
-// caller's answer whole.
 func DefaultHooks() []Hook {
 	return []Hook{{
 		Name:   "work-back",
@@ -62,10 +42,6 @@ func DefaultHooks() []Hook {
 	}}
 }
 
-// readHooks is `hooks`: a list of mappings, each one hook of the deployment. It answers a pointer
-// so that the settle can tell a file that names no key, which runs DefaultHooks(), from one that
-// writes `hooks: []`, which runs none. A null key (`hooks:` and nothing under it) is the key
-// unset, as every other key of this loader reads a null, so the default stands.
 func readHooks(value *yaml.Node, key string) (*[]Hook, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -81,19 +57,21 @@ func readHooks(value *yaml.Node, key string) (*[]Hook, error) {
 			return nil, err
 		}
 		for earlier, named := range hooks {
-			if named.Name == hook.Name {
-				return nil, fmt.Errorf("%s.name is %q, which %s[%d] already carries: a hook is named once, and its name is what every prompt it publishes carries",
-					field, hook.Name, key, earlier)
+			if named.Name != hook.Name {
+				continue
 			}
+			if !nameShape(hook.Name) {
+				return nil, fmt.Errorf("%s.name is the name %s[%d] already carries: a hook is named once, and its name is what every prompt it publishes carries",
+					field, key, earlier)
+			}
+			return nil, fmt.Errorf("%s.name is %q, which %s[%d] already carries: a hook is named once, and its name is what every prompt it publishes carries",
+				field, hook.Name, key, earlier)
 		}
 		hooks = append(hooks, hook)
 	}
 	return &hooks, nil
 }
 
-// readHook is one entry of the list, refused naming its position and the member at fault. The
-// words are the hook's own (`prompt`) or the file they are read from (`prompt_file`), never both
-// and never neither: a hook with no words would fire and say nothing.
 func readHook(entry *yaml.Node, field string) (Hook, error) {
 	if entry.Kind != yaml.MappingNode {
 		return Hook{}, fmt.Errorf("%s must be a mapping", field)
@@ -110,6 +88,9 @@ func readHook(entry *yaml.Node, field string) (Hook, error) {
 		return Hook{}, err
 	}
 	if !slices.Contains(HookEvents, hook.On) {
+		if !keyShape(hook.On) {
+			return Hook{}, shapelessWord(lineOf(field+".on", fields["on"]), "an event the daemon has ("+strings.Join(HookEvents, ", ")+")")
+		}
 		return Hook{}, fmt.Errorf("%s.on is %q, which is no event the daemon has (%s)", field, hook.On, strings.Join(HookEvents, ", "))
 	}
 	if hook.Every, err = readHookEvery(fields["every"], field); err != nil {
@@ -127,6 +108,7 @@ func readHook(entry *yaml.Node, field string) (Hook, error) {
 	if hook.PromptFile, err = optionalString(fields["prompt_file"], field+".prompt_file"); err != nil {
 		return Hook{}, err
 	}
+	hook.promptUnshaped = hook.PromptFile != "" && !pathShape(hook.PromptFile)
 	switch {
 	case hook.Prompt != "" && hook.PromptFile != "":
 		return Hook{}, fmt.Errorf("%s names prompt and prompt_file: the hook's words are written in the key, or read from a file, never both", field)
@@ -136,9 +118,6 @@ func readHook(entry *yaml.Node, field string) (Hook, error) {
 	return hook, nil
 }
 
-// readHookEvery is a hook's `every`: how many moves back of what the hook selects fire it. It is
-// required, because a hook that fired on no count would fire on none or on every one, and neither
-// is what the operator wrote the key for.
 func readHookEvery(value *yaml.Node, field string) (int, error) {
 	every, err := readInt(value, field+".every")
 	if err != nil || (every != nil && *every < 1) {
@@ -150,9 +129,6 @@ func readHookEvery(value *yaml.Node, field string) (int, error) {
 	return *every, nil
 }
 
-// readHookRoles is a hook's `roles`: the roles its words are put in front of, at least one, each
-// a Legion role of an issue. The architect is refused: the daemon's own wake to an architect is a
-// notice it writes itself, and a hook writes none.
 func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 	key := field + ".roles"
 	if value == nil {
@@ -166,28 +142,28 @@ func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 		return nil, errors.New(key + " names no role: the hook puts its words in front of the roles it names")
 	}
 	roles := make([]claim.Role, 0, len(named))
-	for _, name := range named {
-		role := claim.Role(name)
-		if !slices.Contains(claim.Roles, role) {
-			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, name, runtime.JoinRoles(claim.Roles))
+	for index, name := range named {
+		if !roleWordShape(name) {
+			return nil, roleEntryAt(key, index, "a role's name is")
 		}
+		role := claim.Role(name)
 		if role == claim.RoleArchitect {
-			return nil, fmt.Errorf("%s names the architect, which no hook writes to: the daemon's own wake to an architect is a notice", key)
+			return nil, &hookRoleRefusal{field: key, role: role}
 		}
 		roles = append(roles, role)
 	}
 	return roles, nil
 }
 
-// readHookMoves is a hook's `moves`: the moves back it selects, each written "<from>-<to>" as the
-// daemon counts them: a move back some task's line makes (plan.MovesBackPairs). A task moves back
-// by its own order, which need not be today's, so the move back of one task (testing-reviewing,
-// where its review comes before its test) is a forward move of another. A pair of two different
-// workflow phases that no line makes as a move back is refused, since the hook would never fire,
-// and so is a phase paired with itself or a word that is no pair. The key left out, and the word
-// `any`, each select every move back, which is the empty list this answers. The empty list in the
-// file is refused instead: it selects nothing, so the hook could never fire, and the operator
-// meant `any` or meant to name a move.
+type hookRoleRefusal struct {
+	field string
+	role  claim.Role
+}
+
+func (r *hookRoleRefusal) Error() string {
+	return fmt.Sprintf("%s names the %s, which no hook writes to: the daemon's own wake to an architect is a notice", r.field, r.role)
+}
+
 func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	key := field + ".moves"
 	if value == nil {
@@ -206,22 +182,18 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	if len(moves) == 0 {
 		return nil, fmt.Errorf("%s names no move back: write any, or leave the key out, to select every move back", key)
 	}
-	for _, move := range moves {
+	for index, move := range moves {
 		from, to, ok := phase.ParsePair(move)
 		if !ok {
-			return nil, fmt.Errorf("%s names %q, which is no move the daemon counts: a move is written \"<from>-<to>\", two different workflow phases", key, move)
+			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two workflow phases, which differ but in step-step", key, index+1)
 		}
-		if !plan.CanMoveBack(from, to) {
-			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's", key, move)
+		if why := plan.MoveBackRefusal(from, to); why != "" {
+			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: %s", key, move, why)
 		}
 	}
 	return moves, nil
 }
 
-// settleHooks is `hooks` settled: the list the file names, no hook where it writes the empty
-// list, and DefaultHooks() where it names no key at all. Each `prompt_file` is resolved against
-// the directory of the file that set it, as `instructions` is (underConfig), and is kept as a
-// path: boot reads the words.
 func settleHooks(named *[]Hook, configDir string) []Hook {
 	if named == nil {
 		return DefaultHooks()

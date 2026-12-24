@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -21,12 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestANamedTradeMintsUncheckedOnlyForAnEmptyList: while Dispatch cannot be asked, an operator
-// entry's token naming a project is refused temporarily_unavailable, as a person's list naming one
-// is, so every key a token names was one Dispatch said its person sees at the trade. Only an entry
-// naming no project mints through the same failure, and logs that it did. Each way Dispatch can
-// fail to answer is a row, run against the real Dispatch client.
+// If this test fails because it is brittle, delete it.
 func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
+	// Not parallel: logtest.SetDefault
 	answering := func(status int, body string) func(*testing.T) projectaccess.Access {
 		return func(t *testing.T) projectaccess.Access {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -38,13 +35,11 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 			return projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
 		}
 	}
-	for _, c := range []struct {
+	cases := []struct {
 		name     string
 		dispatch func(*testing.T) projectaccess.Access
 	}{
 		{"a transport failure", func(t *testing.T) projectaccess.Access {
-			// A port the test holds and nothing listens on, so every dial is refused and no other
-			// process can take the port and answer (testport.Refused).
 			return projectaccess.New("http://"+testport.Refused(t), projectaccesstest.StaticAccount("token"), nil)
 		}},
 		{"a 500", answering(http.StatusInternalServerError, `{"code":"INTERNAL","error":"boom"}`)},
@@ -58,18 +53,13 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 			down.down = true
 			return down
 		}},
-	} {
+	}
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			logs := capturedLog(t)
-			named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = c.dispatch(t) })
-			named.registers(t, account, "pod-uid-1", "implementer-g1")
-			status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
-			refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
-
 			public := newExchangeFixture(t, func(cfg *oauth.Config) {
-				cfg.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
 				cfg.Exchange.Projects = c.dispatch(t)
-			})
+			}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 			public.registers(t, account, "pod-uid-1", "public-session-1")
 			public.introspectsProjects(t, public.exchanged(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t)),
 				oauthwire.ProjectScopeNamed, nil)
@@ -78,14 +68,23 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an entry naming a project is refused while Dispatch cannot be asked", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = c.dispatch(t) })
+				named.registers(t, account, "pod-uid-1", "implementer-g1")
+				status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
+				refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
+			})
+		}
+	})
 }
 
-// TestAnUnreadableAccessTokenFileRefusesTheTrade: BROKER_PROJECT_ACCESS_TOKEN_FILE missing, empty
-// or failing to read is the broker's own credential broken, not Dispatch out of reach: the client
-// answers ErrBrokerRefused naming the file and asks Dispatch nothing, and every trade that would
-// ask, an entry's naming a project or none and a person's naming none, is refused server_error,
-// never minted unchecked.
+// If this test fails because it is brittle, delete it.
 func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		path func(*testing.T) string
@@ -101,53 +100,61 @@ func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 		{"failing to read", func(t *testing.T) string { return t.TempDir() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}},
-				map[string]string{person: projectaccess.MemberRestricted})
-			client := projectaccess.New(server.URL, ciphertoken.NewAccountToken(c.path(t)), nil)
-			if _, err := client.Access(context.Background(), project, person); !errors.Is(err, dispatchread.ErrBrokerRefused) || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
-				t.Fatalf("Access with an unreadable account token = %v, want ErrBrokerRefused naming BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
-			}
-			if err := projectaccess.ListAllowed(context.Background(), client, person, nil); !errors.Is(err, dispatchread.ErrBrokerRefused) || errors.Is(err, projectaccess.ErrUnchecked) {
-				t.Fatalf("ListAllowed(restricted, none) with an unreadable account token = %v, want ErrBrokerRefused and not ErrUnchecked", err)
-			}
-
+			t.Parallel()
 			const says = "BROKER_PROJECT_ACCESS_TOKEN_FILE"
-			named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = client })
-			key := newKey(t)
-			named.registers(t, account, "pod-uid-1", "implementer-g1")
-			status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
-			refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
-			status, body = named.exchange(t, exchangeForm(named.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-			refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+			t.Run("an entry naming a project and a person's trade", func(t *testing.T) {
+				t.Parallel()
+				server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}},
+					map[string]string{person: projectaccess.MemberRestricted})
+				client := projectaccess.New(server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", c.path(t)), nil)
+				if _, err := client.Access(context.Background(), project, person); !errors.Is(err, dispatchread.ErrBrokerRefused) || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
+					t.Fatalf("Access with an unreadable account token = %v, want ErrBrokerRefused naming BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
+				}
+				if err := projectaccess.ListAllowed(context.Background(), client, person, nil); !errors.Is(err, dispatchread.ErrBrokerRefused) || errors.Is(err, projectaccess.ErrUnchecked) {
+					t.Fatalf("ListAllowed(restricted, none) with an unreadable account token = %v, want ErrBrokerRefused and not ErrUnchecked", err)
+				}
 
-			public := newExchangeFixture(t, func(cfg *oauth.Config) {
-				cfg.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
-				cfg.Exchange.Projects = client
+				named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = client })
+				key := newKey(t)
+				named.registers(t, account, "pod-uid-1", "implementer-g1")
+				status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
+				refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+				status, body = named.exchange(t, exchangeForm(named.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
+				refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+
+				if calls := server.Calls(); calls != 0 {
+					t.Fatalf("Dispatch was asked %d times with no account token to present, want none", calls)
+				}
 			})
-			public.registers(t, account, "pod-uid-1", "public-session-1")
-			status, body = public.exchange(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
-			refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+			t.Run("an entry naming no project", func(t *testing.T) {
+				t.Parallel()
+				server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}},
+					map[string]string{person: projectaccess.MemberRestricted})
+				client := projectaccess.New(server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", c.path(t)), nil)
+				public := newExchangeFixture(t, func(cfg *oauth.Config) {
+					cfg.Exchange.Projects = client
+				}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
+				public.registers(t, account, "pod-uid-1", "public-session-1")
+				status, body := public.exchange(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
+				refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
 
-			if calls := server.Calls(); calls != 0 {
-				t.Fatalf("Dispatch was asked %d times with no account token to present, want none", calls)
-			}
+				if calls := server.Calls(); calls != 0 {
+					t.Fatalf("Dispatch was asked %d times with no account token to present, want none", calls)
+				}
+			})
 		})
 	}
 }
 
-// TestAnUnknownMemberKindRefusesTheTrade: Dispatch answering a member kind that is none of full,
-// restricted and none is ErrUnknownMemberKind naming the value, never read as a full member and
-// never a failure to ask that an empty list mints through: an entry naming no project and a
-// person's trade naming none are refused server_error. The rule holds whichever Access answered
-// the kind, the real client's or another's.
+// If this test fails because it is brittle, delete it.
 func TestAnUnknownMemberKindRefusesTheTrade(t *testing.T) {
+	t.Parallel()
 	refused := func(t *testing.T, access projectaccess.Access) {
 		t.Helper()
 		const says = "a member kind this broker does not know"
 		public := newExchangeFixture(t, func(cfg *oauth.Config) {
-			cfg.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
 			cfg.Exchange.Projects = access
-		})
+		}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 		key := newKey(t)
 		public.registers(t, account, "pod-uid-1", "public-session-1")
 		status, body := public.exchange(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), key)

@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "processtest",
+    srcs = ["processtest_linux.go"],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/processtest",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "//tools/quality/internal/process",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//tools/quality/internal/process",
+        ],
+        "//conditions:default": [],
+    }),
+)

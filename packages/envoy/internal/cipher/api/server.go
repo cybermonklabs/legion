@@ -1,5 +1,3 @@
-// Package api is the broker's HTTP surface: routes_table.go lists every route with the
-// authentication it needs, and this file authenticates callers and writes responses.
 package api
 
 import (
@@ -10,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +18,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -28,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -38,33 +42,27 @@ type DeviceLoginFunc func(ctx context.Context, form url.Values, userCode string)
 
 type Deps struct {
 	PublicURL string
-	// APIAccounts is the Kubernetes half of BROKER_API_ACCOUNTS: the ServiceAccount subject of
-	// each listed caller of the routes accountAuth authenticates, answering that caller — its
-	// name and the powers its name carries (AccountFor, which is the only way to build one). A
-	// subject it does not name is refused, so an account taken off it stops calling as soon as
-	// the broker reads it again, and a listed caller reaches only the routes whose power it
-	// holds.
-	APIAccounts map[string]Account
-	// GoogleAPIAccounts is the Google half of the same setting, keyed by the account address a
-	// caller's Google identity token carries in its email claim rather than by a subject. It is
-	// the Envoy listener on a VM, which holds no Kubernetes token at all; everything else about
-	// such a caller — its name, its powers and every refusal — is the Kubernetes caller's.
-	GoogleAPIAccounts map[string]Account
-	// AccountTokens verifies those callers' projected ServiceAccount tokens, against the same
-	// Kubernetes issuer and audience a pod enrolls with (cmd/cipherd passes the one verifier it
-	// builds). Nil is a broker that trusts no Kubernetes issuer, where no Kubernetes caller
-	// authenticates.
-	AccountTokens enroll.PodVerifier
-	// GoogleAccountTokens verifies a Google caller's identity token, against the issuer and
-	// audience BROKER_GOOGLE_OIDC_ISSUER and BROKER_GOOGLE_OIDC_AUDIENCE name — the audience
-	// every machine of the deployment already holds a token for. Nil is a broker with no Google
-	// audience, where no Google caller authenticates; with both nil no caller reaches an
+	// APIAccounts is BROKER_API_ACCOUNTS: the account of each listed caller of the routes
+	// accountAuth authenticates — a ServiceAccount subject, or the Google account address a
+	// caller's Google identity token carries in its email claim, each with its kind — answering
+	// that caller: its name and the powers its name carries (AccountFor, which is the only way to
+	// build one). An account it does not name is refused, so an account taken off it stops calling
+	// as soon as the broker reads it again, and a listed caller reaches only the routes whose power
+	// it holds. A Google caller is the Envoy listener on a VM, which holds no Kubernetes token at
+	// all; everything else about such a caller — its name, its powers and every refusal — is the
+	// Kubernetes caller's.
+	APIAccounts map[identity.Account]Account
+	// Callers verifies those callers' identity tokens: the identity registry's API verifiers
+	// (identity.UseAPI), in its order, each against its issuer and the audiences the broker sets
+	// for its kind's API callers — every audience BROKER_K8S_OIDC_AUDIENCE lists for a Kubernetes
+	// token, the one every machine of the deployment already holds a token for for a Google one.
+	// Empty is a broker that trusts no issuer for its API callers, where no caller reaches an
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
-	GoogleAccountTokens GoogleVerifier
-	Enroll              *enroll.Service
-	Machine             *requests.Machine
-	MachineLogin        *machine.Service
-	Proof               *proof.Verifier
+	Callers      []identity.CallerVerifier
+	Enroll       *enroll.Service
+	Machine      *requests.Machine
+	MachineLogin *machine.Service
+	Proof        *proof.Verifier
 	// PodRegistrars is BROKER_POD_REGISTRARS, the registrar and pod account pairs POST
 	// /v1/oauth/exchange/pod-sessions admits: a registration whose caller's login account no
 	// entry pairs with the account of the pod it registers is 403 POD_REGISTRAR_NOT_LISTED,
@@ -72,12 +70,14 @@ type Deps struct {
 	// admits no registration at all.
 	PodRegistrars PodRegistrars
 	// PodRegistrationTokens verifies a registration's pod token at
-	// BROKER_POD_REGISTRATION_AUDIENCE, against the cluster issuer and key set Enroll.Pod verifies
-	// the broker's own audience with (cmd/cipherd builds both on one oidc.Keys). Only POST
-	// /v1/oauth/exchange/pod-sessions reads it, beside Enroll.Pod, so no other route accepts a
-	// token of that audience. Nil is a broker with no such audience, whose registration route
-	// accepts the broker's own audience alone.
-	PodRegistrationTokens enroll.PodVerifier
+	// BROKER_POD_REGISTRATION_AUDIENCE, each against the issuer of BROKER_K8S_OIDC_ISSUER its iss
+	// names, as Enroll.Pod verifies the audiences BROKER_K8S_OIDC_AUDIENCE lists: cmd/cipherd takes
+	// both from the Kubernetes provider (identityboot.Open), whose verifiers read each issuer's
+	// discovery document and key set through one oidc.IssuerSet, so the two share each issuer's
+	// reads. Only POST /v1/oauth/exchange/pod-sessions reads it, beside Enroll.Pod, so no other
+	// route accepts a token of that audience. Nil is a broker with no such audience, whose
+	// registration route accepts the listed audiences alone.
+	PodRegistrationTokens identity.PodVerifier
 	// Policy is the live agent-secret policy, which POST /v1/secrets/{name}/reread rereads one
 	// name of (policy.Current.RefreshOne).
 	Policy *policy.Current
@@ -100,18 +100,20 @@ type Deps struct {
 	Detached *Detached
 	// SecretsPrefix is BROKER_SECRETS_PREFIX, the namespace GET /v1/settings answers.
 	SecretsPrefix string
-	// SecretsStore is BROKER_SECRETS_STORE, the store GET /v1/settings names: secrets.StoreAWS or
-	// secrets.StoreGCP.
+	// SecretsStore is BROKER_SECRETS_STORE, the store GET /v1/settings names (its registry
+	// entry's Name).
 	SecretsStore string
-	// SecretsKMSKey is the agent-secrets key GET /v1/settings answers: the AWS store's key ARN
-	// (BROKER_SECRETS_KMS_KEY_ARN), with its region and account, or the GCP store's Cloud KMS key
-	// name (BROKER_SECRETS_KMS_KEY_NAME).
-	SecretsKMSKey string
-	// GoogleExchangeAudience is BROKER_GOOGLE_OIDC_AUDIENCE where BROKER_VM_SERVICES lists a
-	// machine that may trade a Google identity token at the token exchange, and empty otherwise.
-	// GET /v1/settings answers it, so a machine's `agent-secrets` mints a token for the right
-	// audience with no setting of its own.
-	GoogleExchangeAudience string
+	// SettingsFields are the contributors' own fields of GET /v1/settings, by JSON name, written
+	// after the fixed fields: the store's (secretstore.Config.Settings: the AWS store's key ARN
+	// with its account and region, the GCP store's key name and project, the memory store's file)
+	// and the identity providers' (identity/boot's Boot.SettingsFields: the google provider's
+	// google_exchange_audience, the audience a machine's `agent-secrets` mints its identity token
+	// for). A key equal to a fixed field's name panics Register.
+	SettingsFields map[string]string
+	// PersonContainers is what PUT /v1/operator/containers/{name} writes a person's container by:
+	// BROKER_PERSON_DOMAIN, BROKER_PERSON_CONTAINERS and the broker's own writer of its store. Its
+	// zero value, no kinds, refuses every write PERSON_CONTAINERS_OFF.
+	PersonContainers PersonContainers
 	// LauncherLimits bounds POST /v1/oauth/device_authorization and POST
 	// /v1/launcher-credentials/token; nil means DefaultLauncherLimits.
 	LauncherLimits *LauncherLimits
@@ -135,11 +137,13 @@ type Deps struct {
 	RereadRate *RereadRate
 	// TokenLimit bounds POST /v1/oauth/token per source address; nil means DefaultTokenLimit.
 	TokenLimit *ratelimit.Limit
-	// AccountLimit bounds every route accountAuth authenticates per source address, in one bucket
-	// the whole class shares and spent before the caller's token is verified, and with it the
-	// approval page's routes and the sign-in's (authenticate, signInStatus); nil means
-	// DefaultAccountLimit.
+	// AccountLimit bounds non-introspection account routes, the service, operator and
+	// edge-listener classes, and the approval and sign-in routes per source address.
+	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
+	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
+	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
+	IntrospectionLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
 	// per-address buckets trust for the real client address; empty means keying on r.RemoteAddr,
 	// correct only when the broker is reached directly rather than through a reverse proxy or load
@@ -147,8 +151,9 @@ type Deps struct {
 	TrustedProxyHeader string
 	// OAuth is the machine login's OAuth provider and the token exchange. POST
 	// /v1/oauth/device_authorization, POST /v1/oauth/token, POST /v1/oauth/introspect, POST
-	// /v1/oauth/revoke, POST /v1/oauth/exchange/pod-sessions and POST
-	// /v1/oauth/exchange/pod-sessions/release are mounted only when it is set, with DeviceLogin
+	// /v1/oauth/introspect/batch, POST /v1/oauth/revoke, POST /v1/oauth/exchange/pod-sessions,
+	// POST /v1/oauth/exchange/pod-sessions/release, POST /v1/oauth/exchange/pane-sessions and POST
+	// /v1/oauth/exchange/pane-sessions/release are mounted only when it is set, with DeviceLogin
 	// and both TokenHooks, which it then requires (Register panics without them).
 	OAuth *oauth.Provider
 	// DeviceLogin opens a device login's record from the device authorization request's form and
@@ -162,6 +167,11 @@ type Deps struct {
 	// Its routes, every one under /approve and /signin/, are mounted only when it is set, so a
 	// broker that signs nobody in, and a test rig that wires no page, answer each of them 404.
 	Approval *approval.Page
+	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
+	// again (hold.Gate.Decide), which cmd/cipherd builds where BROKER_PROJECT_ACCESS_URL is set, on
+	// the Dispatch client the token exchange asks. Nil is a broker with no Dispatch to ask, which
+	// holds nobody.
+	Hold *hold.Gate
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.
 	//
@@ -174,6 +184,26 @@ type Deps struct {
 	// never stops in the first place - ciphertest and the in-process rigs - for which the broker
 	// is never draining.
 	Draining func() bool
+	// ProxyReady reports whether the proxy's certificate authority can sign a bound host's leaf
+	// (proxy.Authority.Ready): nil while it holds a certificate whose life is not over. While it
+	// errs GET /healthz answers 503 NO_INTERMEDIATE with its reason, so a readiness probe keeps
+	// traffic away from a pod whose every bound handshake would fail, and a rolling update keeps
+	// the old pods until a new one has its intermediate. This process goes on serving every other
+	// route, but that holds only inside it: Kubernetes takes a pod that fails its readiness probe
+	// out of every Service that selects it, and the edge's GET /healthz answers from these same
+	// Deps, so an unready pod serves no route to anyone. Nil is a broker with no proxy, and every
+	// rig that wires none.
+	ProxyReady func() error
+	// PolicyReady reports whether this pod should still take traffic under the committed policy
+	// head: nil while it can decide under the head, or while no pod that can serves at its own
+	// address yet, and an error once the head is of a profile generation, profile file or
+	// configuration its own cannot reach and such a pod serves there. While it errs GET /healthz
+	// answers 503 POLICY_STALE, so readiness hands the pod's traffic, the edge's included, to a
+	// pod that can decide; until then the pod answers each decision 503 POLICY_STALE, which
+	// callers retry, rather than leave its address with no ready pod, which they would not. It is
+	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
+	// last beat read. Nil is a broker that never falls behind a head of that kind.
+	PolicyReady func() error
 	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
 	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
 	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
@@ -189,10 +219,20 @@ type Deps struct {
 	// not it runs the NATS auth service. Nil lists none, where that route answers no caller.
 	EdgeListeners []EdgeListener
 	// ProjectRepositories reads Dispatch's answer for GET /v1/project-repositories, fresh on
-	// every call (projectrepos.Client, at BROKER_PROJECT_ACCESS_URL with the account token
-	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
-	// every listed edge listener 503 REPOSITORIES_UNKNOWN.
+	// every call (projectrepos.Client, at BROKER_PROJECT_REPOSITORIES_URL with the token of
+	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
+	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
+	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
+	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
+	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
+	AppOperations *appops.Executor
+	// Clock is the clock the server arms its request timers on. The server's clock and the answer
+	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
+	Clock clock.Clock
+	// Tests change the enrollment after authentication and the summary read, so an earlier
+	// liveness check cannot stand in for the listing statement's own judgement.
+	beforeLiveGrants func(context.Context, string)
 }
 
 // pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.
@@ -201,6 +241,14 @@ func (d Deps) pingDatabase(ctx context.Context) error {
 		return d.DatabasePing(ctx)
 	}
 	return d.Enroll.Store.Pool.Ping(ctx)
+}
+
+// timers is Clock, or clock.Real() when it names none.
+func (d Deps) timers() clock.Clock {
+	if d.Clock == nil {
+		return clock.Real()
+	}
+	return d.Clock
 }
 
 type server struct {
@@ -212,11 +260,12 @@ type server struct {
 	// a change of the replica count moves the rates this route really runs at.
 	rereadLimiter *ratelimit.Keyed
 	rereadOverall *ratelimit.Bucket
-	// tokenLimiter is TokenLimit applied per source address (address), over its route's own
-	// bucket, and accountLimiter AccountLimit, over the bucket every accountAuth route and every
-	// route of the approval page share.
+	// tokenLimiter is TokenLimit applied per source address (address).
+	// accountLimiter is the bucket approval traffic and non-introspection bearer traffic share.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
+	// introspectionLimiter is independent of accountLimiter, keyed on the same address rule.
+	introspectionLimiter *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
 	// (NATSHold.RowFloor, which the auth service's hold view shares): the highest verified row
@@ -258,6 +307,8 @@ type server struct {
 	// ownOnlyLogged lets MachineLoginsOwnOnlyMessage be written once per person per
 	// ownOnlyLogEvery (machineLoginsOwnOnly).
 	ownOnlyLogged *ratelimit.Keyed
+	// clock is Deps.Clock, clock.Real() when it names none (Deps.timers).
+	clock clock.Clock
 }
 
 func Register(mux *http.ServeMux, deps Deps) {
@@ -267,13 +318,15 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.NATSHold.OperatorToken != nil && (deps.NATSHold.Pool == nil || deps.NATSHold.Schema == "") {
 		panic("api: Deps.NATSHold.OperatorToken needs the Pool and the Schema of the hold's tables")
 	}
+	for key := range deps.SettingsFields {
+		if slices.Contains(fixedSettingsFields, key) {
+			panic("api: Deps.SettingsFields holds " + key + ", a fixed field of GET /v1/settings")
+		}
+	}
 	limits := DefaultLauncherLimits
 	if deps.LauncherLimits != nil {
 		limits = *deps.LauncherLimits
 	}
-	// The two buckets POST /v1/secrets/{name}/reread is served from. A Deps that carries a rate
-	// is served from the rate's own pair, which it moves at each count the serving clock gives;
-	// one that does not gets a fixed pair, at the limits it pinned or their defaults.
 	var rereadLimiter *ratelimit.Keyed
 	var rereadBucket *ratelimit.Bucket
 	if deps.RereadRate != nil {
@@ -283,10 +336,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.RereadOverallLimit != nil {
 			rereadOverall = *deps.RereadOverallLimit
 		}
-		// Derived from the shared bucket resolved just above, and only when the caller named no
-		// bucket of its own: a caller that passes one - the rows that drive the per-address
-		// bucket on its own - keeps what it passed, exactly as every other optional dep here is
-		// defaulted rather than overridden.
 		reread := RereadLimitFor(rereadOverall)
 		if deps.RereadLimit != nil {
 			reread = *deps.RereadLimit
@@ -301,19 +350,25 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.AccountLimit != nil {
 		account = *deps.AccountLimit
 	}
+	introspection := DefaultIntrospectionLimit
+	if deps.IntrospectionLimit != nil {
+		introspection = *deps.IntrospectionLimit
+	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
-		deps:            deps,
-		launcherLimiter: newLauncherLimiter(limits, address),
-		rereadLimiter:   rereadLimiter,
-		rereadOverall:   rereadBucket,
-		tokenLimiter:    ratelimit.NewKeyed(token),
-		accountLimiter:  ratelimit.NewKeyed(account),
-		holdFloors:      newRecordFloors(),
-		holdRowFloor:    deps.NATSHold.RowFloor,
-		address:         address,
-		repositoryCalls: newCallsInFlight(maxRepositoryCallsInFlight),
-		ownOnlyLogged:   ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
+		deps:                 deps,
+		launcherLimiter:      newLauncherLimiter(limits, address),
+		rereadLimiter:        rereadLimiter,
+		rereadOverall:        rereadBucket,
+		tokenLimiter:         ratelimit.NewKeyed(token),
+		accountLimiter:       ratelimit.NewKeyed(account),
+		introspectionLimiter: ratelimit.NewKeyed(introspection),
+		holdFloors:           newRecordFloors(),
+		holdRowFloor:         deps.NATSHold.RowFloor,
+		address:              address,
+		repositoryCalls:      newCallsInFlight(maxRepositoryCallsInFlight),
+		ownOnlyLogged:        ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
+		clock:                deps.timers(),
 	}
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}
@@ -322,11 +377,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		// A broker with no provider serves neither the OAuth routes nor the document that names
-		// them, and one whose provider composes no device grant (no BROKER_MACHINE_LOGIN_URL,
-		// so no page for a person to type a code into) serves no device authorization route:
-		// the row is simply not mounted, so the path is a 404 rather than a route answering an
-		// error no client could act on.
 		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
 			continue
 		}
@@ -341,19 +391,30 @@ func Register(mux *http.ServeMux, deps Deps) {
 }
 
 // handle is route as a handler of s's listener: the caller authenticated as the row's class
-// requires, the answer's record told who it is, and the row's handler run. Register mounts every
-// row through it, and RegisterEdge the edge's three behind its gates, so a row runs one way on
-// either listener.
+// requires, the answer's record told who it is, the row's hold step run (routeHandler.hold), and
+// the row's handler run. Register mounts every row through it, and RegisterEdge the edge's three
+// behind its gates, so a row runs one way on either listener. A row with a bound
+// (routeHandler.bound, bounded) runs all three on a request whose context ends that long after
+// handle starts, so every read they make and the answer's record see the one bound: a store that
+// outlasts it ends the request as context.DeadlineExceeded, the broker's own failure, and a
+// caller that leaves first still ends it as context.Canceled.
 func (s *server) handle(route apiRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if route.Handler.bound > 0 {
+			ctx, cancel := s.clock.WithTimeout(r.Context(), route.Handler.bound)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		recorder := answer.FromContext(r.Context())
 		who, ok := s.authenticate(w, r, route)
 		if !ok {
-			// A refusal raised in authentication, before any caller was established.
 			recorder.NoteCaller(answer.CallerUnauthenticated, "")
 			return
 		}
 		recorder.NoteCaller(who.answerCaller(route.Handler))
+		if route.Handler.hold != nil && route.Handler.hold(s, w, r, who) {
+			return
+		}
 		route.Handler.serve(s, w, r, who)
 	}
 }
@@ -371,67 +432,56 @@ const (
 
 // authenticate proves who r comes from, as route's authentication requires, or writes the
 // refusal. A bad or missing credential is a 401; a store that cannot answer is a 503 naming it,
-// never mistaken for a bad credential. A route a ServiceAccount token authenticates — one a
+// never mistaken for a bad credential; and an identity token whose check reached no verdict,
+// because its issuer's discovery document or key set could not be read, is no bad credential
+// either: 503 ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on
+// the NATS writer hold's routes. A route a ServiceAccount token authenticates — one a
 // listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
-// bucket (DefaultAccountLimit), a refusal being 429 RATE_LIMITED with Retry-After, so a flood of
-// forged tokens past that bucket costs no verification and no fetch of the issuer's keys; a
-// listed caller must then hold the power its row declares, a service's token must name an
+// bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
+// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
+// Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
+// A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
 // (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend that bucket before the
 // operator's token is verified, for the same reason, and the approval page's routes spend it
 // too: see the authSignIn case.
+// A session route and a launcher route ask the hold gate after authenticate, as their own step in
+// handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
 	auth := route.Handler.auth
 	switch auth {
 	case authNone:
 		return caller{}, true
 	case authAccount:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		who, ok := s.accountCaller(w, r)
 		if !ok {
 			return caller{}, false
 		}
-		// Being listed is not being allowed: the caller's name answers which powers it holds and
-		// this row declares the one it needs, so a caller listed for introspection alone never
-		// relays a person's decision. ACCOUNT_NOT_LISTED and this are different facts — an
-		// account the broker does not know at all, and a known caller reaching past its own
-		// routes — so each has its own code. The refusal names the caller and the route, and
-		// nothing of the token presented.
 		if refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
 			return caller{}, false
 		}
 		return who, true
 	case authService:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.serviceCaller(w, r)
 	case authOperator:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
 	case authEdgeListener:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.edgeListenerCaller(w, r)
 	case authSignIn:
-		// The page's routes and the sign-in's spend the bucket the account class spends, so no
-		// caller drives them unmetered either. GET /approve/{record} with no session does one
-		// record read and hands the caller a valid __Host-broker-signin cookie; GET
-		// /signin/callback with that cookie's own state makes the broker send a token request to
-		// its sign-in provider, with the broker's client credentials, and write the failed
-		// sign-in row; and POST /approve and POST /signin/logout each read and write a session's
-		// row. GET /signin/status spends it in its own handler, being public, and the page's
-		// stylesheet spends nothing: it is bytes of the binary, and every page is read under it.
-		// The spend comes before the page reads anything, and its refusal is the page's own
-		// 429, under the page's headers, since a browser is told nothing about a ServiceAccount
-		// token: only the Retry-After is the one refuseAccountAddress would have written.
 		if !s.accountAddressAllows(r) {
 			s.deps.Approval.WriteRateLimited(w, ratelimit.RetryAfterSeconds(s.accountLimiter.Every()))
 			return caller{}, false
@@ -439,39 +489,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		session, ok := s.deps.Approval.Authenticate(w, r)
 		return caller{signIn: session}, ok
 	case authLauncher:
-		subject, err := s.proofSubject(r)
-		switch {
-		case errors.Is(err, proof.ErrInvalid), errors.Is(err, proof.ErrNotLive):
-			writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
-			return caller{}, false
-		case err != nil:
-			writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify launcher proof", err)
-			return caller{}, false
-		}
-		if subject.LauncherID == "" {
-			writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "this route needs a launcher proof, not a session proof")
-			return caller{}, false
-		}
-		// By the key the proof proved and not by the launcher id alone: a login writes its
-		// own key and pod uid onto the credential row (enroll.Service.IssueTokenLoginTx),
-		// so a login landing between the proof's own lookup and this read moves the row out
-		// from under the proof, and a read by id alone would hand the handler whatever
-		// identity the row then holds. A login bound to no pod takes one row per subject on
-		// either schema, and a pod's own re-login moves its own row under the same id, so
-		// the pair is right on either (enroll.Service.CredentialForKey).
-		cred, err := s.deps.Enroll.CredentialForKey(r.Context(), subject.LauncherID, subject.Thumbprint)
-		switch {
-		case errors.Is(err, enroll.ErrNoCredential):
-			// The key that proved this request holds the row no longer, so it authenticates
-			// nothing — the same answer this call site gives every credential that is not
-			// valid, rather than the 503 of a store that cannot answer.
-			writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
-			return caller{}, false
-		case err != nil:
-			writeUnavailable(w, "DATABASE_UNAVAILABLE", "read launcher credential", err)
-			return caller{}, false
-		}
-		return caller{launcher: cred}, true
+		return s.launcherCaller(w, r)
 	case authProof:
 		return s.sessionCaller(w, r, "PROOF_INVALID", "proof invalid: not live")
 	case authRenewProof:
@@ -482,33 +500,16 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 }
 
 // answerCaller is the caller class and identity the answer's record names for a request
-// authenticate let through on route (answer.Recorder.NoteCaller): the launcher credential, the
+// authenticate let through on route (answer.Recorder.NoteCaller), read off the caller's one
+// normalized Principal (caller.principal, Principal.record): the launcher credential, the
 // enrollment, the listed account, the service and the account it presented, the writer hold's
 // operator, as the service operator@<its account>, the edge listener's account, or the signed-in
 // person. A route that takes no credential is public, and a route of the approval page reached
 // with no live sign-in unauthenticated; a handler that authenticates its own caller notes its
-// class over this one (tokenLogin, and rereadSecret for a session's proof).
+// principal over this one once its proof holds (tokenLogin, and rereadSecret for a session's
+// proof).
 func (c caller) answerCaller(route routeHandler) (class, id string) {
-	switch route.auth {
-	case authLauncher:
-		return answer.CallerLauncher, c.launcher.ID.String()
-	case authProof, authRenewProof:
-		return answer.CallerSession, c.enrollment
-	case authAccount:
-		return answer.CallerAccount, c.account.Name
-	case authService:
-		return answer.CallerService, serviceIdentity(c.service)
-	case authOperator:
-		return answer.CallerService, "operator@" + c.operator
-	case authEdgeListener:
-		return answer.CallerEdgeListener, c.edge.Account
-	case authSignIn:
-		if c.signIn.Login == "" {
-			return answer.CallerUnauthenticated, ""
-		}
-		return answer.CallerSignIn, c.signIn.Login
-	}
-	return answer.CallerPublic, ""
+	return c.principal(route.auth).record()
 }
 
 // serviceIdentity is a service's identity in the answer's record: the service it logs in as and
@@ -529,6 +530,36 @@ func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route s
 	return true
 }
 
+// launcherCaller authenticates a launcher proof for authenticate, answering the machine login's
+// credential the proof's key holds: what launcherAuth's and launcherEndAuth's routes take.
+func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+	subject, err := s.proofSubject(r)
+	switch {
+	case errors.Is(err, proof.ErrInvalid), errors.Is(err, proof.ErrNotLive):
+		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
+		return caller{}, false
+	case rosterUnavailable(w, "verify launcher proof", err):
+		return caller{}, false
+	case err != nil:
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify launcher proof", err)
+		return caller{}, false
+	}
+	if subject.LauncherID == "" {
+		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "this route needs a launcher proof, not a session proof")
+		return caller{}, false
+	}
+	cred, err := s.deps.Enroll.CredentialForKey(r.Context(), subject.LauncherID, subject.Thumbprint)
+	switch {
+	case errors.Is(err, enroll.ErrNoCredential):
+		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
+		return caller{}, false
+	case err != nil:
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read launcher credential", err)
+		return caller{}, false
+	}
+	return caller{launcher: cred}, true
+}
+
 // sessionCaller authenticates a session proof, for authenticate on every session route and for
 // the reread route's handler on a call that carries a Proof header (rereadSecret), answering a
 // proof whose enrollment is no longer live with notLiveCode and notLiveMessage: PROOF_INVALID on
@@ -536,12 +567,18 @@ func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route s
 // stop. Every other bad proof is PROOF_INVALID on both.
 func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCode, notLiveMessage string) (caller, bool) {
 	subject, err := s.proofSubject(r)
+	if roster := (*enroll.RosterRefusal)(nil); errors.As(err, &roster) && !roster.Stale {
+		slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
+			"enrollment", roster.Enrollment, "person", roster.Person, "namespace", roster.Namespace, "reason", roster.Reason)
+	}
 	switch {
 	case errors.Is(err, proof.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, notLiveCode, notLiveMessage)
 		return caller{}, false
 	case errors.Is(err, proof.ErrInvalid):
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", err.Error())
+		return caller{}, false
+	case rosterUnavailable(w, "verify proof", err):
 		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify proof", err)
@@ -551,102 +588,203 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "this route needs a session proof, not a launcher proof")
 		return caller{}, false
 	}
-	return caller{enrollment: subject.EnrollmentID}, true
+	session := requests.SessionPrincipal{Enrollment: subject.EnrollmentID}
+	if s.deps.Machine != nil {
+		session = s.deps.Machine.ProvedSession(subject)
+	}
+	return caller{enrollment: subject.EnrollmentID, enrollmentOperator: derefOr(subject.Enrollment.Operator, ""), session: session}, true
 }
 
-// GoogleVerifier verifies a caller's own Google identity token and reads the identity claims of
-// the verified token (GoogleTokens, the broker's one reading of Google's claim shapes). It is an
-// interface here so a test can wire a verifier of its own, as the Kubernetes one is.
-type GoogleVerifier interface {
-	VerifyGoogle(ctx context.Context, raw string) (GoogleToken, error)
+// refuseHeldLauncher is launcherAuth's hold step: refuseHeld of the person the machine login's
+// credential names as its operator, none for a service's login.
+func (s *server) refuseHeldLauncher(w http.ResponseWriter, r *http.Request, who caller) bool {
+	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""))
+}
+
+// refuseHeldProof is sessionAuth's hold step: refuseHeld of the person the session's enrollment
+// names as its operator, read off the row its proof's verification read (sessionCaller), so a
+// session request reads its enrollment once. A pod's enrollment names the person
+// BROKER_POD_OPERATORS mapped its account to when its login was made, and is asked about that
+// person, as a person's session is; any other pod's names none, and is asked nothing.
+// It runs on every session route but those that only end access or renew, and rereadSecret runs it
+// on a reread a session signs.
+func (s *server) refuseHeldProof(w http.ResponseWriter, r *http.Request, who caller) bool {
+	return s.refuseHeld(w, r, who.enrollmentOperator)
+}
+
+// refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
+// session's enrollment or a machine login's credential names, and writes the refusal when it does
+// or cannot tell, reporting whether it refused, by the gate's Verdict: 403 MEMBERSHIP_HELD naming
+// the person in the gate's words for hold.Held, and 503 HOLD_UNCHECKABLE, saying why in fixed
+// words, for every kind that decides nothing, a held answer the gate could not keep among them
+// (hold.Verdict.Words). The gate's own error goes to the log alone. No person (an unmapped pod's
+// enrollment, a service's login) is asked nothing, and neither is anyone on a broker with no
+// gate. The codes are written here, not taken from hold.Verdict.Refusal, because broker-refgen
+// reads each refusal's code from writeError's own argument.
+func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person string) bool {
+	if person == "" {
+		return false
+	}
+	switch v := s.deps.Hold.Decide(r.Context(), person); v.Kind {
+	case hold.Served:
+		return false
+	case hold.Held:
+		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
+	default:
+		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", person, "error", v.Err)
+		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())
+	}
+	return true
 }
 
 // accountCaller authenticates a listed caller's own identity token for authenticate, the
 // credential accountAuth's routes take, and answers the caller BROKER_API_ACCOUNTS names it:
-// its name and its powers, which authenticate then checks against the route's. The token is
-// verified as identityAccount verifies it; a sound one naming an account BROKER_API_ACCOUNTS does
-// not name is 403 ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not the
-// credential.
+// its name and its powers, which authenticate then checks against the route's, and the account
+// the token proved. The token is verified as identityAccount verifies it; a sound one naming an
+// account BROKER_API_ACCOUNTS does not name, or whose entry does not name the issuer that signed
+// it (issuerNamed), is 403 ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not
+// the credential.
 func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, google, ok := s.identityAccount(w, r)
+	verified, ok := s.identityAccount(w, r)
 	if !ok {
 		return caller{}, false
 	}
-	accounts := s.deps.APIAccounts
-	if google {
-		accounts = s.deps.GoogleAPIAccounts
-	}
-	listed, found := accounts[account]
+	listed, found := s.deps.APIAccounts[verified.Account]
 	if !found {
 		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this account is not in BROKER_API_ACCOUNTS")
 		return caller{}, false
 	}
-	return caller{account: listed}, true
+	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
+		return caller{}, false
+	}
+	return caller{account: listed, proved: verified.Account}, true
 }
 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the
 // credential edgeListenerAuth's routes take, and answers the edge-listener entry of
 // BROKER_NATS_SERVICES that names its account (Deps.EdgeListeners). The token is the one a listed
-// caller presents, verified the same way (identityAccount); a sound one naming an account no
-// edge-listener entry names is 403 NOT_AN_EDGE_LISTENER, whatever else lists that account: the
-// Envoy listener's entry of kind listener, or its BROKER_API_ACCOUNTS name, makes it no edge
-// listener.
+// caller presents, verified the same way (identityAccount), and its entry is held to the issuers
+// it names as a BROKER_API_ACCOUNTS entry is (issuerNamed); a sound one naming an account no
+// edge-listener entry names, or one whose entry does not name the issuer that signed it, is 403
+// NOT_AN_EDGE_LISTENER, whatever else lists that account: the Envoy listener's entry of kind
+// listener, or its BROKER_API_ACCOUNTS name, makes it no edge listener.
 func (s *server) edgeListenerCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, google, ok := s.identityAccount(w, r)
+	verified, ok := s.identityAccount(w, r)
 	if !ok {
 		return caller{}, false
 	}
 	for _, edge := range s.deps.EdgeListeners {
-		if edge.Account == account && edge.Google == google {
-			return caller{edge: edge}, true
+		if edge.Account != verified.Account {
+			continue
 		}
+		if !issuerNamed(w, verified, edge.Issuers, "NOT_AN_EDGE_LISTENER", "edge-listener entry of BROKER_NATS_SERVICES") {
+			return caller{}, false
+		}
+		return caller{edge: edge}, true
 	}
 	writeError(w, http.StatusForbidden, "NOT_AN_EDGE_LISTENER", "this account is named by no edge-listener entry of BROKER_NATS_SERVICES")
 	return caller{}, false
 }
 
-// identityAccount verifies r's bearer, a caller's own identity token, and answers the account it
-// names and whether that is a Google account, or writes the refusal: the one verification
-// accountCaller and edgeListenerCaller share.
+// issuerNamed reports whether the entry that lists verified's account, whose issuer names are
+// issuers, takes verified's token (oidc.NamesIssuer), or writes the refusal: code, the 403 of an
+// account that entry's list does not name, its sentence naming entry. The same account name in
+// another cluster is another ServiceAccount, which the entry does not list.
+func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []string, code, entry string) bool {
+	if oidc.NamesIssuer(issuers, verified.Issuer) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, code, "this account's "+entry+" does not name the issuer that signed its token")
+	return false
+}
+
+// identityKeysReserve is the most of a request's time that identityAccount keeps for the steps
+// after its wait for its caller's issuer, for the issuer's key set and, for a Kubernetes issuer the
+// broker has not read yet, for its discovery document first: the wait ends at most this long
+// before the request's deadline, as a keys deadline, which ends the wait and leaves the request
+// live (oidc.WithKeysDeadline). A wait it ends is answered from the cached set where that set holds
+// the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
+// with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
+// (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
+// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
+// written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
+// cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
+// keeps of its bound for the steps after its own waits (internal/cipher/oauth's
+// exchangeReadReserve). identityKeysContext says how much of it a request keeps on each bound, and
+// why a request with little time left keeps less.
+const identityKeysReserve = 2 * time.Second
+
+// identityKeysContext is the keys deadline of identityAccount's wait for its caller's issuer
+// (oidc.WithKeysDeadline) on ctx, the request's context, with the CancelFunc the caller calls once
+// the check returns: projectaccess.ReadContext with no limit of its own and a reserve that is at
+// most identityKeysReserve and at most half of the time ctx has left at the check. So a request
+// with less than 4 seconds left at its check, twice the reserve, gives its key wait half of that
+// time, and one with more keeps the whole reserve. The reserve is held to half because a reserve
+// as long as what is left would end the wait before it begins: the keys deadline would already
+// have passed, so a key set the broker has not read yet would fail the check at once
+// (oidc.ErrKeySet), and the route would answer 503 before its own work, although the request
+// still had time to wait for the set. Half of what is left gives the wait and the work after it a
+// share each.
 //
-// A caller presents one of two tokens: a Kubernetes service account's own projected token, which
-// names the account by its subject, or a machine's Google identity token, which names it by its
-// email claim, which is how the Envoy listener calls from a VM that holds no Kubernetes token.
-// Which verifier judges a token is the token's own issuer: a verifier answers oidc.ErrIssuer for
-// a token of any issuer but its own, which is the one error that means "not mine" rather than a
-// refusal, so a token neither verifier claims is simply invalid and no token is ever judged
-// twice.
+// handle arms a route's bound before the check, so a request reaches its check with a little
+// less than its bound left. Under wire.RelayedDeadline's 4 seconds that is less than twice the
+// reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
+// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
+// its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
+// wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
+// with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
+// request or at the read's own timeout.
+func identityKeysContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	reserve := identityKeysReserve
+	if deadline, ok := ctx.Deadline(); ok {
+		reserve = min(reserve, max(0, time.Until(deadline)/2))
+	}
+	return projectaccess.ReadContext(ctx, 0, reserve)
+}
+
+// identityAccount verifies r's bearer, a caller's own identity token, and answers the caller it
+// names, its account with its kind and the name of the issuer that signed it, or writes the
+// refusal: the one verification accountCaller and edgeListenerCaller share. Each verifier answers
+// oidc.ErrIssuer, reading no key, for a token of an issuer it does not take, so a Google token
+// reaches the Google verifier whatever the Kubernetes issuers' reads answer.
 //
 // The taxonomy is the one a daemon's token login uses (machine.Service.VerifyServiceToken) and
-// means the same thing for either kind: a broker that trusts no issuer for its callers at all
-// (ACCOUNT_TOKENS_OFF), a token that has expired, one that does not verify — which for a Google
-// token includes one naming no verified account, since the email claim is what names the caller
-// — and one that lives longer than machine.MaxTokenLoginLifetime from its issue, so a copied
-// token is spendable for at most an hour. Each is a 401, and no refusal repeats the token.
-func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (account string, google, ok bool) {
-	if s.deps.AccountTokens == nil && s.deps.GoogleAccountTokens == nil {
+// means the same thing for every kind: a broker that trusts no issuer for its callers at all
+// (ACCOUNT_TOKENS_OFF), a token that has expired, one that does not verify — which includes a
+// sound token naming no account its kind reads one from (*identity.NoAccountError, answered in
+// its provider's words) — and one that lives longer than machine.MaxTokenLoginLifetime from its
+// issue, so a copied token is spendable for at most an hour. Each is a 401, and no refusal
+// repeats the token. A token whose check reached no verdict because its issuer's key set could
+// not be read, or, for a Kubernetes issuer the broker reads in the background, its discovery
+// document has not been read, is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
+// (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set, or for that
+// discovery document, ends before the request's deadline (identityKeysContext), so an issuer that
+// does not answer is that 503 too, never the 401 of a check whose request ended first.
+func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Caller, bool) {
+	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")
-		return "", false, false
+		return identity.Caller{}, false
 	}
 	raw := bearer(r)
-	if s.deps.AccountTokens != nil {
-		claims, err := s.deps.AccountTokens.VerifyAccount(r.Context(), raw)
-		if !errors.Is(err, oidc.ErrIssuer) {
-			return claims.Subject, false, s.liveIdentityToken(w, err, claims.IssuedAt, claims.Expiry)
+	keysDeadline, release := identityKeysContext(r.Context())
+	defer release()
+	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
+	for _, verifier := range s.deps.Callers {
+		verified, err := verifier.VerifyCaller(ctx, raw)
+		if errors.Is(err, oidc.ErrIssuer) {
+			continue
 		}
-	}
-	if s.deps.GoogleAccountTokens != nil {
-		token, err := s.deps.GoogleAccountTokens.VerifyGoogle(r.Context(), raw)
-		if !errors.Is(err, oidc.ErrIssuer) {
-			if err == nil && (token.Identity.Account == "" || !token.Identity.EmailVerified) {
-				writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the Google identity token names no verified account, so it names no caller (ask for it with format=full)")
-				return "", false, false
-			}
-			return token.Identity.Account, true, s.liveIdentityToken(w, err, token.IssuedAt, token.Expiry)
+		var none *identity.NoAccountError
+		if errors.As(err, &none) {
+			writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", none.Reason)
+			return identity.Caller{}, false
 		}
+		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry)
 	}
 	writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's token names no issuer this broker trusts for its API callers")
-	return "", false, false
+	return identity.Caller{}, false
 }
 
 // liveIdentityToken is identityAccount's judgement of one token its verifier judged, whichever
@@ -656,6 +794,9 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 	switch {
 	case errors.Is(err, oidc.ErrExpired):
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_EXPIRED", "the caller's identity token has expired")
+		return false
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the caller's identity token", err)
 		return false
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's identity token does not verify")
@@ -670,22 +811,21 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 	return true
 }
 
-// serviceCaller authenticates a service's own projected ServiceAccount token for authenticate,
-// the credential serviceAuth's routes take, and answers the login that token made as one
-// machine.ServiceAccount, which serviceAuth hands the handler. It is the token login's own
-// check (machine.Service.VerifyServiceToken), so a route of this class and a daemon's token
-// login accept exactly the same credential: the same verifier, the same hour-from-issue bound
-// on a copied token, and the same list. An account the list does not name is 403
-// ACCOUNT_NOT_LISTED, the credential being sound and the broker's list refusing; a broker that
-// trusts no Kubernetes token issuer answers 401 ACCOUNT_TOKENS_OFF, as this class's routes then
-// authenticate no one. No refusal repeats the token.
+// serviceCaller authenticates a service's projected ServiceAccount token for serviceAuth. It
+// shares token verification, the lifetime bound and service-login mapping with token login, but
+// refuses a role-pod account without asking the cluster or its roster group. An unlisted account
+// or an entry that excludes the token's issuer is 403 ACCOUNT_NOT_LISTED. A broker that trusts no
+// Kubernetes token issuer answers 401 ACCOUNT_TOKENS_OFF. An issuer that cannot be read answers
+// 503 ISSUER_UNAVAILABLE with Retry-After. No refusal repeats the token.
 //
-// A verified account that BROKER_POD_OPERATORS maps to a person (machine.ServiceAccount.Person)
-// is 403 PERSON_ACCOUNT, and the refusal names the account. A mapped account is a person's
-// account, and it is never a service's caller. So a person's pod calls no route of this class.
-// The refusal is the same for a token bound to a pod and for a token bound to no pod.
+// A verified account mapped to a person, or a role-pod account with no exact service-login entry,
+// is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not.
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, err := s.deps.MachineLogin.VerifyServiceToken(r.Context(), bearer(r))
+	account, err := s.deps.MachineLogin.VerifyServiceCaller(r.Context(), bearer(r))
+	if errors.Is(err, machine.ErrPersonAccount) {
+		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
+		return caller{}, false
+	}
 	switch {
 	case errors.Is(err, machine.ErrTokenLoginsOff):
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no Kubernetes token issuer, so no service authenticates with a ServiceAccount token")
@@ -697,7 +837,10 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_TOO_LONG_LIVED", "the ServiceAccount token lives longer than an hour from its issue")
 		return caller{}, false
 	case errors.Is(err, machine.ErrAccountNotListed):
-		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS")
+		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS for the issuer that signed its token, and is no person's pod's")
+		return caller{}, false
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the caller's ServiceAccount token", err)
 		return caller{}, false
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the ServiceAccount token does not verify")
@@ -705,7 +848,7 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	}
 	if account.Person != "" {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT",
-			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, and a person's account calls no service route", account.Subject))
+			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
 		return caller{}, false
 	}
 	return caller{service: account}, true
@@ -867,6 +1010,29 @@ func answerUnavailable(w http.ResponseWriter, code, op string) {
 	writeError(w, http.StatusServiceUnavailable, code, op+" failed: a dependency the broker needs is unavailable")
 }
 
+// refuseIssuerUnavailable answers a token check that reached no verdict because the discovery
+// document or the key set of the token's issuer could not be read (oidc.ErrIssuerUnavailable):
+// 503 ISSUER_UNAVAILABLE, with the ERROR line every 503 writes and Retry-After
+// (noteIssuerUnavailable). It is no refusal of the token, which may be sound: the caller sends it
+// again once the wait has passed. op names the check in that line.
+func refuseIssuerUnavailable(w http.ResponseWriter, op string, err error) {
+	noteIssuerUnavailable(w, op, err)
+	writeError(w, http.StatusServiceUnavailable, "ISSUER_UNAVAILABLE",
+		"the broker could not check the token, because its issuer's discovery document or key set could not be read: send it again after Retry-After")
+}
+
+// noteIssuerUnavailable is the part of an answer to err, a token check that reached no verdict
+// because the issuer's discovery document or key set could not be read, that every route writes
+// before its own body (refuseIssuerUnavailable's, the NATS writer hold's): the ERROR line of op
+// (logUnavailable), and Retry-After, the key set's FailureSpacing that err carries or
+// oidc.DefaultKeysFailureSpacing for one that carries none (oidc.RetryAfterOrDefault), in whole
+// seconds rounded up and at least 1 (ratelimit.RetryAfterSeconds). The set reads the issuer again
+// no sooner than that, so a caller asking sooner is answered the same failure.
+func noteIssuerUnavailable(w http.ResponseWriter, op string, err error) {
+	logUnavailable(op, err)
+	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(err))))
+}
+
 // writeMemberKindUncheckable answers a refusal the broker made because it could not learn whether
 // Dispatch calls a person a restricted member (*projectaccess.MemberKindUncheckable), and reports
 // whether err was one: 503 MEMBER_KIND_UNCHECKABLE naming the person and why in fixed words, with
@@ -908,24 +1074,25 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // (handlers_introspect.go).
 type stateResponse = wire.StateResponse
 
-// healthResponse is GET /healthz's answer while the broker is not draining and can reach
-// Postgres. Neither refusal has a type of its own: both are the ordinary broker error object
-// writeError writes, so this stays the route's one named response type.
+// healthResponse is GET /healthz's answer while the broker is not draining, its proxy holds an
+// intermediate, it can reach Postgres and the committed policy head is one it can reach. No
+// refusal has a type of its own: each is the ordinary
+// broker error object writeError writes, so this stays the route's one named response type.
 type healthResponse struct {
 	// "ok".
 	Status string `json:"status"`
 }
 
 func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
-	// A draining pod fails its health check before anything else, the Postgres ping included: the
-	// answer has to flip the moment the process begins stopping, whatever the database is doing,
-	// because this is what takes the pod out of its Service's endpoints while it goes on serving
-	// the requests already routed to it. The refusal is an ordinary broker error object rather
-	// than a healthResponse with some other status, so a caller reads the same {code, error}
-	// shape every other refusal has.
 	if s.deps.Draining != nil && s.deps.Draining() {
 		writeError(w, http.StatusServiceUnavailable, "SHUTTING_DOWN", "the broker is shutting down and is no longer taking new traffic")
 		return
+	}
+	if s.deps.ProxyReady != nil {
+		if err := s.deps.ProxyReady(); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "NO_INTERMEDIATE", err.Error())
+			return
+		}
 	}
 	if err := s.deps.pingDatabase(r.Context()); err != nil {
 		if s.pingLogsItself {
@@ -934,6 +1101,12 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		}
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres", err)
 		return
+	}
+	if s.deps.PolicyReady != nil {
+		if err := s.deps.PolicyReady(); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }
@@ -963,6 +1136,7 @@ type cachedPing struct {
 	port string
 	// timeout bounds one ping; zero means healthPingTimeout.
 	timeout time.Duration
+	timers  clock.Timeouts
 
 	mu  sync.Mutex
 	at  time.Time
@@ -1013,7 +1187,11 @@ func (c *cachedPing) run(ctx context.Context, done chan struct{}) error {
 	if timeout == 0 {
 		timeout = healthPingTimeout
 	}
-	pingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	timers := c.timers
+	if timers == nil {
+		timers = clock.Real()
+	}
+	pingCtx, cancel := timers.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	err := c.ping(pingCtx)
 	c.mu.Lock()
@@ -1052,8 +1230,8 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes and the routes a ServiceAccount token authenticates share (accountAddressAllows,
-// DefaultAccountLimit), so no caller drives this read unmetered; the route takes no credential,
+// routes and the non-introspection bearer routes share (accountAddressAllows,
+// DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.
 func (s *server) signInStatus(w http.ResponseWriter, r *http.Request) {

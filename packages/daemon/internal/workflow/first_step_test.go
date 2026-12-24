@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// todaysStoredSteps is the steps of a project that names no default_steps, as the walk stores
-// them: today's line up to the owner's acceptance, each with the type of its role.
 var todaysStoredSteps = []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}
 
-// engineRunningByDefault is returnEngine for a project whose default_steps are words
-// (config.Project.RunsByDefault, which the daemon wires as Config.DefaultSteps).
 func engineRunningByDefault(t *testing.T, words ...string) *Engine {
 	t.Helper()
 	steps, err := plan.ParseSteps(strings.Join(words, " "))
@@ -29,9 +25,6 @@ func engineRunningByDefault(t *testing.T, words ...string) *Engine {
 	return engine
 }
 
-// assertDefaultPlan fails unless key's run at generation holds the plan of the default steps
-// alone: version 0 of the source default, with no document and no giver, and one task,
-// default, whose block text says so and whose steps are steps, run by default.
 func assertDefaultPlan(t *testing.T, stored *record.StoredPlan, key string, generation uint64, steps []string) {
 	t.Helper()
 	if stored == nil {
@@ -53,12 +46,6 @@ func assertDefaultPlan(t *testing.T, stored *record.StoredPlan, key string, gene
 	}
 }
 
-// An issue whose owner gives no plan stores the project's default steps at the start of its work
-// (StartFirstPhase's gateOpened): one version 0 of the source default, one task default, the
-// project's default_steps, and the first of them running, which is planning for a project that
-// names none and implementing for `default_steps: [implementer, reviewer]`, whose run starts no
-// planner. An owner's plan whose one block names no steps stores the project's default steps under
-// the block's id, and the first step writes no default plan beside it.
 func TestAnIssueWithNoPlanStoresTheDefaultSteps(t *testing.T) {
 	t.Parallel()
 	t.Run("a project that names no default_steps stores today's line and starts planning", func(t *testing.T) {
@@ -121,14 +108,6 @@ func TestAnIssueWithNoPlanStoresTheDefaultSteps(t *testing.T) {
 	})
 }
 
-// An owner's plan starts its first step: `implementer reviewer` given while the root stands
-// at admitted starts implementing at its first step, and no planner claim starts. A plan the owner
-// gave at generation 0 for a child the daemon had not recorded is carried to the child's
-// generation when its first step starts (StartFirstPhase), each task from its start, and the child
-// walks it; the rows at generation 0 stay. Where the first step passes over an earlier owner's
-// plan of the child's own generation and carries the owner's plan of generation 0, the log line
-// and the notice name the plan it runs: the carried one. The twin: a child whose owner gave no
-// plan runs the default steps, from planning.
 func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"
@@ -179,7 +158,6 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 		if strings.Contains(logged.String(), notTaken) || len(noticesOf(t, pool, "LEGION-209", "plan-not-taken")) != 0 {
 			t.Fatalf("the carry of the owner's plan logged or told a plan not taken:\n%s", logged.String())
 		}
-		// The child's architect is told the phase the child starts, its plan's first step.
 		started := []record.Notice{{Kind: "child-status", Role: claim.RoleArchitect,
 			Reason: "LEGION-209 starts implementing under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership}}
 		if got := noticesOf(t, pool, "LEGION-209", "child-status"); !reflect.DeepEqual(got, started) {
@@ -237,15 +215,9 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 	})
 }
 
-// An issue admitted in this release that its owner gave no plan holds the rows of the task
-// default from its first step, so a plan its owner gives later is judged as a later version over
-// them: while default runs it is refused with the running task's text, never with the text
-// of an issue that started its work before Legion took plans; once the owner stops default, the
-// same version is taken and its task starts. The twin: an issue that started its work before
-// the release, with no plan rows, is refused with that earlier release's text.
 func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 	t.Parallel()
-	t.Run("the default task running refuses it, and stopped takes it", func(t *testing.T) {
+	t.Run("the default task's work refuses its removal, running or stopped, and the stopped default takes new steps", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
@@ -253,28 +225,34 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		firstStep(t, pool, engine, key)
 		id, version1 := planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
+		refused := intake.PlanRefused([]plan.Refusal{intake.TaskWorkRemoved(plan.DefaultTask,
+			[]string{"the branch " + claim.IssueBranch(key), "pull request #42", "a run of step 1"})})
 
 		before := planStandingOf(t, pool, engine, key, gen)
-		reason := "task default is running: stop it with stop_task before you change it."
-		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
-			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: plan.DefaultTask, Reason: reason}}}, before)
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), refused, before)
 
 		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
-		mustTake(t, "version 1 given again after the stop", apply(id, version1))
+		stopped := planStandingOf(t, pool, engine, key, gen)
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), refused, stopped)
 
-		want := walkStanding{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"0 default", "1 owner"},
+		kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
+		kept.ID = plan.DefaultTask
+		mustTake(t, "version 2, which keeps default with new steps", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, kept)))
+
+		want := walkStanding{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"0 default", "2 owner"},
 			[]string{"implementer/implementation", "reviewer/review"}}
 		if got := walkStandingOf(t, pool, engine, key, gen); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s after version 1 stands at %+v, want %+v", key, got, want)
+			t.Fatalf("%s after version 2 stands at %+v, want %+v", key, got, want)
 		}
 	})
 
-	t.Run("the twin: an issue that started before the release is refused with that release's text", func(t *testing.T) {
+	t.Run("the twin: an issue recorded past admitted with no plan rows is refused with StartedBeforePlans", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
+		root := stepRoot(t, pool, phase.Done)
+		seedAt(t, pool, root, phase.Done)
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 		id := planID(root.Key, root.Generation, 1)
 		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id,

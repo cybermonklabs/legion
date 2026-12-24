@@ -10,23 +10,23 @@ import type {
   DeliveryRunJobDetail,
   DeliverySessionGroup,
 } from "../../api/types";
+import { inlineWarningText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderStrong,
   dangerText,
   dismissButtonText,
-  inlineWarningText,
   linkText,
   surfaceBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
-import { NO_COMPONENT, NO_ISSUE, NO_PRIORITY, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
+import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
+import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";
-import { leadTimeMinutes } from "./lib/prList";
+import { issuePriorityLabel, leadTimeMinutes } from "./lib/prList";
 import { storedSessionTitle } from "./lib/sessionTitles";
 import type { TimelineSelection } from "./Timeline";
 
@@ -34,6 +34,15 @@ const sectionLabel = `mt-2 text-xs uppercase ${textMutedOnSurface}`;
 
 function fmt(iso: string | null): string {
   return iso === null ? "\u2014" : new Date(iso).toLocaleString();
+}
+
+function leadTimeText(pr: DeliveryPR): string {
+  const leadTime = leadTimeMinutes(pr);
+  if (leadTime !== undefined) return formatMinutes(leadTime);
+  if (pr.deployed_at !== null && pr.lead_timed === false) {
+    return "not measured: merged before the first recorded deploy";
+  }
+  return "not yet deployed";
 }
 
 function jobDurationMs(job: DeliveryRunJobDetail): number | null {
@@ -52,7 +61,6 @@ function PRDetail({
   sessionGroups: readonly DeliverySessionGroup[];
   sessionTitles: Readonly<Record<string, string>>;
 }): ReactNode {
-  const leadTime = leadTimeMinutes(pr);
   let componentText = PLACEHOLDER_LABELS[NO_ISSUE];
   if (pr.issue !== null) {
     componentText =
@@ -90,11 +98,7 @@ function PRDetail({
           )}
         </dd>
         <dt className={textMutedOnSurface}>Priority</dt>
-        <dd>
-          {pr.issue === null
-            ? PLACEHOLDER_LABELS[NO_ISSUE]
-            : (pr.priority ?? PLACEHOLDER_LABELS[NO_PRIORITY])}
-        </dd>
+        <dd>{issuePriorityLabel(pr)}</dd>
         <dt className={textMutedOnSurface}>Components</dt>
         <dd>{componentText}</dd>
         <dt className={textMutedOnSurface}>Parent agent(s)</dt>
@@ -104,8 +108,7 @@ function PRDetail({
             : parentAgentLabel(pr.parent_agent, sessionGroups)}
         </dd>
         <dt className={textMutedOnSurface}>Sessions</dt>
-        {/* Each session wraps onto its own line rather than being cut, so every one stays
-            reachable; the delivery read's titles hold a session's id when it has no title. */}
+        {}
         <dd className="flex min-w-0 flex-col items-start break-words">
           {(pr.sessions ?? []).length === 0
             ? "\u2014"
@@ -123,7 +126,7 @@ function PRDetail({
         <dt className={textMutedOnSurface}>Deployed</dt>
         <dd>{fmt(pr.deployed_at)}</dd>
         <dt className={textMutedOnSurface}>Lead time (merge→prod)</dt>
-        <dd>{leadTime === undefined ? "not yet deployed" : `${Math.round(leadTime)} min`}</dd>
+        <dd>{leadTimeText(pr)}</dd>
       </dl>
       {pr.partial ? (
         <p className={`text-sm ${textMutedOnSurface}`}>
@@ -139,7 +142,6 @@ function PRDetail({
   );
 }
 
-/** Every job of the run, with each result, read once the drill-down opens. */
 function RunJobs({ runId, durations }: { runId: number; durations: boolean }): ReactNode {
   const detail = useQuery(deliveryRunQuery(runId));
   if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
@@ -153,7 +155,7 @@ function RunJobs({ runId, durations }: { runId: number; durations: boolean }): R
         <span className={textPrimaryOnSurface}>{job.name}</span>
         <span className={job.conclusion === "failure" ? dangerText : textSecondaryOnSurface}>
           {job.conclusion}
-          {durations && durationMs !== null ? ` (${Math.round(durationMs / 1000)}s)` : ""}
+          {durations && durationMs !== null ? ` (${formatMinutes(durationMs / 60_000)})` : ""}
         </span>
       </div>
     );
@@ -215,10 +217,6 @@ function FailureDetail({ run }: { run: DeliveryRun }): ReactNode {
   );
 }
 
-/** The timeline and the list's shared drill-down: a PR, a deploy, or a pipeline failure, in a
- *  full-height panel at the right edge with a close button. It is a dialog (`useDialog`): focus
- *  starts on the close button and stays inside, Escape closes it, and closing hands focus back to
- *  whatever opened it. */
 export function DrillDown({
   prs,
   runs,
@@ -232,7 +230,6 @@ export function DrillDown({
   runs: readonly DeliveryRun[];
   components: Readonly<Record<string, DeliveryComponent>>;
   sessionGroups: readonly DeliverySessionGroup[];
-  /** The delivery read's session titles: each session's stored title, or its id when none. */
   sessionTitles: Readonly<Record<string, string>>;
   selection: TimelineSelection | null;
   onClose: () => void;

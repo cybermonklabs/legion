@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -10,34 +11,42 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// phaseRow is role's phases row of issue, and the zero row where the record holds none.
 func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
-	var rows []record.PhaseRow
+	var row record.PhaseRow
 	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if rows, err = record.NewStore().Phases(context.Background(), tx, issue); err != nil {
+		records := record.NewStore()
+		rows, err := records.Phases(context.Background(), tx, issue)
+		if err != nil {
 			t.Fatalf("read the phase rows of %s: %v", issue, err)
 		}
+		if role == claim.RoleArchitect {
+			row = record.ArchitectRow(rows)
+			return
+		}
+		runs, err := records.EntryRuns(context.Background(), tx, []string{issue})
+		if err != nil {
+			t.Fatalf("read the entry runs of %s: %v", issue, err)
+		}
+		row = recordtest.RowNow(rows, runs, issue, role)
 	})
-	return record.PhaseRowOf(rows, role)
+	return row
 }
 
-// architectRow is root's architect phases row (phaseRow).
 func architectRow(t *testing.T, pool *pgxpool.Pool, root string) record.PhaseRow {
 	t.Helper()
 	return phaseRow(t, pool, root, claim.RoleArchitect)
 }
 
-// putArchitectRow records root's architect phases row as the transition that raised entry left
-// it: on that entry, carrying its work (seededArchitectTask) and the moment raisedAt it was raised.
 func putArchitectRow(t *testing.T, pool *pgxpool.Pool, root string, entry int64, raisedAt time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -48,17 +57,11 @@ func putArchitectRow(t *testing.T, pool *pgxpool.Pool, root string, entry int64,
 	})
 }
 
-// seededArchitectTask is the work a seeded architect entry carries: a task the derivation wrote,
-// as admission's promotion writes one, on a row that does not mark it to be sent as written, so
-// the sweep's send derives it again (workflow.Engine.SendArchitectStart). It is the derivation for
-// a generation no fixture's root stands at, so a send that derives again is told apart from one
-// that sends the row's text.
 func seededArchitectTask(root string) string {
 	return workflow.ArchitectStartTask(workflow.ArchitectStart{
 		Root: record.Issue{Key: root, Tree: root, Phase: phase.Admitted, Generation: 99}})
 }
 
-// architectStartsOf is every architect start the outbox holds for root, oldest first.
 func architectStartsOf(t *testing.T, pool *pgxpool.Pool, root string) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -71,10 +74,6 @@ func architectStartsOf(t *testing.T, pool *pgxpool.Pool, root string) []record.S
 	return starts
 }
 
-// assertArchitectEntry holds the two writes of a root architect's start to each other: the
-// architect's phases row names entry, carries the work of that entry and the moment admission
-// raised it, and the one architect start of that root carries the same number and the same task.
-// It returns that start, for a case that reads what the task says.
 func assertArchitectEntry(t *testing.T, pool *pgxpool.Pool, root string, entry int64) record.SuperviseRequest {
 	t.Helper()
 	starts := architectStartsOf(t, pool, root)
@@ -82,11 +81,7 @@ func assertArchitectEntry(t *testing.T, pool *pgxpool.Pool, root string, entry i
 		t.Fatalf("%s holds %d architect starts, want the one its promotion wrote: %#v", root, len(starts), starts)
 	}
 	start := starts[0]
-	row := architectRow(t, pool, root)
-	if row.Entry != entry || row.EntryTask == "" || !row.EntryRaisedAt.Equal(fixedNow) {
-		t.Fatalf("%s's architect row = entry %d, task %q, raised at %s; want entry %d carrying that entry's work, raised at %s",
-			root, row.Entry, row.EntryTask, row.EntryRaisedAt, entry, fixedNow)
-	}
+	row := raisedArchitectRow(t, pool, root, entry)
 	if start.Entry != entry || start.Task != row.EntryTask {
 		t.Fatalf("%s's architect start = entry %d carrying %q, want entry %d carrying the %q its row names: the two are written in one transaction",
 			root, start.Entry, start.Task, entry, row.EntryTask)
@@ -94,12 +89,45 @@ func assertArchitectEntry(t *testing.T, pool *pgxpool.Pool, root string, entry i
 	return start
 }
 
-// A first admission hands a tree's architect its first work, so it raises that architect's phase
-// entry, writes the task as the work of that entry on the architect's phases row and carries the
-// number on the start it queues (workflow.Engine.StartArchitect, record.SuperviseRequest.Entry).
-// A root's architect holds that row exactly as every phase worker does, so the work survives the
-// outbox row that carried it: the record alone says what this architect was handed.
+func raisedArchitectRow(t *testing.T, pool *pgxpool.Pool, root string, entry int64) record.PhaseRow {
+	t.Helper()
+	row := architectRow(t, pool, root)
+	if row.Entry != entry || row.EntryTask == "" || !row.EntryRaisedAt.Equal(fixedNow) {
+		t.Fatalf("%s's architect row = entry %d, task %q, raised at %s; want entry %d carrying that entry's work, raised at %s",
+			root, row.Entry, row.EntryTask, row.EntryRaisedAt, entry, fixedNow)
+	}
+	return row
+}
+
+func assertResumeStart(t *testing.T, pool *pgxpool.Pool, root string, entry int64, waiting record.Awaiting, task string) {
+	t.Helper()
+	starts := architectStartsOf(t, pool, root)
+	if len(starts) != 1 {
+		t.Fatalf("%s holds %d architect starts, want the one its resume wrote: %#v", root, len(starts), starts)
+	}
+	start := starts[0]
+	if start.Entry != entry || start.Task != "" || !sameWait(start.Awaiting, waiting) {
+		t.Fatalf("%s's resume start = entry %d carrying %q answering %+v, want entry %d carrying no text and answering %+v: "+
+			"its task is rendered at its send from the wait it answers", root, start.Entry, start.Task, start.Awaiting, entry, waiting)
+	}
+	if sent := startText(t, pool, root, config.DesignGateRootIssues, start); sent != task {
+		t.Fatalf("%s's resume start rendered as its send renders it = %q, want the %q its row keeps: the two are written in one transaction "+
+			"from one record", root, sent, task)
+	}
+}
+
+func sameWait(got *record.Awaiting, want record.Awaiting) bool {
+	if got == nil || (got.AnsweredAt == nil) != (want.AnsweredAt == nil) || !got.Since.At.Equal(want.Since.At) ||
+		got.AnsweredAt != nil && !got.AnsweredAt.Equal(*want.AnsweredAt) {
+		return false
+	}
+	g, w := *got, want
+	g.AnsweredAt, g.Since.At, w.AnsweredAt, w.Since.At = nil, time.Time{}, nil, time.Time{}
+	return reflect.DeepEqual(g, w)
+}
+
 func TestAFirstAdmissionRaisesItsArchitectEntryAndCarriesItOnTheStart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 
@@ -112,18 +140,11 @@ func TestAFirstAdmissionRaisesItsArchitectEntryAndCarriesItOnTheStart(t *testing
 	}
 }
 
-// A queued root a person hands back is admitted again, and that promotion hands its architect
-// work again: it raises the entry from where the generation before left it, rather than writing
-// a number of its own, and the row carries this generation's own task. The re-admission cleared
-// the work the earlier entry named with the rest of that generation
-// (record.Store.ClearTreeGeneration), so the record would otherwise name an entry whose work
-// nothing could send.
 func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
-	// The row the generation before left: the architect was handed its first entry then. The
-	// claim token is written rather than minted, because LEGION-ROOT is no issue key.
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: "LEGION-ROOT",
 			Role: claim.RoleArchitect, Claim: "claim-root-architect", Entry: 1,
@@ -140,22 +161,12 @@ func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
 	}
 }
 
-// A hand-over carries a root into a tree of its own at the phase it ran in elsewhere, and its
-// promotion hands that architect the work of taking that phase up: the entry is raised and the
-// start carries it, for a root standing past admitted exactly as for one standing at it.
-//
-// The hand-over runs as it does in production: the end of the old root's linger fences the child,
-// the daemon's labelled todo re-admits it carrying its run, and the same pass promotes it. So
-// what says the root was carried is what the record holds at that promotion, and the one reader
-// of it, the hand-over row of the root's generation (workflow.ArchitectStartOf), reads the row
-// that re-admission wrote in that pass, while the promotion's own write clears the mark on the
-// issue. The derived task is not marked to be sent as written, so a send of that entry again
-// derives it once more.
 func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	const oldRoot, root = "LEGION-700", "LEGION-301"
-	until := fixedNow.Add(time.Hour)
+	until := fixedNow.Add(-time.Hour)
 	parent := oldRoot
 	putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,
@@ -186,16 +197,13 @@ func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *test
 	if !strings.Contains(start.Task, workflow.ArchitectCarriedPhaseLabel) {
 		t.Fatalf("the carried root's architect task = %q, want the take-the-phase-up instruction the derivation writes for it", start.Task)
 	}
-	if row := architectRow(t, pool, root); row.EntryVerbatim {
-		t.Fatalf("the carried root's architect row marks %q to be sent again as written, want it derived again", row.EntryTask)
+	if row := architectRow(t, pool, root); row.EntryAwaiting != nil {
+		t.Fatalf("the carried root's architect row keeps the wait %+v beside %q, want none: its task is derived again", row.EntryAwaiting, row.EntryTask)
 	}
 }
 
-// The promotion of a root a person answered resumes its architect through ResumeAwaitedRoot, so
-// that resume raises the architect's entry and writes the resume task as the work of it, and the
-// start the promotion writes carries that number. The answer is then a fact of the record: a
-// start row that reaches no claim loses nothing a person said.
 func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	seedSlotted(t, pool, "LEGION-RUN", "A")
@@ -212,7 +220,6 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
 			t.Fatalf("seed the closed gate: %v", err)
 		}
-		// The row the start that began this wait left: the architect stands on entry 2.
 		if err := records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect,
 			Claim: architectToken(t, root.Key), Entry: 2, EntryTask: "Register your spec.", EntryRaisedAt: handedBackAt}); err != nil {
 			t.Fatalf("record the architect row of the wait: %v", err)
@@ -220,21 +227,25 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	})
 
 	applyFact(t, pool, admission, "approved-gate",
-		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3})
+		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice})
 
 	if resumed := issue(t, pool, root.Key); resumed.Awaiting != nil {
 		t.Fatalf("the answered root = %#v, want its wait ended by the promotion that resumed it", resumed)
 	}
-	assertArchitectEntry(t, pool, root.Key, 3)
+	row := raisedArchitectRow(t, pool, root.Key, 3)
+	answeredAt := fixedNow
+	answered := record.Awaiting{GateVersion: 3, Artifact: "artifact-root", AnsweredAt: &answeredAt,
+		AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3",
+		AnsweredDocument: &record.AnsweredDocument{Version: 3, Artifact: "artifact-root", Step: record.DesignStepSpec}}
+	if !sameWait(row.EntryAwaiting, answered) {
+		t.Fatalf("%s's architect row after the resume keeps the wait %+v, want %+v: its task names the answer, which the root's record no "+
+			"longer holds, so a lost start is built again from it", root.Key, row.EntryAwaiting, answered)
+	}
+	assertResumeStart(t, pool, root.Key, 3, answered, row.EntryTask)
 }
 
-// A root the derivation serves no task is handed nothing by its promotion, so it raises no entry
-// (workflow.ArchitectStartTask's second rule: a root past admitted under its own power, whose
-// work its own phase's role or the daemon's own resume tells, with nothing decided while its tree
-// could not hear it). Raising one would leave the architect's row above every entry its claim was
-// ever given, with no work on the row to send it: the start carries no task, so the outbox
-// delivers nothing for it.
 func TestAQueuedRootTheDerivationServesNoTaskRaisesNoArchitectEntry(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	const root = "LEGION-302"
@@ -257,15 +268,8 @@ func TestAQueuedRootTheDerivationServesNoTaskRaisesNoArchitectEntry(t *testing.T
 	}
 }
 
-// A root parked at admitted while a child of its tree stood in planning, whose architect was given
-// its first task and never confirmed it, is a tree that ran at an earlier generation, though its
-// architect's claim served nothing: no run and no entry. A person hands it back, and the
-// re-admission's promotion gives its architect the earlier generation's shape — register the spec
-// again, decompose nothing anew — rather than the fresh tree's, which says nothing in the tree
-// runs, asks for every child of a decomposition and closes on nothing else starting it: the same
-// promotion starts the planner of that child again (startMidPhaseMembers). What tells it is the
-// member that runs (workflow.ArchitectStart.MembersRun, at a generation after the first).
 func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsArchitectServedNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-841", "LEGION-842"

@@ -12,8 +12,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -21,15 +23,12 @@ const (
 	deniedRole  = "notifications.role.denied"
 )
 
-// grantedClient connects a bus client as a user NATS lets publish only to the granted role topic
-// and to inboxes, and returns it with a plain connection of the same user that the tests subscribe
-// through.
 func grantedClient(t *testing.T) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedRole, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -53,17 +52,14 @@ func roleEnvelope(topic string) contracts.Envelope {
 	}
 }
 
-// A core publish the server denies returns the denial, naming the subject, where core NATS itself
-// reports nothing to the publisher; a granted one after it is still accepted and delivered, so
-// the connection's recorded violation does not fail every later publish. Publish takes the core
-// transport for these role lanes (bus.Client.UsesCoreTransport).
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	client, subscriber := grantedClient(t)
 	received, err := subscriber.SubscribeSync(grantedRole)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush subscription: %v", err)
 	}
 
@@ -78,20 +74,17 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	if err := client.Publish(roleEnvelope(grantedRole)); err != nil {
 		t.Fatalf("granted publish after a denial returned %v", err)
 	}
-	if _, err := received.NextMsg(5 * time.Second); err != nil {
+	if _, err := received.NextMsgWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("granted publish was not delivered: %v", err)
 	}
 }
 
-// jetStreamGrantedClient connects a stream-owning bus client as a user NATS lets publish only to
-// the subjects allow names, beside the JetStream API and the inboxes the client needs to create
-// its stream and to be answered on it.
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
@@ -99,10 +92,7 @@ func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	return client
 }
 
-// A JetStream publish the server denies returns the denial, naming the subject, rather than an
-// unreachable NATS: the stream acknowledges a denied publish with nothing, so a publisher reading
-// the acknowledgement alone meets the window running out and reports an outage. A publish of the
-// same stream subject under a grant that covers it is accepted and retained.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"
 	envelope := contracts.Envelope{
@@ -134,12 +124,11 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	}
 }
 
-// A role-lane forward the server denies returns the denial at once, before any wait: the listener
-// reports it delivery_failed rather than holding the role send open for its whole window.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 	client, _ := grantedClient(t)
 	started := time.Now()
-	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second)
+	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, bus.Keep{})
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		t.Fatalf("denied forward returned %v, want ErrPublishDenied", err)
 	}
@@ -148,27 +137,20 @@ func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 	}
 }
 
-// A window's Request the server denies answers the denial at once, not as a Request nobody
-// answered.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	client, _ := grantedClient(t)
 	started := time.Now()
-	select {
-	case err := <-client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: 2 * time.Second}):
-		if !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrNotAcknowledged) {
-			t.Fatalf("denied Request answered %v, want ErrPublishDenied", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the denied Request was never answered")
+	answered := client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: 2 * time.Second})
+	if err := testwait.Receive(t, "the denied Request to be answered", answered); !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrNotAcknowledged) {
+		t.Fatalf("denied Request answered %v, want ErrPublishDenied", err)
 	}
 	if elapsed := time.Since(started); elapsed >= 2*time.Second {
 		t.Fatalf("denied Request waited %s, the whole timeout", elapsed)
 	}
 }
 
-// The connection probe's request (RequestCore) the server denies answers the denial at once, not
-// as a subject that kept silent until the deadline: the send route counts the session connected
-// and logs the denial (cmd/listener), and a probe that waited would spend the send's budget.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 	client, _ := grantedClient(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -183,13 +165,8 @@ func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 	}
 }
 
-// The server's refusal of the core subscription the client sent again on reconnecting reads as an
-// inactive subscription until a server that grants it accepts it again. nats.go keeps a refused
-// subscription valid and only records the refusal, so the listener's role lane, reconnected onto
-// a server restarted without its grant on notifications.role.>, would deliver nothing while its
-// /healthz answered healthy and subscribed. CoreSubOK is what that check reads
-// (cmd/listener/main.go, "role lane subscription inactive").
 func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "refusal-test"
@@ -199,7 +176,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -209,7 +186,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	if err := client.Conn.LastError(); err != nil {
@@ -234,9 +211,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	waitFor(t, "CoreSubOK once a server that grants the subscription has it again", func() bool {
 		return client.Connected() && client.CoreSubOK()
 	})
-	// The flush returns once the server has handled every protocol line the client sent before it,
-	// the re-sent subscription among them.
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the re-sent subscription: %v", err)
 	}
 	publisher, err := bus.Dial("refusal-publisher", []string{uri}, os.LookupEnv)
@@ -247,29 +222,19 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	if err := publisher.Publish(topic, []byte("{}")); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publish: %v", err)
 	}
-	select {
-	case got := <-received:
-		if got != topic {
-			t.Fatalf("the subscription received %s, want %s", got, topic)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the subscription the server granted again received nothing")
+	if got := testwait.Receive(t, "the subscription the server granted again to receive the publish", received); got != topic {
+		t.Fatalf("the subscription received %s, want %s", got, topic)
 	}
 	if !client.CoreSubOK() {
 		t.Fatal("CoreSubOK is false after the server accepted the subscription and delivered to it")
 	}
 }
 
-// A reload that takes the grant away revokes the core subscription the server had accepted, and
-// the server says so in a refusal of its own form (`Permissions Violation for Subscription to
-// "<subject>" (sid "<sid>")`), naming no queue group: CoreSubOK reads it as refused while the
-// connection stays up, though nats.go keeps the subscription valid and leaves the refusal of a
-// queue subscription unrecorded. A restart onto a configuration that grants it again, to which the
-// client re-sends the subscription, makes it OK again.
 func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "revocation-test"
@@ -278,7 +243,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -287,7 +252,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	if !client.CoreSubOK() {
@@ -306,9 +271,6 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	if !held.IsValid() {
 		t.Fatal("nats.go dropped the revoked subscription; the test proves nothing about a refusal it keeps valid")
 	}
-	// The server's own wording for the refusal has changed between versions (v2.15.1 names the
-	// queue group between the subject and the sid), so what this asserts is the refusal and the
-	// subject it names, not the sentence.
 	if err := client.Conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) ||
 		!strings.Contains(err.Error(), `Permissions Violation for Subscription to "`+subject+`"`) {
 		t.Fatalf("the server's last error is %v, want its revocation of %s", err, subject)
@@ -320,12 +282,8 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	})
 }
 
-// ResendRefusedCore sends a revoked core subscription again only once the handler has taken every
-// message the server delivered to it before the revocation: the unsubscribe that follows the send
-// would drop them. While the handler holds the first message and the second waits behind it, it
-// sends nothing; once the handler has taken both, it sends one SUB, and the handler was handed
-// both messages.
 func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "resend-test"
@@ -335,7 +293,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -349,7 +307,8 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	}, queue); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushes := testnats.Context(t)
+	if err := client.Conn.FlushWithContext(flushes); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	publisher, err := bus.Dial("resend-publisher", []string{uri}, os.LookupEnv)
@@ -362,17 +321,11 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 			t.Fatalf("publish: %v", err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(flushes); err != nil {
 		t.Fatalf("flush the publishes: %v", err)
 	}
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the handler was handed no message")
-	}
-	// The server queued both deliveries before the PONG this flush waits for, so the second one
-	// is in the subscription's pending messages once it returns.
-	if err := client.Conn.Flush(); err != nil {
+	testwait.Receive(t, "the handler to be handed a message", entered)
+	if err := client.Conn.FlushWithContext(flushes); err != nil {
 		t.Fatalf("flush the client: %v", err)
 	}
 
@@ -385,7 +338,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	if err := client.ResendRefusedCore(); err != nil {
 		t.Fatalf("resend with a message pending: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(flushes); err != nil {
 		t.Fatalf("flush after the resend: %v", err)
 	}
 	if n := sent(from); n != 0 {
@@ -400,7 +353,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 		if err := client.ResendRefusedCore(); err != nil {
 			t.Fatalf("resend: %v", err)
 		}
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(flushes); err != nil {
 			t.Fatalf("flush after the resend: %v", err)
 		}
 		return sent(from) > 0
@@ -409,28 +362,19 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 		t.Fatalf("the client sent the subscription %d times, want 1", n)
 	}
 	for range 2 {
-		select {
-		case got := <-handled:
-			if got != topic {
-				t.Fatalf("the handler was handed %s, want %s", got, topic)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the handler was not handed both messages delivered before the revocation")
+		if got := testwait.Receive(t, "the handler to be handed both messages delivered before the revocation", handled); got != topic {
+			t.Fatalf("the handler was handed %s, want %s", got, topic)
 		}
 	}
 }
 
-// revokedCoreClient connects a client as a user the server first grants subject, subscribes it in
-// queue, and then has the server reload without the grant, which revokes the subscription. It
-// returns the client, the server, its granting configuration and a count of the subscriptions to
-// subject the server received after a point in its log.
 func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testnats.Server, string, func(from int) int) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -438,7 +382,7 @@ func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testn
 	if _, err := client.SubscribeCore(subject, func(*natsgo.Msg) {}, queue); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	if err := server.Reload(t, testnats.SubscribeGrantConfig(public, "_INBOX.>")); err != nil {
@@ -449,11 +393,7 @@ func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testn
 	return client, server, granted, sent
 }
 
-// ResendRefusedCore keeps the refusal mark until the server has answered what it sent: right after
-// a send the server refuses, CoreSubOK still reads false. Cleared before the answer, it read true
-// for about one round trip after each send, and /healthz answered 200 for a lane the server
-// refuses. Each of the ten sends here is counted in the server's trace, so a pass is not a send
-// that never happened.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in revokedCoreClient).
 func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 	const sends = 10
 	client, server, _, sent := revokedCoreClient(t, "notifications.>", "resend-answer-test")
@@ -467,7 +407,7 @@ func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 			t.Fatalf("CoreSubOK read true right after send %d, which the server refuses", attempt)
 		}
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	if n := sent(from); n != sends {
@@ -475,13 +415,7 @@ func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 	}
 }
 
-// A refusal of the session before a reconnect is not answered. Once nats.go has reconnected, it has
-// sent the subscription again to the new server, but the mark it set on the old session stays until
-// the reconnect callback clears it (onReconnect). A send in that gap sent a second SUB and
-// unsubscribed the one the new server had just accepted. Here a disconnect hook holds nats.go's
-// callback goroutine, so the reconnect callback waits while the client is connected to the
-// restarted server, which grants the subscription: ResendRefusedCore sends nothing, and the server
-// receives nats.go's SUB alone and no UNSUB.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in revokedCoreClient).
 func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(t *testing.T) {
 	const subject = "notifications.>"
 	client, server, granted, sent := revokedCoreClient(t, subject, "resend-session-test")
@@ -498,15 +432,11 @@ func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(
 
 	from := len(server.Log())
 	server.Restart(t, granted)
-	select {
-	case <-held:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the restart's disconnect never reached the hook")
-	}
+	testwait.Receive(t, "the restart's disconnect to reach the hook", held)
 	waitFor(t, "the client to reconnect while its reconnect callback waits", func() bool {
 		return client.Conn.Status() == natsgo.CONNECTED && client.Conn.Stats().Reconnects == 1
 	})
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}
 	if client.CoreSubOK() {
@@ -515,7 +445,7 @@ func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(
 	if err := client.ResendRefusedCore(); err != nil {
 		t.Fatalf("resend in the gap: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush after the resend: %v", err)
 	}
 	subs, unsubs := sent(from), strings.Count(server.Log()[from:], "<<- [UNSUB ")

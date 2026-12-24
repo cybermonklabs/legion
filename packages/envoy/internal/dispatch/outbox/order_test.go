@@ -18,13 +18,20 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // holding returns an outbox on deps whose instance holds the publisher hold's row for the next
@@ -38,19 +45,28 @@ func holding(t *testing.T, deps Deps) *Outbox {
 }
 
 // holdRow writes the publisher hold's row naming holder, lapsing an hour from now on the database's
-// clock.
+// clock (writePublisherHold).
 func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
-	`, publisherHold, holder); err != nil {
+	if err := writePublisherHold(context.Background(), database, holder); err != nil {
 		t.Fatalf("write the publisher hold's row: %v", err)
 	}
 }
 
+// writePublisherHold writes the publisher hold's row naming holder, lapsing an hour from now on the
+// database's clock, as duty's takeHold writes it, and answers the write's error: a test makes its
+// own outbox the holder with it (holdRow), and another process the holder - a takeover - with a
+// fresh holder.
+func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
+	_, err := database.Pool.Exec(ctx, `
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
+	`, publisherHold, holder)
+	return err
+}
+
 // holdingProcess is the process the publisher hold's row names, whatever its lease says: the
-// identity a test gives a fallback pass it runs outside an Outbox (publishFallbackCopies), since
+// identity a test gives a bareOutbox for a synchronous fallback pass (publishFallbackCopies), since
 // in production the pass runs in the process that took the hold and is given that process's
 // instance (Outbox.serve), and its record is written only while the hold is still that
 // process's (recordFallbackCopies). A test whose pass must find the hold gone passes an identity
@@ -113,25 +129,24 @@ func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *s
 	return &store.Store{Pool: pool}
 }
 
-// sendClock is a bus client whose windows record when the first envelope was sent.
-type sendClock struct {
-	*bus.Client
-	once  sync.Once
-	first chan struct{}
+// probeHook calls probing before each probe of its publisher's windows.
+type probeHook struct {
+	Publisher
+	probing func()
 }
 
-func (c *sendClock) WindowUntil(deadline func() time.Time) bus.Sender {
-	return sendClockSender{Sender: c.Client.WindowUntil(deadline), clock: c}
+func (c *probeHook) WindowUntil(deadline func() time.Time) bus.Sender {
+	return probeHookSender{Sender: c.Publisher.WindowUntil(deadline), probing: c.probing}
 }
 
-type sendClockSender struct {
+type probeHookSender struct {
 	bus.Sender
-	clock *sendClock
+	probing func()
 }
 
-func (s sendClockSender) PublishAsync(item contracts.Envelope) <-chan error {
-	s.clock.once.Do(func() { close(s.clock.first) })
-	return s.Sender.PublishAsync(item)
+func (s probeHookSender) Probe(timeout time.Duration) error {
+	s.probing()
+	return s.Sender.Probe(timeout)
 }
 
 // An issue's events each go to its topic family and to session S. S's destination fails for the
@@ -142,35 +157,29 @@ func (s sendClockSender) PublishAsync(item contracts.Envelope) <-chan error {
 // the issue's role, whose first forward fails because the stream, capturing no agent subject,
 // acknowledges nothing of it.
 func TestABackedOffEventHoldsBackOnlyItsDestination(t *testing.T) {
+	t.Parallel()
 	t.Run("a session route the stream does not take", holdsBackASessionRouteTheStreamRefuses)
 	t.Run("a role holder whose forward the stream does not acknowledge", holdsBackARoleHolderWhoseForwardIsNotAcknowledged)
 }
 
 func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
-	// The stream is narrowed by hand below, so the client holds its keeper off (keeperHeld).
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithKeepInterval(keeperHeld))
+	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	reader := testnats.Connect(t, url)
-	js, err := reader.JetStream()
+	js, err := reader.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
-	capturing := info.Config
-	notAgents := info.Config
-	notAgents.Subjects = slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
+	notAgents := slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
 		return subject == contracts.AgentTopicPrefix+">"
 	})
-	if _, err := js.UpdateStream(&notAgents); err != nil {
-		t.Fatalf("stop the stream capturing agent subjects: %v", err)
-	}
+	bustest.SetStreamSubjects(t, js, notAgents)
 
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -183,18 +192,18 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 		})
 	}
 	first := write("first")
-	stop := runOutbox(t, database, client, broker)
+	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, database, client, client, broker), first.ID, nil)
 	defer stop()
-	waitFor(t, 10*time.Second, "the first event backed off for S's subject", func() bool {
-		_, attempts := publishedDestinations(t, database, first.ID)
-		return attempts > 0
-	})
-	if _, err := js.UpdateStream(&capturing); err != nil {
-		t.Fatalf("let the stream capture agent subjects again: %v", err)
-	}
+	bustest.SetStreamSubjects(t, js, capturing.Subjects)
 	second, third := write("second"), write("third")
+	topic := "notifications.dispatch.issue.T-1.message.created"
+	waitFor(t, "the later events on the topic family while the session route is backed off", func() bool {
+		bySubject, _ := streamOrder(t, reader)
+		return slices.Contains(bySubject[topic], second.ID) && slices.Contains(bySubject[topic], third.ID)
+	})
+	retryNow(first.ID, second.ID, third.ID)
 
-	waitFor(t, 30*time.Second, "all three events published", func() bool {
+	waitFor(t, "all three events published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil &&
 			publishedAt(t, database, third.ID) != nil
 	})
@@ -203,7 +212,6 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 			t.Fatalf("event %d counted %d attempts, want none: it only waited on the first event", event.ID, attempts)
 		}
 	}
-	topic := "notifications.dispatch.issue.T-1.message.created"
 	session := contracts.LegacyAgentSubject("S")
 	order := map[string][]int64{}
 	sequence := map[string]uint64{}
@@ -221,8 +229,10 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 		sequence[fmt.Sprintf("%s %d", message.Subject, id)] = seq
 	}
 	want := []int64{first.ID, second.ID, third.ID}
-	if !slices.Equal(order[topic], want) {
-		t.Fatalf("the topic family holds %v, want %v", order[topic], want)
+	for _, subject := range []string{topic, contracts.DispatchIssueSubject("TT", "T-1", first.Type)} {
+		if !slices.Equal(order[subject], want) {
+			t.Fatalf("%s holds %v, want %v", subject, order[subject], want)
+		}
 	}
 	if !slices.Equal(order[session], want) {
 		t.Fatalf("S's subject holds %v, want %v: each event only after the one before it", order[session], want)
@@ -237,7 +247,9 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 }
 
 func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
-	rig := newRoleRig(t)
+	t.Parallel()
+	ack := clocktest.New(time.Time{})
+	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "S"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -263,9 +275,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 		t.Fatalf("subscribe S: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := rig.conn.Flush(); err != nil {
-		t.Fatalf("flush S's subscription: %v", err)
-	}
+	flushSubscriber(t, rig.conn)
 	taken := func() []int64 {
 		mu.Lock()
 		defer mu.Unlock()
@@ -278,18 +288,29 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
 		})
 	}
-	stop := runOutbox(t, rig.database, rig.client, rig.broker)
-	defer stop()
-	waitFor(t, 15*time.Second, "the first event backed off for S", func() bool {
-		_, attempts := publishedDestinations(t, rig.database, first.ID)
-		return attempts > 0
+	topic := contracts.LegacyDispatchIssueSubject("T-1", first.Type)
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
+	topicAck := make(chan topicAnswer, 1)
+	publisher := reportTopicAck{Publisher: rig.client, result: topicAck}
+	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roles.Windows{Now: roleRigNow})
+	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, func() {
+		awaitTopicAck(t, topicAck, projectTopic)
+		expireForwardAck(t, ack)
 	})
+	defer stop()
+	// A first event left owing the project subject holds the later events behind it on the topic
+	// family (reportTopicAck), so the wait below would read stream snapshots until the binary's
+	// give-up moment and fail inside a snapshot read; this check names that state at once.
+	if destinations, _ := publishedDestinations(t, rig.database, first.ID); !slices.Equal(destinations, []string{topic, projectTopic}) {
+		t.Fatalf("the first event reached %v, want both issue subjects acknowledged before its forward timed out: %s, %s",
+			destinations, topic, projectTopic)
+	}
 	second, third := write("second"), write("third")
+	want := []int64{first.ID, second.ID, third.ID}
 
-	topic := "notifications.dispatch.issue.T-1.message.created"
-	waitFor(t, 10*time.Second, "the later events on the topic family", func() bool {
+	waitFor(t, "all three events in order on both issue subjects while the role forward is backed off", func() bool {
 		bySubject, _ := streamOrder(t, rig.conn)
-		return slices.Contains(bySubject[topic], second.ID) && slices.Contains(bySubject[topic], third.ID)
+		return slices.Equal(bySubject[topic], want) && slices.Equal(bySubject[projectTopic], want)
 	})
 	for _, got := range taken() {
 		if got != first.ID {
@@ -303,7 +324,8 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	}
 
 	capturing()
-	waitFor(t, 45*time.Second, "all three events published", func() bool {
+	retryNow(first.ID, second.ID, third.ID)
+	waitFor(t, "all three events published", func() bool {
 		return publishedAt(t, rig.database, first.ID) != nil && publishedAt(t, rig.database, second.ID) != nil &&
 			publishedAt(t, rig.database, third.ID) != nil
 	})
@@ -328,6 +350,34 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	}
 }
 
+// stageBlockedRetry records a failed first scan, then keeps that row backed off while later
+// events arrive. Run takes its own hold with the same instance after the staged scan returns.
+func stageBlockedRetry(t *testing.T, outbox *Outbox, id int64, driveAck func()) (stop func(), retryNow func(ids ...int64)) {
+	t.Helper()
+	database := outbox.deps.Store
+	check := recordAttemptMoment(t, database)
+	holdRow(t, database, outbox.instance)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	scanned := make(chan scanEnd, 1)
+	go func() { scanned <- outbox.scan(ctx, unfenced{}) }()
+	if driveAck != nil {
+		driveAck()
+	}
+	testwait.Receive(t, "the initial scan recording the failed attempt", scanned)
+	check(id)
+	// A real LISTEN wake after the one-second back-off must not retry the first event while
+	// the test arranges the later events.
+	backOffIn(t, database, id, 1, stagedAhead)
+	timers := clocktest.New(time.Time{})
+	stop, atRest := runResting(t, outbox, timers)
+	return stop, func(ids ...int64) {
+		t.Helper()
+		atRest("the holder resting after reading the later events against the first's back-off")
+		plantRetry(t, database, timers, ids...)
+	}
+}
+
 // Session S holds issue T-1's route and follows T-1's topic family, so its relay hands it its own
 // subject and T-1's topic family together, in stream order, and it drops a second copy of an event
 // by its id: S takes T-1's events in the order sessionOrderRig.views reads them. Event 1 is an
@@ -340,23 +390,25 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 // and S takes them in order there with or without the hold, which shows the rig reads S's view in
 // stream order.
 func TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish(t *testing.T) {
+	t.Parallel()
 	t.Run("a later event written while the first backs off", func(t *testing.T) {
+		t.Parallel()
 		takesTheOwnersEventsInOrderThroughATopicFailure(t, false)
 	})
 	t.Run("both events due in one batch", func(t *testing.T) {
+		t.Parallel()
 		takesTheOwnersEventsInOrderThroughATopicFailure(t, true)
 	})
 	t.Run("control both events on the session subject", keepsTheOrderOnTheSessionsOwnSubject)
 }
 
-// sessionOrderRig is an outbox's stream with a reader of it, the stream's configuration as it
-// started, which refuse narrows and captureAgain puts back, and issue T-1, whose route is S. The
-// outbox's client holds its keeper off (keeperHeld), so a narrowed stream stays narrowed.
+// sessionOrderRig is an outbox's stream with a reader of it, its original subjects, which refuse
+// narrows and captureAgain puts back, and issue T-1, whose route is S.
 type sessionOrderRig struct {
 	client    *bus.Client
 	reader    *natsgo.Conn
 	js        natsgo.JetStreamContext
-	capturing natsgo.StreamConfig
+	capturing []string
 	database  *store.Store
 	broker    *events.Broker
 }
@@ -364,48 +416,39 @@ type sessionOrderRig struct {
 func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithKeepInterval(keeperHeld))
+	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	reader := testnats.Connect(t, url)
-	js, err := reader.JetStream()
+	js, err := reader.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
-	}
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
 	}
 	database := storetest.Open(t)
 	route := "session:S"
 	seedIssue(t, database, "T-1", &route)
-	return sessionOrderRig{client: client, reader: reader, js: js, capturing: info.Config, database: database, broker: events.NewBroker()}
+	return sessionOrderRig{client: client, reader: reader, js: js, capturing: capturing.Subjects, database: database, broker: events.NewBroker()}
 }
 
 // refuse has the stream capture no subject under prefix, so NATS answers a publish there with no
 // responders.
 func (r sessionOrderRig) refuse(t *testing.T, prefix string) {
 	t.Helper()
-	narrowed := r.capturing
-	narrowed.Subjects = slices.DeleteFunc(slices.Clone(r.capturing.Subjects), func(subject string) bool {
+	narrowed := slices.DeleteFunc(slices.Clone(r.capturing), func(subject string) bool {
 		return strings.HasPrefix(subject, prefix)
 	})
-	if len(narrowed.Subjects) == len(r.capturing.Subjects) {
-		t.Fatalf("no stream subject is under %q: %v", prefix, r.capturing.Subjects)
+	if len(narrowed) == len(r.capturing) {
+		t.Fatalf("no stream subject is under %q: %v", prefix, r.capturing)
 	}
-	if _, err := r.js.UpdateStream(&narrowed); err != nil {
-		t.Fatalf("stop the stream capturing %s: %v", prefix, err)
-	}
+	bustest.SetStreamSubjects(t, r.js, narrowed)
 }
 
 func (r sessionOrderRig) captureAgain(t *testing.T) {
 	t.Helper()
-	capturing := r.capturing
-	if _, err := r.js.UpdateStream(&capturing); err != nil {
-		t.Fatalf("let the stream capture every subject again: %v", err)
-	}
+	bustest.SetStreamSubjects(t, r.js, r.capturing)
 }
 
 func (r sessionOrderRig) write(t *testing.T, actor model.Actor, body string) model.Event {
@@ -428,14 +471,15 @@ func (r sessionOrderRig) settled(t *testing.T, id int64) bool {
 	return settled
 }
 
-// views is, in stream order, the event ids on each of session's subjects - its own and T-1's topic
-// family - and session's view of them: both together, a repeated event id dropped.
+// views reads the session's own subject and both issue forms in stream order. The combined view
+// drops a repeated source ID, as the host does with its logical event ID.
 func (r sessionOrderRig) views(t *testing.T, session string) (bySubject map[string][]int64, view []int64) {
 	t.Helper()
 	bySubject = map[string][]int64{}
 	seen := map[int64]bool{}
 	for _, message := range streamMessages(t, r.reader) {
-		if !strings.HasPrefix(message.Subject, "notifications.dispatch.issue.T-1.") && message.Subject != session {
+		if !strings.HasPrefix(message.Subject, "notifications.dispatch.issue.T-1.") &&
+			!strings.HasPrefix(message.Subject, "notifications.dispatch.issue.TT.T-1.") && message.Subject != session {
 			continue
 		}
 		id := envelopeEventID(t, message.Data)
@@ -469,7 +513,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	stop := runOutbox(t, rig.database, rig.client, rig.broker)
 	defer func() { stop() }()
 	if !oneBatch {
-		waitFor(t, 60*time.Second, "the first event backed off for the topic family", func() bool {
+		waitFor(t, "the first event backed off for the topic family", func() bool {
 			_, attempts := publishedDestinations(t, rig.database, first.ID)
 			return attempts > 0
 		})
@@ -481,7 +525,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 		second = rig.write(t, person, "second, by a person")
 		stop = runOutbox(t, rig.database, rig.client, rig.broker)
 	}
-	waitFor(t, 60*time.Second, "a batch settled the second event while the topic family was refused", func() bool {
+	waitFor(t, "a batch settled the second event while the topic family was refused", func() bool {
 		return rig.settled(t, second.ID)
 	})
 	stop()
@@ -491,11 +535,12 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	}
 	rig.captureAgain(t)
 	stop = runOutbox(t, rig.database, rig.client, rig.broker)
-	waitFor(t, 120*time.Second, "both events published", func() bool {
+	waitFor(t, "both events published", func() bool {
 		return publishedAt(t, rig.database, first.ID) != nil && publishedAt(t, rig.database, second.ID) != nil
 	})
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
 	session := contracts.LegacyAgentSubject("S")
 	firstTo, firstAttempts := publishedDestinations(t, rig.database, first.ID)
 	secondTo, secondAttempts := publishedDestinations(t, rig.database, second.ID)
@@ -503,14 +548,16 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	want := []int64{first.ID, second.ID}
 	t.Logf("event %d went to %v after %d attempts; event %d went to %v after %d attempts", first.ID, firstTo, firstAttempts, second.ID, secondTo, secondAttempts)
 	t.Logf("the stream by subject: %v; S takes T-1's events as %v, want %v", bySubject, view, want)
-	if !slices.Equal(firstTo, []string{topic}) {
-		t.Fatalf("the first event went to %v, want the topic family alone", firstTo)
+	if want := []string{topic, projectTopic}; !slices.Equal(firstTo, want) {
+		t.Fatalf("the first event went to %v, want only %v", firstTo, want)
 	}
-	if !slices.Contains(secondTo, session) || !slices.Contains(secondTo, topic) {
-		t.Fatalf("the second event went to %v, want the topic family and S's own subject %s", secondTo, session)
+	if want := []string{topic, projectTopic, session}; !slices.Equal(secondTo, want) {
+		t.Fatalf("the second event went to %v, want %v", secondTo, want)
 	}
-	if !slices.Equal(bySubject[topic], want) {
-		t.Errorf("the topic family holds %v, want %v", bySubject[topic], want)
+	for _, subject := range []string{topic, projectTopic} {
+		if !slices.Equal(bySubject[subject], want) {
+			t.Errorf("%s holds %v, want %v", subject, bySubject[subject], want)
+		}
 	}
 	if !slices.Equal(bySubject[session], []int64{second.ID}) {
 		t.Errorf("S's subject holds %v, want only the second event %d", bySubject[session], second.ID)
@@ -523,19 +570,18 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 // keepsTheOrderOnTheSessionsOwnSubject is the control: both events go to S's own subject, which
 // refuses the first, and the second waits behind it on that key.
 func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
+	t.Parallel()
 	rig := newSessionOrderRig(t)
 	rig.refuse(t, contracts.AgentTopicPrefix)
 	person := model.Actor{Kind: "user", ID: "alice"}
 	first := rig.write(t, person, "first, by a person")
-	stop := runOutbox(t, rig.database, rig.client, rig.broker)
+	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, rig.database, rig.client, rig.client, rig.broker), first.ID, nil)
 	defer stop()
-	waitFor(t, 60*time.Second, "the first event backed off for S's subject", func() bool {
-		_, attempts := publishedDestinations(t, rig.database, first.ID)
-		return attempts > 0
-	})
 	rig.captureAgain(t)
 	second := rig.write(t, person, "second, by a person")
-	waitFor(t, 120*time.Second, "both events published", func() bool {
+	waitFor(t, "the second event settled behind the first", func() bool { return rig.settled(t, second.ID) })
+	retryNow(first.ID, second.ID)
+	waitFor(t, "both events published", func() bool {
 		return publishedAt(t, rig.database, first.ID) != nil && publishedAt(t, rig.database, second.ID) != nil
 	})
 
@@ -572,7 +618,9 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 // holder's own mention. The last row has two earlier events, so the session send waits on the
 // second's topic send, which the first's failure held back and which was never made.
 func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T) {
+	t.Parallel()
 	const topic = "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
 		name  string
@@ -589,7 +637,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 		{name: "behind a topic send that was held back itself", route: new("session:S"), copyTopic: contracts.LegacyAgentSubject("S"), earlier: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
@@ -608,8 +656,13 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			}
 			written = append(written, write(person, "last, by a person"))
 			publisher := &recordingPublisher{failTopic: topic}
-			outbox := holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher}))
-			outbox.scan(ctx, unfenced{})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			outbox := holding(t, deps)
+			// The first attempt is one batch: a scan's wake from the owner it settles early runs
+			// another batch, whose read a loaded machine delays past the first event's back-off.
+			if _, err := scanBatch(ctx, deps, unfenced{}, outbox.instance); err != nil {
+				t.Fatalf("scan the first attempt's batch: %v", err)
+			}
 
 			if got := topicsOf(publisher.all()); len(got) != 0 {
 				t.Fatalf("the batch sent %v while the first event's topic send failed, want nothing: the last event's copy for the session went before the first event reached the topic family", got)
@@ -632,29 +685,32 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 				t.Fatalf("make the retry due: %v", err)
 			}
 			outbox.scan(ctx, unfenced{})
-			// The last event's own topic send and its session copy may go either way round: the
-			// copies of one event have no order among themselves (planChains), and the session drops
-			// whichever comes second as a repeat, which the checks after this one hold.
-			earlier := slices.Repeat([]string{topic}, len(written)-1)
-			want := append(slices.Clone(earlier), topic, tc.copyTopic)
-			alsoWant := append(slices.Clone(earlier), tc.copyTopic, topic)
+			// All earlier events reach both issue subjects before the last event's session copy.
+			// The session copy of the last event may come before, between, or after its topic sends.
 			sent := publisher.all()
-			if got := topicsOf(sent); !slices.Equal(got, want) && !slices.Equal(got, alsoWant) {
-				t.Fatalf("the retry sent %v, want %v or %v: the session's copy only once every earlier event reached the topic family", got, want, alsoWant)
+			prefix := slices.Repeat([]string{topic, projectTopic}, len(written)-1)
+			if len(sent) != len(prefix)+3 || !slices.Equal(topicsOf(sent[:len(prefix)]), prefix) {
+				t.Fatalf("the retry sent %v, want %v before the last event's three copies", topicsOf(sent), prefix)
 			}
-			last := sent[len(sent)-2:]
-			if last[0].EventID != last[1].EventID || last[0].EventID != fmt.Sprintf("dispatch-%d", written[len(written)-1].ID) {
-				t.Fatalf("the last event's two copies carry event ids %q and %q, want both dispatch-%d: a host drops a second copy by it",
-					last[0].EventID, last[1].EventID, written[len(written)-1].ID)
+			last := sent[len(prefix):]
+			lastTopics := topicsOf(last)
+			ownerTopics := slices.DeleteFunc(slices.Clone(lastTopics), func(subject string) bool { return subject == tc.copyTopic })
+			if !slices.Equal(ownerTopics, []string{topic, projectTopic}) {
+				t.Fatalf("the last event went to %v, want both issue subjects in order and one copy to %s", lastTopics, tc.copyTopic)
 			}
 			for _, copied := range last {
+				if want := fmt.Sprintf("dispatch-%d", written[len(written)-1].ID); copied.EventID != want {
+					t.Fatalf("the copy to %s carries event ID %q, want %q", copied.Topic, copied.EventID, want)
+				}
 				if !contracts.DedupeKeyNamesTheUpstreamEvent(copied) {
 					t.Fatalf("the copy to %s carries dedupe key %q from source %q, which names no event: a host would not drop a second copy by it",
 						copied.Topic, copied.DedupeKey, copied.Source)
 				}
 			}
-			if tc.copyTopic != roleTopic && last[0].DedupeKey != last[1].DedupeKey {
-				t.Fatalf("the last event's two copies carry dedupe keys %q and %q, want one key", last[0].DedupeKey, last[1].DedupeKey)
+			for _, copied := range last {
+				if copied.Topic != roleTopic && copied.DedupeKey != copied.EventID {
+					t.Fatalf("the copy to %s carries dedupe key %q, want its event ID %q", copied.Topic, copied.DedupeKey, copied.EventID)
+				}
 			}
 			for _, event := range written {
 				if publishedAt(t, database, event.ID) == nil {
@@ -665,12 +721,79 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 	}
 }
 
-// In one batch, an owner's send to a session waits for the answer to the owner's earlier topic
-// send, rather than going beside it (chainSend.after). Event 1 goes to the topic family alone and
-// event 2 to the topic family and to S's own subject, both due in one batch: the batch sends event
-// 1's topic send alone, and holds event 2's topic send behind it on the topic family's chain and
-// event 2's send to S until NATS answers it. Once it does, both go.
+// In one batch, an owner's send to a session waits for the owner's earlier topic send
+// (chainSend.after). A topic send that NATS refuses for good ends that wait, as a topic send that
+// reached the topic family does. NATS refused the envelope and then its stand-in
+// (standInEnvelope), and the outbox never sends that subject again, so nothing of it can reach the
+// session after the later event. The earlier events are agents' messages, which go to the topic
+// family alone. The last is a person's message, which goes to the topic family and to S's own
+// subject. All of them are due in one scan's batch, and NATS refuses every envelope to the
+// legacy issue subject. That one scan sends the project copies and the last event to S. Each event
+// records the legacy subject in its refused_destinations and not in its published_destinations.
+// With two earlier events, the session send waits for both earlier events' issue sends to settle.
+func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
+	const topic = "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
+	session := contracts.LegacyAgentSubject("S")
+	for _, earlier := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d earlier events", earlier), func(t *testing.T) {
+			ctx := poolguard.WithTransactionTracking(context.Background())
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", new("session:S"))
+			write := func(actor model.Actor, body string) model.Event {
+				return appendEvent(t, database, broker, model.Event{
+					IssueKey: new("T-1"), Type: "message.created", Actor: actor,
+					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+				})
+			}
+			var written []model.Event
+			for index := range earlier {
+				written = append(written, write(agent, fmt.Sprintf("earlier %d, by an agent", index+1)))
+			}
+			last := write(person, "last, by a person")
+			written = append(written, last)
+			publisher := &refusingPublisher{refuse: topic, attempts: map[string]int{}}
+			holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker})).scan(ctx, unfenced{})
+
+			attempts, sent := publisher.snapshot()
+			if attempts[topic] != 2*len(written) {
+				t.Errorf("the topic family was attempted %d times, want %d: each event's envelope, then its stand-in",
+					attempts[topic], 2*len(written))
+			}
+			ownerTopics := slices.DeleteFunc(slices.Clone(sent), func(subject string) bool { return subject == session })
+			if !slices.Equal(ownerTopics, slices.Repeat([]string{projectTopic}, len(written))) ||
+				len(sent) != len(written)+1 || !slices.Contains(sent[len(written)-1:], session) {
+				t.Fatalf("NATS took %v, want the project subject for each event and the last event's session copy after the earlier events", sent)
+			}
+			for _, event := range written {
+				row := readRefusedRow(t, database, event.ID)
+				if row.publishedAt == nil || row.attempts != 0 || row.nextAttempt != nil || row.failure != nil {
+					t.Errorf("event %d has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it published by the one scan: set, 0, none and none",
+						event.ID, row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure))
+				}
+				reason, stored := row.refused[topic]
+				if !stored || len(row.refused) != 1 || !strings.Contains(reason, bus.ErrTooLarge.Error()) {
+					t.Errorf("event %d has refused_destinations %v, want %s alone, with the refusal", event.ID, row.refused, topic)
+				}
+				want := []string{projectTopic}
+				if event.ID == last.ID {
+					want = append(want, session)
+				}
+				if !slices.Equal(row.destinations, want) {
+					t.Errorf("event %d has published_destinations %v, want %v", event.ID, row.destinations, want)
+				}
+			}
+		})
+	}
+}
+
+// In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
+// sends (chainSend.after). The first event goes to both issue subjects in order. The second
+// event's topic and session sends wait until NATS has answered both first-event sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	route := "session:S"
@@ -688,40 +811,98 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	defer stop()
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	session := contracts.LegacyAgentSubject("S")
-	waitFor(t, 5*time.Second, "the first event's topic sent", func() bool { return len(publisher.sent()) > 0 })
-	time.Sleep(200 * time.Millisecond)
-	if got := publisher.sent(); !slices.Equal(got, []string{topic}) {
-		t.Fatalf("sent %v before any answer, want only the first event's topic send: the second event's copy for S went while that send had no answer", got)
+	publisher.waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
+	if got := publisher.sent()[0]; got != topic {
+		t.Fatalf("sent %s first, want the first event's topic %s", got, topic)
 	}
 	publisher.accept(0, 1)
-	waitFor(t, 5*time.Second, "the second event's sends, once the first's topic send was answered", func() bool { return len(publisher.sent()) == 3 })
-	if got := publisher.sent()[1:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
-		t.Fatalf("sent %v once the first event's topic send was answered, want the second event's to the topic family and to %s", got, session)
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
+	if got := publisher.sent(); !slices.Equal(got, []string{topic, projectTopic}) {
+		t.Fatalf("sent %v before the first event's project subject was answered, want only its two issue subjects", got)
 	}
-	publisher.accept(1, 3)
-	waitFor(t, 5*time.Second, "both events marked published", func() bool {
+	publisher.accept(1, 2)
+	publisher.waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
+	if after := publisher.answeredBefore(); after[2] != 2 || after[3] != 2 {
+		t.Fatalf("the second event's first sends saw %v answers, want both after both first-event topic answers", after[2:4])
+	}
+	if got := publisher.sent()[2:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
+		t.Fatalf("sent %v after the first event was answered, want the second event's legacy subject and %s", got, session)
+	}
+	publisher.accept(2, 4)
+	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
+	if got := publisher.sent()[4]; got != projectTopic {
+		t.Fatalf("sent %s last, want the second event's project subject %s", got, projectTopic)
+	}
+	publisher.accept(4, 5)
+	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
+	})
+	if got := publisher.sent(); len(got) != 5 {
+		t.Fatalf("the batch sent %v, want the five destinations once each", got)
+	}
+	if again := publisher.sentAgain(); len(again) > 0 {
+		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
+	}
+}
+
+// frozenDatabaseClock answers a fixed now() on a second pool. An hour of skew also
+// distinguishes a database stamp from a stamp on the process clock.
+func frozenDatabaseClock(t *testing.T, database *store.Store) (*store.Store, time.Time) {
+	t.Helper()
+	var frozen time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select pg_catalog.now() + interval '1 hour'`).Scan(&frozen); err != nil {
+		t.Fatalf("read the moment to freeze on the database: %v", err)
+	}
+	return storeWithClock(t, database, fmt.Sprintf(`
+		create function testclock.now() returns timestamptz language sql stable
+			as $$ select '%s'::timestamptz $$;
+	`, frozen.UTC().Format(time.RFC3339Nano)), nil), frozen
+}
+
+// databaseMoment makes unqualified now() and clock_timestamp() on the returned store follow the
+// hold clock: a renewal stamps its expiry with now() and reads whether the row is still live with
+// clock_timestamp() (duty's renewHold). Move the database first so a renewal fired by the clock
+// observes the new moment.
+func databaseMoment(t *testing.T, database *store.Store, fake *clocktest.Fake) (*store.Store, func(time.Time)) {
+	t.Helper()
+	timed := storeWithClock(t, database, `
+		create table testclock.moment (stamp timestamptz not null);
+		create function testclock.now() returns timestamptz language sql stable
+			as $$ select stamp from testclock.moment $$;
+		create function testclock.clock_timestamp() returns timestamptz language sql stable
+			as $$ select stamp from testclock.moment $$;
+	`, func() {
+		if _, err := database.Pool.Exec(t.Context(), `insert into testclock.moment values ($1)`, fake.Now()); err != nil {
+			t.Fatalf("set the database clock's initial moment: %v", err)
+		}
+	})
+	return timed, func(at time.Time) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `update testclock.moment set stamp = $1`, at); err != nil {
+			t.Fatalf("move the database clock to %s: %v", at, err)
+		}
+		fake.Set(at)
+	}
+}
+
+// storeWithClock creates a test now() and reopens the pool with that clock first in its search path.
+func storeWithClock(t *testing.T, database *store.Store, setup string, initialize func()) *store.Store {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), "create schema testclock;\n"+setup); err != nil {
+		t.Fatalf("install the database's test clock: %v", err)
+	}
+	if initialize != nil {
+		initialize()
+	}
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "testclock, pg_catalog, public"
 	})
 }
 
-// shiftedClock moves database's clock an hour ahead of the pod's, as a database host whose clock
-// disagrees with the pod's has it, and returns a store whose connections read it: every now() they
-// call answers an hour later than the pod's clock.
-func shiftedClock(t *testing.T, database *store.Store) *store.Store {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		create schema testclock;
-		create function testclock.now() returns timestamptz language sql stable
-			as $$ select pg_catalog.now() + interval '1 hour' $$;
-		do $$ begin
-			execute format('alter database %I set search_path = testclock, pg_catalog, public', current_database());
-		end $$;
-	`); err != nil {
-		t.Fatalf("shift the database's clock: %v", err)
-	}
-	return storetest.SecondProcess(t, database)
-}
+// The bus's publish acknowledgement and initial connection pin use the same five-second bound.
+const windowAckWait = 5 * time.Second
 
 // NATS that does not acknowledge an event's envelope on a connection still current backs it off:
 // no responders (no stream captures the subject) and a stream that never answers (the relay
@@ -730,6 +911,7 @@ func shiftedClock(t *testing.T, database *store.Store) *store.Store {
 // connection that is lost instead releases the event with no attempt, and it is sent once NATS is
 // back.
 func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
+	t.Parallel()
 	seed := func(t *testing.T, database *store.Store) model.Event {
 		t.Helper()
 		seedIssue(t, database, "T-1", nil)
@@ -752,33 +934,32 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		}
 	}
 
+	// Each case has its own NATS server and database; seed and backedOff use only their arguments.
 	t.Run("no responders", func(t *testing.T) {
+		t.Parallel()
 		_, url := testnats.Start(t)
 		// A client that owns no stream, on a server that has none: no stream captures the subject.
 		client, err := bus.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
-		t.Cleanup(client.Close)
+		t.Cleanup(func() { bustest.Close(t, client) })
 		database := storetest.Open(t)
 		event := seed(t, database)
-		shifted := shiftedClock(t, database)
+		shifted, frozen := frozenDatabaseClock(t, database)
+		// Freeze SQL time, not the test goroutine: even a delayed second scan is still before due.
 		counter := &sendCounter{}
 		outbox := holding(t, Deps{Store: shifted, Publisher: countingClient{Client: client, counter: counter}})
 		outbox.scan(context.Background(), unfenced{})
 
 		backedOff(t, database, event, "no responders")
-		var due float64
 		var nextAttempt time.Time
 		if err := shifted.Pool.QueryRow(context.Background(),
-			`select extract(epoch from next_attempt_at - now()), next_attempt_at from events where id = $1`, event.ID).Scan(&due, &nextAttempt); err != nil {
+			`select next_attempt_at from events where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
 			t.Fatalf("read the event's next attempt: %v", err)
 		}
-		if due <= 0 || due > 1 {
-			t.Fatalf("the next attempt is %.3fs past the database's now(), want within the first back-off's second", due)
-		}
-		if until := time.Until(nextAttempt); until < 50*time.Minute {
-			t.Fatalf("the next attempt is %v past the pod's clock, want it on the database's, an hour ahead", until)
+		if want := frozen.Add(retry.Delay(1)); !nextAttempt.Equal(want) {
+			t.Fatalf("the next attempt is at %s, want %s on the frozen database clock", nextAttempt, want)
 		}
 		sent, _ := counter.of(event.ID)
 		outbox.scan(context.Background(), unfenced{})
@@ -788,44 +969,60 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	})
 
 	t.Run("a stream that never answers", func(t *testing.T) {
+		t.Parallel()
 		server, url := testnats.Start(t)
-		client, err := bus.ConnectOwningStream([]string{url})
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+		ack := clocktest.New(time.Time{})
+		client, err := bus.Connect([]string{url}, bus.WithPublishAcknowledgementClock(ack))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
-		t.Cleanup(client.Close)
+		t.Cleanup(func() { bustest.Close(t, client) })
 		database := storetest.Open(t)
 		event := seed(t, database)
-		clock := &sendClock{Client: client, first: make(chan struct{})}
-		thaw := server.Freeze(t)
-		thawed := make(chan struct{})
-		go func() {
-			defer close(thawed)
-			<-clock.first
-			// Past the five seconds the window waits for an acknowledgement, and well inside
-			// the flush probe that follows, so the connection answers that probe.
-			time.Sleep(5*time.Second + 300*time.Millisecond)
-			thaw()
-		}()
-		holding(t, Deps{Store: database, Publisher: clock}).scan(context.Background(), unfenced{})
-		<-thawed
+		checkBackOff := recordAttemptMoment(t, database)
+		// Thaw only when the post-acknowledgement probe starts so it can answer.
+		publisher := &probeHook{Publisher: client, probing: sync.OnceFunc(server.Freeze(t))}
+		outbox := holding(t, Deps{Store: database, Publisher: publisher})
+		done := make(chan scanEnd, 1)
+		go func() { done <- outbox.scan(t.Context(), unfenced{}) }()
+		deadline := ack.Now().Add(windowAckWait)
+		ack.AwaitArmedAt(t, "the stream's unanswered acknowledgement", deadline)
+		crossDeadline(ack, deadline, func() {
+			if publishedAt(t, database, event.ID) != nil {
+				t.Fatal("the event was marked published before its acknowledgement wait ended")
+			}
+		})
+		testwait.Receive(t, "the scan after the stream's acknowledgement deadline", done)
 		backedOff(t, database, event, bus.ErrNotAcknowledged.Error())
+		checkBackOff(event.ID)
 	})
 
 	t.Run("a lost connection", func(t *testing.T) {
+		t.Parallel()
 		_, url := testnats.Start(t)
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		proxy := testnats.StartProxy(t, url)
-		client, err := bus.ConnectOwningStream([]string{proxy.URL()})
+		windows := clocktest.New(time.Time{})
+		client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(), bus.WithWindowClock(windows))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
-		t.Cleanup(client.Close)
+		t.Cleanup(func() { bustest.Close(t, client) })
 		database := storetest.Open(t)
 		event := seed(t, database)
 		proxy.Cut()
-		waitFor(t, 5*time.Second, "the client noticing the cut", func() bool { return !client.Connected() })
+		waitFor(t, "the client noticing the cut", func() bool { return !client.Connected() })
 		outbox := holding(t, Deps{Store: database, Publisher: client})
-		outbox.scan(context.Background(), unfenced{})
+		done := make(chan scanEnd, 1)
+		go func() { done <- outbox.scan(t.Context(), unfenced{}) }()
+		pinEnd := windows.Now().Add(windowAckWait)
+		windows.AwaitArmedAt(t, "the disconnected window's connection pin", pinEnd)
+		windows.Set(pinEnd)
+		probeEnd := pinEnd.Add(probeTimeout)
+		windows.AwaitArmedAt(t, "the disconnected window's probe pin", probeEnd)
+		windows.Set(probeEnd)
+		testwait.Receive(t, "the scan releasing the event after the cut", done)
 		var attempts int
 		var nextAttempt *time.Time
 		var failure *string
@@ -838,7 +1035,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 				attempts, nextAttempt, failure)
 		}
 		proxy.Restore()
-		waitFor(t, 10*time.Second, "the client reconnecting", client.Connected)
+		waitFor(t, "the client reconnecting", client.Connected)
 		outbox.scan(context.Background(), unfenced{})
 		if publishedAt(t, database, event.ID) == nil {
 			t.Fatal("the released event was not published once NATS was back")
@@ -846,10 +1043,9 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	})
 }
 
-// countingQueryer is loadLookups' queryer counting every statement it is handed, whatever its SQL,
-// and keeping each statement's SQL.
+// countingQueryer counts every statement loadLookups sends and keeps its SQL.
 type countingQueryer struct {
-	queryer
+	store.Queryer
 	statements int
 	sql        map[string]struct{}
 }
@@ -860,20 +1056,24 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 		c.sql = map[string]struct{}{}
 	}
 	c.sql[sql] = struct{}{}
-	return c.queryer.Query(ctx, sql, args...)
+	return c.Queryer.Query(ctx, sql, args...)
 }
 
 // A batch of events of every kind whose destinations need a lookup - replies to comments that
 // mention their thread's author, resolutions of those threads, ask answers, replies to messages,
 // comments on documents and a person's settled edits of documents, on an issue a session holds the
 // claim of, and comments on an issue nobody routes or claims, whose primary document a session
-// wrote - runs eight lookup statements, one per kind and two for the mention read, and publishes
+// wrote - runs ten lookup statements, one per kind and two for the mention read, and publishes
 // every one of them. The statements are the ask followers, the thread root authors a resolution
 // reads, the message authors, the document authors, the mention deliveries a new comment whose
 // mentions resolved to a session reads and the comment_fallback_copies rows that already own a
-// destination of one (loadMentionDeliveries, its two statements), and #2366's two: the sessions of
+// destination of one (loadMentionDeliveries, its two statements), #2366's two: the sessions of
 // the threads the replies are in (loadCommentRecipients) and the sessions of the unclaimed issues'
-// primary documents (loadPrimaryDocumentAuthors). The claimant costs no statement: the batch's own
+// primary documents (loadPrimaryDocumentAuthors), and the leaves of the threads the replies and
+// resolutions are in (loadThreadLeaves), and the delivery intents of the events that can carry
+// one - a comment with a mention, a targeted message - which is what tells an event a build
+// that commits them wrote from an older build's (loadEventIntents, dispatch://INFRA-7343). The
+// claimant costs no statement: the batch's own
 // read carries the issue's claim (readBatch). A document's writers are one kind, whether a comment
 // on it or an edit of it asks for them, so the edits add no statement. The statements are counted
 // twice. Once where loadLookups hands each one to its queryer, for the batch the scan reads, so
@@ -883,7 +1083,8 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // the comment_fallback_copies read among them: a scan that read the lookups more than once - per
 // event, per owner, or once again - fails it. The second issue's events ask a kind the first's
 // ask too (a reply to a message on it), so a read per owner runs that kind's statement twice.
-func TestABatchThatAsksEveryLookupKindRunsEightLookupStatements(t *testing.T) {
+func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -906,7 +1107,7 @@ func TestABatchThatAsksEveryLookupKindRunsEightLookupStatements(t *testing.T) {
 			delivery = "sent"
 		}
 		seedMentionDelivery(t, database, reply, writer.ID, delivery)
-		seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 			Payload: model.CommentEventPayload{
 				Comment: model.Comment{
@@ -914,44 +1115,45 @@ func TestABatchThatAsksEveryLookupKindRunsEightLookupStatements(t *testing.T) {
 					Mentions: mentionOf(writer.ID),
 				},
 			},
-		}))
-		seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+		})
+		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "comment.resolved", Actor: alice,
 			Payload: map[string]any{"id": root},
-		}))
+		})
 		askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("asker-%d", index)}, "Ship it?")
 		seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
-		seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
 			Payload: map[string]any{"id": askID, "question": "Ship it?"},
-		}))
+		})
 		message := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("sender-%d", index)}, "Status?", nil)
-		seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Fine", InReplyTo: &message},
-		}))
+		})
 		document := seedDocument(t, database, new("T-1"), fmt.Sprintf("notes-%d", index), model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)})
-		seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString(), "body": "A note", "anchor": anchorOn(document)},
-		}))
+		})
 		edited := seedDocument(t, database, new("T-1"), fmt.Sprintf("spec-%d", index), model.Actor{Kind: "session", ID: fmt.Sprintf("spec-author-%d", index)})
-		seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
 			Payload: map[string]any{"artifact_id": edited, "name": "spec.md", "from_version": 1, "to_version": 2, "editors": []any{alice.ID}},
-		}))
-		seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+		})
+		seeded = append(seeded, model.Event{
 			IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString(), "body": "On the second issue"},
-		}))
+		})
 	}
 	// A reply on the second issue to a message there: the message authors are a kind the first
 	// issue's events ask too, so a scan that read the lookups once per owner would run it twice.
 	otherMessage := seedMessage(t, database, "T-2", model.Actor{Kind: "session", ID: "other-sender"}, "Status?", nil)
-	seeded = append(seeded, appendEvent(t, database, broker, model.Event{
+	seeded = append(seeded, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage},
-	}))
+	})
+	seeded = appendEvents(t, database, broker, seeded...)
 
 	// The batch the scan is about to read, read the same way, with its lookups run through a
 	// queryer that counts them (resolveDestinations): the scan's own statements are many more than
@@ -968,18 +1170,18 @@ func TestABatchThatAsksEveryLookupKindRunsEightLookupStatements(t *testing.T) {
 	}
 	want := newWanted()
 	for _, read := range pending {
-		item, err := envelope(read.event, read.slug)
+		item, err := envelope(read.event, read.slug, read.record)
 		if err != nil {
 			t.Fatalf("build event %d's envelope: %v", read.event.ID, err)
 		}
 		_, _ = eventDestinations(ctx, reading, &batchEvent{pendingEvent: read, item: item}, want)
 	}
-	counted := &countingQueryer{queryer: database.Pool}
+	counted := &countingQueryer{Queryer: database.Pool}
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	if counted.statements != 8 {
-		t.Fatalf("the batch of %d events ran %d lookup statements, want 8: one per kind and two for the mention read (loadLookups)", len(seeded), counted.statements)
+	if counted.statements != 10 {
+		t.Fatalf("the batch of %d events ran %d lookup statements, want 10: one per kind, two for the mention read and the delivery intents of its events (loadLookups)", len(seeded), counted.statements)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
@@ -995,8 +1197,8 @@ func TestABatchThatAsksEveryLookupKindRunsEightLookupStatements(t *testing.T) {
 	if _, ok := counted.sql[mentionFallbackHoldsQuery]; !ok {
 		t.Fatalf("loadLookups ran no read of comment_fallback_copies (mentionFallbackHoldsQuery), so the scan's count below cannot see it")
 	}
-	if scanned != 8 {
-		t.Fatalf("the scan of the batch ran %d lookup statements, want 8: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
+	if scanned != 10 {
+		t.Fatalf("the scan of the batch ran %d lookup statements, want 10: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
 	}
 	t.Logf("the scan of the batch ran %d lookup statements", scanned)
 
@@ -1037,6 +1239,7 @@ func TestABatchThatAsksEveryLookupKindRunsEightLookupStatements(t *testing.T) {
 // refused half's halves down to that id alone (loadRecipients): at most 2*ceil(log2(n)) more
 // statements for n ids, where a run of each id alone would cost n.
 func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t *testing.T) {
+	t.Parallel()
 	const n = 64
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1058,11 +1261,12 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		if index == n/3 {
 			breakDocumentCredits(t, database, document)
 		}
-		edits[index] = appendEvent(t, database, broker, model.Event{
+		edits[index] = model.Event{
 			IssueKey: new(issueKey), Type: "artifact.human_edited", Actor: alice,
 			Payload: map[string]any{"artifact_id": document, "name": "spec.md", "from_version": 1, "to_version": 2, "editors": []any{alice.ID}},
-		})
+		}
 	}
+	edits = appendEvents(t, database, broker, edits...)
 
 	tracer := &statementTracer{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
@@ -1091,21 +1295,47 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	t.Logf("the batch ran %d document credit reads for %d documents, one broken", reads, n)
 }
 
+// eventUpdates is how many rows of events the test's database has updated, as its statistics count
+// them. A backend's pending counters are local to that connection, so it has each idle connection
+// flush its own first. A caller reads it once the writes it counts have returned, so every
+// connection that could have written is idle.
+func eventUpdates(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	ctx := context.Background()
+	func() {
+		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
+			defer conn.Release()
+			// Force a flush when this statement's transaction ends.
+			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+				t.Fatalf("flush this session's statistics: %v", err)
+			}
+		}
+	}()
+	var count int64
+	if err := database.Pool.QueryRow(ctx,
+		`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
+		t.Fatalf("read the events table's updates: %v", err)
+	}
+	return count
+}
+
 // An event is written once, when its batch records it: reading the batch writes nothing, so however
-// many destinations it has, a published event costs its row exactly one update.
+// many destinations it has, a published event costs its row exactly one update. Each event goes to
+// both of T-1's issue subjects first, then to its routes.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
+	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
 		destinations int
 		seed         func(t *testing.T, database *store.Store, broker *events.Broker) model.Event
 	}{
-		{1, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{2, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "one destination"},
+				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "no route"},
 			})
 		}},
-		{3, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{4, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1114,7 +1344,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 				}},
 			})
 		}},
-		{7, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+		{8, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "asker"}, "Ship it?")
 			for index := range 4 {
 				seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
@@ -1126,12 +1356,13 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 		}},
 	} {
 		t.Run(fmt.Sprintf("%d destinations", tc.destinations), func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			route := "role:reviewer"
 			seedIssue(t, database, "T-1", &route)
-			if tc.destinations == 1 {
+			if tc.destinations == 2 {
 				if _, err := database.Pool.Exec(ctx, `update issues set route = null where key = 'T-1'`); err != nil {
 					t.Fatalf("clear the route: %v", err)
 				}
@@ -1141,42 +1372,18 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			for range published {
 				seeded = append(seeded, tc.seed(t, database, broker))
 			}
-			updates := func() int64 {
-				var count int64
-				if err := database.Pool.QueryRow(ctx, `select pg_stat_force_next_flush()`).Scan(new(any)); err != nil {
-					t.Fatalf("flush this session's statistics: %v", err)
-				}
-				if err := database.Pool.QueryRow(ctx,
-					`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
-					t.Fatalf("read the events table's updates: %v", err)
-				}
-				return count
-			}
-			// A backend reports its statistics within a second of going idle: read the count once
-			// it has held still that long.
-			settled := func() int64 {
-				last := updates()
-				for {
-					time.Sleep(1500 * time.Millisecond)
-					now := updates()
-					if now == last {
-						return now
-					}
-					last = now
-				}
-			}
-			before := settled()
+			before := eventUpdates(t, database)
 			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(ctx, unfenced{})
 			for _, event := range seeded {
 				if publishedAt(t, database, event.ID) == nil {
 					t.Fatalf("event %d was not published", event.ID)
 				}
-				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations {
-					t.Fatalf("event %d reached %v, want %d destinations", event.ID, destinations, tc.destinations)
+				issue := []string{contracts.LegacyDispatchIssueSubject("T-1", event.Type), contracts.DispatchIssueSubject("TT", "T-1", event.Type)}
+				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations || !slices.Equal(destinations[:len(issue)], issue) {
+					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subjects %v first", event.ID, destinations, tc.destinations, issue)
 				}
 			}
-			waitFor(t, 15*time.Second, "the scan's updates reported", func() bool { return updates()-before >= published })
-			if written := settled() - before; written != published {
+			if written := eventUpdates(t, database) - before; written != published {
 				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: one write per event",
 					published, tc.destinations, written, published)
 			}
@@ -1191,6 +1398,8 @@ type planNode struct {
 	Index            string     `json:"Index Name"`
 	RemovedByFilter  float64    `json:"Rows Removed by Filter"`
 	RemovedByRecheck float64    `json:"Rows Removed by Index Recheck"`
+	SharedHit        int64      `json:"Shared Hit Blocks"`
+	SharedRead       int64      `json:"Shared Read Blocks"`
 	Plans            []planNode `json:"Plans"`
 }
 
@@ -1201,6 +1410,19 @@ func (n planNode) walk(visit func(planNode)) {
 	}
 }
 
+// eventsBlocks sums the shared blocks, hit and read, of each node under n that scans events. A
+// node's count holds its children's, so the sum takes such a node and nothing below it.
+func (n planNode) eventsBlocks() int64 {
+	if n.Relation == "events" {
+		return n.SharedHit + n.SharedRead
+	}
+	var blocks int64
+	for _, child := range n.Plans {
+		blocks += child.eventsBlocks()
+	}
+	return blocks
+}
+
 // explainedPlan is one EXPLAIN of the claim: the plan's root node, and the JSON body the failure
 // messages print.
 type explainedPlan struct {
@@ -1209,26 +1431,63 @@ type explainedPlan struct {
 }
 
 // claimCost is what the claim costs at one backlog size: the rows Postgres read from events while
-// it ran, the blocks it fetched from the indexes of events, the ids it returned, and the plans it
-// was explained with.
+// it ran, the blocks its scans of events fetched from events and its indexes as it ran, the ids it
+// returned, and the plans it was explained with.
 type claimCost struct {
 	backlog     int
 	rowsRead    int64
 	seqRead     int64
-	indexBlocks int64
+	blocks      int64
 	kept        []int64
 	unpublished []int64
 	plans       []explainedPlan
 	fastest     float64
 }
 
-// claimReads runs the claim once on conn, inside a transaction it rolls back, and reports what
-// Postgres read while it ran: the rows it read from events, all of them and the ones a sequential
-// scan read, the blocks it fetched from the indexes of events, and the event ids the claim
-// returned. Both counters count for the whole backend and a rollback keeps the count, so each
-// figure is the difference across the claim rather than the counter itself, and every call must
-// take the same pinned connection.
-func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, indexBlocks int64, kept []int64) {
+// claimReads measures one run of the claim on conn, inside a transaction it rolls back: the rows
+// Postgres read from events, all of them and the ones a sequential scan read, the blocks the
+// claim's scans of events fetched from events and its indexes as it ran, and the ids it returned.
+// The counted statement is one EXPLAIN (ANALYZE, BUFFERS) of the claim, and the ids come from a run
+// of the claim after it, since EXPLAIN discards the rows. The rows are what
+// pg_stat_xact_user_tables counted across that statement: a counter counts for the whole backend
+// until the backend reports it, which it does only between transactions, so each figure is the
+// counter's difference across the statement rather than the counter itself. The blocks are the
+// shared hits and reads of each node of the statement's plan that scans events
+// (planNode.eventsBlocks), which EXPLAIN counts apart from the reads of planning
+// (explain.c:348-369): the figure is the claim's run and nothing of its planning, and it adds a hit
+// and a read alike, so whether a block was in the shared buffers does not move it.
+//
+// No reset of this backend's caches reaches the blocks. Postgres resets the caches of a backend that
+// falls too far behind the server's one queue of catalog changes, which holds 4,096 of them and
+// takes every database's (SICleanupQueue, sinvaladt.c:599-621), and the backend takes the reset
+// where it next accepts invalidation messages (sinval.c:100-105, inval.c:916-918 and 791). A reset
+// drops every index's copy of its btree metapage (relcache.c:3084-3087 and 3143-3149, then
+// 2585-2588), so the next descent into the index reads the metapage again (nbtpage.c:361-402).
+// Taken before the statement's planning, a reset costs planning alone: the planner reads the
+// metapage of each btree index of each table the claim names where the backend holds no copy, and
+// keeps one (plancat.c:491-494, nbtree.c:1788-1791, nbtpage.c:679-703), so the run's descents read
+// none. After its parse, the claim's planning and run accept invalidation messages only where they
+// take a lock on a relation (lmgr.c:107-305), which passes by a lock the transaction holds already
+// (lmgr.c:134, lock.c:939-945), and where they call a function whose calls are tracked
+// (pgstat_function.c:79-84 and 110-112), which no built-in function is (fmgr.c:174), the only kind
+// the claim calls. The transaction holds each such lock before the statement. An explain of the
+// claim takes its tables, at parse analysis, and every index of each, in planning
+// (plancat.c:240-256), which the run opens under the same locks (execUtils.c:851,
+// nodeIndexscan.c:977-978, nodeBitmapIndexscan.c:276-277); it plans the claim without running it,
+// and the counted statement's own planning leaves the caches and metapage copies as the explain
+// does, so the figure does not depend on it. claimLocksSQL takes each catalog and each of its
+// indexes, which a cache miss in planning or in the run opens and closes again
+// (catcache.c:1554-1598, genam.c:400 and 614), and the toast tables this role may read. A role that
+// is not a superuser may not read a catalog's toast table, which a miss opens only for a catalog
+// value stored out of line: after a reset taken just before it, the counted statement read no row
+// of a toast table, on this pod's PostgreSQL 18.7 on 2026-12-19. Before planning, parse analysis
+// accepts invalidation messages whatever locks the transaction holds (relation.c:181-182, from
+// parse_relation.c:1473), and so does a backend reading from the client (postgres.c:512-513), so a
+// reset is taken there or after the statement.
+//
+// A reset moves neither row figure: what it makes the backend read again is catalogs and btree
+// metapages, and neither is a row of events.
+func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := conn.Begin(ctx)
@@ -1236,40 +1495,94 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// The view holds no row for events until this transaction has read it, so sum over the rows
-	// it does hold: that answers 0 and 0 rather than no row at all. The blocks are counted per
-	// index, so they are summed over the indexes of events.
-	counters := func() (seq, fetched, blocks int64) {
-		if err := tx.QueryRow(ctx, `
-			select coalesce(sum(seq_tup_read), 0), coalesce(sum(idx_tup_fetch), 0),
-			       (select coalesce(sum(pg_stat_get_xact_blocks_fetched(indexrelid)), 0)
-			          from pg_index where indrelid = 'events'::regclass)
-			  from pg_stat_xact_user_tables where relname = 'events'
-		`).Scan(&seq, &fetched, &blocks); err != nil {
-			t.Fatalf("read what the claim read from events: %v", err)
-		}
-		return seq, fetched, blocks
+	if _, err := tx.Exec(ctx, "explain "+claim.sql, claim.args...); err != nil {
+		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.sql)
 	}
-	seqBefore, fetchedBefore, blocksBefore := counters()
-	rows, err := tx.Query(ctx, claim.sql, claim.args...)
+	if _, err := tx.Exec(ctx, claimLocksSQL); err != nil {
+		t.Fatalf("lock the catalogs and the toast tables: %v", err)
+	}
+	before := readEventsRows(t, tx)
+	var explained []byte
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&explained); err != nil {
+		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.sql)
+	}
+	after := readEventsRows(t, tx)
+	var plan []struct {
+		Plan planNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(explained, &plan); err != nil || len(plan) != 1 {
+		t.Fatalf("decode the counted plan: %v\n%s", err, explained)
+	}
+	blocks = plan[0].Plan.eventsBlocks()
+
+	claimed, err := tx.Query(ctx, claim.sql, claim.args...)
 	if err != nil {
 		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
 	}
-	// The first column is the event's id. Taking the row's values drains the row set, which the
-	// counters need, and spells out none of the row's other nineteen columns.
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			t.Fatalf("read a claimed event: %v", err)
+	columns := make([]any, len(claimed.FieldDescriptions()))
+	var id int64
+	columns[0] = &id
+	for claimed.Next() {
+		if err := claimed.Scan(columns...); err != nil {
+			t.Fatalf("read the claim's event id: %v", err)
 		}
-		kept = append(kept, values[0].(int64))
+		kept = append(kept, id)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the claimed events: %v", err)
+	if err := claimed.Err(); err != nil {
+		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
 	}
-	seqAfter, fetchedAfter, blocksAfter := counters()
-	return (seqAfter - seqBefore) + (fetchedAfter - fetchedBefore), seqAfter - seqBefore, blocksAfter - blocksBefore, kept
+	seqRead = after.seq - before.seq
+	return seqRead + after.fetched - before.fetched, seqRead, blocks, kept
 }
+
+// eventsRows is what pg_stat_xact_user_tables has counted of events in this backend so far: the
+// rows sequential scans read and the rows index scans fetched. It holds no row for events until
+// the transaction has read it, so each sum answers 0 rather than no row at all.
+type eventsRows struct {
+	seq, fetched int64
+}
+
+func readEventsRows(t *testing.T, tx pgx.Tx) (counted eventsRows) {
+	t.Helper()
+	if err := tx.QueryRow(context.Background(), `
+		select coalesce(sum(seq_tup_read), 0), coalesce(sum(idx_tup_fetch), 0)
+		from pg_stat_xact_user_tables where relname = 'events'`,
+	).Scan(&counted.seq, &counted.fetched); err != nil {
+		t.Fatalf("read what Postgres counted of events: %v", err)
+	}
+	return counted
+}
+
+// claimLocksSQL takes an access share lock, for the rest of its transaction, on each catalog and
+// each of its indexes: an explain of a select from a table plans it, which takes the table and
+// every index of it (plancat.c:240-256). It explains a select from each catalog this role may read
+// and, for pg_statistic, pg_statistic_ext_data, pg_authid and pg_user_mapping, which only a
+// superuser may read, from the view every role may read it through; that leaves pg_largeobject,
+// which only the large-object functions read, to a superuser. Then it does the same for the toast
+// table of each relation the transaction holds a lock on, where this role may read it: the claim's
+// tables', and each catalog's, which only a superuser may read.
+const claimLocksSQL = `
+	do $$
+	declare
+		relation regclass;
+	begin
+		for relation in
+			select oid from pg_class
+			where relnamespace = 'pg_catalog'::regnamespace and relkind = 'r' and has_any_column_privilege(oid, 'select')
+			union all
+			select unnest(array['pg_stats', 'pg_stats_ext', 'pg_roles', 'pg_user_mappings']::regclass[])
+		loop
+			execute format('explain select from %s', relation);
+		end loop;
+		for relation in
+			select distinct c.reltoastrelid from pg_locks l join pg_class c on c.oid = l.relation
+			where l.pid = pg_backend_pid() and l.locktype = 'relation' and c.reltoastrelid <> 0
+			  and has_schema_privilege('pg_toast', 'usage') and has_table_privilege(c.reltoastrelid, 'select')
+		loop
+			execute format('explain select from %s', relation);
+		end loop;
+	end
+	$$`
 
 // measureClaim seeds a database of its own with backlog backed-off events and backlog pending
 // commands, ten events the publisher has sent and ten it has not, and reports what the statement
@@ -1299,12 +1612,17 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatalf("seed the backed-off events and the pending commands: %v", err)
 	}
 	fresh := func() []int64 {
-		ids := make([]int64, 0, 10)
-		for index := range 10 {
-			ids = append(ids, appendEvent(t, database, broker, model.Event{
+		written := make([]model.Event, 10)
+		for index := range written {
+			written[index] = model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: fmt.Sprintf("fresh %d", index)},
-			}).ID)
+			}
+		}
+		appended := appendEvents(t, database, broker, written...)
+		ids := make([]int64, len(appended))
+		for i, event := range appended {
+			ids[i] = event.ID
 		}
 		return ids
 	}
@@ -1328,9 +1646,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// snapshot can still see the row is judged from the oldest transaction on the whole server,
 	// not on this database alone. On a Postgres other packages' tests share, a transaction open
 	// in another database keeps the explains below from marking those entries, and the first
-	// measured run pays for the marking instead: 38 blocks and then 37, or 39 and 37 at the larger
-	// size. A vacuum removes the dead rows and their index entries outright, judging by this
-	// database's own transactions, so the runs below measure the claim and none of that cleanup.
+	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
+	// entries outright, judging by this database's own transactions, so the runs below measure
+	// the claim and none of that cleanup.
 	if _, err := database.Pool.Exec(ctx, `vacuum (index_cleanup on) events`); err != nil {
 		t.Fatalf("vacuum events: %v", err)
 	}
@@ -1369,18 +1687,17 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatalf("acquire the connection the counters are read on: %v", err)
 	}
 	defer conn.Release()
-	rowsRead, seqRead, indexBlocks, kept := claimReads(t, conn, claim)
-	secondRowsRead, _, secondIndexBlocks, _ := claimReads(t, conn, claim)
+	rowsRead, seqRead, blocks, kept := claimReads(t, conn, claim)
+	secondRowsRead, _, secondBlocks, _ := claimReads(t, conn, claim)
 	if rowsRead != secondRowsRead {
 		t.Errorf("the claim read %d rows from events on the first run and %d on the second, want one figure twice: a measurement that reads pg_stat_xact_user_tables' counter rather than its difference across the claim gives the second run as twice the first",
 			rowsRead, secondRowsRead)
 	}
-	// The blocks are as steady as the rows once the dead entries the scan's publish left are
-	// vacuumed away (above): 37 on both runs of each size, in all 12 readings of 3 runs of the
-	// healthy claim on 2026-11-09, and 56 and 113 on both runs of the mutated one.
-	if indexBlocks != secondIndexBlocks {
-		t.Errorf("the claim fetched %d blocks from the indexes of events on the first run and %d on the second, want one figure twice: the figure is the difference across the claim, and with no dead index entry left for the first run to mark, a second run on the same connection fetches the same blocks",
-			indexBlocks, secondIndexBlocks)
+	// The blocks are as steady as the rows once the vacuum above has removed the dead entries the
+	// scan's publish left, and no reset of this backend's caches reaches them (claimReads).
+	if blocks != secondBlocks {
+		t.Errorf("the claim fetched %d blocks from events and its indexes as it ran in the first measurement and %d in the second, want one figure twice: claimReads says why no reset of this backend's caches reaches the figure, so two figures differ only where the claim's own reads do",
+			blocks, secondBlocks)
 	}
 	if rowsRead == 0 && secondRowsRead == 0 {
 		t.Errorf("the claim read 0 rows from events on both runs: track_counts must be on for pg_stat_xact_user_tables to count a row")
@@ -1390,7 +1707,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		backlog:     backlog,
 		rowsRead:    rowsRead,
 		seqRead:     seqRead,
-		indexBlocks: indexBlocks,
+		blocks:      blocks,
 		kept:        kept,
 		unpublished: unpublished,
 		plans:       plans,
@@ -1414,12 +1731,12 @@ func someIDs(ids []int64) string {
 }
 
 // The statement that chooses a batch reads neither the pending subscription commands, which are
-// never published, nor the backed-off events of owners that have nothing due: with 5,000 of each
+// never published, nor the backed-off events of owners that have nothing due: with 1,000 of each
 // in the table it reads three rows of events for each event it returns and nothing else, no node
 // of its plan that reads events removes a row by filter or recheck, none scans events in full,
-// and with 20,000 of each it reads the same number of rows and fetches about as many blocks from
-// the indexes of events. Three a row is what it reads today, and the row allows up to eight, so a
-// plan that reads one more of each event still passes.
+// and with 16,000 of each it reads the same number of rows and fetches about as many blocks from
+// events and its indexes as it runs. Three a row is what it reads today, and the row allows up to
+// eight, so a plan that reads one more of each event still passes.
 //
 // The row counts two things, because each is blind to work the other sees.
 //
@@ -1430,30 +1747,51 @@ func someIDs(ids []int64) string {
 // claim's predicate names gives: rebuild events_outbox_retry as (id, next_attempt_at) and the
 // claim's retry node becomes an index scan of it with next_attempt_at <= now() as its index
 // condition, which walks every entry of the index, returns none of them and touches no heap row.
-// On 2026-11-09 that claim read the same 30 rows at both sizes, removed no row by filter or
-// recheck and returned the right ten ids, so every other clause here passed it; of the figures
-// the row logged before it counted index blocks, only the time moved, 0.43 ms to 1.08 ms at
-// 20,000.
+// On 2026-12-19 in this pod that claim read the same 30 rows at both sizes, removed no row by
+// filter or recheck and returned the right ten ids, so every other clause here passed it.
 //
-// The blocks the claim fetched from the indexes of events, summed over pg_index with
-// pg_stat_get_xact_blocks_fetched in the same transaction and on the same connection, see that
-// walk: on 2026-11-09 the healthy claim fetched 37 blocks at 5,000 and 37 at 20,000, and the
-// claim over the rebuilt index 56 and 113. blocks_fetched counts a hit and a read alike, so cache
-// pressure does not move it. The tuples an index returned do not separate the two cases, which
-// the review of INFRA-2065 measured: the access method skips the entries without returning them.
+// The blocks the claim's scans of events fetched from events and its indexes as it ran
+// (claimReads) see that walk, and the bound below gives the counts at both sizes. The tuples an
+// index returned do not separate the two cases: the access method skips the entries without
+// returning them.
 //
-// A count is the same on a loaded machine as on an idle one, which no wall clock is. This row
-// asserted the claim ran in under 0.5 ms, and on 2026-11-08 the claim, unchanged and healthy,
-// ran in 0.434 to 0.448 ms on an idle pod and in 0.749 to 0.799 ms on the same pod under 48 busy
-// loops. No one wall-clock bound separates a healthy claim from a broken one on every machine
-// that runs this row, so the row asserts the counts and only logs the time.
+// A count is the same on a loaded machine as on an idle one, which no wall clock is: on
+// 2026-11-08 the claim, unchanged and healthy, ran in 0.434 to 0.448 ms on an idle pod and in
+// 0.749 to 0.799 ms on the same pod under 48 busy loops. No one wall-clock bound separates a
+// healthy claim from a broken one on every machine that runs this row, so the row asserts the
+// counts and only logs the time.
+//
+//nolint:paralleltest // building both backlogs occupies the same Postgres server as the other tests. Run this fixture before the parallel tests resume.
 func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
-	small := measureClaim(t, 5000)
-	big := measureClaim(t, 20000)
-	costs := []claimCost{small, big}
+	costs := make([]claimCost, 2)
+	// measured counts the sizes measureClaim returned from. A size whose database storetest.Open
+	// skips ends its subtest inside measureClaim, since a skip stops the subtest's goroutine, so
+	// the count's line runs only for a size that measured. The subtests run one after another,
+	// and each t.Run returns once its subtest has ended, so the count needs no lock.
+	measured := 0
+	t.Run("measure", func(t *testing.T) {
+		// Keep the sizes far enough apart to catch a walk of the retry index
+		// even when the claim reads other indexes for a fixed cost.
+		for i, rows := range []int{1000, 16000} {
+			t.Run(strconv.Itoa(rows), func(t *testing.T) {
+				costs[i] = measureClaim(t, rows)
+				measured++
+			})
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	// A skipped subtest does not fail its parent, so a size that skipped leaves its zero claimCost
+	// here: no plan to log and no figure to compare.
+	if measured < len(costs) {
+		t.Skipf("measured %d of the %d backlog sizes, so there are no two figures to compare: each size that did not measure skipped, and its own skip says why",
+			measured, len(costs))
+	}
+	small, big := costs[0], costs[1]
 	for _, cost := range costs {
-		t.Logf("with %d backed-off events and %d pending commands the claim read %d rows from events, %d of them sequentially, fetched %d blocks from the indexes of events, and returned %d of the %d events waiting; it ran in %.3f ms at its fastest of %d:\n%s",
-			cost.backlog, cost.backlog, cost.rowsRead, cost.seqRead, cost.indexBlocks, len(cost.kept), len(cost.unpublished),
+		t.Logf("with %d backed-off events and %d pending commands the claim read %d rows from events, %d of them sequentially, fetched %d blocks from events and its indexes as it ran, and returned %d of the %d events waiting; it ran in %.3f ms at its fastest of %d:\n%s",
+			cost.backlog, cost.backlog, cost.rowsRead, cost.seqRead, cost.blocks, len(cost.kept), len(cost.unpublished),
 			cost.fastest, len(cost.plans), cost.plans[0].body)
 	}
 	for _, cost := range costs {
@@ -1474,16 +1812,17 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 		t.Errorf("the claim read %d rows of events to return %d events, want at most %d: it reads three of each event it returns, and the row allows eight",
 			small.rowsRead, len(small.kept), bound)
 	}
-	// The blocks the claim fetches in the indexes of events must not grow with the backlog: work
-	// that grows with the rows it skips is the regression this figure is here for. Measured on
-	// 2026-11-09 on an idle pod: 37 blocks at both sizes in all 12 readings of 3 runs of the
-	// healthy claim, against 56 and 113 for a claim whose retry index leads on id. The half is
-	// for a btree that gains a level as the table grows, which costs one more block for each
-	// descent the claim makes, around ten of them; half of 37 is 18, and the mutated claim is 29
-	// blocks past its own bound.
-	if bound := small.indexBlocks + small.indexBlocks/2; big.indexBlocks > bound {
-		t.Errorf("the claim fetched %d blocks from the indexes of events with a backlog of %d and %d with a backlog of %d, want at most %d at the larger size: what the claim does inside an index must not grow with the rows it skips",
-			big.indexBlocks, big.backlog, small.indexBlocks, small.backlog, bound)
+	// The blocks the claim's run fetches from events and its indexes must not grow with the
+	// backlog: work that grows with the rows it skips is the regression this figure is here for.
+	// Measured on 2026-12-19 in a Legion pod (PostgreSQL 18.7, CI's version), not a build Job: 39
+	// blocks at 1,000 rows of each population and 37 at 16,000, in the 6 readings of 3 runs of the
+	// healthy claim at each size, against 42 and 98 for a claim whose retry index leads on id. The
+	// half is for a btree that gains a level as the table grows, which costs one more block for each
+	// descent the claim makes, around a dozen of them; half of 39 is 19, and the mutated claim is 35
+	// blocks past its own bound of 63.
+	if bound := small.blocks + small.blocks/2; big.blocks > bound {
+		t.Errorf("the claim fetched %d blocks from events and its indexes as it ran with a backlog of %d and %d with a backlog of %d, want at most %d at the larger size: what the claim does inside an index must not grow with the rows it skips",
+			big.blocks, big.backlog, small.blocks, small.backlog, bound)
 	}
 	for _, cost := range costs {
 		for _, explained := range cost.plans {
@@ -1504,6 +1843,7 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 // destinations its events reached, and the events that reached all of them published - and
 // schedules nothing: no back-off, no attempt, no error, no hold-back.
 func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1547,8 +1887,9 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 			t.Fatalf("event %d: attempt_count %d, next_attempt_at %v, publish_error %v, want nothing scheduled by a process without the hold",
 				event.ID, attempts, nextAttempt, failure)
 		}
-		if !slices.Equal(destinations, []string{"notifications.dispatch.issue.T-2.message.created"}) {
-			t.Fatalf("event %d recorded %v, want the topic it reached", event.ID, destinations)
+		want := []string{"notifications.dispatch.issue.T-2.message.created", "notifications.dispatch.issue.TT.T-2.message.created"}
+		if !slices.Equal(destinations, want) {
+			t.Fatalf("event %d recorded %v, want %v", event.ID, destinations, want)
 		}
 	}
 }

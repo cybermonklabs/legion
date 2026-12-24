@@ -1,260 +1,52 @@
 #!/usr/bin/env bash
-# The live proof of dispatch://INFRA-175 (its check c-live): one approval request covers a root's
-# spec and its Verification document, one approval opens both and a new version of either closes
-# the gate, and an approved new version reaches the worker holding each affected issue's phase,
-# naming what changed, without the daemon moving an issue or stopping a turn. It is one script in
-# two parts: a driver with no agent proves what the daemon sends, and real sessions prove what the
-# prompts make an agent do, which no driver can stand in for.
-#
-# Part one is a driver with no agent (packages/daemon/internal/daemon/approved_version_news_live_test.go,
-# which this script builds with `-tags e2e`): it builds and starts the real Dispatch server from
-# the checkout, with its events on the run's own nats-server and the person `smoke` approving
-# through Dispatch's own review route, boots the whole daemon with dispatch_url at it, and speaks
-# each role's worker stream and HTTP routes as `legion worker-shim` and the plugin do. Every claim
-# it tells is started by the daemon's own start path, at the entry production gives it, and the
-# boot fails the run as `FAIL setup: …` where a claim stands anywhere else, or where a told record
-# row the driver writes by hand differs from the row that path writes. Its steps run in this
-# order, A2's first, because a daemon from before the change refuses A1's criteria registration
-# and the negative control must fail at a delivery rather than there. Each prints
-# `== <step>`, what it drove and read, one `   assert <step>: …` line for each check that held,
-# and `ok <step>`; the first check that does not hold prints `FAIL <step>: …` and ends the run:
-#   - a2-the-reviewer-is-told-the-changed-sections: a tree registering its spec alone; the task of
-#     an approved version that changed `## Design` waits behind the reviewer's open turn, then
-#     names `Design` and both versions; the issue stays in reviewing until the reviewer's
-#     request_backward_move; a tree whose gate did not move is sent nothing in that window;
-#   - a1-one-request-opens-both-rows: one request names both documents, register_gate takes
-#     criteria then spec under root-issues, one approval opens both rows of GET /legion/v1/state's
-#     gatedSteps, and a new Verification version closes the criteria row;
-#   - a3-a-checks-change-reaches-accepting-and-implementing: a checks-only approval reaches the
-#     root architect for a root in accepting and the implementer for one in implementing; an
-#     answered decision block alone sends nothing, in a window the accepting root's task arrives in;
-#   - a5-the-tester-passes-and-the-reviewer-is-told: a tester in a turn at a checks-only approval
-#     completes with a pass, and the reviewer's start task names the changed check, while the
-#     start task of the reviewer of the root's child, whose issue that version changed nothing of,
-#     names none;
-#   - a6-a-merged-root-is-told-nothing: a root in merging on a pull request GitHub reports merged
-#     is sent nothing and its merger's request_backward_move is refused naming the merge, while
-#     its unmerged child in reviewing is sent the task;
-#   - a7-the-merger-waits-then-reads-the-opening: with the gate closed the merger is not launched,
-#     in the window a merger whose gate is open is launched; the approval launches it with a start
-#     task that holds the start's own text, a blank line, and then the news, which opens with the
-#     gate's opening and names what changed;
-#   - r6-only-the-root-is-told-of-its-checks: a root's checks-only approval reaches the root's
-#     phase holder and the root's architect, each at the entry the daemon's start path gave it,
-#     and its children's workers are sent no task;
-#   - off-the-daemon-sends-nothing: a second daemon under gates.design off, on Dispatch again; an
-#     approved version sends no holder anything, in the window another tree's reviewer is started.
-# Part one passes only when every step printed its `ok` and the script counts, for each step, as
-# many `assert` lines as it expects (part_one_checks below): the final line names the count it
-# made beside the count expected.
-#
-# Part two is real Oh My Pi sessions
-# (packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go, the same `-tags e2e`
-# build): real `omp --mode rpc` panes under the real `legion worker-shim`, this checkout's two
-# plugins in a profile of the run's own, a real Envoy listener on natsd, both built from the
-# checkout, the real Dispatch, and the real model behind the gateway ANTHROPIC_BASE_URL names. It
-# runs the steps of the driver's step table, each as many times as the table says in each arm the
-# table runs it in, the head's prompts and the base's (the base below): today
-# a4-the-architect-tells-the-child-reviewer and
-# answers-a-stale-reviewer-moves-back-a-current-one-comments three times in the head arm alone, and
-# off-the-architect-tells-the-holders three times in each, which the driver's file describes. The
-# plan check builds the driver first, the one build both parts then run, and runs it with
-# -part-two-plan, which prints that plan (each step, its arms and the count of runs) and makes no
-# run, and this script counts each step's arms and the driver's deadline from it, keeping no copy
-# of the steps, their arms or the count. It prints each run's evidence and
-# `run <step> <arm> <n>: <outcome> …`. PASS and FAIL are runs that
-# reached the step's assertion. SETUP is a run that stopped before it, such as a holder that did
-# not end its start turn in the run's bound, or an architect that did not write the version its
-# task asks for. The a4 and off steps assert the telling of that version. HARNESS is a run the
-# harness failed, before or after the step's own outcome, or one in which a session's `legion`
-# tool could not read the daemon: the plugin refused the daemon's answer as a body the daemon API
-# contract does not describe. The driver prints a run's line after it stops the run's daemon, so a
-# fault in that stop makes the run HARNESS too. The driver ends the proof at a
-# HARNESS run in either arm. This script counts PASS and FAIL alone for an arm, prints `<step>
-# <arm>: <p> of <n> runs that reached the assertion passed` for each step and arm it runs, and
-# names each run it did not count. Part two passes when every head run reached its assertion and
-# passed: a head run that stopped before its assertion fails the run, and its FAIL line names it.
-# The base arm is the control of each step it runs: it bites when a base run failed at its
-# assertion. A base arm that passed every run that reached its assertion is printed as no control
-# for that step, which fails nothing, and a setup failure is never counted as the control biting.
-# The base arms of a4 and answers are retired, each by the measurement its entry of head_only
-# below holds: each passed every one of its ten runs at the base, so the arms cannot be separated
-# there, for a reason of its own. a4 runs through the child's own architect, which main's #4203
-# gives every started child, and main's own text meets R4 since #4203 (a child's own architect
-# tells its workers of a version once its parent approves it). The rule answers tests is written
-# in the daemon's own news task (holderRule), which both arms run, since the daemon is the head's
-# in both. The last line says so in each one's place: `a4 head 3/3 (head only: <why>)`, and
-# answers' the same. Those measurements are the one fact of part two's steps the driver does not
-# know, and the plan check fails the run, naming the step, where the driver's plan makes a step in
-# the head arm alone that head_only holds no measurement for, or makes a step head_only holds one
-# for in both arms or not at all. off is the one step whose control can bite at its base. The driver
-# stops at the first head run that does not pass, since the proof then fails whatever the rest
-# show. The model key is read from APPROVED_VERSION_NEWS_MODEL_KEY_FILE (default
-# /var/run/model-gateway-key/key, where a role pod mounts the gateway's key) by the driver itself,
-# which gives it to each pane's environment alone. This script exports no key, and it unsets the
-# caller's ANTHROPIC_API_KEY before either part, so no build, broker or service it starts holds
-# one. Once part two ran, the key-leak check counts the key's first 8 characters in the evidence
-# directory, without printing them, and fails the run on any.
-#
-# Three variables narrow part two to the runs one measurement needs, and the script passes them to
-# its driver unchanged: APPROVED_VERSION_NEWS_STEP names one step by the word the last line names
-# it by (a4, off or answers), APPROVED_VERSION_NEWS_ARM one arm (head or base), and
-# APPROVED_VERSION_NEWS_RUNS how many runs each arm makes of each step, a whole number of 1 or more.
-# Each left unset keeps every step, each step's own arms (the head arm alone for a4 and answers,
-# both for off), or three runs; an arm the pick names is the one arm of every step it keeps, a
-# retired base arm among them. The driver's plan says which runs a pick makes: the plan check
-# refuses with exit 2, in the driver's own words, a value the driver refuses because it names none
-# of these, and the arguments check refuses with exit 2 any of the three beside --part one,
-# --control or --base-commit, which run no part two. The script then counts each arm against the
-# pick's count of runs, prints no line for a step the pick leaves out, and prints a step whose base
-# arm the pick leaves out as no control. A run with any of the three set is a measurement, a
-# partial run, and never c-live's pass: its last line reads MEASURED in place of PASS, and names
-# the pick, each step and arm of a full run's plan that the pick leaves out, and the count of runs
-# of each arm where it is not a full run's. A head run that the pick makes and that does not reach
-# its assertion and pass still makes the last line FAIL. A measurement that reaches its end exits
-# 0, as a control that bites does: what it is run for is the counts its last line prints, a base
-# arm that failed at its assertion among them, which no exit status says. So the measurement that
-# retired a base arm is repeated by one command, a4's here and answers' with
-# APPROVED_VERSION_NEWS_STEP=answers:
-#   APPROVED_VERSION_NEWS_STEP=a4 APPROVED_VERSION_NEWS_ARM=base APPROVED_VERSION_NEWS_RUNS=10 \
-#     bash scripts/e2e/approved-version-news.sh
-# with the variables of the usage below beside them.
-#
-# Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
-# to start without them), tar, awk, bun and python3, as
-#   LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
-#     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [APPROVED_VERSION_NEWS_STEP=a4|off|answers] [APPROVED_VERSION_NEWS_ARM=head|base] \
-#     [APPROVED_VERSION_NEWS_RUNS=<n>] \
-#     bash scripts/e2e/approved-version-news.sh [--part one|both] [--control | --base-commit <rev>]
-# LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL with the pgvector extension: the
-# drivers create their daemon runs' databases and Dispatch's on it and drop them on exit, and the
-# arguments check refuses a DSN that is unset or whose host is not loopback with exit 2, before
-# anything is built or extracted. LEGION_OMP_PATH (an executable), ANTHROPIC_BASE_URL and the key
-# file are part two's, refused with exit 2 when part two would run without them; part one needs
-# none. APPROVED_VERSION_NEWS_MODEL names part two's model (default claude-opus-5-5, at the xhigh
-# thinking level, the fleet's own: a cheaper model measures itself rather than the prompts). Part
-# one's broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one the lib
-# installs with `go install`; part two's driver runs natsd beside it, since the listener is built
-# and tested against the checkout's nats-server. APPROVED_VERSION_NEWS_EVIDENCE_DIR (default a
-# fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps this script's
-# transcript and, in fresh part-one.* and part-two.* directories of their own, the lib's: its
-# transcript, the nats-server's log, the daemon's (daemon.log), Dispatch's (dispatch.log) and the
-# driver's output (proof.log), and for part two natsd's and the listener's logs, each pane's own
-# output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
-# a deployed Dispatch.
-#
-# The base is the commit before this change: `git merge-base HEAD origin/main`, main's tip as this
-# branch last merged it, which holds everything this branch carries but its own change. That is the
-# base by default because main moves under the branch and each forward merge brings its changes
-# in: a fixed older commit would differ from the head by those too. The driver compiles there, and
-# its registeredStep refuses nothing A2 needs, since A2 registers its spec alone. The plan's own
-# control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
-# Part two's base arm takes that commit's role prompt files (`git archive <base>
-# packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
-# daemon takes at boot. So part two and the control need the checkout's history down to the base,
-# which a shallow clone lacks: the arguments check refuses a base it cannot find with exit 2.
-#
-# --control runs part one's negative control against the base, and --base-commit <rev> against
-# <rev>: `git archive <rev> | tar -x` into a scratch tree under TMPDIR, this checkout's part-one
-# driver copied into it, and part one built and run there, daemon and Dispatch both of that
-# commit; nothing of this checkout is written. Either runs part one alone, since the control is
-# part one's. The run must fail at a2-the-reviewer-is-told-the-changed-sections, past that step's
-# setup checks, on the one-approval check after them, in that check's own words (control_failure
-# below): the script reports the control as biting then. It reports no control for a pass, a
-# failure in an earlier check or step, a build failure, a killed driver, a failure line that names
-# no step, and a failure at that step in other words, such as the line the driver prints when its
-# harness fails because the base daemon died.
-#
-# Exit 0 is a pass, a control that bites, or a measurement that reached its end; exit 2 is an
-# input of the caller's the run refuses, here, in the plan check or in the lib's prerequisites;
-# exit 1 is every other failure. The run around each driver is lib/live-daemon-proof.sh's, made in
-# a subshell, so this script reads its outcome and the driver's output and prints the last line.
-# That line reads PASS, the control's verdict or MEASURED only for a run that reached one of the
-# script's two ends, each of which calls run_end (lib/run-verdict.sh): a signal that ends the
-# script leaves bash's EXIT trap a status of 0, and its line reads FAIL at the check it stopped
-# in, with exit 1, or the signal's status.
+
+
+
+
+
+
+
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
-# Part one's driver is three files: the test and its harness, its steps, and its seed and setup
-# checks, which the control copies into the base tree together, since the test runs the steps and
-# the steps call the seed.
 steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
 seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
+news_change=b537812fb53d1e42b5cfe629404aeeb38a708218
+prompts_dir=packages/daemon/internal/prompts
 driver_test=TestAnApprovedVersionReachesItsHolderLive
 sessions_test=TestRealSessionsTellAndAnswerANewVersionLive
 
-# Each step of part one and how many checks it makes, in the order the driver runs them. The
-# driver prints one `   assert <step>: …` line per check that held; a step that made fewer checks
-# than it says here, or more, fails the run however it ended.
 part_one_checks=(
   a2-the-reviewer-is-told-the-changed-sections:11
   a1-one-request-opens-both-rows:5
   a3-a-checks-change-reaches-accepting-and-implementing:7
-  a5-the-tester-passes-and-the-reviewer-is-told:8
+  a5-the-tester-passes-and-the-reviewer-is-told:9
   a6-a-merged-root-is-told-nothing:5
   a7-the-merger-waits-then-reads-the-opening:7
   r6-only-the-root-is-told-of-its-checks:4
   off-the-daemon-sends-nothing:5
 )
-# The step the negative control must fail at, and how many of its checks come before its first
-# one-approval check: the two trees' setup approvals, the new version that closes the gate, the
-# reviewer's open turn and the approval that opens the gate again, each of which holds on a daemon
-# from before the change too. A control that fails earlier failed for another reason.
 control_step=a2-the-reviewer-is-told-the-changed-sections
 control_setup_checks=5
-# The words that check fails with on a daemon from before the change, as an extended regular
-# expression: the driver's wait for a task queued for the reviewer behind its open turn runs out
-# (awaitQueued in its file). The control bites on these words alone. A failure at that check in
-# other words is something else stopping the run, such as the driver's harness when the base
-# daemon dies, and says nothing about the change.
 control_failure='waited [^ ]+ for a task queued for the reviewer of [^ ]+ behind its open turn; last seen: '
 
-# Part two's steps, the arms each runs in and how many runs each arm makes are the driver's step
-# table's alone (sessionsSteps and pickSessions in
-# packages/daemon/internal/daemon/approved_version_news_transcript_test.go), and this script keeps
-# no copy of them: the plan check builds the driver and reads its plan (driver_plan), once with no
-# pick, a full run's plan (full_plan), and, for a run that picks, once more with the run's pick
-# (part_two_plan, which is full_plan for a run that picks nothing). The driver's own deadline is
-# the lib's for part two, part_two_minutes for each run this run's plan makes, the eight minutes
-# the driver bounds a run at and one for its daemon to boot and stop, with part_two_setup_minutes
-# more for what the driver builds and starts before its first run: eighteen runs of real sessions
-# took 44 minutes in a measured run.
 part_two_minutes=9
 part_two_setup_minutes=20
-# The measurement that retired a step's base arm, as `<word>:<why>`, which the last line prints in
-# the step's place (head_only_why): the one fact of part two's steps the driver does not know. The
-# driver's plan of a full run makes each such step in the head arm alone, and the plan check fails
-# the run, naming the step, where that plan makes a step in the head arm alone that has no entry
-# here, or makes the step of an entry here in both arms or not at all (check_plan). Each was
-# measured by APPROVED_VERSION_NEWS_STEP=<word> APPROVED_VERSION_NEWS_ARM=base
-# APPROVED_VERSION_NEWS_RUNS=10, then ARM=head RUNS=3, alone; that command repeats it, and a base
-# arm that passed 3 or more of the 10 cannot be told from the head arm at that base.
-#   - a4 drives R4 through the child's own architect, which main's #4203 gives every started
-#     child, and the base commit's own prompts tell that architect to tell its workers of a
-#     version once its parent approves it. At 26392323 against its merge base, main 578c6abb, the
-#     base arm passed 10 of 10 runs (dispatch://INFRA-175/artifact/a4-base10-2639232-txt) and the
-#     head arm 3 of 3 (dispatch://INFRA-175/artifact/a4-head3-2639232-txt).
-#   - answers tests the rule that a holder whose work a new version makes stale moves back with a
-#     reason naming the version and the change, and one whose work it leaves current writes a
-#     comment naming the version and why. The daemon's own news task states that rule
-#     (holderRule, packages/daemon/internal/workflow/design_news.go), and both arms run the head's
-#     daemon, so the base's role prompts need not carry it. At e5081eb2 against its merge base,
-#     main 578c6abb, the base arm passed 10 of 10 runs
-#     (dispatch://INFRA-175/artifact/answers-base10-e5081eb-txt) and the head arm 3 of 3
-#     (dispatch://INFRA-175/artifact/answers-head3-e5081eb-txt).
-# off is the one step left whose base arm the full run makes: its base arm passed 0 of 3 runs.
 head_only=(
   "a4:the base arm passed 10 of 10 at 578c6abb, main meets R4 since #4203"
   "answers:the base arm passed 10 of 10 at 578c6abb, the daemon's news task states the rule in both arms"
 )
 
+gateway_keep_seconds=2400
+gateway_retry_seconds=30
+gateway_mint_seconds=30
+
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 
-# The run's own state, which finish reads from the EXIT trap.
 version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")}
 base_tree=''
 prompts_tree=''
@@ -265,20 +57,20 @@ counted=0
 expected=0
 verdict=''
 part_two_said=''
+gateway_audience=''
+gateway_tree=''
+gateway_refresher=''
+gateway_exp=0
+gateway_said=''
 version_news_started=$SECONDS
-# Each of the script's two ends, the exit of a run of part one alone and the last statement, calls
-# run_end (lib/run-verdict.sh, which lib/live-daemon-proof.sh sources), and nothing else marks the
-# run's end. The runs of part one and part two are made in subshells, whose marks are their own.
 
-# finish removes the scratch trees the run made, by their exact paths, and prints the run's last
-# line through run_verdict: what part one counted beside what it expects, what part two counted in
-# each arm, or that it did not run, and, for the control, whether it bit, or, for a run that picks
-# part two's runs, MEASURED in place of PASS (pick_said). A verdict or PASS needs status 0 and a
-# run that reached one of its ends; a run that ended before that with status 0, as a signal leaves
-# the EXIT trap, reads FAIL at the check it stopped in, and says so.
 finish() {
   local status=$? said passed
-  for tree in "$base_tree" "$prompts_tree" "$plan_tree"; do
+  if [ -n "$gateway_refresher" ]; then
+    kill "$gateway_refresher" 2>/dev/null || :
+    wait "$gateway_refresher" 2>/dev/null || :
+  fi
+  for tree in "$base_tree" "$prompts_tree" "$plan_tree" "$gateway_tree"; do
     [ -z "$tree" ] || rm -rf "$tree"
   done
   said="assertions: $counted/$expected"
@@ -294,14 +86,6 @@ finish() {
     "approved version news e2e: FAIL at $check after $((SECONDS - version_news_started))s ($said, evidence: $version_news_evidence)"
 }
 
-# control_verdict PROOF STATUS is part one's negative control, read from the base run's driver
-# output PROOF and that run's status STATUS. It sets counted to the checks of $control_step that
-# held, and control_said to what the control saw. It answers 0 when the control bites, which is
-# one ending alone: the run failed, its first FAIL line is $control_step's, the step's
-# $control_setup_checks setup checks held before it, and the line holds the one-approval check's
-# own words (control_failure). Every other ending is no control, and control_said says which: a
-# pass, no driver output, no FAIL line (a killed or timed-out driver), a failure in another step or
-# in the step's setup, or a failure at that check in other words.
 control_verdict() {
   local proof=$1 status=$2 failure own="^FAIL $control_step: $control_failure"
   counted=$(grep -c "^   assert $control_step: " "$proof" 2>/dev/null || true)
@@ -326,23 +110,158 @@ control_verdict() {
   return 1
 }
 
-# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
-# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
-# on PATH otherwise. Both parts boot the whole daemon over the tmux runtime with a project, and its
-# boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver this run has built
-# by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening the
-# first line of `jj --version`, a build's suffix after it ignored.
-check_jj() {
-  local jj=${LEGION_JJ_PATH:-jj} said
-  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
-  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
-    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
-  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
-    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
+news_base() {
+  local remedy status=0
+  remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
+  git -C "$root" cat-file -e "$news_change^{commit}" 2>/dev/null ||
+    refuse "this clone holds no commit $news_change, the change this proof measures, so this run finds no base for part one's control or part two's base arm: $remedy"
+  git -C "$root" merge-base --is-ancestor "$news_change" HEAD || status=$?
+  case $status in
+    0) ;;
+    1) refuse "HEAD's history does not hold $news_change, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or, for part one's control alone, name its base with --base-commit <rev>" ;;
+    *) fail "git merge-base could not read whether HEAD's history holds $news_change (status $status)" ;;
+  esac
+  base_sha=$(git -C "$root" rev-parse --verify --quiet "$news_change^1^{commit}") ||
+    refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
+  note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
-# head_only_why WORD prints the why of WORD's entry of head_only, and answers 1 for a step that
-# has none, whose base arm the driver's plan of a full run makes (check_plan).
+control_compat() {
+  local tree=$1 daemon_dir seam fn source file use
+  daemon_dir=$tree/packages/daemon/internal/daemon
+  for seam in \
+    "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
+    "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
+    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
+    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
+    "seedLineRole approved-version-news-control-line-role.go.txt approved_version_news_control_line_role_live_test.go reads the role a member's promotion starts through"; do
+    read -r fn source file use <<<"$seam"
+    if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
+      note "the base's package daemon defines $fn, so the control writes no file for it"
+    else
+      cp "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
+      note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
+    fi
+  done
+  local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
+  local api_dir=$tree/packages/daemon/internal/api
+  grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
+  grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" promoted "the base lacks workflow.Engine's PromotedScope and its six-argument StartPromotedWorker" \
+      'engine\.PromotedScope\(' 'versionNewsPromotedScope(engine, ' \
+      'engine\.StartPromotedWorker\(' 'versionNewsStartPromotedWorker(engine, '
+  grep -q -E '^func \(e \*Engine\) OpenFact\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" fact "the base lacks workflow.Engine's OpenFact and SettleFact" \
+      'engine\.OpenFact\(' 'versionNewsOpenFact(engine, ' \
+      'engine\.SettleFact\(' 'versionNewsSettleFact(engine, '
+  grep -q -E '^func \(e \*Engine\) StartArchitect\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" architect "the base lacks workflow.Engine's StartArchitect" 'engine\.StartArchitect\(' 'versionNewsStartArchitect(engine, '
+  grep -q -E '^func \(s \*shim\) serve\(' "$daemon_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" serve "the base lacks the test shim's serve and serving" \
+      'c\.sh\.serve\(' 'versionNewsServe(c.sh, ' \
+      'c\.sh\.serving\.' 'versionNewsServing(c.sh).'
+  grep -q -E '^[[:space:]]+PlanRating[[:space:]]+\*int' "$api_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
+      'PlanRating: &rating, PlanReason: &reason\}' '}' \
+      '^([[:space:]]*)rating, reason := ' '\1_, _ = '
+}
+
+control_adapt() {
+  local tree=$1 seam=$2 why=$3 from to file found
+  shift 3
+  if [ "$seam" != - ]; then
+    file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
+    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
+    note "wrote $file, since $why"
+  fi
+  while [ $# -ge 2 ]; do
+    from=$1 to=$2
+    shift 2
+    found=no
+    for file in "$driver_file" "$steps_file" "$seed_file"; do
+      if grep -q -E "$from" "$tree/$file"; then
+        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
+        found=yes
+      fi
+    done
+    [ "$found" = yes ] ||
+      fail "the copied part-one files hold no $from, which the control adapts since $why: read how the head's driver reads that seam now"
+  done
+  note "adapted the copied part-one files, since $why"
+}
+
+jwt_exp() {
+  local -
+  set +x
+  local payload=${1#*.} claims
+  payload=${payload%%.*}
+  case $((${#payload} % 4)) in
+    2) payload+='==' ;;
+    3) payload+='=' ;;
+  esac
+  claims=$(tr '_-' '/+' <<<"$payload" | base64 -d 2>/dev/null) || return 1
+  [[ "$claims" =~ \"exp\":[[:space:]]*([0-9]+) ]] || return 1
+  echo "${BASH_REMATCH[1]}"
+}
+
+mint_gateway_token() {
+  local -
+  set +x
+  local token exp now header
+  if ! token=$(timeout "$gateway_mint_seconds" curl -sSf --retry 3 -H 'Metadata-Flavor: Google' \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$gateway_audience&format=full"); then
+    gateway_said="the metadata server minted no identity token for the audience $gateway_audience; curl's error, when it printed one, is above"
+    return 1
+  fi
+  if ! [[ "$token" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
+    gateway_said="the metadata server answered the audience $gateway_audience with something other than a JWT"
+    return 1
+  fi
+  if ! exp=$(jwt_exp "$token"); then
+    gateway_said="the identity token the metadata server minted for the audience $gateway_audience holds no exp claim"
+    return 1
+  fi
+  printf -v now '%(%s)T' -1
+  if [ $((exp - now)) -le "$gateway_keep_seconds" ]; then
+    gateway_said="the identity token the metadata server minted for the audience $gateway_audience has $((exp - now)) seconds left, $gateway_keep_seconds or less"
+    return 1
+  fi
+  if ! (umask 077 && printf '%s' "$token" >"$key_file.new") || ! mv -f "$key_file.new" "$key_file"; then
+    gateway_said="the identity token could not be written to $key_file"
+    return 1
+  fi
+  header=${token%%.*}
+  grep -qxF -e "$header" "$gateway_tree/headers" 2>/dev/null || printf '%s\n' "$header" >>"$gateway_tree/headers"
+  gateway_exp=$exp
+}
+
+refresh_gateway_token() {
+  local pause now sleeper=''
+  trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
+  while :; do
+    printf -v now '%(%s)T' -1
+    if [ -n "$gateway_said" ]; then
+      pause=$gateway_retry_seconds
+    else
+      pause=$((gateway_exp - now - gateway_keep_seconds))
+    fi
+    [ "$pause" -gt 0 ] || pause=1
+    sleep "$pause" >/dev/null 2>&1 &
+    sleeper=$!
+    wait "$sleeper" || :
+    kill -0 "$$" 2>/dev/null || exit 0
+    gateway_said=''
+    if mint_gateway_token; then
+      printf -v now '%(%s)T' -1
+      note "the identity token for the audience $gateway_audience was minted again at $(date -u +%Y-%m-%dT%H:%M:%SZ) into $key_file (not printed), with $((gateway_exp - now)) seconds left"
+    else
+      printf -v now '%(%s)T' -1
+      note "the identity token for the audience $gateway_audience was not minted again at $(date -u +%Y-%m-%dT%H:%M:%SZ): $gateway_said; the token in $key_file has $((gateway_exp - now)) seconds left, and the next try is in $gateway_retry_seconds s" >&2
+    fi
+  done
+}
+
 head_only_why() {
   local entry
   for entry in "${head_only[@]}"; do
@@ -354,12 +273,6 @@ head_only_why() {
   return 1
 }
 
-# A plan is part two's driver's lines `plan step <word> <name> <arm>…`, one for each step it makes,
-# in the order it makes them, and `plan runs <n>`, how many runs each arm makes of each step
-# (sessionsPick.plan in the driver's step table). plan_words PLAN prints the word of each step of
-# the plan PLAN, in its order, one a line; plan_step PLAN WORD prints the name of WORD's step and
-# each arm PLAN makes it in, `<name> <arm>…`, and nothing for a step PLAN does not make; plan_runs
-# PLAN prints its count of runs.
 plan_words() {
   local tag kind word rest
   while read -r tag kind word rest; do
@@ -379,15 +292,6 @@ plan_runs() {
   done <<<"$1"
 }
 
-# driver_plan DRIVER STEP ARM RUNS prints the plan part two's driver DRIVER makes of the pick that
-# APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS name as STEP,
-# ARM and RUNS, each empty for none: the `plan …` lines its one test of part two prints under
-# -part-two-plan, which makes no run. The test runs with no LEGION_TEST_PG_DSN, so the binary makes
-# no database. A pick the driver refuses (its line `plan refused: <why>`) is the caller's input,
-# refused with exit 2 in the driver's words. A driver that fails otherwise, or prints a plan of no
-# step, a step of no arm or of an arm other than head and base, or no count of runs, fails the run.
-# Its caller reads the plan through a command substitution, whose failure ends the run under
-# set -e with the status of the refusal or the failure here.
 driver_plan() {
   local out status=0 refused plan tag kind word name arms arm steps=0 runs=''
   out=$(env -u LEGION_TEST_PG_DSN APPROVED_VERSION_NEWS_STEP="$2" APPROVED_VERSION_NEWS_ARM="$3" \
@@ -422,11 +326,6 @@ driver_plan() {
   echo "$plan"
 }
 
-# check_plan fails the run, naming the step, where the driver's plan of a full run (full_plan) and
-# head_only disagree: a step the plan makes in the head arm alone that head_only holds no
-# measurement for, whose control would be gone with nothing to say why; a step the plan makes in
-# both arms that head_only holds a measurement for, whose control the last line would print as
-# retired where it can bite; and an entry of head_only for a step the plan does not make.
 check_plan() {
   local word name arms entry
   for word in $(plan_words "$full_plan"); do
@@ -445,9 +344,6 @@ check_plan() {
   done
 }
 
-# part_two_deadline prints the driver's deadline for part two, a Go duration: part_two_minutes for
-# each run this run's plan (part_two_plan) makes, its count of runs in each arm of each step, and
-# part_two_setup_minutes more.
 part_two_deadline() {
   local word name arms list armed=0
   for word in $(plan_words "$part_two_plan"); do
@@ -458,11 +354,6 @@ part_two_deadline() {
   echo "$((armed * $(plan_runs "$part_two_plan") * part_two_minutes + part_two_setup_minutes))m"
 }
 
-# pick_said prints what a run that picks part two's runs made of a full run, which opens its part
-# of the last line: that it is a partial run; the pick, by each variable it set; each step and arm
-# the driver's plan of a full run (full_plan) makes and this run's plan (part_two_plan) does not;
-# and this run's count of runs of each arm, where it is not a full run's. The plan check prints it
-# once, into picked.
 pick_said() {
   local said="a partial run picked by" word name arms arm made left='' runs full
   [ -z "$pick_step" ] || said="$said APPROVED_VERSION_NEWS_STEP=$pick_step"
@@ -481,18 +372,6 @@ pick_said() {
   echo "$said"
 }
 
-# part_two_step PROOF WORD reads the `run <step> <arm> <n>: <outcome> …` lines of WORD's step in
-# part two's driver output PROOF, for each arm this run's plan (part_two_plan) makes the step in,
-# each of which the driver ran as many times as the plan says. A PASS or FAIL run reached the
-# step's assertion, and it counts for its arm. A SETUP run stopped before the assertion, and a
-# HARNESS run is a fault of the harness before or after it. Neither counts, and each is noted by
-# its line. A line of an arm the plan does not make the step in is not read. It sets step_said,
-# the step's part of the last line: WORD, each arm's passed runs of those that reached the
-# assertion, the runs not counted, and the control's verdict. The control bites only when a base
-# run failed at its assertion. A step that runs in the head arm alone has none: a step of
-# head_only in a run that picks no arm says why (head_only_why), and a step whose base arm the
-# pick left out says so. It also sets head_missed: each head run that did not reach its assertion
-# and pass, by its line, each after `; `.
 part_two_step() {
   local proof=$1 word=$2 step arms runs arm lines ran passed failed line count counts='' base_ran=0 base_passed=0 base_failed=0 why
   head_missed=''
@@ -587,10 +466,6 @@ if [ -n "$control" ]; then
     refuse "the negative control is part one's and runs part one alone: --part both does not go with --control or --base-commit"
   parts=one
 fi
-# The pick of part two's runs, which the driver reads from the same three variables: the plan check
-# reads what the pick makes from the driver's plan of it (driver_plan), and the driver refuses a
-# value that names no step, no arm or no count. Only a run of part two has runs to pick. pick is
-# the three together, empty for a run that picks none.
 pick_step=${APPROVED_VERSION_NEWS_STEP:-} pick_arm=${APPROVED_VERSION_NEWS_ARM:-} pick_runs=${APPROVED_VERSION_NEWS_RUNS:-}
 pick=$pick_step$pick_arm$pick_runs
 [ -z "$pick" ] || [ "$parts" = both ] ||
@@ -599,28 +474,22 @@ for tool in go git tar awk python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 check_jj
-[ -n "${LEGION_TEST_PG_DSN:-}" ] ||
+[ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-# require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
-# these three. The lib's prerequisites reads the DSN again, inside the run it makes.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-# A caller's own model key reaches nothing the run starts, in either part: no build, no Dispatch
-# and no daemon holds it, and part two's driver reads the key file and gives the key to each pane
-# alone.
 unset ANTHROPIC_API_KEY
-require_loopback_dsn db_host LEGION_TEST_PG_DSN "$LEGION_TEST_PG_DSN" "this run creates and drops databases there" ||
+require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
 note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
-# The base is read only by a run that uses it: the control, and part two's base arm.
 base_sha=''
 if [ -n "$control" ] || [ "$parts" = both ]; then
-  if [ -z "$base_commit" ]; then
-    base_commit=$(git -C "$root" merge-base HEAD origin/main 2>/dev/null) ||
-      refuse "no merge base of HEAD and origin/main, the base the control and part two's base arm run against: fetch main, or name the control's base with --base-commit <rev>"
+  if [ -n "$base_commit" ]; then
+    base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
+      refuse "the base '$base_commit' names no commit of $root"
+    note "the base: $base_sha"
+  else
+    news_base
   fi
-  base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
-    refuse "the base '$base_commit' names no commit of $root"
-  note "the base: $base_sha"
 fi
 for entry in "${part_one_checks[@]}"; do
   expected=$((expected + ${entry##*:}))
@@ -643,22 +512,40 @@ if [ "$parts" = both ]; then
   [ -x "$LEGION_OMP_PATH" ] || refuse "LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file"
   [ -n "${ANTHROPIC_BASE_URL:-}" ] || refuse "ANTHROPIC_BASE_URL is required: it names the model gateway part two's sessions reach"
   key_file=${APPROVED_VERSION_NEWS_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
-  [ -r "$key_file" ] && [ -s "$key_file" ] ||
-    refuse "the model key file $key_file is not a readable file with a key in it: part two's sessions run their turns on it (APPROVED_VERSION_NEWS_MODEL_KEY_FILE names another)"
+  if [ -r "$key_file" ] && [ -s "$key_file" ]; then
+    key_said="model key file $key_file (read by the driver, never printed)"
+  else
+    gateway_audience=${APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE:-}
+    [ -n "$gateway_audience" ] ||
+      refuse "the model key file $key_file is not a readable file with a key in it, and APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names no audience of the pod's identity token to run on in its place: part two's sessions run their turns on one of the two (APPROVED_VERSION_NEWS_MODEL_KEY_FILE names another key file; APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names the audience the cluster model gateway takes, and mints the token in a pod the gateway lets in so)"
+    case "$gateway_audience" in
+      *[!A-Za-z0-9._~:/-]*)
+        refuse "APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE holds a character other than letters, digits and ._~:/-, which the metadata server's URL would need escaped"
+        ;;
+    esac
+    command -v curl >/dev/null || fail "curl is not on PATH: it mints the pod's identity token from the metadata server"
+    key_said="the pod's identity token for the audience $gateway_audience in place of a key, since the model key file $key_file holds none (minted below, read by the driver, never printed)"
+  fi
   command -v bun >/dev/null || fail "bun is not on PATH: part two packs the two plugins with it"
-  [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/daemon/internal/prompts/roles)" ] ||
-    refuse "the base $base_sha holds no packages/daemon/internal/prompts/roles, so part two has no base prompts"
-  note "part two against the base $base_sha's prompts, Oh My Pi $LEGION_OMP_PATH, model key file $key_file (read by the driver, never printed)"
+  [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" "$prompts_dir/roles")" ] ||
+    refuse "the base $base_sha holds no $prompts_dir/roles, so part two has no base prompts"
+  note "part two against the base $base_sha's prompts, Oh My Pi $LEGION_OMP_PATH, $key_said"
 fi
 note "parts: $parts; evidence: $version_news_evidence"
 pass
 
-# Part two's plan is its driver's: the plan check builds the driver from this checkout
-# (build_daemon_driver), the one build both parts run (plan_driver), and reads the driver's plan
-# of a full run and, for a run that picks, of its pick (driver_plan) before part one runs, so that
-# a pick the driver refuses costs no part one. It holds head_only to the plan of a full run
-# (check_plan), and counts the driver's deadline from this run's plan. A run of part one alone has
-# no plan check: the lib builds part one's driver from the build tree (plan_driver empty).
+if [ -n "$gateway_audience" ]; then
+  begin gateway-token
+  gateway_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-gateway.XXXXXXXX")
+  key_file=$gateway_tree/key
+  mint_gateway_token || fail "$gateway_said"
+  refresh_gateway_token &
+  gateway_refresher=$!
+  printf -v now '%(%s)T' -1
+  note "the pod's identity token for the audience $gateway_audience, minted into $key_file (not printed), has $((gateway_exp - now)) seconds left; the refresher (pid $gateway_refresher) mints the next once it has $gateway_keep_seconds left"
+  pass
+fi
+
 plan_driver=''
 picked=''
 if [ "$parts" = both ]; then
@@ -693,17 +580,10 @@ if [ -n "$control" ]; then
   done
   build_tree=$base_tree
   note "$base_sha extracted into $base_tree, with this checkout's $driver_file, $steps_file and $seed_file"
+  control_compat "$base_tree"
   pass
 fi
 
-# Part one is lib/live-daemon-proof.sh's run, in a subshell of its own so that its failure is this
-# script's to read rather than its exit: the lib, sourced from this checkout, runs the driver the
-# plan check built (plan_driver) in a run of both parts, whose build tree is this checkout, and
-# otherwise builds the driver from the build tree's packages/daemon; the driver builds Dispatch
-# from the tree LEGION_E2E_REPO_ROOT names. Its own transcript and logs go in a fresh part-one.*
-# directory of the evidence directory, so no proof.log an earlier run left there is read as this
-# run's. The lib names its checks in the subshell alone, so this one is named part-one here for
-# the last line of a run that ends in it.
 part_one=$(mktemp -d "$version_news_evidence/part-one.XXXXXX")
 check=part-one
 set +e
@@ -716,7 +596,6 @@ set +e
 part_one_status=$?
 set -e
 proof=$part_one/proof.log
-# The lib's refusal of an input of the caller's is this script's, with its status.
 [ "$part_one_status" -ne 2 ] || exit 2
 
 if [ -z "$control" ]; then
@@ -754,10 +633,8 @@ if [ "$parts" = one ]; then
   exit 0
 fi
 
-# Part two is the lib's run too, over this checkout and of the driver the plan check built, with
-# the base commit's prompt files extracted for its base arm into a scratch directory of their own.
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" packages/daemon/internal/prompts/roles packages/daemon/internal/prompts/go |
+git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
 part_two=$(mktemp -d "$version_news_evidence/part-two.XXXXXX")
 check=part-two
@@ -773,20 +650,19 @@ set -e
 proof=$part_two/proof.log
 [ "$part_two_status" -ne 2 ] || exit 2
 
-# The key's first 8 characters, counted in every file the run kept and printed nowhere: grep reads
-# them from a pipe, and only the count of matches leaves it.
 begin key-leak
-key=$(<"$key_file")
-leaks=$({ grep -rFoa -f <(printf '%s\n' "${key:0:8}") "$version_news_evidence" || true; } | wc -l)
-unset key
-note "the key's first 8 characters occur $leaks times in $version_news_evidence"
-[ "$leaks" -eq 0 ] || fail "the model key's first 8 characters are in the evidence directory $leaks times"
+if [ -n "$gateway_audience" ]; then
+  leaks=$({ grep -rFoa -f "$gateway_tree/headers" "$version_news_evidence" || true; } | wc -l)
+  note "the headers of the identity tokens the run minted occur $leaks times in $version_news_evidence"
+  [ "$leaks" -eq 0 ] || fail "the header of an identity token the run minted is in the evidence directory $leaks times"
+else
+  leaks=$(key_leaks "$key_file" "$version_news_evidence") ||
+    fail "the key-leak check could not read the model key file $key_file"
+  note "the model key's first 8 characters, or its header where it is a JWT, occur $leaks times in $version_news_evidence"
+  [ "$leaks" -eq 0 ] || fail "the model key is in the evidence directory $leaks times"
+fi
 pass
 
-# A run that picks part two's runs is a measurement, a partial run, and never c-live's pass: its
-# part of the last line opens with the pick and what it left out of a full run (picked, which the
-# plan check made with pick_said), and, once every head run the pick makes reached its assertion
-# and passed, its verdict is MEASURED.
 begin part-two
 head_short=''
 for word in $(plan_words "$part_two_plan"); do

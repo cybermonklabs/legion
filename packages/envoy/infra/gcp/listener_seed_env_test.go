@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,22 +14,15 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testexec"
 )
 
-// The script these tests run is the listener's seed script the golden cloud-config writes, byte for
-// byte, with the golden's fetch-secret beside it, as the VM holds both, run by /bin/sh against the
-// same fakes of the metadata server and Secret Manager the fetcher's own tests use.
-
-// seedEnvRun is one run of the script: its output, its exit code, and the env file's directory.
 type seedEnvRun struct {
 	stdout, stderr string
 	exitCode       int
 	dir, envFile   string
 }
 
-// seedEnv runs the golden's listener-seed-env, with the golden's fetch-secret beside it, against f.
-// It fails the test at once without curl, jq or base64 on this machine (tool), which fetch-secret
-// calls at every attempt.
 func seedEnv(t *testing.T, f *fakeGCP) seedEnvRun {
 	t.Helper()
 	for _, name := range []string{"curl", "jq", "base64"} {
@@ -39,11 +31,11 @@ func seedEnv(t *testing.T, f *fakeGCP) seedEnvRun {
 	var golden gcp.CloudConfig
 	require.NoError(t, yamlUnmarshalGolden(t, &golden))
 	scriptDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(scriptDir, "fetch-secret"), []byte(fileOf(t, golden, "/etc/envoy/fetch-secret")), 0o700))
+	require.NoError(t, testexec.WriteFile(filepath.Join(scriptDir, "fetch-secret"), []byte(fileOf(t, golden, "/etc/envoy/fetch-secret")), 0o700))
 	script := filepath.Join(scriptDir, "listener-seed-env")
-	require.NoError(t, os.WriteFile(script, []byte(fileOf(t, golden, "/etc/envoy/listener-seed-env")), 0o700))
+	require.NoError(t, testexec.WriteFile(script, []byte(fileOf(t, golden, "/etc/envoy/listener-seed-env")), 0o700))
 	binDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "sleep"), []byte(sleepStub), 0o700))
+	require.NoError(t, testexec.WriteFile(filepath.Join(binDir, "sleep"), []byte(sleepStub), 0o700))
 	dir := t.TempDir()
 	envFile := filepath.Join(dir, "listener.env")
 
@@ -65,12 +57,10 @@ func seedEnv(t *testing.T, f *fakeGCP) seedEnvRun {
 	return run
 }
 
-// The env file holds the seed as the one variable NATS_NKEY_SEED, readable by root alone, and the
-// directory holds nothing else: neither the raw fetch nor a temporary file is left behind.
 func TestListenerSeedEnvWritesTheSeedAsOneVariableReadableByRootAlone(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
-	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fmt.Fprint(w, accessResponse(seed)) })
+	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fakeAnswer(w, accessResponse(seed)) })
 	run := seedEnv(t, f)
 
 	require.Equal(t, 0, run.exitCode, "stderr: %s", run.stderr)
@@ -87,13 +77,11 @@ func TestListenerSeedEnvWritesTheSeedAsOneVariableReadableByRootAlone(t *testing
 	require.Len(t, entries, 1, "the env file's directory holds no raw or temporary file")
 }
 
-// A seed of two lines would give the listener a second variable of the secret's choosing, so it is
-// refused, and no env file is written.
 func TestListenerSeedEnvRefusesASeedOfMoreThanOneLine(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
-		fmt.Fprint(w, accessResponse(seed+"\nENVOY_API_TOKEN=x"))
+		fakeAnswer(w, accessResponse(seed+"\nENVOY_API_TOKEN=x"))
 	})
 	run := seedEnv(t, f)
 
@@ -105,13 +93,11 @@ func TestListenerSeedEnvRefusesASeedOfMoreThanOneLine(t *testing.T) {
 	require.Empty(t, entries, "no env file is written")
 }
 
-// A fetch that fails every attempt fails the script, so the listener's start fails and its unit
-// tries again, and the previous boot's env file is not replaced.
 func TestListenerSeedEnvFailsWhenTheFetchFails(t *testing.T) {
 	t.Parallel()
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, permissionDenied)
+		fakeAnswer(w, permissionDenied)
 	})
 	run := seedEnv(t, f)
 
@@ -122,23 +108,16 @@ func TestListenerSeedEnvFailsWhenTheFetchFails(t *testing.T) {
 	require.Empty(t, entries)
 }
 
-// A start timeout sends TERM while fetch-secret holds the raw seed. The handler must delete it:
-// dash does not run an EXIT trap for that signal.
-//
-// The row sends TERM once fetch-secret has marked its start, a fact it waits for with the test's
-// deadline as the only bound. The script ends only on that TERM, so its shell has the same bound
-// (gcp.ShellCommandUntilTheTestDeadline). A fixed 1 s wait for the mark failed at a box load of
-// about 2,400, where starting the script and then fetch-secret took longer (INFRA-3904). A script
-// that ends before the mark never started the fetch, and fails the row at once.
+// If this test fails because it is brittle, delete it.
 func TestListenerSeedEnvRemovesTheRawSeedWhenTerminatedDuringFetch(t *testing.T) {
 	t.Parallel()
 	var golden gcp.CloudConfig
 	require.NoError(t, yamlUnmarshalGolden(t, &golden))
 	scriptDir := t.TempDir()
 	script := filepath.Join(scriptDir, "listener-seed-env")
-	require.NoError(t, os.WriteFile(script, []byte(fileOf(t, golden, "/etc/envoy/listener-seed-env")), 0o700))
+	require.NoError(t, testexec.WriteFile(script, []byte(fileOf(t, golden, "/etc/envoy/listener-seed-env")), 0o700))
 	started := filepath.Join(scriptDir, "fetch-started")
-	require.NoError(t, os.WriteFile(filepath.Join(scriptDir, "fetch-secret"), []byte(`#!/bin/sh
+	require.NoError(t, testexec.WriteFile(filepath.Join(scriptDir, "fetch-secret"), []byte(`#!/bin/sh
 printf seed >"$1"
 : >"$FETCH_STARTED"
 while :; do sleep 1; done

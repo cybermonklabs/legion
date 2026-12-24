@@ -1,6 +1,3 @@
-// edge_audience_test.go holds which of a broker's addresses a stored session request is read
-// back by: the origin of its own address in any spelling, and never its edge's, since the edge
-// opens machine logins and nothing else (record.VerifyStoredRequestObject).
 package requests
 
 import (
@@ -19,10 +16,11 @@ const edgeAddress = "https://secrets.edge.example"
 // The named revert: take the edge address for a record of every kind in
 // record.VerifyStoredRequestObject, and the request is listed.
 func TestASessionRequestSignedForTheEdgeIsAnotherBrokers(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	m.Audience = edgeAddress
-	stale, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of the edge", "DEEL_API_KEY"), "")
+	stale, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked of the edge", "DEEL_API_KEY"), "")
 	m.Audience = testAudience
 	if err != nil || stale.State != "pending" || stale.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) signed for %s = %+v, %v; want a pending request with a record", edgeAddress, stale, err)
@@ -32,7 +30,7 @@ func TestASessionRequestSignedForTheEdgeIsAnotherBrokers(t *testing.T) {
 	if err != nil || len(listed) != 0 {
 		t.Fatalf("PendingForApprover(%s) = %+v, %v; want nothing: a session's request signed for the edge is no request of this broker", approver, listed, err)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
 	if err != nil || again.ID == stale.ID || again.Coalesced || again.State != "pending" {
 		t.Fatalf("Create(DEEL_API_KEY) again = %+v, %v; want a new pending request, not coalesced onto %s", again, err, stale.ID)
 	}
@@ -47,10 +45,11 @@ func TestASessionRequestSignedForTheEdgeIsAnotherBrokers(t *testing.T) {
 // The named revert: compare a stored record's aud with the broker's address as text, and the
 // record is left out.
 func TestARecordSignedForAnySpellingOfTheBrokersOriginIsListed(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	m.Audience = "https://secrets.internal.example:443"
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "asked with the default port", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked with the default port", "DEEL_API_KEY"), "")
 	m.Audience = "https://secrets.internal.example"
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want a pending request with a record", req, err)

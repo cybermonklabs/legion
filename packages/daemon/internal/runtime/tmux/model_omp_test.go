@@ -11,39 +11,23 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A pane that resumes the session its claim recorded runs the model the operator's settings put
-// on the `default` role, not the one that session saved: the pane's command carries `--model
-// @default`, and @default is Oh My Pi's own name for that role. Measured on the pinned binary: a
-// session saved on one model, the profile's `modelRoles.default` moved to another, and the pane's
-// own command answering with the profile's current model. The same command with the flag taken
-// out is the control, and reports the saved model instead.
-//
-// **The control runs first, and it must.** A resume carrying a role alias writes a
-// `model_change` of its own into the session it resumed, naming what the role resolved to
-// (upstream oh-my-pi #18534, in the fork from 18.18.6; through 18.16.0 it wrote nothing). So the
-// flagged arm leaves the session pinned to `operator/configured`, and a control run after it
-// would read that back and measure nothing but the arm before it. Run before the flagged arm,
-// the control reads the pin the saving turn wrote, which is the only thing it was ever asking
-// about, and it reads the same on either build.
-//
-// The resumes leave the session's earlier bytes alone and add no second file. That is worth
-// checking but explains nothing about role resolution: the flag rides every launch because the
-// operator's current role is resolved per launch (TestInnerCommand).
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		testbin.AnthropicAnswer(w, "saved", "ok")
+		modelfake.WriteAnthropicText(w, "saved", "ok")
 	}))
 	defer server.Close()
 	testbin.OMPHome(t, omp, home)
@@ -65,8 +49,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		return out.String(), errOut.String(), err
 	}
 
-	// A session of the profile's own, saved on operator/saved: print mode answers one short turn
-	// through the test's provider and writes the file the pane resumes below.
 	if stdout, stderr, err := run(shellprefix.Word(omp)+" -p 'Reply ok.'", ""); err != nil {
 		t.Fatalf("saving a session: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
 	}
@@ -83,7 +65,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		t.Fatalf("the saved session names no model_change on operator/saved:\n%s", before)
 	}
 
-	// The operator moves the role, as apply.sh does for a running deployment's next pods.
 	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("modelRoles:\n  default: operator/configured\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -95,11 +76,8 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 	if want := []string{"-e", runtime.SessionExclusiveVariable + "=1"}; err != nil || !slices.Equal(pairs, want) {
 		t.Fatalf("Launch = %q, %v; want the resumed pane's one pair %q", pairs, err, want)
 	}
-	// Every resume below runs in the resumed pane's environment, its one pair included.
 	environ = append(environ, pairs[1])
 
-	// The control, and it runs first: the same command with the flag taken out reads the session's
-	// own pin, which at this point is the one the saving turn wrote and nothing else.
 	without := strings.Replace(inner, " --model @default", "", 1)
 	if without == inner {
 		t.Fatalf("the pane's command carries no --model @default: %s", inner)
@@ -115,8 +93,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		t.Errorf("after the plain control, recorded model changes = %q, want %q", got, want)
 	}
 
-	// The pane's own command, which carries the flag: it answers on the profile's role whatever
-	// the session was pinned to.
 	stdout, stderr, err := run(inner, `{"type":"get_state","id":"1"}`+"\n")
 	if err != nil {
 		t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", inner, err, stdout, stderr)
@@ -128,8 +104,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		t.Errorf("after the role-alias resume, recorded model changes = %q, want %q", got, want)
 	}
 
-	// Moving the role back cannot recover the old pin: a later plain resume reads the role-alias
-	// resume's durable replacement.
 	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("modelRoles:\n  default: operator/saved\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -150,5 +124,44 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 	}
 	if files := testbin.SessionFiles(t, sessions); !slices.Equal(files, saved) {
 		t.Errorf("the profile holds %q after the resumes, want the one session file %q", files, saved)
+	}
+}
+
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
+func TestAPaneNamingItsRolesModelRunsThatModel(t *testing.T) {
+	omp := testbin.OMP(t)
+	dir := testbin.OMPDir(t)
+	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testbin.OMPHome(t, omp, home)
+	testbin.WriteOMPProfile(t, home,
+		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
+			"    apiKey: unused\n    models:\n      - id: role-default\n        name: Role default\n      - id: checker\n        name: Checker\n",
+		"modelRoles:\n  default: operator/role-default\n")
+	if err := os.WriteFile(filepath.Join(dir, "role.md"), []byte("The test's role prompt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := Host{StateDir: dir}
+	for _, tc := range []struct{ model, want string }{
+		{"", "operator/role-default"},
+		{"operator/checker", "operator/checker"},
+	} {
+		spec := runtime.SpawnSpec{Claim: "legion-omp-legion-43-checker", Model: tc.model,
+			Prompt: runtime.PromptParts{RolePromptPaths: []string{filepath.Join(dir, "role.md")}}}
+		inner, _, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, host, writeLaunchPrompt(t, spec, host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(testwait.Context(t), shell, "-c", inner)
+		var out, errOut bytes.Buffer
+		cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = work, testbin.OMPEnviron(home), strings.NewReader(`{"type":"get_state","id":"1"}`+"\n"), &out, &errOut
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", inner, err, out.String(), errOut.String())
+		}
+		if got := testbin.StateModel(t, out.String()); got != tc.want {
+			t.Errorf("the pane of a spec naming the model %q runs %s, want %s\nstderr: %s", tc.model, got, tc.want, errOut.String())
+		}
 	}
 }

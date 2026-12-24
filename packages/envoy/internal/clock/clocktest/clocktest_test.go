@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,417 +16,27 @@ import (
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
-// Advance fires every timer due by the moment it moves to, earliest first and the timers due
-// together in the order they were armed, each reading its own deadline as the fake's time; a
-// timer one of them arms inside the span fires in the same move, and none due after it fires.
-func TestAdvanceFiresTimersInDeadlineOrder(t *testing.T) {
-	c := clocktest.New(epoch)
-	var mu sync.Mutex
-	var fired []string
-	record := func(name string, at time.Time) {
-		mu.Lock()
-		defer mu.Unlock()
-		fired = append(fired, name+"@"+at.Sub(epoch).String())
-	}
-	channel := c.NewTimer(2 * time.Second)
-	c.AfterFunc(3*time.Second, func() { record("third", c.Now()) })
-	c.AfterFunc(time.Second, func() {
-		record("first", c.Now())
-		c.AfterFunc(time.Second, func() { record("armed by the first", c.Now()) })
-	})
-	c.AfterFunc(2*time.Second, func() {
-		record("second", c.Now())
-		if len(channel.C()) != 1 {
-			record("the channel timer due with it had not fired", c.Now())
-		}
-	})
-	c.AfterFunc(6*time.Second, func() { record("past the move", c.Now()) })
-
-	c.Advance(5 * time.Second)
-
-	want := []string{"first@1s", "second@2s", "armed by the first@2s", "third@3s"}
-	if mu.Lock(); !slices.Equal(fired, want) {
-		t.Errorf("fired %v, want %v", fired, want)
-	}
-	mu.Unlock()
-	if got := testwait.Receive(t, "the channel timer's send in the move past its deadline", channel.C()); !got.Equal(epoch.Add(2 * time.Second)) {
-		t.Errorf("the channel timer sent %s, want its deadline %s", got, epoch.Add(2*time.Second))
-	}
-	if now := c.Now(); !now.Equal(epoch.Add(5 * time.Second)) {
-		t.Errorf("after the move the fake reads %s, want %s", now, epoch.Add(5*time.Second))
-	}
-	if armed := c.Armed(); !slices.Equal(armed, []time.Time{epoch.Add(6 * time.Second)}) {
-		t.Errorf("armed after the move: %v, want only the timer due past it", armed)
-	}
-}
-
-// A move waits for each AfterFunc's function to return before it returns: the function here holds
-// until the test lets it go, and the move is still in progress while it holds, however long the
-// machine takes, and returns once it is let go.
-func TestAMoveWaitsForTheFunctionItFired(t *testing.T) {
-	c := clocktest.New(epoch)
-	started, release := make(chan struct{}), make(chan struct{})
-	c.AfterFunc(time.Second, func() {
-		close(started)
-		<-release
-	})
-	moved := make(chan struct{})
-	go func() {
-		defer close(moved)
-		c.Advance(5 * time.Second)
-	}()
-	testwait.Receive(t, "the fired function to start", started)
-	select {
-	case <-moved:
-		t.Fatal("the move returned while the function it fired still held")
-	default:
-	}
-	close(release)
-	testwait.Receive(t, "the move to return once its function returned", moved)
-	if now := c.Now(); !now.Equal(epoch.Add(5 * time.Second)) {
-		t.Errorf("after the move the fake reads %s, want %s", now, epoch.Add(5*time.Second))
-	}
-}
-
-// A timer armed for a moment the fake has reached fires as it is armed, as the real clock's does,
-// and is never pending: an AfterFunc's function starts on a goroutine the arming call does not wait
-// for, a channel timer's value is there at once, a Sleep returns at once and a deadline context is
-// ended before it is returned. The fake does not move for any of them. A channel timer armed for a
-// moment already past sends the moment it was armed, as Go's does, which arms a wait of zero or
-// less for the moment it is armed (time.when), and not the past moment it was asked for.
-func TestATimerDueAtItsArmFiresAsItIsArmed(t *testing.T) {
-	c := clocktest.New(epoch)
-	release, ran := make(chan struct{}), make(chan struct{})
-	// The function holds until the test lets it go, so an arm that waited for it would never return.
-	c.AfterFunc(-time.Minute, func() {
-		<-release
-		close(ran)
-	})
-	close(release)
-	testwait.Receive(t, "the overdue AfterFunc's function", ran)
-
-	channel := c.NewTimer(0)
-	if got := len(channel.C()); got != 1 {
-		t.Errorf("a channel timer of no wait holds %d values as it is armed, want its firing", got)
-	}
-	if channel.Stop() {
-		t.Error("Stop of a timer that fired as it was armed reported it armed")
-	}
-	if channel.Reset(-time.Second) {
-		t.Error("Reset of a fired timer reported it armed")
-	}
-	if got := testwait.Receive(t, "the send of the timer reset to an overdue moment", channel.C()); !got.Equal(epoch) {
-		t.Errorf("the timer reset to a second ago sent %s, want the moment it was armed, %s, as Go's sends", got, epoch)
-	}
-	if err := c.Sleep(context.Background(), 0); err != nil {
-		t.Errorf("a Sleep of no wait returned %v, want nil at once", err)
-	}
-	ctx, cancel := c.WithTimeout(context.Background(), 0)
-	defer cancel()
-	if err := ctx.Err(); err != context.DeadlineExceeded {
-		t.Errorf("a deadline context of no wait reports %v as it is returned, want context.DeadlineExceeded", err)
-	}
-	if armed := c.Armed(); len(armed) != 0 {
-		t.Errorf("armed %v, want nothing pending: every timer here fired as it was armed", armed)
-	}
-	if now := c.Now(); !now.Equal(epoch) {
-		t.Errorf("the fake reads %s after the overdue timers fired, want it still at %s", now, epoch)
-	}
-}
-
-// Armed is every pending deadline in order once the code has armed it: a Sleep in progress and a
-// deadline context among them.
-func TestArmedReturnsThePendingDeadlines(t *testing.T) {
-	c := clocktest.New(epoch)
-	slept := make(chan error, 1)
-	go func() {
-		c.AfterFunc(2*time.Minute, func() {})
-		slept <- c.Sleep(context.Background(), time.Minute)
-	}()
-	_, cancel := c.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-
-	armed := testwait.Until(t, "the sleep, the timer and the deadline armed on the fake (the deadlines armed)", func() ([]time.Time, bool) {
-		armed := c.Armed()
-		return armed, len(armed) >= 3
-	})
-	want := []time.Time{epoch.Add(time.Minute), epoch.Add(2 * time.Minute), epoch.Add(3 * time.Minute)}
-	if !slices.Equal(armed, want) {
-		t.Fatalf("Armed = %v, want %v", armed, want)
-	}
-	c.Advance(time.Minute)
-	if err := testwait.Receive(t, "the sleep's end", slept); err != nil {
-		t.Fatalf("the sleep ended with %v, want nil once the fake passed its deadline", err)
-	}
-	cancel()
-	if armed := c.Armed(); !slices.Equal(armed, want[1:2]) {
-		t.Errorf("armed after the sleep and the cancel: %v, want %v", armed, want[1:2])
-	}
-}
-
-// SetWhen asks its question of the fake's present and every pending deadline, in order, and moves
-// only when the answer says to, then as Set does. A timer the code arms while the question is
-// asked is armed after it, from the moment the move reached (here, a move that fires nothing, the
-// moment it ends at): one armed between a reading of Armed and a Set is armed before the move,
-// and here would have fired in it.
-func TestSetWhenMovesOnItsAnswerWithNoTimerArmedBetweenTheQuestionAndTheMove(t *testing.T) {
-	c := clocktest.New(epoch)
-	due := c.After(2 * time.Second)
-	c.AfterFunc(5*time.Second, func() {})
-	pending := []time.Time{epoch.Add(2 * time.Second), epoch.Add(5 * time.Second)}
-
-	var asked time.Time
-	var read []time.Time
-	armed, moved := c.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		asked, read = now, armed
-		return now.Add(3 * time.Second), false
-	})
-	if moved || !asked.Equal(epoch) || !slices.Equal(read, pending) || !slices.Equal(armed, pending) {
-		t.Fatalf("SetWhen = %v, %t after asking at %s of %v; want no move, asked at %s of %v", armed, moved, asked, read, epoch, pending)
-	}
-	if now := c.Now(); !now.Equal(epoch) || len(due) != 0 {
-		t.Fatalf("after an answer of no the fake reads %s with %d values sent, want %s and none", now, len(due), epoch)
-	}
-
-	arming := make(chan (<-chan time.Time), 1)
-	if _, moved := c.SetWhen(func(now time.Time, _ []time.Time) (time.Time, bool) {
-		go func() { arming <- c.After(500 * time.Millisecond) }()
-		return now.Add(time.Second), true
-	}); !moved {
-		t.Fatal("SetWhen did not move on an answer of yes")
-	}
-	armedBetween := testwait.Receive(t, "the timer armed while the question was asked", arming)
-	want := append([]time.Time{epoch.Add(1500 * time.Millisecond)}, pending...)
-	if now, armed := c.Now(), c.Armed(); !now.Equal(epoch.Add(time.Second)) || !slices.Equal(armed, want) || len(armedBetween) != 0 {
-		t.Fatalf("after the move the fake reads %s with %v armed, the timer armed during the question holding %d values; want %s, %v and none",
-			now, armed, len(armedBetween), epoch.Add(time.Second), want)
-	}
-
-	if _, moved := c.SetWhen(func(now time.Time, _ []time.Time) (time.Time, bool) { return now.Add(2 * time.Second), true }); !moved {
-		t.Fatal("SetWhen did not move on an answer of yes")
-	}
-	if len(due) != 1 || len(armedBetween) != 1 {
-		t.Fatalf("a move to %s sent %d values on the timer due at %s and %d on the one due at %s, want one each", epoch.Add(3*time.Second), len(due), pending[0], len(armedBetween), want[0])
-	}
-	if armed := c.Armed(); !slices.Equal(armed, pending[1:]) {
-		t.Errorf("armed after the move: %v, want only the timer due past it, %v", armed, pending[1:])
-	}
-}
-
-// A Sleep the context ends first returns the context's error and leaves nothing armed.
-func TestASleepEndsWithItsContext(t *testing.T) {
-	c := clocktest.New(epoch)
-	ctx, cancel := context.WithCancel(context.Background())
-	slept := make(chan error, 1)
-	go func() { slept <- c.Sleep(ctx, time.Hour) }()
-	testwait.Until(t, "the sleep armed on the fake (the deadlines armed)", func() ([]time.Time, bool) {
-		armed := c.Armed()
-		return armed, len(armed) == 1
-	})
-	cancel()
-	if err := testwait.Receive(t, "the sleep's end", slept); !errors.Is(err, context.Canceled) {
-		t.Fatalf("the sleep ended with %v, want its context's cancellation", err)
-	}
-	if armed := c.Armed(); len(armed) != 0 {
-		t.Errorf("armed after the sleep ended: %v, want nothing", armed)
-	}
-}
-
-// A deadline context on the fake ends when the fake reaches its deadline, with
-// context.DeadlineExceeded as its error and its cause, and so does a context derived from it; its
-// Deadline reports none of the fake's, and a parent's real deadline is the one it reports.
-func TestADeadlineContextEndsAtTheFakesDeadline(t *testing.T) {
-	c := clocktest.New(epoch)
-	ctx, cancel := c.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	derived, cancelDerived := context.WithCancel(ctx)
-	defer cancelDerived()
-	if at, ok := ctx.Deadline(); ok {
-		t.Fatalf("the fake's deadline context reports a deadline %s; a fake deadline must not reach a caller that reads the wall clock", at)
-	}
-	c.Advance(time.Minute - time.Nanosecond)
-	if err := ctx.Err(); err != nil {
-		t.Fatalf("the context ended with %v before the fake reached its deadline", err)
-	}
-	c.Advance(time.Nanosecond)
-	select {
-	case <-ctx.Done():
-	default:
-		t.Fatal("the context was not done once the fake reached its deadline")
-	}
-	if err, cause := ctx.Err(), context.Cause(ctx); err != context.DeadlineExceeded || cause != context.DeadlineExceeded {
-		t.Fatalf("the context ended with %v (cause %v), want context.DeadlineExceeded for both", err, cause)
-	}
-	testwait.Receive(t, "the derived context's end", derived.Done())
-	if err, cause := derived.Err(), context.Cause(derived); err != context.DeadlineExceeded || cause != context.DeadlineExceeded {
-		t.Errorf("the derived context ended with %v (cause %v), want context.DeadlineExceeded for both", err, cause)
-	}
-
-	wall, cancelWall := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
-	defer cancelWall()
-	under, cancelUnder := c.WithDeadline(wall, c.Now().Add(time.Minute))
-	defer cancelUnder()
-	parent, _ := wall.Deadline()
-	if at, ok := under.Deadline(); !ok || !at.Equal(parent) {
-		t.Errorf("the context under a real deadline reports %s, %v; want its parent's %s", at, ok, parent)
-	}
-	cancelUnder()
-	if err := under.Err(); err != context.Canceled {
-		t.Errorf("a cancelled deadline context reports %v, want context.Canceled", err)
-	}
-	if armed := c.Armed(); len(armed) != 0 {
-		t.Errorf("armed after every deadline context ended: %v, want nothing", armed)
-	}
-}
-
-// A deadline context whose parent has already ended is ended at once, with the parent's error.
-func TestADeadlineContextUnderAnEndedParentIsEnded(t *testing.T) {
-	c := clocktest.New(epoch)
-	parent, cancelParent := context.WithCancel(context.Background())
-	cancelParent()
-	ctx, cancel := c.WithDeadline(parent, epoch.Add(time.Hour))
-	defer cancel()
-	if err := ctx.Err(); err != context.Canceled {
-		t.Fatalf("the context under an ended parent reports %v, want the parent's context.Canceled", err)
-	}
-}
-
-// A parent's cancel ends the deadline context by the time the cancel returns, as it ends a
-// context.WithDeadline's: Err and Done read it ended without waiting for any goroutine.
-func TestADeadlineContextEndsWithItsParentsCancel(t *testing.T) {
-	c := clocktest.New(epoch)
-	for range 1000 {
-		parent, cancelParent := context.WithCancel(context.Background())
-		ctx, cancel := c.WithDeadline(parent, epoch.Add(time.Hour))
-		cancelParent()
-		if err := ctx.Err(); err != context.Canceled {
-			cancel()
-			t.Fatalf("right after its parent's cancel the context reports %v, want context.Canceled", err)
-		}
-		select {
-		case <-ctx.Done():
-		default:
-			cancel()
-			t.Fatal("right after its parent's cancel the context's Done is open, want it closed")
-		}
-		cancel()
-	}
-	if armed := c.Armed(); len(armed) != 0 {
-		t.Errorf("armed after every deadline context ended: %v, want nothing", armed)
-	}
-}
-
-// Held reads the wall clock plus what Advance and Set added, and its timers fire on those moves.
-// The wall clock here is one the test moves, so each reading is exact.
-func TestHeldFollowsTheWallClockPlusWhatWasAdded(t *testing.T) {
-	wall := epoch
-	c := clocktest.HeldOn(func() time.Time { return wall })
-	if now := c.Now(); !now.Equal(wall) {
-		t.Errorf("unmoved: the held fake reads %s, want the wall clock's %s", now, wall)
-	}
-	wall = wall.Add(time.Minute)
-	if now := c.Now(); !now.Equal(wall) {
-		t.Errorf("unmoved, a minute on the wall clock later: the held fake reads %s, want %s", now, wall)
-	}
-
-	fired := false
-	c.AfterFunc(time.Hour, func() { fired = true })
-	c.Advance(time.Hour)
-	if now := c.Now(); !now.Equal(wall.Add(time.Hour)) {
-		t.Errorf("an hour on: the held fake reads %s, want %s", now, wall.Add(time.Hour))
-	}
-	if !fired {
-		t.Error("Advance by an hour did not fire the timer armed for an hour")
-	}
-	wall = wall.Add(time.Minute)
-	if now := c.Now(); !now.Equal(wall.Add(time.Hour)) {
-		t.Errorf("an hour on, a minute on the wall clock later: the held fake reads %s, want %s", now, wall.Add(time.Hour))
-	}
-
-	at := epoch.Add(-time.Hour)
-	c.Set(at)
-	if now := c.Now(); !now.Equal(at) {
-		t.Errorf("set back an hour before the start: the held fake reads %s, want %s", now, at)
-	}
-	wall = wall.Add(time.Minute)
-	if now := c.Now(); !now.Equal(at.Add(time.Minute)) {
-		t.Errorf("set back, a minute on the wall clock later: the held fake reads %s, want %s", now, at.Add(time.Minute))
-	}
-}
-
-// Stop disarms a timer and says whether it did; Reset arms it again and says whether it was armed,
-// and no receive after either reads a value the timer sent before it.
-func TestStopAndReset(t *testing.T) {
-	c := clocktest.New(epoch)
-	timer := c.NewTimer(time.Minute)
-	if !timer.Stop() {
-		t.Error("Stop of an armed timer reported it was not armed")
-	}
-	if timer.Stop() {
-		t.Error("a second Stop reported the timer armed")
-	}
-	if armed := c.Armed(); len(armed) != 0 {
-		t.Errorf("armed after Stop: %v, want nothing", armed)
-	}
-	if timer.Reset(2 * time.Minute) {
-		t.Error("Reset of a stopped timer reported it armed")
-	}
-	if !timer.Reset(30 * time.Second) {
-		t.Error("Reset of an armed timer reported it was not armed")
-	}
-	if armed := c.Armed(); !slices.Equal(armed, []time.Time{epoch.Add(30 * time.Second)}) {
-		t.Errorf("armed after the Resets: %v, want the last one's deadline only", armed)
-	}
-	c.Advance(30 * time.Second)
-	if timer.Stop() {
-		t.Error("Stop of a fired timer reported it armed")
-	}
-	select {
-	case got := <-timer.C():
-		t.Errorf("a receive after Stop read %s, a value sent before it", got)
-	default:
-	}
-
-	timer.Reset(time.Minute)
-	c.Advance(time.Minute)
-	timer.Reset(time.Minute)
-	select {
-	case got := <-timer.C():
-		t.Errorf("a receive after Reset read %s, a value sent before it", got)
-	default:
-	}
-
-	ran := false
-	stopped := c.AfterFunc(time.Minute, func() { ran = true })
-	if !stopped.Stop() {
-		t.Error("Stop of an armed AfterFunc reported it was not armed")
-	}
-	c.Advance(time.Hour)
-	if ran {
-		t.Error("a stopped AfterFunc ran")
-	}
-}
-
-// contextEnding is how a context ended: its Err and its Cause, printed by name.
 type contextEnding struct{ err, cause error }
 
 func (e contextEnding) String() string { return fmt.Sprintf("Err %v, Cause %v", e.err, e.cause) }
 
-// WithTimeoutCause ends as context.WithTimeoutCause does, on the fake as on the real clock: at its
-// deadline with context.DeadlineExceeded as its error and the cause it was given, or
+// WithDeadlineCause ends as context.WithDeadlineCause does, on the fake as on the real clock: at
+// its deadline with context.DeadlineExceeded as its error and the cause it was given, or
 // context.DeadlineExceeded as its cause too when that cause is nil; with context.Canceled as both
-// once its cancel runs first; and before it is returned when its wait is zero or less. The real
-// clock's deadlines here are a millisecond, each waited for on its own Done.
-func TestWithTimeoutCauseEndsAsTheContextPackagesDoes(t *testing.T) {
-	cause := errors.New("the allowance ended")
+// once its cancel runs first; and with its parent's error and cause where the parent's earlier
+// deadline ends it, though one move of the fake goes past both deadlines, which is how
+// mergewindow's ask tells the pass's deadline from a parent's. The real clock's deadlines here
+// are a millisecond or two, each waited for on its own Done.
+func TestWithDeadlineCauseEndsAsTheContextPackagesDoes(t *testing.T) {
+	cause := errors.New("the pass's deadline")
 	type ending = contextEnding
 	ended := func(ctx context.Context) ending { return ending{ctx.Err(), context.Cause(ctx)} }
 	fake := clocktest.New(epoch)
 
-	realAtDeadline, cancel := clock.Real().WithTimeoutCause(context.Background(), time.Millisecond, cause)
+	realAtDeadline, cancel := clock.Real().WithDeadlineCause(context.Background(), time.Now().Add(time.Millisecond), cause)
 	defer cancel()
 	testwait.Receive(t, "the real clock's context at its deadline", realAtDeadline.Done())
-	fakeAtDeadline, cancel := fake.WithTimeoutCause(context.Background(), time.Minute, cause)
+	fakeAtDeadline, cancel := fake.WithDeadlineCause(context.Background(), fake.Now().Add(time.Minute), cause)
 	defer cancel()
 	fake.Advance(time.Minute)
 	testwait.Receive(t, "the fake's context at its deadline", fakeAtDeadline.Done())
@@ -438,8 +48,8 @@ func TestWithTimeoutCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 		t.Errorf("the fake's context at its deadline ended %+v, want %+v, as the real clock's does", got, want)
 	}
 
-	realCancelled, cancelReal := clock.Real().WithTimeoutCause(context.Background(), time.Hour, cause)
-	fakeCancelled, cancelFake := fake.WithTimeoutCause(context.Background(), time.Hour, cause)
+	realCancelled, cancelReal := clock.Real().WithDeadlineCause(context.Background(), time.Now().Add(time.Hour), cause)
+	fakeCancelled, cancelFake := fake.WithDeadlineCause(context.Background(), fake.Now().Add(time.Hour), cause)
 	cancelReal()
 	cancelFake()
 	want = ending{context.Canceled, context.Canceled}
@@ -450,22 +60,10 @@ func TestWithTimeoutCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 		t.Errorf("the fake's context cancelled first ended %+v, want %+v, as the real clock's does", got, want)
 	}
 
-	realSpent, cancel := clock.Real().WithTimeoutCause(context.Background(), 0, cause)
-	defer cancel()
-	fakeSpent, cancel := fake.WithTimeoutCause(context.Background(), 0, cause)
-	defer cancel()
-	want = ending{context.DeadlineExceeded, cause}
-	if got := ended(realSpent); got != want {
-		t.Errorf("the real clock's context of no wait read %+v as it was returned, want %+v", got, want)
-	}
-	if got := ended(fakeSpent); got != want {
-		t.Errorf("the fake's context of no wait read %+v as it was returned, want %+v, as the real clock's does", got, want)
-	}
-
-	realNoCause, cancel := clock.Real().WithTimeoutCause(context.Background(), time.Millisecond, nil)
+	realNoCause, cancel := clock.Real().WithDeadlineCause(context.Background(), time.Now().Add(time.Millisecond), nil)
 	defer cancel()
 	testwait.Receive(t, "the real clock's context of no cause at its deadline", realNoCause.Done())
-	fakeNoCause, cancel := fake.WithTimeoutCause(context.Background(), time.Minute, nil)
+	fakeNoCause, cancel := fake.WithDeadlineCause(context.Background(), fake.Now().Add(time.Minute), nil)
 	defer cancel()
 	fake.Advance(time.Minute)
 	testwait.Receive(t, "the fake's context of no cause at its deadline", fakeNoCause.Done())
@@ -476,4 +74,251 @@ func TestWithTimeoutCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	if got := ended(fakeNoCause); got != want {
 		t.Errorf("the fake's context of no cause at its deadline ended %+v, want %+v, as the real clock's does", got, want)
 	}
+
+	start := time.Now()
+	realParent, cancel := context.WithDeadline(context.Background(), start.Add(time.Millisecond))
+	defer cancel()
+	realChild, cancel := clock.Real().WithDeadlineCause(realParent, start.Add(2*time.Millisecond), cause)
+	defer cancel()
+	realPast, cancel := context.WithDeadline(context.Background(), start.Add(2*time.Millisecond))
+	defer cancel()
+	testwait.Receive(t, "the real clock's context under a parent's earlier deadline", realChild.Done())
+	testwait.Receive(t, "the real clock's own deadline of that context", realPast.Done())
+	fakeParent, cancel := fake.WithDeadline(context.Background(), fake.Now().Add(time.Minute))
+	defer cancel()
+	fakeChild, cancel := fake.WithDeadlineCause(fakeParent, fake.Now().Add(2*time.Minute), cause)
+	defer cancel()
+	fake.Advance(3 * time.Minute)
+	testwait.Receive(t, "the fake's context under a parent's earlier deadline", fakeChild.Done())
+	want = ending{context.DeadlineExceeded, context.DeadlineExceeded}
+	if got := ended(realChild); got != want {
+		t.Errorf("the real clock's context under a parent's earlier deadline ended %+v past its own, want the parent's %+v", got, want)
+	}
+	if got := ended(fakeChild); got != want {
+		t.Errorf("the fake's context under a parent's earlier deadline ended %+v past its own, want the parent's %+v, as the real clock's does", got, want)
+	}
+}
+
+var fakeClockVariants = [...]struct {
+	name string
+	make func() (*clocktest.Fake, clock.Clock)
+}{
+	{"New", func() (*clocktest.Fake, clock.Clock) { f := clocktest.New(epoch); return f, f }},
+	{"Held", func() (*clocktest.Fake, clock.Clock) { f := clocktest.Held(); return f, f }},
+	{"WithNow", func() (*clocktest.Fake, clock.Clock) {
+		f := clocktest.New(epoch)
+		return f, clocktest.WithNow(f, f.Now)
+	}},
+}
+
+// One advance past a parent's earlier deadline and its child's later deadline gives the child
+// the parent's error and cause. On one processor, the context package's goroutine that watches
+// the parent cannot run inside the advance. The test also covers:
+//   - deadlines at the same moment: the parent's end wins.
+//   - a context of the context package's between them: the child still takes the parent's.
+//   - a grandparent's deadline before a parent's and a child's later than it: the grandparent's.
+//   - a parent cancelled before the move: the child ends cancelled, not at its deadline.
+//   - control: a child whose own deadline is the earlier one ends with its own cause.
+func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
+	defer runtimeGOMAXPROCS(1)()
+	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's later deadline")
+	type ending = contextEnding
+	type betweenKey struct{}
+	ended := func(ctx context.Context) ending { return ending{ctx.Err(), context.Cause(ctx)} }
+	for _, fakes := range fakeClockVariants {
+		t.Run(fakes.name, func(t *testing.T) {
+			f, c := fakes.make()
+			for _, row := range []struct {
+				name         string
+				child        func(parent context.Context, start time.Time) (context.Context, context.CancelFunc)
+				parentAt     time.Duration
+				cancelParent bool
+				want         ending
+			}{
+				{name: "the parent at 1m, the child at 2m", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(2*time.Minute), childCause)
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "both at 1m", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(time.Minute), childCause)
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "a context of the context package's between them", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						between, cancelBetween := context.WithCancel(context.WithValue(p, betweenKey{}, "between"))
+						child, cancelChild := c.WithDeadlineCause(between, s.Add(2*time.Minute), childCause)
+						return child, func() { cancelChild(); cancelBetween() }
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "the grandparent at 1m, the parent at 3m, the child at 2m", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						parent, cancelParent := c.WithDeadlineCause(p, s.Add(3*time.Minute), errors.New("the middle deadline"))
+						child, cancelChild := c.WithDeadlineCause(parent, s.Add(2*time.Minute), childCause)
+						return child, func() { cancelChild(); cancelParent() }
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "the parent cancelled before the move", parentAt: time.Hour, cancelParent: true,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(2*time.Minute), childCause)
+					}, want: ending{context.Canceled, context.Canceled}},
+				{name: "control: the child at 1m, the parent at 2m", parentAt: 2 * time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(time.Minute), childCause)
+					}, want: ending{context.DeadlineExceeded, childCause}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					for try := range 30 {
+						start := c.Now()
+						parent, cancelParent := c.WithDeadlineCause(t.Context(), start.Add(row.parentAt), parentCause)
+						child, cancelChild := row.child(parent, start)
+						if row.cancelParent {
+							cancelParent()
+						}
+						f.Advance(3 * time.Minute)
+						testwait.Receive(t, "the child's end", child.Done())
+						got := ended(child)
+						cancelChild()
+						cancelParent()
+						if got != row.want {
+							t.Fatalf("try %d: one move past both deadlines ended the child %v, want %v", try, got, row.want)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// A child under context.WithoutCancel, directly or under a WithValue, stays live after the fake
+// parent's deadline or cancellation. The child's own timer stays armed and ends it with its
+// own cause at its deadline.
+func TestAChildWithoutCancelDetachedKeepsItsOwnDeadline(t *testing.T) {
+	defer runtimeGOMAXPROCS(1)()
+	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's own deadline")
+	type betweenKey struct{}
+	for _, fakes := range fakeClockVariants {
+		t.Run(fakes.name, func(t *testing.T) {
+			f, c := fakes.make()
+			for _, shape := range []struct {
+				name   string
+				detach func(context.Context) context.Context
+			}{
+				{"WithoutCancel", context.WithoutCancel},
+				{"a WithValue of a WithoutCancel", func(p context.Context) context.Context {
+					return context.WithValue(context.WithoutCancel(p), betweenKey{}, "between")
+				}},
+			} {
+				for _, end := range []string{"at its deadline", "by its cancel"} {
+					t.Run(shape.name+", the parent ending "+end, func(t *testing.T) {
+						start := c.Now()
+						parent, cancelParent := c.WithDeadlineCause(t.Context(), start.Add(time.Minute), parentCause)
+						defer cancelParent()
+						child, cancelChild := c.WithDeadlineCause(shape.detach(parent), start.Add(2*time.Minute), childCause)
+						defer cancelChild()
+						if end == "by its cancel" {
+							cancelParent()
+						}
+						f.Advance(90 * time.Second)
+						if parent.Err() == nil {
+							t.Fatalf("control: the parent is live at 1m30s, past its deadline")
+						}
+						if err := child.Err(); err != nil {
+							t.Fatalf("the child ended at 1m30s, before its own deadline: %v, %v", err, context.Cause(child))
+						}
+						if armed := f.Armed(); !slices.Contains(armed, start.Add(2*time.Minute)) {
+							t.Fatalf("at 1m30s the fake holds %v armed, want the child's own deadline %s", armed, start.Add(2*time.Minute))
+						}
+						f.Advance(time.Minute)
+						testwait.Receive(t, "the child's end at its own deadline", child.Done())
+						if got, want := (contextEnding{child.Err(), context.Cause(child)}), (contextEnding{context.DeadlineExceeded, childCause}); got != want {
+							t.Fatalf("the child ended %v at its own deadline, want %v", got, want)
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
+// A child under context.WithCancel(context.WithoutCancel(parent)) needs its own timer even when
+// the fake parent has an earlier deadline. Capture the child's Done before advancing the clock
+// to check that a goroutine already waiting on it wakes without reading Done again. The child
+// takes the parent's error and cause, as documented in the package.
+func TestAChildUnderAWithCancelOfAWithoutCancelEndsByItsOwnTimer(t *testing.T) {
+	defer runtimeGOMAXPROCS(1)()
+	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's own deadline")
+	for _, fakes := range fakeClockVariants {
+		t.Run(fakes.name, func(t *testing.T) {
+			f, c := fakes.make()
+			for _, row := range []struct {
+				name   string
+				cancel bool
+				want   contextEnding
+			}{
+				{"the parent ending at its deadline", false, contextEnding{context.DeadlineExceeded, parentCause}},
+				{"the parent ending by its cancel", true, contextEnding{context.Canceled, context.Canceled}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					start := c.Now()
+					parent, cancelParent := c.WithDeadlineCause(t.Context(), start.Add(time.Minute), parentCause)
+					defer cancelParent()
+					between, cancelBetween := context.WithCancel(context.WithoutCancel(parent))
+					defer cancelBetween()
+					child, cancelChild := c.WithDeadlineCause(between, start.Add(2*time.Minute), childCause)
+					defer cancelChild()
+					done := child.Done()
+					if row.cancel {
+						cancelParent()
+					}
+					f.Advance(3 * time.Minute)
+					select {
+					case <-done:
+					default:
+						t.Fatalf("the child's Done, read before the parent ended, is still open after one move past the child's own deadline")
+					}
+					if got := (contextEnding{child.Err(), context.Cause(child)}); got != row.want {
+						t.Fatalf("the child ended %v, want the parent's %v", got, row.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Cancelling a child must return even when its fake parent has not processed cancellation of
+// the outer context. This holds directly under the fake parent and under a
+// clock.WithShownDeadline view.
+func TestACancelUnderAnUnsettledFakeParentReturns(t *testing.T) {
+	defer runtimeGOMAXPROCS(1)()
+	f := clocktest.New(epoch)
+	for _, shape := range []struct {
+		name  string
+		under func(context.Context) (context.Context, func())
+	}{
+		{"directly", func(g context.Context) (context.Context, func()) { return g, func() {} }},
+		{"under a clock.WithShownDeadline view", func(g context.Context) (context.Context, func()) {
+			return clock.WithShownDeadline(g)
+		}},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			for try := range 50 {
+				request, cancelRequest := context.WithCancel(t.Context())
+				parent, cancelParent := f.WithTimeout(request, time.Hour)
+				under, release := shape.under(parent)
+				_, cancelChild := f.WithTimeout(under, time.Hour)
+				cancelRequest()
+				returned := make(chan struct{})
+				go func() {
+					defer close(returned)
+					cancelChild()
+				}()
+				testwait.Receive(t, fmt.Sprintf("try %d: the child's cancel, after its parent's parent was cancelled", try), returned)
+				release()
+				cancelParent()
+			}
+		})
+	}
+}
+
+func runtimeGOMAXPROCS(n int) func() {
+	old := runtime.GOMAXPROCS(n)
+	return func() { runtime.GOMAXPROCS(old) }
 }

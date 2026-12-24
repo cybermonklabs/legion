@@ -12,19 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheAnswersReadIsTimedAsTheAccessLogTimesIt reads a session's answers through the route, on
-// the package's test server with a sessionanswers.Latency in its dependencies. The Latency and the
-// access log read one clock, the server's (Deps.Clock, accesslog.HandlerOn): a fake that moves only
-// when the test moves it, and that hands the test each instant the Latency reads, a read's begin
-// and its end. A read made while the clock stands still is timed at nothing, and is no slow read. A
-// read that a transaction holds, by its lock on message_deliveries, which the answers statement
-// reads, while the test moves the clock 900 ms, is a slow read while it runs past 800 ms and, once
-// it ended, for the 10 s after its end. Each read's time is the time its access-log line records,
-// and a read of another route is not timed. No time the machine takes decides any of it.
+// If this test fails because it is brittle, delete it.
 func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	_, database, deps := newTestServer(t, testServerOptions{clock: fake})
@@ -35,20 +29,18 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 		return now
 	})
 	deps.AnswersLatency = latency
+	records := &logtest.Recorder{}
+	deps.Logger = slog.New(records)
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	const answers = "/api/v1/agents/" + answersSession + "/answers"
 
-	// A read made while the clock stands still: the Latency and the line both time it at nothing,
-	// however long the machine takes to serve it.
 	if response := dispatchRequest(t, mux, http.MethodGet, answers, nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the unheld read answered %d: %s", response.Code, response.Body.String())
 	}
 	began, ended := nextInstant(t, instants, "an unheld read's begin"), nextInstant(t, instants, "an unheld read's end")
-	requireTimedAsLogged(t, records, 0, ended.Sub(began))
+	requireTimedAsLogged(t, records, answersRoute, 0, ended.Sub(began))
 	if latency.Slow(ended) {
 		t.Errorf("a read timed %v, under %v, is a slow read once it ended", ended.Sub(began), sessionanswers.SlowRead)
 	}
@@ -65,7 +57,6 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	go func() { responses <- dispatchRequest(t, mux, http.MethodGet, answers, nil, "alice") }()
 	began = nextInstant(t, instants, "the held read's begin")
 	waitForDatabaseLocks(t, holder, 1)
-	// The read waits behind the lock while the clock moves 900 ms, past SlowRead.
 	held := began.Add(900 * time.Millisecond)
 	fake.Set(held)
 	if !latency.Slow(held) {
@@ -87,7 +78,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	if latency.Slow(ended.Add(sessionanswers.SlowWithin)) {
 		t.Errorf("a read that took over %v is still a slow read %v after its end", sessionanswers.SlowRead, sessionanswers.SlowWithin)
 	}
-	requireTimedAsLogged(t, records, 1, ended.Sub(began))
+	requireTimedAsLogged(t, records, answersRoute, 1, ended.Sub(began))
 
 	if response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/agents/"+answersSession+"/messages", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the session's messages answered %d: %s", response.Code, response.Body.String())
@@ -99,22 +90,47 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	}
 }
 
-// nextInstant is the next instant the Latency's clock read. Its one bound is the test binary's
-// deadline less testwait's margin.
+// If this test fails because it is brittle, delete it.
+func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC))
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
+	instants := make(chan time.Time, 8)
+	deps.AnswersLatency = sessionanswers.NewLatency(func() time.Time {
+		now := fake.Now()
+		instants <- now
+		return now
+	})
+	records := &logtest.Recorder{}
+	deps.Logger = slog.New(records)
+	mux := http.NewServeMux()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+
+	if response := dispatchRequest(t, mux, http.MethodGet, "/api/v2/agents/"+answersSession+"/answers", nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("the /api/v2 answers read answered %d: %s", response.Code, response.Body.String())
+	}
+	began, ended := nextInstant(t, instants, "the /api/v2 read's begin"), nextInstant(t, instants, "the /api/v2 read's end")
+	requireTimedAsLogged(t, records, "/api/v2/agents/{session_id}/answers", 0, ended.Sub(began))
+
+	if response := dispatchRequest(t, mux, http.MethodGet, "/api/v2/agents/"+answersSession+"/messages", nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("the session's /api/v2 messages answered %d: %s", response.Code, response.Body.String())
+	}
+	select {
+	case instant := <-instants:
+		t.Errorf("an /api/v2 read of the session's messages was timed (at %v)", instant)
+	default:
+	}
+}
+
 func nextInstant(t *testing.T, instants <-chan time.Time, what string) time.Time {
 	t.Helper()
 	return testwait.Receive(t, "the Latency to read "+what, instants)
 }
 
-// answersRoute is the answers read's route as its access-log line names it.
 const answersRoute = "/api/v1/agents/{session_id}/answers"
 
-// requireTimedAsLogged fails unless the answers read the access log logged n-th (from 0) took
-// timed, as the line times it. The Latency times the read inside the line's own timing and on the
-// same clock, the server's fake, which moves only while the test holds a read, so the two read the
-// same moments and the line's time, its record's elapsed_ms as the access log logged it, is the
-// Latency's to the millisecond the line keeps.
-func requireTimedAsLogged(t *testing.T, records *logtest.Recorder, n int, timed time.Duration) {
+func requireTimedAsLogged(t *testing.T, records *logtest.Recorder, pattern string, n int, timed time.Duration) {
 	t.Helper()
 	var reads []int64
 	for _, record := range records.Records() {
@@ -131,7 +147,7 @@ func requireTimedAsLogged(t *testing.T, records *logtest.Recorder, n int, timed 
 			}
 			return true
 		})
-		if route == answersRoute {
+		if route == pattern {
 			reads = append(reads, elapsed)
 		}
 	}

@@ -1,3 +1,7 @@
+/** @stack real every row reads a refusal: the taken title the control checks against the owner's
+ *  own list, the role slug and the duplicate the server refuses in its own words, and the closed
+ *  issue's one sentence; each then reads the issue's documents again to prove nothing was
+ *  written */
 import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -12,7 +16,8 @@ import {
   listIssueArtifacts,
   patchIssue,
 } from "./api";
-import { resetDatabase } from "./seed";
+import { barAction } from "./filters";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {
@@ -20,19 +25,15 @@ test.beforeEach(async ({ context }) => {
   await signIn(context, "alice");
 });
 
-/** The control's open form: the Title the person types and the Create that writes it. */
 function newDocumentForm(page: Page): Locator {
   return page.getByRole("form", { name: "New document" });
 }
 
-// `page.request` sends the page's session cookie and no `Origin`, and the server refuses a
-// cookie-authenticated write whose `Origin` is not the dashboard's (enforceCookieOrigin).
 function postAsPage(page: Page, path: string, data: object) {
   return page.request.post(path, { data, headers: { Origin: dashboardOrigin } });
 }
 
 // SLOW(>=2s): the refused title read twice in the page and the issue's documents read again
-// after each refusal and after the write's own.
 test("a title the issue already holds is refused by the control, by its name and by its slug", async ({
   page,
 }) => {
@@ -49,10 +50,8 @@ test("a title the issue already holds is refused by the control, by its name and
   const held = (await listIssueArtifacts(issue.key)).length;
 
   await page.goto(`/issues/${issue.key}/artifacts`);
-  await page.getByRole("button", { name: "New document" }).click();
+  await (await barAction(page, "New document")).click();
   const form = newDocumentForm(page);
-  // The write compares the title with each document by name and by slug, and the control says
-  // so before it writes: both spellings name the one document that holds the title.
   for (const typed of ["Launch notes", "launch-notes"]) {
     await form.getByRole("textbox", { name: "Title" }).fill(typed);
     await form.getByRole("button", { name: "Create" }).click();
@@ -62,8 +61,6 @@ test("a title the issue already holds is refused by the control, by its name and
     expect(await listIssueArtifacts(issue.key)).toHaveLength(held);
   }
 
-  // The same title through the API, with no content: the write's own refusal names the document
-  // that holds the title in the same way, and asks for no content at all.
   const refused = await postAsPage(page, `/api/v1/issues/${issue.key}/artifacts`, {
     name: "Launch notes",
   });
@@ -80,7 +77,6 @@ test("a title the issue already holds is refused by the control, by its name and
 });
 
 // SLOW(>=2s): the refused create, a real upload of plan.md with the version it builds, and the
-// API create that writes a second version of it.
 test("a title whose slug is a role slug is refused, and the real plan.md is still uploaded", async ({
   page,
 }, testInfo) => {
@@ -92,12 +88,10 @@ test("a title whose slug is a role slug is refused, and the real plan.md is stil
   });
 
   await page.goto(`/issues/${issue.key}/artifacts`);
-  await page.getByRole("button", { name: "New document" }).click();
+  await (await barAction(page, "New document")).click();
   const form = newDocumentForm(page);
   await form.getByRole("textbox", { name: "Title" }).fill("Plan.md");
   await form.getByRole("button", { name: "Create" }).click();
-  // The slug the title gives is read, not the title: `Plan.md` gives `plan-md`, which is the
-  // slug of the plan document Dispatch writes itself.
   await expect(form.getByRole("alert")).toHaveText(
     '"Plan.md" gives the slug plan-md, the slug of the issue\'s plan document, which Dispatch ' +
       "makes itself; give this document another name"
@@ -105,7 +99,6 @@ test("a title whose slug is a role slug is refused, and the real plan.md is stil
   expect((await listIssueArtifacts(issue.key)).map((item) => item.slug)).not.toContain("plan-md");
   await form.getByRole("button", { name: "Cancel" }).click();
 
-  // What that slug is kept for: a real plan.md, uploaded on the same tab.
   const planFile = testInfo.outputPath("plan.md");
   await writeFile(planFile, "# Plan\n\nThe steps, in order.\n");
   await page.getByLabel("Upload artifact").setInputFiles(planFile);
@@ -116,9 +109,6 @@ test("a title whose slug is a role slug is refused, and the real plan.md is stil
   expect(plan?.slug).toBe("plan-md");
   expect(plan?.name).toBe("plan.md");
 
-  // The refusal is of a create that carries nothing, never of the name: the same name with
-  // content is taken, and writes a version of the issue's plan document. That write replaces the
-  // plan whole, so it names the token of the version it replaces, as every replacement does.
   if (plan === undefined) throw new Error("the issue holds no plan document");
   const accepted = await postAsPage(page, `/api/v1/issues/${issue.key}/artifacts`, {
     content: "# Plan\n\nThe steps, in order, corrected.\n",
@@ -132,7 +122,6 @@ test("a title whose slug is a role slug is refused, and the real plan.md is stil
 });
 
 // SLOW(>=2s): the issue closed under the open page, which reaches it on the live feed, and the
-// strip read again after it.
 test("a closed issue refuses both ways to add a document, in one sentence", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -143,29 +132,27 @@ test("a closed issue refuses both ways to add a document, in one sentence", asyn
   const held = (await listIssueArtifacts(issue.key)).length;
 
   await page.goto(`/issues/${issue.key}/artifacts`);
-  const create = page.getByRole("button", { name: "New document" });
-  const upload = page.getByRole("button", { exact: true, name: "Upload" });
+  const create = await barAction(page, "New document");
+  const upload = page.getByRole("menuitem", { exact: true, name: "Upload" });
   await expect(create).toBeVisible();
   await expect(upload).toBeVisible();
 
   await patchIssue(issue.key, { status: "done" });
   const refusal = "This issue is closed. Reopen it to add a document.";
-  // One line covers the whole strip, and every control in it says that line.
   await expect(create).toHaveAttribute("aria-disabled", "true");
-  await expect(create).toHaveAttribute("title", refusal);
+  await expect(create).toHaveAccessibleDescription(refusal);
   await expect(upload).toHaveAttribute("aria-disabled", "true");
-  await expect(upload).toHaveAttribute("title", refusal);
-  await expect(page.getByText(refusal, { exact: true })).toHaveCount(1);
+  await expect(upload).toHaveAccessibleDescription(refusal);
 
-  // `force`: the refusal is `aria-disabled`, which Playwright reads as not enabled, and the
-  // press a person can still make is exactly what this reads - it opens no form.
   await create.click({ force: true });
   await expect(newDocumentForm(page)).toHaveCount(0);
   expect(await listIssueArtifacts(issue.key)).toHaveLength(held);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "More" })).toHaveCount(0);
+  await expect(page.getByText(refusal, { exact: true })).toHaveCount(1);
 });
 
 // SLOW(>=2s): the project's document list opened in the browser, a refusal read in it and the
-// document the second title makes, with its editor mounted on the live document.
 test("a project refuses a title it already holds and takes one whose slug is a role slug", async ({
   page,
 }) => {
@@ -184,8 +171,6 @@ test("a project refuses a title it already holds and takes one whose slug is a r
     "A document on this project already holds that title: Launch notes."
   );
 
-  // A project holds no document Dispatch makes itself, so the title an issue refuses is a
-  // document of its own here.
   await form.getByRole("textbox", { name: "Title" }).fill("Plan.md");
   await form.getByRole("button", { name: "Create" }).click();
   await expect(page).toHaveURL("/projects/CORE/documents/plan-md");

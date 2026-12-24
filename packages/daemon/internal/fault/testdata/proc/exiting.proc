@@ -1,0 +1,11 @@
+# Constructed. Tight stat sampling during exit_group of a 25-thread child on
+# 4.19.0-gvisor missed R + PF_EXITING with >1 threads in 200 attempts. Exiting
+# just the leader yielded the separately captured Z+2 fixture, not this state.
+# Format: cat /proc/9382/stat; readlink -v /proc/9382/exe; ls /proc/9382/fd
+9382 (fault-exiting) R 9365 9365 9365 0 0 4 0 0 0 0 0 0 0 0 20 0 2 0 7911637 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+# exe (constructed to exercise the refusal):
+readlink: /proc/9382/exe: Permission denied
+# fd (constructed, if the file table has not yet been released):
+0
+1
+2

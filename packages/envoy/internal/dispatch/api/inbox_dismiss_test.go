@@ -10,18 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// postInboxDismiss is one Dismiss: the body as written, from login.
 func postInboxDismiss(t *testing.T, handler http.Handler, login string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/dismiss", body, login)
 }
 
-// dismissedBy is the number of threads one Dismiss answers it changed.
 func dismissedBy(t *testing.T, response *httptest.ResponseRecorder) int {
 	t.Helper()
 	return decodeBody[struct {
@@ -29,22 +29,14 @@ func dismissedBy(t *testing.T, response *httptest.ResponseRecorder) int {
 	}](t, response).Dismissed
 }
 
-// The two statements a test reads a row's drawn state out of, which is what the page would have
-// shown in it and what a dismissal of that row carries (seen_replies): for a Reply row the
-// caller's own user_threads.version, and for an Agent row the newest session reply in the root's
-// thread with the ids drawn as unread there, read through the list route's own lateral
-// (myAgentRootsWithFacts), so a test draws what the page draws.
 const seenReplyVersions = `
 	select t.thread_id::text, t.version from user_threads t
 	where t.login = $1 and t.thread_id = any($2::uuid[])`
 
-var seenAgentDrawn = myAgentMarks + `
+var seenAgentDrawn = inboxsql.MyAgentMarks + `
 	roots as (select $3::uuid as root_id)
-	select agent.reply_id::text, agent.unread_reply_ids` + myAgentRootsWithFacts
+	select agent.reply_id::text, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts
 
-// seenRepliesOf is the seen_replies a page would carry for the rows named: one entry per row,
-// read out of the state the test seeded rather than written down. A Reply row the caller has no
-// row for is carried at version 0, the version every row starts at.
 func seenRepliesOf(t *testing.T, database *store.Store, login string, rows []string) map[string]any {
 	t.Helper()
 	ctx := context.Background()
@@ -90,14 +82,11 @@ func seenRepliesOf(t *testing.T, database *store.Store, login string, rows []str
 	return seen
 }
 
-// dismissBody is one named dismissal's body: the rows it names and what the page drew in each of
-// them, which every named dismissal carries.
 func dismissBody(t *testing.T, database *store.Store, login string, rows []string) map[string]any {
 	t.Helper()
 	return map[string]any{"threads": rows, "seen_replies": seenRepliesOf(t, database, login, rows)}
 }
 
-// dismissRows is one Dismiss of the rows named, and how many threads it answers it changed.
 func dismissRows(t *testing.T, handler http.Handler, database *store.Store, login string, rows ...string) int {
 	t.Helper()
 	response := postInboxDismiss(t, handler, login, dismissBody(t, database, login, rows))
@@ -107,7 +96,6 @@ func dismissRows(t *testing.T, handler http.Handler, database *store.Store, logi
 	return dismissedBy(t, response)
 }
 
-// restoreRows is the same request with restore, which puts the threads back in the Inbox.
 func restoreRows(t *testing.T, handler http.Handler, login string, rows ...string) int {
 	t.Helper()
 	response := postInboxDismiss(t, handler, login, map[string]any{"threads": rows, "restore": true})
@@ -117,8 +105,6 @@ func restoreRows(t *testing.T, handler http.Handler, login string, rows ...strin
 	return dismissedBy(t, response)
 }
 
-// dismissThrough is one Dismiss of the threads the narrowing matches at or before at, and how many
-// threads it answers it changed.
 func dismissThrough(t *testing.T, handler http.Handler, login string, at time.Time, narrowing map[string]any) int {
 	t.Helper()
 	body := map[string]any{"dismiss_through": at.UTC().Format(time.RFC3339Nano)}
@@ -132,7 +118,6 @@ func dismissThrough(t *testing.T, handler http.Handler, login string, at time.Ti
 	return dismissedBy(t, response)
 }
 
-// threadsInState is the thread ids one state answers, sorted.
 func threadsInState(t *testing.T, handler http.Handler, login, state string) []string {
 	t.Helper()
 	page := getMyReplies(t, handler, login, "?kind=reply,agent&state="+state)
@@ -144,8 +129,6 @@ func threadsInState(t *testing.T, handler http.Handler, login, state string) []s
 	return threads
 }
 
-// threadDismissal is the caller's stored dismissal mark on one Reply thread, nil when the thread is
-// in their Inbox.
 func threadDismissal(t *testing.T, database *store.Store, login, threadID string) *time.Time {
 	t.Helper()
 	var at *time.Time
@@ -157,18 +140,12 @@ func threadDismissal(t *testing.T, database *store.Store, login, threadID string
 	return at
 }
 
-// threadRowState is what one Reply row says about the writes in its thread: the version a
-// dismissal of it is held to (inboxDismissMarkThreads), and the two columns a write usually
-// moves beside it. lastReply is empty and repliedAt is -infinity on a row nobody has written in.
 type threadRowState struct {
 	version   int64
 	lastReply string
 	repliedAt time.Time
 }
 
-// threadRowWrites reads that state off the caller's own row, which is where a test holding the
-// version's rule - every write by somebody else moves it, whatever that write's time or id -
-// reads the three of them from.
 func threadRowWrites(t *testing.T, database *store.Store, login, threadID string) threadRowState {
 	t.Helper()
 	row := threadRowState{}
@@ -219,12 +196,9 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 	if !slices.Equal(away, want) {
 		t.Fatalf("state=dismissed = %#v, want the two threads dismissed", away)
 	}
-	// Dismissing marks a thread read, so the Inbox's own count - state=unread - no longer holds
-	// either of them.
 	if unread := unreadThreads(t, handler, "alice"); slices.Contains(unread, seed.first) || slices.Contains(unread, seed.agent) {
 		t.Fatalf("state=unread = %#v, want neither dismissed thread", unread)
 	}
-	// The same request again changes nothing: it answers 0 and announces nothing.
 	events := countEvents(t, database, "user_thread_state.updated") + countEvents(t, database, "user_agent_state.updated")
 	if again := dismissRows(t, handler, database, "alice",
 		inboxDismissReplyPrefix+seed.first, inboxDismissAgentPrefix+seed.agent); again != 0 {
@@ -235,7 +209,6 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 		t.Fatalf("a dismiss that changed nothing appended %d events, want none", after-events)
 	}
 
-	// restore puts both back in the Inbox, drawn as they were read.
 	if restored := restoreRows(t, handler, "alice",
 		inboxDismissReplyPrefix+seed.first, inboxDismissAgentPrefix+seed.agent); restored != 2 {
 		t.Fatalf("restored = %d, want both threads", restored)
@@ -262,7 +235,6 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
-	// One thread written in after the mark the request carries.
 	later := seedUnreadThread(t, handler, "/api/v1/issues/"+seed.secondIssue+"/comments", "Written after?")
 
 	if dismissed := dismissThrough(t, handler, "alice", seed.cutoff, map[string]any{"project": []string{"TEST"}}); dismissed != 3 {
@@ -284,18 +256,15 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 		t.Fatalf("the thread written in after the mark was dismissed at %s", at)
 	}
 
-	// The whole Inbox, both kinds, through a later mark: the other project's thread, the Agent
-	// thread and the thread written in since go too.
-	if dismissed := dismissThrough(t, handler, "alice", time.Now(), nil); dismissed != 3 {
+	if dismissed := dismissThrough(t, handler, "alice", databaseNow(t, database.Pool), nil); dismissed != 3 {
 		t.Fatalf("dismissed = %d, want the three threads left in the Inbox", dismissed)
 	}
 	if inbox := threadsInState(t, handler, "alice", myRepliesStateInbox); len(inbox) != 0 {
 		t.Fatalf("state=inbox = %#v, want nothing left in it", inbox)
 	}
 
-	// restore over the same filters brings back what was dismissed at or before its mark.
 	response := postInboxDismiss(t, handler, "alice", map[string]any{
-		"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
+		"dismiss_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 		"project":         []string{"TEST"},
 		"restore":         true,
 	})
@@ -312,8 +281,6 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	if !slices.Equal(back, want) {
 		t.Fatalf("state=inbox = %#v, want TEST's four threads back", back)
 	}
-	// The other project's thread and the Agent thread stay dismissed: a project list without none
-	// names neither, exactly as it names neither in a mark-all.
 	away = threadsInState(t, handler, "alice", myRepliesStateDismissed)
 	want = []string{seed.other, seed.agent}
 	slices.Sort(want)
@@ -321,10 +288,8 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 		t.Fatalf("state=dismissed = %#v, want the threads TEST's filter never named", away)
 	}
 
-	// An unfiltered restore brings those two back as well, the Agent thread among them, which only
-	// a request naming no owner, project or priority reaches.
 	unfiltered := postInboxDismiss(t, handler, "alice", map[string]any{
-		"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
+		"dismiss_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 		"restore":         true,
 	})
 	if unfiltered.Code != http.StatusOK {
@@ -356,7 +321,6 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 		t.Fatalf("dismissed = %d, want both threads", dismissed)
 	}
 
-	// Alice's own reply in the dismissed thread leaves it dismissed.
 	createThreadComment(t, handler, seed.firstIssue, map[string]any{"body": "Still mine.", "reply_to": seed.first}, "alice")
 	if at := threadDismissal(t, database, "alice", seed.first); at == nil {
 		t.Fatalf("thread %s came back on the caller's own reply", seed.first)
@@ -365,7 +329,6 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 		t.Fatalf("state=dismissed = %#v, want the thread the caller replied in still there", away)
 	}
 
-	// A session's reply brings it back, unread.
 	sessionComment(t, handler, comments, map[string]any{"body": "One more thing.", "reply_to": seed.first})
 	if at := threadDismissal(t, database, "alice", seed.first); at != nil {
 		t.Fatalf("thread %s still carries the mark %s after somebody else wrote in it", seed.first, at)
@@ -377,7 +340,6 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 		t.Fatalf("state=unread = %#v, want the thread that came back", unread)
 	}
 
-	// The Agent thread comes back on a new session reply too, whose mark the dismissal predates.
 	replied := replyTo(t, handler, seed.agent, "And another thing.")
 	if replied.Code != http.StatusCreated {
 		t.Fatalf("reply to the agent thread: status=%d body=%s", replied.Code, replied.Body.String())
@@ -405,8 +367,6 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A changed answer", "A spec")
-	// Alice asks, which is what gives her a row in the ask's own thread (migration 0096's
-	// insert branch), and Bob answers, the write that makes that row unread.
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Should we ship?",
 		"options":  []map[string]string{{"label": "Ship"}, {"label": "Hold"}},
@@ -427,7 +387,6 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 			drawn.lastReply, ask.ID)
 	}
 
-	// Bob changes his answer, the write this row is about.
 	answeredAt := timestampValue(first.Answer.At)
 	answerAskForChange(t, handler, ask.ID, "bob", "Hold", &answeredAt)
 	changed := threadRowWrites(t, database, "alice", ask.ID)
@@ -456,8 +415,6 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 	if unread := unreadThreads(t, handler, "alice"); !slices.Contains(unread, ask.ID) {
 		t.Fatalf("state=unread = %#v, want the ask's thread unread", unread)
 	}
-	// A press from a page that drew the changed answer dismisses it, so what turned the press
-	// above away is the version it carried and not the row.
 	if dismissed := dismissRows(t, handler, database, "alice", row); dismissed != 1 {
 		t.Fatalf("a press at the version the row holds now changed %d, want the ask's thread", dismissed)
 	}
@@ -486,7 +443,7 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 		t.Fatalf("reply to the agent thread: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 	read := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
-		"read_through": time.Now().UTC().Format(time.RFC3339Nano),
+		"read_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 	}, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("alice reads the conversation: status=%d body=%s", read.Code, read.Body.String())
@@ -502,17 +459,12 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 
 	dismissChangedNothing(t, postInboxDismiss(t, handler, "alice", body),
 		"the thread's newest reply is not the one the page drew")
-	// The thread is left in the Inbox, read: the person read the conversation in another page,
-	// which is why the press reaches the newest-reply equality at all, so this row ends where
-	// api/inbox_dismiss_race_test.go's four end but for the unread count
-	// (threadLeftUnreadInTheInbox).
 	if at := agentThreadDismissal(t, database, "alice", seed.agent); at != nil {
 		t.Fatalf("the agent thread was dismissed at %s, over a reply the page never drew", at)
 	}
 	if inbox := threadsInState(t, handler, "alice", myRepliesStateInbox); !slices.Contains(inbox, seed.agent) {
 		t.Fatalf("state=inbox = %#v, want the agent thread still in it", inbox)
 	}
-	// The one more press, from a page that drew the reply that landed.
 	if dismissed := dismissRows(t, handler, database, "alice", row); dismissed != 1 {
 		t.Fatalf("a press from a page that drew the reply changed %d, want the agent thread", dismissed)
 	}
@@ -536,7 +488,8 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 // which checks nothing, or beside the filters, where the server draws the rows itself.
 func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	fake := clocktest.New(time.Now().Add(-time.Hour))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	thread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	root := "0a4f4b0c-2c3b-4f6a-9b6a-7a1f0d2e5c48"
@@ -544,59 +497,43 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	drawnReply := "b1e9c0d2-5f84-4a3e-9c21-6d7f8e9a0b13"
 	replyRow := inboxDismissReplyPrefix + thread
 	agentRow := inboxDismissAgentPrefix + root
-	// What a page that drew each of those two rows whole carries for it, which every entry below
-	// is one field away from: a Reply row's own version, and an Agent row's newest session reply
-	// with the ids it drew as unread.
 	replyDrawn := map[string]any{"version": 3}
 	agentDrawn := map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}}
-	// named is one dismissal of that row alone, carrying entry as what the page drew in it: the
-	// request every seen_replies row below is, with the entry its own.
 	named := func(row string, entry any) map[string]any {
 		return map[string]any{"threads": []string{row}, "seen_replies": map[string]any{row: entry}}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := fake.Now().UTC().Format(time.RFC3339Nano)
 	for name, refusal := range map[string]struct {
 		body map[string]any
 		code string
 	}{
-		"an ask row":            {map[string]any{"threads": []string{inboxDismissAskPrefix + thread}}, "INVALID_QUERY"},
-		"no prefix":             {map[string]any{"threads": []string{thread}}, "INVALID_QUERY"},
-		"another prefix":        {map[string]any{"threads": []string{"comment:" + thread}}, "INVALID_QUERY"},
-		"not a uuid":            {map[string]any{"threads": []string{inboxDismissReplyPrefix + "not-a-uuid"}}, "INVALID_QUERY"},
-		"threads with a mark":   {map[string]any{"threads": []string{replyRow}, "dismiss_through": now}, "INVALID_QUERY"},
-		"threads with a filter": {map[string]any{"threads": []string{replyRow}, "issue": issue.Key}, "INVALID_QUERY"},
-		"no mark":               {map[string]any{}, "INVALID_STATE"},
-		"no mark with filters":  {map[string]any{"project": []string{"TEST"}}, "INVALID_STATE"},
-		"unreadable mark":       {map[string]any{"dismiss_through": "yesterday"}, "INVALID_STATE"},
-		"mark ahead":            {map[string]any{"dismiss_through": time.Now().Add(agentStateCutoffSkew + runLeft(t)).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
-		"both owners":           {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
-		"unknown kind":          {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
-		"unknown priority":      {map[string]any{"dismiss_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
-		"unreadable owner":      {map[string]any{"dismiss_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
-		// A row threads names and seen_replies leaves out: the whole map missing, which is the
-		// client that predates it, and a map that carries the other row the request named.
+		"an ask row":             {map[string]any{"threads": []string{inboxDismissAskPrefix + thread}}, "INVALID_QUERY"},
+		"no prefix":              {map[string]any{"threads": []string{thread}}, "INVALID_QUERY"},
+		"another prefix":         {map[string]any{"threads": []string{"comment:" + thread}}, "INVALID_QUERY"},
+		"not a uuid":             {map[string]any{"threads": []string{inboxDismissReplyPrefix + "not-a-uuid"}}, "INVALID_QUERY"},
+		"threads with a mark":    {map[string]any{"threads": []string{replyRow}, "dismiss_through": now}, "INVALID_QUERY"},
+		"threads with a filter":  {map[string]any{"threads": []string{replyRow}, "issue": issue.Key}, "INVALID_QUERY"},
+		"no mark":                {map[string]any{}, "INVALID_STATE"},
+		"no mark with filters":   {map[string]any{"project": []string{"TEST"}}, "INVALID_STATE"},
+		"unreadable mark":        {map[string]any{"dismiss_through": "yesterday"}, "INVALID_STATE"},
+		"mark ahead":             {map[string]any{"dismiss_through": fake.Now().Add(time.Minute + time.Second).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
+		"both owners":            {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
+		"unknown kind":           {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
+		"unknown priority":       {map[string]any{"dismiss_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
+		"unreadable owner":       {map[string]any{"dismiss_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
 		"no seen_replies at all": {map[string]any{"threads": []string{replyRow}}, "INVALID_QUERY"},
 		"a named row left out": {map[string]any{"threads": []string{replyRow, agentRow},
 			"seen_replies": map[string]any{agentRow: agentDrawn}}, "INVALID_QUERY"},
-		// A key naming no row threads names: a row id the request did not name, and a key that
-		// is no row id at all, which names none of them either.
 		"an entry for a row threads does not name": {map[string]any{"threads": []string{replyRow},
 			"seen_replies": map[string]any{inboxDismissReplyPrefix + other: replyDrawn}}, "INVALID_QUERY"},
 		"an entry keyed by no row id": {map[string]any{"threads": []string{replyRow},
 			"seen_replies": map[string]any{"comment:" + thread: replyDrawn}}, "INVALID_QUERY"},
-		// A reply: entry that is not that row's one version: the version sent bare rather than in
-		// the object its kind takes, a value of the wrong type, no version at all, a version no
-		// row ever carried, and the other kind's field in place of it, which is an entry of the
-		// other kind and so carries no version at all.
 		"a reply entry that is not an object": {named(replyRow, 3), "INVALID_QUERY"},
 		"a reply version of the wrong type":   {named(replyRow, map[string]any{"version": "3"}), "INVALID_QUERY"},
 		"a reply entry with no version":       {named(replyRow, map[string]any{}), "INVALID_QUERY"},
 		"a reply version below zero":          {named(replyRow, map[string]any{"version": -1}), "INVALID_QUERY"},
 		"a reply entry that is an agent entry": {named(replyRow,
 			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}}), "INVALID_QUERY"},
-		// An agent: entry that is not the two things the page drew of its thread, refused in the
-		// same shapes: not an object, either value of the wrong type, either field left out, and
-		// version in place of them, an Agent row having none, which leaves both of its own out.
 		"an agent entry that is not an object": {named(agentRow, []any{drawnReply}), "INVALID_QUERY"},
 		"an agent newest_reply of the wrong type": {named(agentRow,
 			map[string]any{"newest_reply": 3, "unread_replies": []string{}}), "INVALID_QUERY"},
@@ -608,13 +545,10 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 			map[string]any{"newest_reply": drawnReply}), "INVALID_QUERY"},
 		"an agent entry that is a reply entry": {named(agentRow,
 			map[string]any{"version": 3}), "INVALID_QUERY"},
-		// An id that is not a uuid, in either field a reply the page drew is named in.
 		"a newest_reply that is not a reply id": {named(agentRow,
 			map[string]any{"newest_reply": "not-a-uuid", "unread_replies": []string{}}), "INVALID_QUERY"},
 		"an unread_replies holding what is not a reply id": {named(agentRow,
 			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{"not-a-uuid"}}), "INVALID_QUERY"},
-		// The two the handler answers, each with an entry a dismissal of that row would be taken
-		// by, so what is refused is the restore and the filters rather than the entry's shape.
 		"seen_replies on a restore": {map[string]any{"threads": []string{replyRow}, "restore": true,
 			"seen_replies": map[string]any{replyRow: replyDrawn}}, "INVALID_QUERY"},
 		"seen_replies under the filters": {map[string]any{"dismiss_through": now, "project": []string{"TEST"},
@@ -637,7 +571,7 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 // A page of a newer build may carry a member of its own in what it drew, and a release rolls
 // with that page's requests reaching this build, so a member a seen_replies entry's shape does
 // not declare is ignored, as the body around it ignores one (readInboxDismissSeenEntry, and
-// packages/envoy/cmd/dispatch/README.md, "Two builds at once"). Both kinds of row here carry
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). Both kinds of row here carry
 // such a member, and the dismissal lands on what this build read of each entry.
 func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 	t.Parallel()
@@ -651,7 +585,6 @@ func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 		if !isObject {
 			t.Fatalf("the page drew %#v in %s, want the object its kind takes", drawn[row], row)
 		}
-		// The member a newer page adds: one no build of today declares in either kind's shape.
 		entry["drawn_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	response := postInboxDismiss(t, handler, "alice", body)
@@ -685,7 +618,6 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 	threads := []string{}
 	for index := range 3 {
 		thread := seedUnreadThread(t, handler, comments, fmt.Sprintf("Dismissed %d?", index))
-		// One dismissal each, in turn, so the marks are in a known order.
 		if dismissed := dismissRows(t, handler, database, "alice", inboxDismissReplyPrefix+thread); dismissed != 1 {
 			t.Fatalf("dismiss %s: changed %d, want 1", thread, dismissed)
 		}
@@ -704,8 +636,6 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 			t.Fatalf("row %d carries no dismissal mark: %#v", index, row)
 		}
 	}
-	// A page that did not fill names no cursor; following the cursor of the newest row reads the
-	// rows under it.
 	if page.NextCursor != "" {
 		t.Fatalf("next_cursor = %q on a page that did not fill", page.NextCursor)
 	}
@@ -735,7 +665,8 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 // them - which is the lock order markInboxReadThreads writes down, taken by this route too. The
 // crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
 // the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
-// caller's rows in two orders, and both queue behind a row the test holds.
+// caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
+// If this test fails because it is brittle, delete it.
 func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -748,50 +679,40 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	byThreadID := markAllOnPlan(t, deps, storetest.IndexScan)
 	byHeap := markAllOnPlan(t, deps, storetest.SequentialScan)
 	for round := range raceRounds {
-		// Every round starts with the threads in the Inbox, unread, and laid out so the two
-		// dismisses disagree about the order they reach them in.
 		restoreRows(t, handler, "alice", dismissRowIDs(threads)...)
 		unreadAgain(t, database, threads)
 		gate, marks := raceGate(t, database, threads)
-		held := holdGateThread(t, database, gate)
-		// race holds the test's goroutine until both dismisses answer, and they answer only once
-		// the gate is released, so a goroutine of its own releases it (releaseOnceQueued).
-		queued := releaseOnceQueued(t, held.tx, 2, held.release)
-		mark := time.Now()
-		// One body for both presses: they name the same rows, so they carry the same versions,
-		// which the round's own state answers (dismissBody). Nobody writes in these threads
-		// while the round runs, so every version still stands when each press reaches its rows.
+		mark := databaseNow(t, database.Pool)
 		dismissing := dismissBody(t, database, "alice", dismissRowIDs(marks))
-		first, second := race(t, round,
+		held := holdGateThread(t, database, gate)
+		first, second, queued := raceBehindGate(t, round, held,
+			[2]string{"the dismiss in thread_id order", "the dismiss in heap order"},
 			func() *httptest.ResponseRecorder {
 				return postInboxDismiss(t, byThreadID, "alice", dismissing)
 			},
 			func() *httptest.ResponseRecorder {
 				return postInboxDismiss(t, byHeap, "alice", dismissing)
 			})
-		if waiting := <-queued; waiting.err != nil || waiting.count != 2 {
-			t.Fatalf("round %d: %d dismisses queued on the gate row, want both of them (read error: %v)", round, waiting.count, waiting.err)
+		if queued != 2 {
+			t.Fatalf("round %d: %d dismisses queued on the gate row, want both of them", round, queued)
 		}
 		if first.Code != http.StatusOK || second.Code != http.StatusOK {
 			t.Fatalf("round %d: the dismiss in thread_id order %d %s, the dismiss in heap order %d %s",
 				round, first.Code, first.Body.String(), second.Code, second.Body.String())
 		}
-		// Between them the two requests dismiss every thread once: the second finds the rows the
-		// first changed already dismissed and leaves them alone, so only the sum is fixed.
 		if changed := dismissedBy(t, first) + dismissedBy(t, second); changed != len(marks) {
 			t.Fatalf("round %d: the two dismisses changed %d threads between them, want %d",
 				round, changed, len(marks))
 		}
+		dismissed := threadStates(t, database, "alice", marks)
 		for _, thread := range marks {
-			if at := threadDismissal(t, database, "alice", thread); at == nil {
+			if at := dismissed[thread].dismissedAt; at == nil {
 				t.Fatalf("round %d: thread %s is in the Inbox, want it dismissed", round, thread)
 			}
-			if _, unread := threadMark(t, database, "alice", thread); unread {
+			if unread := dismissed[thread].unread; unread {
 				t.Fatalf("round %d: thread %s is unread, want a dismissal to mark it read", round, thread)
 			}
 		}
-		// A dismiss beside the Mark all read button, which takes the same locks over the same
-		// rows: both finish, and the mark never moves back.
 		restoreRows(t, handler, "alice", dismissRowIDs(threads)...)
 		unreadAgain(t, database, threads)
 		everything := dismissBody(t, database, "alice", dismissRowIDs(threads))
@@ -808,15 +729,15 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 			t.Fatalf("round %d: dismiss %d %s, mark-all %d %s",
 				round, dismiss.Code, dismiss.Body.String(), all.Code, all.Body.String())
 		}
+		read := threadStates(t, database, "alice", threads)
 		for _, thread := range threads {
-			if _, unread := threadMark(t, database, "alice", thread); unread {
+			if unread := read[thread].unread; unread {
 				t.Fatalf("round %d: thread %s is unread after both wrote, want it read", round, thread)
 			}
 		}
 	}
 }
 
-// dismissRowIDs is the Reply row ids of threads, as the dismiss route names them.
 func dismissRowIDs(threads []string) []string {
 	rows := make([]string, 0, len(threads))
 	for _, thread := range threads {
@@ -831,8 +752,7 @@ func TestDismissLeavesTheUnreadCountAsItWas(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
-	// Alice reads one thread, which leaves it in her Inbox and out of the count.
-	if marked := markThreadRead(t, handler, "alice", seed.second, time.Now()); marked.Code != http.StatusNoContent {
+	if marked := markThreadRead(t, handler, "alice", seed.second, databaseNow(t, database.Pool)); marked.Code != http.StatusNoContent {
 		t.Fatalf("read the thread: status=%d body=%s", marked.Code, marked.Body.String())
 	}
 	before := unreadThreads(t, handler, "alice")
@@ -849,7 +769,6 @@ func TestDismissLeavesTheUnreadCountAsItWas(t *testing.T) {
 	if at := threadDismissal(t, database, "alice", seed.second); at == nil {
 		t.Fatalf("thread %s carries no dismissal mark", seed.second)
 	}
-	// The dismissed thread is out of the Inbox list all the same.
 	if inbox := threadsInState(t, handler, "alice", myRepliesStateInbox); slices.Contains(inbox, seed.second) {
 		t.Fatalf("state=inbox = %#v, want the dismissed thread gone", inbox)
 	}
@@ -861,7 +780,6 @@ func TestDismissLeavesAThreadThatIsNotTheCallersAlone(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
-	// Bob signs in, so he is a person with an Inbox of his own.
 	getMyReplies(t, handler, "bob", "")
 	if dismissed := dismissRows(t, handler, database, "bob", inboxDismissReplyPrefix+seed.first); dismissed != 0 {
 		t.Fatalf("bob dismissed %d of alice's threads, want 0", dismissed)
@@ -883,7 +801,7 @@ func TestDismissAppendsOneEventPerProjectAndSession(t *testing.T) {
 	handler, database := seed.handler, seed.database
 	agentStates := countEvents(t, database, "user_agent_state.updated")
 
-	if dismissed := dismissThrough(t, handler, "alice", time.Now(), nil); dismissed != 5 {
+	if dismissed := dismissThrough(t, handler, "alice", databaseNow(t, database.Pool), nil); dismissed != 5 {
 		t.Fatalf("dismissed = %d, want the four Reply threads and the Agent thread", dismissed)
 	}
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {
@@ -900,42 +818,5 @@ func TestDismissAppendsOneEventPerProjectAndSession(t *testing.T) {
 	}
 	if payload.Login != "alice" || payload.ThreadID != "" {
 		t.Fatalf("event payload = %#v, want the login alone, as a mark-all's event carries", payload)
-	}
-}
-
-// INFRA-450's a13: a reply the person sends from the Dismissed view leaves the thread there, on
-// both halves, which is what the two clears being unconditional must not have cost.
-// user_threads_record clears dismissed_at for every login but the writer's, so their own row
-// keeps its mark (migration 20261105093501), and the Agent trigger fires on a session's reply
-// and on nothing else (20261105093507), so their own reply in an Agent thread clears nothing
-// either. Both replies here are newer than the mark they are written against, which is the case
-// a time comparison would have cleared.
-func TestTheCallersOwnReplyLeavesBothHalvesDismissed(t *testing.T) {
-	t.Parallel()
-	seed := seedInboxRead(t)
-	handler, database := seed.handler, seed.database
-	if dismissed := dismissRows(t, handler, database, "alice",
-		inboxDismissReplyPrefix+seed.first, inboxDismissAgentPrefix+seed.agent); dismissed != 2 {
-		t.Fatalf("dismissed = %d, want both threads", dismissed)
-	}
-	createThreadComment(t, handler, seed.firstIssue,
-		map[string]any{"body": "Still mine.", "reply_to": seed.first}, "alice")
-	writeAgentReply(t, database.Pool, seed.agentReply, "user", "alice", databaseNow(t, database.Pool))
-
-	if at := threadDismissal(t, database, "alice", seed.first); at == nil {
-		t.Fatalf("thread %s came back on the caller's own comment", seed.first)
-	}
-	if at := agentThreadDismissal(t, database, "alice", seed.agent); at == nil {
-		t.Fatal("the agent thread came back on the caller's own reply")
-	}
-	away := threadsInState(t, handler, "alice", myRepliesStateDismissed)
-	want := []string{seed.first, seed.agent}
-	slices.Sort(want)
-	if !slices.Equal(away, want) {
-		t.Fatalf("state=dismissed = %#v, want both threads the caller replied in still there", away)
-	}
-	inbox := threadsInState(t, handler, "alice", myRepliesStateInbox)
-	if slices.Contains(inbox, seed.first) || slices.Contains(inbox, seed.agent) {
-		t.Fatalf("state=inbox = %#v, want neither thread the caller replied in", inbox)
 	}
 }

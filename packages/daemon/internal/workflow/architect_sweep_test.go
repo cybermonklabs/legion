@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The reach of the entry sweep over a root's own architect, read from the record alone
-// (ArchitectAtWork). It is wider than record.AtWork at admitted — a root whose design gate has
-// opened is still a root whose own architect is the only role at work on the root itself — and it
-// is no wider than the work the rule has to send: a root past admitted under its own power has a
-// phase role that owns its work, the hand-over row of this generation is what says a root stands
-// in the run a hand-over carried it into (record.Store.HandedOverRoot), and the one entry such a
-// root's architect is owed past admitted is a resume's its claim was not given, which the
-// admission pass that resumed the root can have promoted past admitted.
-//
-// The design gate is read by none of it, which the two admitted cases below hold: one with no
-// gate row at all and one whose gate stands open are both inside the rule.
 func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -38,24 +27,18 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 		issue.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 10}}
 		return issue
 	}
-	resume := record.PhaseEntry{Entry: 3, Verbatim: true}
+	resume := record.PhaseEntry{Entry: 3, Resumed: true}
 	derived := record.PhaseEntry{Entry: 3}
 	for _, tc := range []struct {
-		name string
-		// issue is the record the reach is asked about.
-		issue record.Issue
-		// gateOpen registers an approved design gate of the issue, which the reach never reads.
-		gateOpen bool
-		// handedOver records the issue as a root a hand-over created at that generation, zero
-		// for none.
+		name       string
+		issue      record.Issue
+		gateOpen   bool
 		handedOver uint64
-		// entry is what the architect's phases row names, and claimed gives the architect a claim
-		// given the entry given; without it the tree's architect claim does not exist.
-		entry   record.PhaseEntry
-		claimed bool
-		given   int64
-		reaches bool
-		why     string
+		entry      record.PhaseEntry
+		claimed    bool
+		given      int64
+		reaches    bool
+		why        string
 	}{
 		{
 			name: "a root at admitted whose gate has never opened", issue: root("LEGION-801", phase.Admitted, 1), reaches: true,
@@ -121,7 +104,7 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seedIssue(t, pool, tc.issue)
+			seedAt(t, pool, tc.issue, tc.issue.Phase)
 			if tc.gateOpen {
 				version := 1
 				seedGate(t, pool, record.DesignGate{Issue: tc.issue.Key, ArtifactID: "artifact-" + tc.issue.Key,
@@ -149,15 +132,6 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	}
 }
 
-// What stops the sweep writing a second start for a root architect (ArchitectStartPending). It
-// is owed, the daemon's own reading of a start a role has not taken, with one arm taken off and
-// one read narrower: a tree with no architect claim at all is the tree the sweep writes the start
-// for, so "has no claim yet" is not a reason to hold the row back, while a start still queued for
-// that same tree is; and a task the claim holds unconfirmed holds the row back only while the
-// root's own record has not superseded it (supervise's Delivery.SupersededBy), which it never has
-// for a task of no run or of no entry, a wake's among them. The root of every case stands at
-// generation 2, and its architect's row names entry 3 (rowEntry) where the case does not say it
-// names none.
 func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.T) {
 	t.Parallel()
 	const rowEntry = 3
@@ -171,9 +145,8 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 		run     record.RoleRun
 		entry   int64
 		pending bool
-		// reason is the reason a case that names one must be held back for, which is owed's.
-		reason string
-		why    string
+		reason  string
+		why     string
 	}{
 		{
 			name: "no claim and no queued start", run: record.RoleRun{}, entry: rowEntry,
@@ -271,39 +244,26 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 	}
 }
 
-// The start the sweep writes again is the start StartArchitect writes: the same row, at the entry
-// the row already names. It raises no entry, since the work it sends is the work that entry
-// already stands for, and it waits for no admission slot, since a root architect's start takes
-// none, whether its root holds its row or not.
-//
-// What it carries turns on what the row says raised the entry (record.PhaseRow.EntryVerbatim),
-// and on nothing in the task's text. A task the derivation wrote is derived again from the record
-// as it stands (ArchitectStartTask) rather than read off the row, since a text composed once and
-// sent again can name a kept decision another telling has already claimed. That is so of the
-// derivation's every task: the one that ends in a shape's closing sentence, the one it writes for
-// a root past admitted under its own power, which is what a person decided and no closing sentence
-// (its second rule), and no task at all, which the upgrade leaves on the rows it fills. A task the
-// resume of a person's answer wrote names the answer and no kept decision, and the answer is the
-// work that entry owes, so it is sent as written and claims nothing, whatever its text ends in.
 func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 	t.Parallel()
 	const resumed = "A person answered your ask ask-q on LEGION-208, or replied in its thread; read it. Continue."
+	answered := &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	for _, tc := range []struct {
-		name     string
-		stored   string
-		verbatim bool
-		// tail is whether the stored text ends in the closing sentence of the shape the derivation
-		// writes for this root (freshClosing), which the cases cover both ways for each mark, so
-		// the send is shown to read the mark alone.
-		tail bool
+		name       string
+		stored     string
+		awaiting   *record.Awaiting
+		tail       bool
+		nextChange bool
 	}{
 		{name: "an entry the derivation raised", stored: seededArchitectTask + freshClosing, tail: true},
 		{name: "an entry the derivation raised for a root past admitted, what was decided alone",
 			stored: ArchitectStartTask(ArchitectStart{Root: rootAt(phase.Planning), Decided: decidedOnTheTree})},
 		{name: "an entry the upgrade gave no task", stored: ""},
-		{name: "an entry a resume raised", stored: resumed, verbatim: true},
+		{name: "an entry a resume raised", stored: resumed, awaiting: answered},
 		{name: "an entry a resume raised whose text ends as the derivation's does", stored: resumed + freshClosing,
-			verbatim: true, tail: true},
+			awaiting: answered, tail: true},
+		{name: "an entry a resume raised for a root whose next change moved its generation past its tree's run", stored: resumed,
+			awaiting: answered, nextChange: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if strings.HasSuffix(tc.stored, freshClosing) != tc.tail {
@@ -311,9 +271,12 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 			}
 			pool := migratedPool(t)
 			root := architectEntryRoot()
+			if tc.nextChange {
+				root.Generation, root.TreeGeneration = 2, 1
+			}
 			seedIssue(t, pool, root)
 			row := record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect),
-				Entry: seededEntry, EntryTask: tc.stored, EntryVerbatim: tc.verbatim, EntryRaisedAt: seededRaisedAt}
+				Entry: seededEntry, EntryTask: tc.stored, EntryAwaiting: tc.awaiting, EntryRaisedAt: seededRaisedAt}
 			seedPhase(t, pool, row)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
@@ -321,26 +284,34 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 				return engine.SendArchitectStart(t.Context(), tx, root, row)
 			})
 
-			start := architectStartOf(t, pool)
-			want := ArchitectStartTask(ArchitectStart{Root: root, Gate: record.TreeGate{Steps: engine.GatedSteps()}})
-			if tc.verbatim {
-				want = tc.stored
+			start := architectStartOf(t, pool, entryIssue)
+			if want := root.GenerationOf("start", claim.RoleArchitect); start.Generation != want {
+				t.Errorf("the start the sweep sends serves generation %d, want %d, the one a start of the root's architect serves "+
+					"(root at generation %d, its tree's run %d): the outbox finishes a start at another generation without acting",
+					start.Generation, want, root.Generation, root.TreeRun())
 			}
-			if start.Task != want {
-				t.Fatalf("the task the sweep sends for a row whose task is %q, sent as written %t, = %q; want %q",
-					tc.stored, tc.verbatim, start.Task, want)
-			}
-			if tc.verbatim && start.Kept != nil {
-				t.Fatalf("the resume's task sent again claims %+v, want no kept decision: it names none", start.Kept)
+			if tc.awaiting != nil {
+				if start.Task != "" || start.Kept != nil || !sameWait(start.Awaiting, *tc.awaiting) {
+					t.Fatalf("the start the sweep sends for an entry a resume raised = task %q, kept %+v, answering %+v; want no text, no kept "+
+						"decision and the wait %+v the row keeps: the resume's own start, rendered at its send", start.Task, start.Kept, start.Awaiting, *tc.awaiting)
+				}
+				if sent := renderedResume(t, pool, entryIssue, *start.Awaiting); !strings.Contains(sent, "ask-q") {
+					t.Fatalf("the start the sweep sends, rendered as its send renders it, = %q; it does not name the ask the person answered", sent)
+				}
+			} else if want := ArchitectStartTask(ArchitectStart{Root: root, Gate: record.TreeGate{Steps: engine.GatedSteps()}}); start.Task != want ||
+				start.Awaiting != nil {
+				t.Fatalf("the start the sweep sends for a row whose task is %q and that keeps no wait = task %q answering %+v; want %q and no wait",
+					tc.stored, start.Task, start.Awaiting, want)
 			}
 			if start.Entry != seededEntry || start.Phase != "" || start.NeedsSlot {
 				t.Fatalf("the start = entry %d, phase %q, needs slot %t; want entry %d, no phase and no wait for a slot: a root architect's start is none of the cap's",
 					start.Entry, start.Phase, start.NeedsSlot, seededEntry)
 			}
 			got := entryRow(t, pool, claim.RoleArchitect)
-			if got.Entry != seededEntry || got.EntryTask != tc.stored || got.EntryVerbatim != tc.verbatim {
-				t.Fatalf("after the sweep's re-send the architect's row = entry %d, task %q, sent as written %t; want the entry %d, task %q and mark %t it stood at",
-					got.Entry, got.EntryTask, got.EntryVerbatim, seededEntry, tc.stored, tc.verbatim)
+			if got.Entry != seededEntry || got.EntryTask != tc.stored || (got.EntryAwaiting == nil) != (tc.awaiting == nil) ||
+				tc.awaiting != nil && !sameWait(got.EntryAwaiting, *tc.awaiting) {
+				t.Fatalf("after the sweep's re-send the architect's row = entry %d, task %q, wait %+v; want the entry %d, task %q and wait %+v it stood at",
+					got.Entry, got.EntryTask, got.EntryAwaiting, seededEntry, tc.stored, tc.awaiting)
 			}
 		})
 	}

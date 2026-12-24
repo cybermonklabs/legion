@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A GitHub merge-group event now replaces queue-reader fallback metadata, so the shadow report
+  can recover the tested base regardless of arrival order. Later queue reads and deliveries
+  preserve GitHub's recorded metadata and the first destroyed time; unchanged redeliveries
+  report no row change. A proposal with an unread base is reported as unknown with
+  `fact_not_read`, not as a known head change.
+time: 2026-12-08T12:33:15Z
+custom:
+  Issue: merge-bot-shadow

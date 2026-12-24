@@ -1,12 +1,19 @@
 package api
 
 import (
+	"flag"
 	"os"
+	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests through storetest.Main, which drops the test binary's own
-// database that storetest.URL makes each test's schema in.
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+const apiTestParallelism = 4
+
+func TestMain(m *testing.M) {
+	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	os.Exit(testwait.Run(m))
+}

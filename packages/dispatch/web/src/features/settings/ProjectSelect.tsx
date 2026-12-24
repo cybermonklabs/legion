@@ -1,40 +1,56 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import type { Project } from "../../api/types";
-import { inputClasses, textPrimaryOnSurface } from "../../theme/classes";
+import { MultiSelect } from "../../components/MultiSelect";
+import { dangerText } from "../../theme/shell-classes";
+import { settingsFieldLabel, settingsListText, settingsListTrigger } from "./classes";
 
-/** The "Choose a project" picker of the Settings page's architecture sources form and its Legion
- *  daemons form; `disabled` is omitted from the DOM when not given. */
 export function ProjectSelect({
   disabled,
-  id,
+  label,
   onChange,
   projects,
   value,
 }: {
   disabled?: boolean;
-  id: string;
+  label: string;
   onChange: (project: string) => void;
   projects: readonly Project[];
   value: string;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const labels = new Map(
+    projects.map((candidate) => [candidate.key, `${candidate.key} · ${candidate.name}`])
+  );
   return (
-    <select
-      className={`rounded-md px-3 py-2 ${inputClasses(false)} ${textPrimaryOnSurface}`}
-      disabled={disabled}
-      id={id}
-      onChange={(event) => onChange(event.target.value)}
-      required
-      value={value}
-    >
-      <option disabled value="">
-        Choose a project
-      </option>
-      {projects.map((candidate) => (
-        <option key={candidate.key} value={candidate.key}>
-          {candidate.key} · {candidate.name}
-        </option>
-      ))}
-    </select>
+    <div className={settingsFieldLabel}>
+      {}
+      <span aria-hidden="true">{label}</span>
+      <MultiSelect
+        disabled={disabled}
+        emptyMessage={projects.length > 0 ? "No project matches that." : "No projects yet"}
+        label={label}
+        mode="single"
+        onOpenChange={setOpen}
+        onPick={onChange}
+        open={open}
+        optionLabel={(key) => labels.get(key)}
+        options={projects.map((candidate) => candidate.key)}
+        searchLabel="Search projects"
+        triggerClassName={settingsListTrigger}
+        triggerTextClassName={settingsListText}
+        value={value === "" ? undefined : value}
+      >
+        {value === "" ? "Choose a project" : undefined}
+      </MultiSelect>
+    </div>
+  );
+}
+
+export function NoProjectPicked(): ReactNode {
+  return (
+    <p className={`mt-4 text-sm ${dangerText}`} role="alert">
+      Choose a project.
+    </p>
   );
 }

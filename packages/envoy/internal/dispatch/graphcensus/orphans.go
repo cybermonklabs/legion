@@ -5,35 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// sweepActor is who states an orphaned document's node gone: the block-index tick of this
-// build, while it owes the object pass (docs' writeObjectNodesAnotherBuildWrote). The removal it
-// completes was a person's, and the event that removal appended names them.
-var sweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
+var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 
-// OrphanedDocumentNodes answers, in address order, at most limit of the document nodes the
-// project census reads as orphaned at an issue's address: a node at any state but gone at an
-// address no artifacts row holds, whose address names an issue. It reads through the artifacts
-// table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
-// an index scan of the document nodes alone (README's cost of the pass).
-//
-// A document is the one kind of the four whose row any build deletes: no build deletes an issue,
-// an ask or a message, and none of the four tables cascades a delete from another. Only an issue's
-// document is removable, by this build's removal and by the one before it. This build's removal
-// states the node gone in the transaction that deletes the row (api's removeArtifact); a build
-// before this one writes no node and states none gone, so a document it removes after this build
-// wrote the node leaves the node standing behind no row, which is all this read can find. No
-// writer of this build commits a node before its row: each writes it in the transaction that
-// writes its row.
-func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int) ([]string, error) {
+func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select n.id from graph_nodes n
 		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`
@@ -50,33 +35,14 @@ func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int)
 	return orphaned, nil
 }
 
-// orphanedDocumentNode is, for the document node n, whether it is orphaned at an issue's address:
-// at any state but gone, at an address no artifacts row holds, and naming an issue.
 func orphanedDocumentNode(n string) string {
 	return n + `.state <> '` + graphstore.StateGone + `'
 		  and not exists (select 1 from artifacts a where a.ref_key = ` + n + `.id)
 		  and exists (select 1 from issues i where i.key = split_part(` + n + `.id, '/', 1))`
 }
 
-// ErrNotOrphaned is StateOrphanedGone's answer for a node it may not state gone, which it leaves
-// as it is: the store holds no such node, or holds it gone already, or a row stands at its address
-// by the time the call reads under its lock of the node, or its address is no issue's document.
 var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 
-// StateOrphanedGone states the orphaned document node at ref gone, as this build's removal of the
-// document would have stated it (api's removeArtifact): the node as it stands, its state gone, at
-// the time the store dates the address's next statement (graphstore.StatementTime), caused by the
-// artifact.removed event the release before this one appended for the removal, the newest one of
-// its issue naming the address, and at the sentinel where there is none. Only who states it
-// differs, the block-index tick (sweepActor), since the person who removed it is the event's.
-//
-// It takes the store's lock order: the issue's owner lock first (events.LockOwnerRows), as the
-// removal and every create of a document of that issue take it, then the node's row `for
-// update`, and only under that lock reads whether a row stands at the address. A create of this
-// build writes the node and then the row in one transaction under that owner lock, so a create
-// that got there first has committed its row when the read runs, and the node is left: the answer
-// is ErrNotOrphaned, as it is for every node it leaves. An address that names no issue is no
-// removable document's, which only an issue's are, and is left too.
 func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) error {
 	issue, _, found := strings.Cut(ref, "/")
 	if !found {
@@ -110,7 +76,7 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		} else if stands {
 			return fmt.Errorf("%w: a row stands at %s", ErrNotOrphaned, ref)
 		}
-		node, _, err := graphstore.ReadNode(ctx, tx, graphstore.KindArtifact, ref)
+		node, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, ref)
 		if err != nil {
 			return err
 		}
@@ -125,7 +91,7 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		if err != nil {
 			return err
 		}
-		gone := graphstore.ArtifactNode(ref, node.Project, sessionParty(node.Parties), sweepActor, removedAt)
+		gone := graphstore.ArtifactNode(ref, node.Project, sessionParty(node.Parties), SweepActor, removedAt)
 		gone.State = graphstore.StateGone
 		uncaused := graphstore.PlanUncaused([]graphstore.Node{gone}, nil)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -138,8 +104,79 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 	})
 }
 
-// sessionParty is the session a document node's parties name, the empty string for a node of a
-// project: graphstore.ArtifactNode takes the session and writes its party.
+var staleLenses = `
+	select ` + graphstore.NodeColumnsOf(`stale`) + `, split_part(split_part(placed.to_id, '#', 1), '/', 1)
+	from graph_nodes stale
+	cross join lateral (
+		` + refs.CurrentFarEndSQL(`'`+graphstore.KindLens+`'`, `stale.id`, graphstore.TuplePartOf) + `
+	) placed
+	where stale.kind = '` + graphstore.KindLens + `' and stale.state <> '` + graphstore.StateGone + `'
+	  and stale.attributes->>'` + graphstore.AttributeArtifactID + `' is not null
+	  and ` + refs.StaleSQL(`'`+graphstore.KindLens+`'`, `stale.id`) + `
+	order by stale.id`
+
+func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, issues []string, err error) {
+	rows, err := tx.Query(ctx, staleLenses)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the stale lenses: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		lens, err := graphstore.ScanNode[graphstore.LensAttributes](rows, &issue)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the stale lenses: %w", err)
+		}
+		lenses, issues = append(lenses, lens), append(issues, issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read the stale lenses: %w", err)
+	}
+	return lenses, issues, nil
+}
+
+func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, error) {
+	var stated int
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		_, issues, err := readStaleLenses(ctx, tx)
+		if err != nil || len(issues) == 0 {
+			return err
+		}
+		owners, locked := events.OwnerRows{}, map[string]bool{}
+		for _, issue := range issues {
+			owners.Add(issue, "")
+			locked[issue] = true
+		}
+		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+			return err
+		}
+		lenses, issues, err := readStaleLenses(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var at time.Time
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+			return fmt.Errorf("read the time of the stale lenses' gone: %w", err)
+		}
+		kept := lenses[:0]
+		for index, lens := range lenses {
+			if locked[issues[index]] {
+				kept = append(kept, lens)
+			}
+		}
+		gone, err := graphstore.WriteState(ctx, tx, kept, graphstore.StateGone, at.UTC(), SweepActor)
+		if err != nil {
+			return fmt.Errorf("state the nodes of %d stale lenses gone: %w", len(kept), err)
+		}
+		stated = len(gone)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return stated, nil
+}
+
 func sessionParty(parties []string) string {
 	for _, party := range parties {
 		if session, ok := strings.CutPrefix(party, "session:"); ok {

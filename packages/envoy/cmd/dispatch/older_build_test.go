@@ -1,39 +1,29 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// olderBuildSigningKey is the one DISPATCH_SIGNING_KEY both builds of the run carry, as every
-// process of one deployment does: the registry refuses a process whose key set a live one does
-// not share.
 const olderBuildSigningKey = "older-build-signing-key"
 
-// TestAnOlderBuildServesOverANewerStoreSchema runs two builds over one database, as a release
-// does while it rolls (c-schema-older-build). The store is migrated to the schema version one
-// above this tree's, holding one element that version introduces: the typed block newer, whose
-// since and creatable_since are that version. This tree is the build one version below: its
-// process boots over that store, its /healthz answers 200, and it installs exactly the store's
-// elements whose since is at or below its own version, at its own version. It serves a document of
-// elements it knows, answers 409 DOC_NEWER_CONTENT for a document holding newer, and refuses a
-// write that adds it. The build of the store's version - this tree with blocks.json raised to that
-// version and declaring newer, built with a Go overlay - serves beside it on the same database,
-// installs the whole store and writes newer.
 func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 	t.Parallel()
-	// Two Dispatch processes at once: the older build keeps serving while the newer one starts.
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -72,7 +62,7 @@ func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 
 	newerProcess := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		SigningKey: olderBuildSigningKey,
-		Binary:     buildAtNewerVersion(t, newer),
+		Binary:     buildAtNewerVersion(t),
 	})
 	newerProcess.waitHealthy(t)
 	if served := newerProcess.servedSchema(t); served.Version != newer || !servedType(served, "newer") {
@@ -90,9 +80,6 @@ func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 	}
 }
 
-// migrateStoreToANewerVersion applies, in one transaction, the type migration of the release whose
-// version is newer: the typed block newer, read and created from that version, and every block
-// type's version raised to it.
 func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.Pool, newer int) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -118,26 +105,97 @@ func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
-// buildAtNewerVersion builds this tree's envoy-dispatch with its embedded blocks.json raised to
-// newer and declaring the typed block newer at that version, as the release that introduces it
-// would ship it. The change is a Go overlay of the one file, so the tree itself is not touched.
-func buildAtNewerVersion(t *testing.T, newer int) string {
+func buildAtNewerVersion(t *testing.T) string {
 	t.Helper()
-	source, err := filepath.Abs(blockSchemaFile)
-	if err != nil {
-		t.Fatalf("resolve %s: %v", blockSchemaFile, err)
+	if binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-newer"); declared {
+		embedded, _ := declaredCheckoutBuild(t, "newer-blocks.json")
+		got, err := os.ReadFile(embedded)
+		if err != nil {
+			t.Fatalf("read the manifest the declared newer build embeds: %v", err)
+		}
+		body, err := os.ReadFile(filepath.Clean(blockSchemaFile))
+		if err != nil {
+			t.Fatalf("read %s: %v", blockSchemaFile, err)
+		}
+		want, err := raisedManifest(body, pmdoc.BuiltSchemaVersion()+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			at := 0
+			for at < len(got) && at < len(want) && got[at] == want[at] {
+				at++
+			}
+			t.Errorf("the declared newer build embeds %s, which differs at byte %d from the manifest writeNewerBuildCommand writes for a go test run (%d bytes, want %d)",
+				embedded, at, len(got), len(want))
+		}
+		return binary
 	}
+	command, err := newerBuildCommand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmdtest.BuildCommand(t, command)
+}
+
+var newerBuildOverlay struct {
+	once    sync.Once
+	dir     string
+	command cmdtest.Command
+	err     error
+}
+
+func newerBuildCommand() (cmdtest.Command, error) {
+	newerBuildOverlay.once.Do(func() {
+		newerBuildOverlay.dir, newerBuildOverlay.err = os.MkdirTemp("", "dispatch-newer-overlay-")
+		if newerBuildOverlay.err != nil {
+			newerBuildOverlay.err = fmt.Errorf("make the overlay directory: %w", newerBuildOverlay.err)
+			return
+		}
+		newer := pmdoc.BuiltSchemaVersion() + 1
+		newerBuildOverlay.command, newerBuildOverlay.err = writeNewerBuildCommand(newerBuildOverlay.dir, newer)
+	})
+	return newerBuildOverlay.command, newerBuildOverlay.err
+}
+
+func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
+	var empty cmdtest.Command
+	checkout, err := testcheckout.Find()
+	if err != nil {
+		return empty, fmt.Errorf("resolve %s: %w", blockSchemaFile, err)
+	}
+	source := filepath.Join(checkout, blockSchemaFile)
 	body, err := os.ReadFile(source)
 	if err != nil {
-		t.Fatalf("read %s: %v", blockSchemaFile, err)
+		return empty, fmt.Errorf("read %s: %w", blockSchemaFile, err)
 	}
+	raised, err := raisedManifest(body, newer)
+	if err != nil {
+		return empty, err
+	}
+	replacement := filepath.Join(dir, "blocks.json")
+	if err := os.WriteFile(replacement, raised, 0o600); err != nil {
+		return empty, fmt.Errorf("write the raised manifest: %w", err)
+	}
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {source: replacement}})
+	if err != nil {
+		return empty, fmt.Errorf("encode the overlay: %w", err)
+	}
+	overlayFile := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
+		return empty, fmt.Errorf("write the overlay: %w", err)
+	}
+	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-tags", serverTag, "-overlay", overlayFile}}, nil
+}
+
+func raisedManifest(body []byte, newer int) ([]byte, error) {
 	var manifest map[string]any
 	if err := json.Unmarshal(body, &manifest); err != nil {
-		t.Fatalf("decode %s: %v", blockSchemaFile, err)
+		return nil, fmt.Errorf("decode %s: %w", blockSchemaFile, err)
 	}
 	types, ok := manifest["types"].([]any)
 	if !ok {
-		t.Fatalf("%s declares no types array", blockSchemaFile)
+		return nil, fmt.Errorf("%s declares no types array", blockSchemaFile)
 	}
 	manifest["version"] = newer
 	manifest["types"] = append(types, map[string]any{
@@ -146,26 +204,11 @@ func buildAtNewerVersion(t *testing.T, newer int) string {
 	})
 	raised, err := json.Marshal(manifest)
 	if err != nil {
-		t.Fatalf("encode the raised manifest: %v", err)
+		return nil, fmt.Errorf("encode the raised manifest: %w", err)
 	}
-	dir := t.TempDir()
-	replacement := filepath.Join(dir, "blocks.json")
-	if err := os.WriteFile(replacement, raised, 0o600); err != nil {
-		t.Fatalf("write the raised manifest: %v", err)
-	}
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {source: replacement}})
-	if err != nil {
-		t.Fatalf("encode the overlay: %v", err)
-	}
-	overlayFile := filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
-		t.Fatalf("write the overlay: %v", err)
-	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-overlay", overlayFile}})
+	return raised, nil
 }
 
-// createSpecThrough creates an issue of the project OLDR whose spec is markdown, through p, and
-// returns its key and its spec's id.
 func createSpecThrough(t *testing.T, p *dispatchProcess, title, markdown string) (string, string) {
 	t.Helper()
 	created := p.call(t, http.MethodPost, "/api/v1/issues",
@@ -180,7 +223,6 @@ func createSpecThrough(t *testing.T, p *dispatchProcess, title, markdown string)
 	return issue.Key, issue.PrimaryArtifactID
 }
 
-// documentText is the document's markdown as p reads it now (GET /api/v1/artifacts/{id}/text).
 func documentText(t *testing.T, p *dispatchProcess, artifactID string) string {
 	t.Helper()
 	var document struct {
@@ -193,7 +235,6 @@ func documentText(t *testing.T, p *dispatchProcess, artifactID string) string {
 	return document.Markdown
 }
 
-// encodedBody is value as a request's JSON body.
 func encodedBody(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -203,7 +244,6 @@ func encodedBody(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// typeNames is the names of the typed blocks value declares, in its order.
 func typeNames(value pmdoc.BlockSchema) []string {
 	names := make([]string, 0, len(value.Types))
 	for _, typ := range value.Types {

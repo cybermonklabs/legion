@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch review` sends the review straight to Dispatch when the session's broker token holds `approve`.
+  A box sign-in without `approve` still uses Cipher's proxy when the broker serves the approve capability.
+time: 2026-11-29T14:09:40Z
+custom:
+    Issue: pr6279

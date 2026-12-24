@@ -1,99 +1,88 @@
 import type {
   BlockMark,
   DocumentJSON,
+  EditorInsertHost,
   EditorReferencePicker,
   EditorReferences,
+  PendingPicture,
   ReferenceInsertion,
+  RetryPlace,
 } from "@legion/proof-editor";
-import { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
+import { Awareness, Y } from "@legion/proof-editor/testing";
+import type {
+  ConnectionCallbacks,
+  ConnectionStatus,
+  DocumentConnection,
+  PendingState,
+  RefusalOutcome,
+} from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
+import type { ConnectDocument } from "../features/doc/connection";
 import type {
-  ConnectDocument,
-  ConnectionCallbacks,
-  ConnectionState,
-  DocumentConnection,
-} from "../features/doc/connection";
-import {
-  type CreateEditor,
-  type EditorHandle,
-  type EditorOptions,
-  editorAttributes,
-  type StoredMark,
+  CreateEditor,
+  EditorConstruction,
+  EditorHandle,
+  EditorOptions,
+  StoredMark,
 } from "../features/doc/editor";
-import type { PendingState } from "../features/doc/pending-sync";
+import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
 export interface FakeEditor {
-  /** What the editor lets the reader do (`access`), as created or as the host last set it. */
   access: NonNullable<EditorOptions["access"]>;
-  /** Each set of block marks the host handed the editor (`setBlockMarks`), in order. */
   blockMarks: BlockMark[][];
-  /** How many times the host asked to comment on the selection. */
   commented: number;
   destroyed: boolean;
-  /** The document the host drew with `setDocumentJSON`: the tree its server read, which the
-   *  fake holds as it came rather than parsing anything. */
   documentJSON: DocumentJSON | undefined;
   focused: string[];
   markdown: string | undefined;
   focusedBlocks: string[];
+  focuses: { id: string; reveal: boolean }[];
+  insertHost: EditorInsertHost | null | undefined;
+  insertedPictures: [RetryPlace, PendingPicture][];
+  insertPictureResult: boolean;
+  removedPictures: string[];
+  removePictureResult: RetryPlace | undefined;
+  resolvedPictures: [string, string][];
+  resolvePictureResult: boolean;
   options: EditorOptions;
   remoteMarks: Record<string, StoredMark>[];
   root: HTMLElement;
-  /** What the host last handed the editor to draw its references with (`setReferences`), or
-   *  undefined before it has handed it anything; the real plugin reads a block's text through
-   *  `scan` and reports what it found through `onKeys`, which a test does in its place. */
   references: EditorReferences | null | undefined;
-  /** What the host last handed the editor to host its reference picker with
-   *  (`setReferencePicker`), or undefined before it has handed it anything; the real plugin
-   *  reports the text before the caret through `onCaret` and offers it the document's keys,
-   *  which a test does in its place. */
+  revealed: boolean;
   referencePicker: EditorReferencePicker | null | undefined;
-  /** Each pick the host wrote into the document (`insertReference`), in order. */
   insertions: ReferenceInsertion[];
-  /** Whether the fake view's selection is empty (a caret); a test sets it to select text. */
   selectionEmpty: boolean;
-  /** The innermost block with an id that holds the selection, as `blockIdAtSelection` answers;
-   *  a test sets it to copy a block link. */
   selectedBlock: string | null;
-  /** The fake view's props bag, where `setProps` accumulates node views the host installs. */
   viewProps: Record<string, unknown>;
 }
 
 interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
-  /** How many times the host asked the server to admit this connection again. */
   readmitted: number;
 }
 
 export interface FakeDocumentRuntime {
   admit(readOnly: boolean): void;
-  /** What the page asked of each connection it opened, in order. */
   callbacks: ConnectionCallbacks[];
   connections: FakeConnection[];
   editors: FakeEditor[];
+  holdBuilds(): () => void;
   pending(state: PendingState): void;
-  /** The server refuses the current socket because the stored document is outside the Proof
-   * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
+  refuseUpdate(outcome: Promise<RefusalOutcome>): void;
   runtime: DocumentRuntimeValue;
-  status(state: ConnectionState): void;
+  status(state: ConnectionStatus): void;
   sync(): void;
   text: string;
 }
 
-/** The words of a document as JSON, its top-level blocks a line each: what the fake editor puts
- *  into its root for a document the host drew, as `setMarkdown` puts the markdown it was
- *  handed. */
 function textOf(tree: DocumentJSON): string {
   if (tree.text !== undefined) return tree.text;
   return (tree.content ?? []).map(textOf).join(tree.type === "doc" ? "\n" : "");
 }
 
-/** The text of every run of `tree` carrying a mark of `type`, in document order: what a mark a
- *  host put into the document it drew reads over. */
 export function markedText(tree: DocumentJSON | undefined, type: string): string[] {
   if (tree === undefined) return [];
   if (tree.marks?.some((mark) => mark.type === type) === true && tree.text !== undefined) {
@@ -106,6 +95,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
   const editors: FakeEditor[] = [];
+  let held: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
     const doc = new Y.Doc();
     if (seed.text !== undefined) {
@@ -130,6 +120,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     return connection;
   };
   const createEditor: CreateEditor = async (root, options) => {
+    root.style.setProperty("display", "none");
     for (const [name, value] of Object.entries(editorAttributes)) {
       root.setAttribute(name, value);
     }
@@ -141,18 +132,31 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       documentJSON: undefined,
       focused: [],
       focusedBlocks: [],
+      focuses: [],
+      insertHost: undefined,
+      insertedPictures: [],
+      insertPictureResult: false,
       insertions: [],
       markdown: undefined,
       options,
       remoteMarks: [],
       references: undefined,
       referencePicker: undefined,
+      removedPictures: [],
+      removePictureResult: undefined,
+      resolvedPictures: [],
+      resolvePictureResult: false,
       root,
+      revealed: false,
       selectionEmpty: true,
       selectedBlock: null,
       viewProps: { nodeViews: {} },
     };
     root.textContent = options.ydoc.getXmlFragment("prosemirror").toString();
+    if (options.firstTextTiming !== undefined) {
+      root.setAttribute("elementtiming", options.firstTextTiming);
+      options.onFirstText?.((root.textContent ?? "").trim() !== "");
+    }
     const handle = {
       applyRemoteMarks(metadata: Record<string, StoredMark>) {
         editor.remoteMarks.push(metadata);
@@ -166,12 +170,21 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       destroy() {
         editor.destroyed = true;
+        root.style.removeProperty("display");
       },
-      focusBlock(blockId: string) {
+      focusBlock(blockId: string, options?: { reveal?: boolean }) {
         editor.focusedBlocks.push(blockId);
+        editor.focuses.push({ id: blockId, reveal: options?.reveal ?? true });
+        return [...root.querySelectorAll<HTMLElement>("[data-block-id]")].some(
+          (element) => element.dataset.blockId === blockId
+        );
       },
-      focusMark(markId: string) {
+      focusMark(markId: string, options?: { reveal?: boolean }) {
         editor.focused.push(markId);
+        editor.focuses.push({ id: markId, reveal: options?.reveal ?? true });
+        return [...root.querySelectorAll<HTMLElement>("[data-id]")].some(
+          (element) => element.dataset.id === markId
+        );
       },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
       markOffsets() {
@@ -183,6 +196,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       retypeMark() {
         return { refused: "missing" as const };
+      },
+      reveal() {
+        editor.revealed = true;
+        root.style.removeProperty("display");
       },
       setActiveBlocks() {},
       setBlockMarks(marks: readonly BlockMark[]) {
@@ -206,6 +223,23 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       insertReference(insertion: ReferenceInsertion) {
         editor.insertions.push(insertion);
         return true;
+      },
+      setInsertHost(host: EditorInsertHost | null) {
+        editor.insertHost = host;
+      },
+      resolvePendingPicture(address: string, markdown: string) {
+        editor.resolvedPictures.push([address, markdown]);
+        return !editor.destroyed && editor.access === "edit" && editor.resolvePictureResult;
+      },
+      removePendingPicture(address: string) {
+        editor.removedPictures.push(address);
+        return !editor.destroyed && editor.access === "edit"
+          ? editor.removePictureResult
+          : undefined;
+      },
+      insertPendingPicture(place: RetryPlace, picture: PendingPicture) {
+        editor.insertedPictures.push([place, picture]);
+        return !editor.destroyed && editor.access === "edit" && editor.insertPictureResult;
       },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
@@ -231,17 +265,25 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         },
       },
     } as unknown as EditorHandle;
-    // The real `createEditor` installs Dispatch's node views once the editor library has
-    // loaded (`features/doc/editor.ts`); the fake stands in for that call too, so a test reads
-    // the same `viewProps.nodeViews` the host would.
     installTypedBlocks(
       handle.view,
       options.blockSchema,
       options.onAskBlockHosts,
       options.watchPicture,
-      options.anchoredBlock
+      options.anchoredBlock,
+      undefined,
+      options.requirementSlots
     );
     editors.push(editor);
+    const construction: EditorConstruction = {
+      destroy: async () => {
+        await handle.destroy();
+      },
+      setAccess: (access) => handle.setAccess(access),
+      view: handle.view,
+    };
+    options.onConstructed?.(construction);
+    if (held !== undefined) await held;
     return handle;
   };
 
@@ -254,6 +296,14 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     callbacks,
     connections,
     editors,
+    holdBuilds() {
+      const hold = Promise.withResolvers<void>();
+      held = hold.promise;
+      return () => {
+        if (held === hold.promise) held = undefined;
+        hold.resolve();
+      };
+    },
     pending(state) {
       for (const callback of callbacks) {
         callback.onPending(state);
@@ -261,6 +311,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     },
     refuse() {
       callbacks.at(-1)?.onOutsideSchema();
+    },
+    refuseUpdate(outcome) {
+      callbacks.at(-1)?.onUpdateRefused(outcome);
     },
     runtime: { createEditor, loadTransport: async () => connect },
     status(state) {

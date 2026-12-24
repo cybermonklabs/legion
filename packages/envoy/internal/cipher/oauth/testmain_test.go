@@ -1,12 +1,21 @@
-package oauth
+package oauth_test
 
 import (
+	"flag"
 	"os"
+	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testtransport"
 )
 
-// TestMain runs the package's tests through storetest.Main, which drops the test binary's own
-// database that storetest.URL makes each test's schema in.
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+const oauthTestParallelism = 4
+
+func TestMain(m *testing.M) {
+	testtransport.Install()
+	if err := flag.Set("test.parallel", strconv.Itoa(oauthTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	os.Exit(cmdtest.Main(m))
+}

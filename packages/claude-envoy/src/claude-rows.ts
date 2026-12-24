@@ -1,45 +1,8 @@
-// The rows Claude Code writes of its own bookkeeping, parsed (INFRA-1026).
-//
-// One command a person runs writes three rows by the `command` door - the caveat, the echo of
-// what was typed, and the output - and two readers of this plugin parse them. The live view draws
-// the echo row as the plain command line a person typed and drops the other two, which would
-// otherwise show a reader raw tags and a `/context` table inside the agent's conversation
-// (`./agent-stream-claude`). The session reads the output row to answer the person who sent the
-// command, since most commands resolve `$.command.run` with no output in the result at all
-// (`./mod-session`, `runCommand`).
-//
-// A picture a person sent writes a row of the same kind: Claude Code's note of where it put the
-// bytes (`isPictureAttachmentRow`), which the live view drops as it drops the command's
-// bookkeeping.
-//
-// A line a person types while a turn is running arrives wrapped in framing of Claude Code's own
-// (`claudeMidTurnMessage`), and the live view draws the person's words out of it and none of the
-// wrapper.
 import type { ModContentBlock } from "../hooks/mod-protocol"
 
-/**
- * The tags Claude Code wraps its own bookkeeping of a slash command in.
- *
- * Measured on 2.1.310: a command a person runs writes three rows by the `command` door - the
- * caveat row, which says the command's output went to the person rather than to the model and
- * carries `isMeta: true`; the echo row, which holds what was typed; and the output row. The
- * output row's `message.type` is `user` in some runs and `system` (`name: "local_command"`) in
- * others, so the tag its text starts with is the only safe discriminator
- * (`/legion/scratch/tmp/infra-1026-spike/config/projects/-legion-scratch-tmp-infra-1026-proof-work/22a2c318-8433-4659-9568-a5ce1a873926.jsonl:42-44`,
- * this plugin's own mod running `/usage`).
- */
-const COMMAND_BOOKKEEPING_TAGS = [
-  "<local-command-caveat>",
-  "<local-command-stdout>",
-  "<local-command-stderr>",
-] as const
-
-/** The two tags an output row wraps what the command printed in, in the order a row carrying
- *  both would be read: what went to the terminal's stdout, else what went to its stderr. */
+const COMMAND_CAVEAT_TAG = "local-command-caveat"
 const COMMAND_OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr"] as const
 
-/** The text a row's content holds, blocks flattened: a tool result is shown as text alone. A
- *  block with no text of its own is named rather than dropped, as the publisher names one. */
 export function claudeRowText(value: unknown): string {
   if (typeof value === "string") return value
   if (!Array.isArray(value)) return ""
@@ -59,8 +22,6 @@ export function claudeRowText(value: unknown): string {
   return pieces.join("\n")
 }
 
-/** The value one of a row's tags holds, trimmed: the recorded row indents every tag after the
- *  first, so the whitespace around a value is the row's layout and not part of it. */
 function taggedValue(text: string, tag: string): string | undefined {
   const open = `<${tag}>`
   const from = text.indexOf(open)
@@ -70,17 +31,19 @@ function taggedValue(text: string, tag: string): string | undefined {
   return text.slice(from + open.length, to).trim()
 }
 
-/**
- * The plain command line a row of the `command` door echoes, or `undefined` where the row is not
- * the echo of a command a person ran.
- *
- * Measured on 2.1.310: the echo row holds one text block naming `<command-name>/usage</command-
- * name>`, `<command-message>usage</command-message>` and `<command-args></command-args>`,
- * newline-separated, each tag on its own line (same transcript as
- * `COMMAND_BOOKKEEPING_TAGS`). The command line is the name, and the arguments after a space
- * where there are any - `/clear`, `/effort low` - which is what the person typed and all of the
- * command the live view shows.
- */
+function holdsTag(value: string, tag: string): boolean {
+  return value.includes(`<${tag}>`) || value.includes(`</${tag}>`)
+}
+
+function wholeTagged(text: string, tag: string): string | undefined {
+  const whole = text.trim()
+  const open = `<${tag}>`
+  const close = `</${tag}>`
+  if (!whole.startsWith(open) || !whole.endsWith(close)) return undefined
+  const value = whole.slice(open.length, whole.length - close.length)
+  return holdsTag(value, tag) ? undefined : value.trim()
+}
+
 export function claudeEchoedCommandLine(content: readonly ModContentBlock[]): string | undefined {
   const text = claudeRowText(content)
   const name = taggedValue(text, "command-name")
@@ -89,101 +52,198 @@ export function claudeEchoedCommandLine(content: readonly ModContentBlock[]): st
   return args === "" ? name : `${name} ${args}`
 }
 
-/**
- * What the output row of a slash command printed, or `undefined` where the row is not an output
- * row. A row that is one and holds nothing answers `""`: the command printed nothing, which is
- * itself the answer the person who sent it gets.
- *
- * Measured on 2.1.310: the row holds one text block wrapped in
- * `<local-command-stdout>…</local-command-stdout>` (`<local-command-stderr>` where the command
- * wrote to stderr), and most commands put their whole output there and nowhere else -
- * `/effort low` resolves `$.command.run` with `{}` and writes
- * `<local-command-stdout>Set effort level to low …</local-command-stdout>` 158 ms later
- * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q2-310.jsonl:98-102`).
- */
 export function claudeCommandOutput(content: readonly ModContentBlock[]): string | undefined {
   const text = claudeRowText(content)
   for (const tag of COMMAND_OUTPUT_TAGS) {
-    const value = taggedValue(text, tag)
+    const value = wholeTagged(text, tag)
     if (value !== undefined) return value
   }
   return undefined
 }
 
-/** Whether a row of the `command` door is Claude Code's bookkeeping of the command rather than
- *  anything a person wrote: the caveat it records before the command runs, and the command's own
- *  output, which published shows the person raw tags and a `/context` table in the agent's
- *  conversation (INFRA-1026). */
 export function isCommandBookkeeping(content: readonly ModContentBlock[]): boolean {
-  const text = claudeRowText(content)
-  return COMMAND_BOOKKEEPING_TAGS.some((tag) => text.startsWith(tag))
+  return (
+    wholeTagged(claudeRowText(content), COMMAND_CAVEAT_TAG) !== undefined ||
+    claudeCommandOutput(content) !== undefined
+  )
 }
 
-/**
- * The row Claude Code writes of where it put a picture's bytes: one text block holding
- * `[Image: source: <absolute path>]` and nothing else.
- *
- * Measured on 2.1.310: a person's message carrying a picture reaches the session as its text and
- * an image block, and Claude Code writes the bytes under the session's own images directory and
- * records a companion row for them - `type: "user"`, `isMeta: true`, `turnCompanion: true`, its
- * one text block
- * `[Image: source: /legion/scratch/tmp/i3-k5-pane/tmp/claude-1000/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf/images/1.png]`
- * (`/legion/scratch/tmp/i3-k5-pane/config/projects/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf.jsonl:123`,
- * a Legion pane answering a picture sent from the Agents page). The path is Claude Code saying
- * where the bytes went, not a message anybody wrote, so the row is no part of the conversation.
- */
-const PICTURE_ATTACHMENT_ROW = /^\[Image: source: \/[^\]]+\]$/
+const BASH_INPUT_TAG = "bash-input"
 
-/** Whether a row is that note of Claude Code's rather than anything a person wrote
- *  (`PICTURE_ATTACHMENT_ROW`), so the live view drops it as it drops a command's bookkeeping:
- *  drawn, it is a second user row for the one message the person sent (INFRA-1026). */
-export function isPictureAttachmentRow(content: readonly ModContentBlock[]): boolean {
-  return PICTURE_ATTACHMENT_ROW.test(claudeRowText(content).trim())
+const BASH_OUTPUT_TAGS = ["bash-stdout", "bash-stderr"] as const
+const BASH_EXIT_CODE = /^<bash-exit-code>-?\d+<\/bash-exit-code>$/
+
+const PERSISTED_OUTPUT_OPEN = "<persisted-output>"
+const PERSISTED_OUTPUT_CLOSE = "</persisted-output>"
+
+const BASH_OUTPUT_ENTITY = /&(?:amp|lt|gt);/g
+const BASH_OUTPUT_ENTITY_CHARACTER: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&gt;": ">",
+  "&lt;": "<",
 }
 
-/** The tags and the two fixed sentences the wrapper around a mid-turn message is made of
- *  (`claudeMidTurnMessage`): the opening tag, the announcement, the person's words, Claude
- *  Code's note to the model, the closing tag. */
+function withoutEntities(value: string): string {
+  return value.replace(
+    BASH_OUTPUT_ENTITY,
+    (entity) => BASH_OUTPUT_ENTITY_CHARACTER[entity] ?? entity,
+  )
+}
+
+const PASTED_CONTENT_START = "<pasted_content "
+const PASTED_CONTENT_OPEN = '<pasted_content id="'
+const PASTED_CONTENT_OPEN_END = '">\n'
+const PASTED_CONTENT_ID = /^[0-9a-f]{4}$/
+
+function withoutPastedContent(value: string): string {
+  const text = value.replace(/^\n+/, "")
+  if (!text.startsWith(PASTED_CONTENT_START)) return value
+  const pieces: string[] = []
+  let kept = 0
+  let from = 0
+  for (;;) {
+    const open = text.indexOf(PASTED_CONTENT_OPEN, from)
+    if (open === -1) break
+    const idAt = open + PASTED_CONTENT_OPEN.length
+    const id = text.slice(idAt, idAt + 4)
+    if (!PASTED_CONTENT_ID.test(id) || !text.startsWith(PASTED_CONTENT_OPEN_END, idAt + 4)) {
+      from = idAt
+      continue
+    }
+    const words = idAt + 4 + PASTED_CONTENT_OPEN_END.length
+    const close = `</pasted_content id="${id}">`
+    const closeAt = text.indexOf(`\n${close}`, words - 1) + 1
+    if (closeAt === 0) break
+    let before = open
+    for (let breaks = 0; breaks < 2 && before > kept && text[before - 1] === "\n"; breaks += 1) {
+      before -= 1
+    }
+    pieces.push(text.slice(kept, before), text.slice(words, closeAt - 1))
+    kept = closeAt + close.length
+    for (let breaks = 0; breaks < 2 && text[kept] === "\n"; breaks += 1) kept += 1
+    from = kept
+  }
+  pieces.push(text.slice(kept))
+  return pieces.join("")
+}
+
+function shownStdout(stdout: string): string {
+  const value = withoutPastedContent(stdout)
+  if (!value.startsWith(PERSISTED_OUTPUT_OPEN)) return withoutEntities(value)
+  const inside = value.slice(PERSISTED_OUTPUT_OPEN.length)
+  const close = inside.lastIndexOf(PERSISTED_OUTPUT_CLOSE)
+  return close === -1
+    ? inside
+    : inside.slice(0, close) + inside.slice(close + PERSISTED_OUTPUT_CLOSE.length)
+}
+
+export function claudeBashCommandLine(
+  content: readonly ModContentBlock[],
+): { readonly at: number; readonly line: string } | undefined {
+  const at = content.findLastIndex((block) => block.type === "text")
+  const text = content[at]?.["text"]
+  const command = typeof text === "string" ? wholeTagged(text, BASH_INPUT_TAG) : undefined
+  return command === undefined ? undefined : { at, line: `!${command}` }
+}
+
+export function claudeBashOutput(content: readonly ModContentBlock[]): string | undefined {
+  const row = claudeRowText(content).trim()
+  const values: (string | undefined)[] = []
+  let at = 0
+  for (const tag of BASH_OUTPUT_TAGS) {
+    const open = `<${tag}>`
+    if (!row.startsWith(open, at)) {
+      values.push(undefined)
+      continue
+    }
+    const close = `</${tag}>`
+    const end = row.indexOf(close, at + open.length)
+    if (end === -1) return undefined
+    const value = row.slice(at + open.length, end)
+    if (value.includes(open)) return undefined
+    values.push(value)
+    at = end + close.length
+  }
+  const [stdout, stderr] = values
+  if (stdout === undefined && stderr === undefined) return undefined
+  if (at < row.length && !BASH_EXIT_CODE.test(row.slice(at))) return undefined
+  return [
+    stdout === undefined ? undefined : shownStdout(stdout),
+    stderr === undefined ? undefined : withoutEntities(withoutPastedContent(stderr)),
+  ]
+    .flatMap((value) => (value === undefined || value.trim() === "" ? [] : [value.trim()]))
+    .join("\n")
+}
+
+const NOTE_OPEN = "[Image: "
+const BARE_PATH_OPEN = "[Image source: /"
+const PATH_OPEN = "source: /"
+const SIZES_JOIN = ", original "
+const SIZES_OPEN = "original "
+const SIZES_DISPLAYED = ", displayed at "
+const SIZES_MULTIPLY = ". Multiply coordinates by "
+const SIZES_CLOSE = " to map to original image."
+
+function digitsEnd(text: string, start: number): number {
+  let at = start
+  while (at < text.length && text.charCodeAt(at) >= 48 && text.charCodeAt(at) <= 57) at++
+  return at > start ? at : -1
+}
+
+function dimensionsEnd(text: string, start: number): number {
+  const width = digitsEnd(text, start)
+  if (width === -1 || text[width] !== "x") return -1
+  return digitsEnd(text, width + 1)
+}
+
+function isSizes(text: string): boolean {
+  if (!text.startsWith(SIZES_OPEN)) return false
+  const original = dimensionsEnd(text, SIZES_OPEN.length)
+  if (original === -1 || !text.startsWith(SIZES_DISPLAYED, original)) return false
+  const displayed = dimensionsEnd(text, original + SIZES_DISPLAYED.length)
+  if (displayed === -1 || !text.startsWith(SIZES_MULTIPLY, displayed)) return false
+  const whole = digitsEnd(text, displayed + SIZES_MULTIPLY.length)
+  if (whole === -1 || text[whole] !== ".") return false
+  const fraction = digitsEnd(text, whole + 1)
+  return (
+    fraction === whole + 3 &&
+    text.length === fraction + SIZES_CLOSE.length &&
+    text.endsWith(SIZES_CLOSE)
+  )
+}
+
+function pictureNote(note: string): { readonly sizes: string } | "path" | undefined {
+  if (note.indexOf("]") !== note.length - 1) return undefined
+  if (note.startsWith(BARE_PATH_OPEN))
+    return note.length > BARE_PATH_OPEN.length + 1 ? "path" : undefined
+  if (!note.startsWith(NOTE_OPEN)) return undefined
+  const inner = note.slice(NOTE_OPEN.length, -1)
+  if (isSizes(inner)) return { sizes: note }
+  if (!inner.startsWith(PATH_OPEN) || inner.length === PATH_OPEN.length) return undefined
+  const join = inner.lastIndexOf(SIZES_JOIN)
+  if (join <= PATH_OPEN.length) return "path"
+  const sizes = inner.slice(join + SIZES_JOIN.length - SIZES_OPEN.length)
+  return isSizes(sizes) ? { sizes: `${NOTE_OPEN}${sizes}]` } : "path"
+}
+
+export function claudePictureNotes(content: readonly ModContentBlock[]): string | undefined {
+  if (content.length === 0) return undefined
+  const sizes: string[] = []
+  for (const block of content) {
+    const text = block.type === "text" ? block["text"] : undefined
+    if (typeof text !== "string") return undefined
+    const note = pictureNote(text.trim())
+    if (note === undefined) return undefined
+    if (note !== "path") sizes.push(note.sizes)
+  }
+  return sizes.join("\n")
+}
+
 const MID_TURN_OPEN = "<system-reminder>"
 const MID_TURN_CLOSE = "</system-reminder>"
 const MID_TURN_ANNOUNCEMENT = "The user sent a new message while you were working:"
 const MID_TURN_NOTE = "This is how Claude Code surfaces messages the user sends mid-turn"
 
-/**
- * The words a person typed while a turn was running, read out of the wrapper Claude Code hands
- * them in, or `undefined` where the text is not that wrapper.
- *
- * Measured on 2.1.310: a line typed at the terminal mid-turn reaches the mod as one row by the
- * `delivery` door (`origin.kind: "composer"`, `message.type: "attachment"`,
- * `name: "queued_command"`, `/legion/scratch/tmp/infra-1026-spike/logs/mod2.jsonl:120`) whose
- * single text block is
- *
- *     <system-reminder>
- *     The user sent a new message while you were working:
- *     TYPED-AT-TERMINAL-h1: say the word CEDAR when you can.
- *
- *     This is how Claude Code surfaces messages the user sends mid-turn - within the running
- *     turn, often alongside the next tool result, rather than as a separate conversation turn.
- *     Address the message above as you continue this turn.
- *     </system-reminder>
- *
- * (`/legion/scratch/tmp/t-term-h1/config/projects/-legion-scratch-tmp-t-term-h1-cwd/b6411755-7568-4608-93a5-1db3c839e038.jsonl:70`).
- * Drawn whole, that is tags and a note written to the model where the person wrote one sentence,
- * which is the plumbing the view already drops for a command and for a picture's bytes.
- *
- * The words are found by the wrapper's shape and never by line number, since a person's message
- * runs to as many lines, and as many blank ones, as they typed: everything between the
- * announcement and the note is theirs. The note is looked for from the end, so a person who
- * quotes its first words keeps their own. A wrapper holding no words answers `""`, which shows
- * the reader nothing - right, because none of the framing is anybody's words.
- *
- * A `<system-reminder>` of any other kind answers `undefined` and the view draws it as it draws
- * any other text row today, which this reader leaves alone: measured in the same spike, a peer
- * session's message (`logs/mod3-q1q3q5.jsonl:223`) and the
- * `[SYSTEM NOTIFICATION - NOT USER INPUT]` rows (`logs/mod3-q7-int.jsonl:13`) come by this same
- * `delivery` door, and `<total_tokens>` by the `attachment` door the mod does not watch
- * (`logs/mod2.jsonl:121`).
- */
 export function claudeMidTurnMessage(text: string): string | undefined {
   const body = text.trim()
   if (!body.startsWith(MID_TURN_OPEN) || !body.endsWith(MID_TURN_CLOSE)) return undefined

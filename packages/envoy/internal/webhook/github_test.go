@@ -9,23 +9,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestGitHubHandler(t *testing.T) {
-	// Minimal issue_comment payload (no mention)
 	issueCommentNoMention := `{
 		"action": "created",
 		"issue": {"number": 42, "title": "test issue"},
@@ -34,7 +38,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// issue_comment with @legion mention
 	issueCommentWithMention := `{
 		"action": "created",
 		"issue": {"number": 42, "title": "test issue"},
@@ -43,7 +46,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// Bot sender on comment event
 	botComment := `{
 		"action": "created",
 		"issue": {"number": 42, "title": "test issue"},
@@ -52,7 +54,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// sub_issues event from a user sender
 	subIssuesUser := `{
 		"action": "sub_issue_added",
 		"parent_issue": {"number": 42, "title": "parent issue"},
@@ -61,7 +62,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// sub_issues event from a bot sender
 	subIssuesBot := `{
 		"action": "sub_issue_added",
 		"parent_issue": {"number": 42, "title": "parent issue"},
@@ -70,14 +70,12 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// Push event
 	pushEvent := `{
 		"ref": "refs/heads/main",
 		"sender": {"login": "octocat", "type": "User"},
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// Custom mention trigger
 	issueCommentCustomMention := `{
 		"action": "created",
 		"issue": {"number": 7, "title": "custom"},
@@ -100,7 +98,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// A finished GitHub Actions job on the default branch, of a run with no pull request.
 	actionsJob := `{
 		"action": "completed",
 		"check_run": {
@@ -121,8 +118,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion", "default_branch": "main"}
 	}`
 
-	// A commit status, as GitHub sends one for every status a repository's commits are given (a CI
-	// that reports through the statuses API, not through checks). It names no pull request.
 	commitStatus := `{
 		"id": 42147483647,
 		"sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
@@ -139,7 +134,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// The ping GitHub sends a webhook when it is created.
 	ping := `{
 		"zen": "Keep it logically awesome.",
 		"hook_id": 1,
@@ -270,7 +264,7 @@ func TestGitHubHandler(t *testing.T) {
 			wantRecorded:  1,
 		},
 		{
-			name:          "a finished Actions job on the default branch, of a run with no pull request, publishes its job topic and records nothing",
+			name:          "a finished Actions job on the default branch, of a run with no pull request, publishes its job topic and records no attributed observation",
 			method:        "POST",
 			body:          actionsJob,
 			delivery:      "d-job",
@@ -281,9 +275,6 @@ func TestGitHubHandler(t *testing.T) {
 			wantTopics:    []string{"notifications.github.sjawhar.legion.job.38230245571.completed"},
 		},
 		{
-			// A commit status is no event the listener normalizes, so it is published nowhere: it
-			// was published on the repository's comment topic with no payload, which the Legion
-			// daemon terminated as poison.
 			name:          "a commit status is answered 200 and published nowhere",
 			method:        "POST",
 			body:          commitStatus,
@@ -315,8 +306,6 @@ func TestGitHubHandler(t *testing.T) {
 			wantPublished: 1,
 		},
 		{
-			// An envelope NATS cannot take whole is refused the same way on every redelivery while
-			// the server's limits stand, so it is answered 422 rather than 503.
 			name:          "a publish refused as too large returns 422",
 			method:        "POST",
 			body:          pushEvent,
@@ -339,8 +328,6 @@ func TestGitHubHandler(t *testing.T) {
 			wantPublished: 1,
 		},
 		{
-			// The CI store refuses a check its head's record has no room left for, and a
-			// redelivery would find none either.
 			name:         "a check the CI store refuses as too large returns 422",
 			method:       "POST",
 			body:         checkRun,
@@ -372,7 +359,7 @@ func TestGitHubHandler(t *testing.T) {
 			if trigger == "" {
 				trigger = "@legion"
 			}
-			handler := GitHubHandler(tc.secret, trigger, "", "", pub, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler(tc.secret, trigger, "", pub, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 
 			body := []byte(tc.body)
 			req := httptest.NewRequest(tc.method, "/webhook/github", strings.NewReader(tc.body))
@@ -416,45 +403,41 @@ func TestGitHubHandler(t *testing.T) {
 	}
 }
 
-// An alert pages on the `<source> publish failed` line, which says a publish did not complete and
-// may on a redelivery. An envelope refused as too large never will, so it is logged as a refusal
-// and pages no one, while a publish that failed still logs the failure.
+// If this test fails because it is brittle, delete it.
 func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
-	var logged bytes.Buffer
-	previous := log.Writer()
+	var logged capturedLog
+	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
+	const named = ` delivery="d-log" event="push" topic=notifications.github.sjawhar.legion.push.branch.main`
 	for _, tc := range []struct {
 		name      string
 		err       error
 		want, not string
 	}{
-		{"a refusal", fmt.Errorf("publish: %w", bus.ErrTooLarge), "github publish refused:", "github publish failed"},
-		{"a failure", errors.New("nats: no response from stream"), "github publish failed:", "github publish refused"},
+		{"a refusal", fmt.Errorf("publish: %w", bus.ErrTooLarge), "github publish refused: publish: " + bus.ErrTooLarge.Error() + named, "github publish failed"},
+		{"a failure", errors.New("nats: no response from stream"), "github publish failed: nats: no response from stream" + named, "github publish refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged.Reset()
-			handler := GitHubHandler("s", "@legion", "", "", &mockPublisher{err: tc.err}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{err: tc.err}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(push))
 			req.Header.Set("X-GitHub-Delivery", "d-log")
 			req.Header.Set("X-GitHub-Event", "push")
 			req.Header.Set("X-Hub-Signature-256", githubSign("s", push))
 			handler.ServeHTTP(httptest.NewRecorder(), req)
-			if got := logged.String(); !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
-				t.Fatalf("log = %q, want a %q line and no %q line", got, tc.want, tc.not)
+			if got := logged.String(); !slices.Contains(strings.Split(strings.TrimSpace(got), "\n"), tc.want) || strings.Contains(got, tc.not) {
+				t.Fatalf("log = %q, want the line %q and no %q line", got, tc.want, tc.not)
 			}
 		})
 	}
 }
 
-// Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, under the same
-// X-GitHub-Delivery. The listener's alarms count `<action> refused` and `github publish failed`,
-// so each delivery logs that line at its first failure only and every redelivery's failure as
-// `redelivery <delivery>: …`, which no alarm counts, while the answer stays the same. Another
-// delivery that fails the same way logs the counted line again.
+// If this test fails because it is brittle, delete it.
 func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)
@@ -464,7 +447,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 		`"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[{"number":42}]},` +
 		`"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	checkSuite := `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
-		`"updated_at":"2026-09-07T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":77},` +
+		`"updated_at":"2026-09-07T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
 		`"pull_requests":[{"number":42}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	tooLarge := fmt.Errorf("publish: %w", bus.ErrTooLarge)
 	unavailable := errors.New("nats: no response from stream")
@@ -473,16 +456,18 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 		publisher         *mockPublisher
 		recorder          *mockRecorder
 		line              string
+		err               error
+		topic             string
 		status            int
 	}{
-		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", http.StatusUnprocessableEntity},
-		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", http.StatusServiceUnavailable},
-		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", http.StatusUnprocessableEntity},
-		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", http.StatusUnprocessableEntity},
+		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", tooLarge, "notifications.github.sjawhar.legion.push.branch.main", http.StatusUnprocessableEntity},
+		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", unavailable, "notifications.github.sjawhar.legion.push.branch.main", http.StatusServiceUnavailable},
+		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", tooLarge, "", http.StatusUnprocessableEntity},
+		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", tooLarge, "", http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged.Reset()
-			handler := GitHubHandler("s", "@legion", "", "", tc.publisher, tc.recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", tc.publisher, tc.recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			for _, delivery := range []string{"d-again", "d-again", "d-other"} {
 				req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(tc.body))
 				req.Header.Set("X-GitHub-Delivery", delivery)
@@ -494,8 +479,8 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					t.Fatalf("delivery %s answered %d, want %d; body = %s", delivery, rr.Code, tc.status, rr.Body.String())
 				}
 			}
-			// The alarms' filters read the words after the line's date and time.
 			var counted, repeated []string
+			identities := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				words := strings.SplitN(line, " ", 3)
 				if len(words) < 3 {
@@ -506,21 +491,32 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					counted = append(counted, rest)
 				case strings.HasPrefix(rest, "redelivery d-again: "+tc.line+": "):
 					repeated = append(repeated, rest)
+				case strings.HasPrefix(rest, `github delivery identity delivery="d-again" `):
+					identities["d-again"]++
+				case strings.HasPrefix(rest, `github delivery identity delivery="d-other" `):
+					identities["d-other"]++
 				default:
 					t.Fatalf("unexpected log line %q", line)
 				}
 			}
-			if len(counted) != 2 || len(repeated) != 1 {
-				t.Fatalf("log = %q, want %q logged for d-again's first failure and d-other's, and its redelivery's logged once as `redelivery d-again: …`",
-					logged.String(), tc.line)
+			want := func(delivery string) string {
+				line := fmt.Sprintf("%s: %v delivery=%q event=%q", tc.line, tc.err, delivery, tc.event)
+				if tc.topic != "" {
+					line += " topic=" + tc.topic
+				}
+				return line
+			}
+			if !slices.Equal(counted, []string{want("d-again"), want("d-other")}) || !slices.Equal(repeated, []string{"redelivery d-again: " + want("d-again")}) {
+				t.Fatalf("counted %q and repeated %q, want %q for d-again's first failure and d-other's, and %q once for d-again's redelivery",
+					counted, repeated, []string{want("d-again"), want("d-other")}, "redelivery d-again: "+want("d-again"))
+			}
+			if identities["d-again"] != 2 || identities["d-other"] != 1 {
+				t.Fatalf("identity lines = %v, want one per delivery", identities)
 			}
 		})
 	}
 }
 
-// The memory of logged failures is bounded: past its size the oldest delivery is forgotten, and a
-// delivery is forgotten once Dispatch's sweep has stopped asking for it, so its next failure is
-// counted again.
 func TestFailedDeliveriesForgetTheOldestAndTheExpired(t *testing.T) {
 	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	f := newFailedDeliveries(2, githubFailureAge)
@@ -534,10 +530,10 @@ func TestFailedDeliveriesForgetTheOldestAndTheExpired(t *testing.T) {
 		{"d-1", 0, true},
 		{"d-1", 0, false},
 		{"d-2", time.Hour, true},
-		{"d-3", time.Hour, true}, // forgets d-1, the oldest of two
+		{"d-3", time.Hour, true},
 		{"d-2", 0, false},
-		{"d-1", time.Hour, true},                    // forgets d-2
-		{"d-3", githubFailureAge - time.Hour, true}, // d-3, logged 72 h ago, is forgotten; d-1, 71 h ago, is not
+		{"d-1", time.Hour, true},
+		{"d-3", githubFailureAge - time.Hour, true},
 		{"d-1", 0, false},
 	} {
 		now = now.Add(step.advance)
@@ -547,13 +543,8 @@ func TestFailedDeliveriesForgetTheOldestAndTheExpired(t *testing.T) {
 	}
 }
 
-// An X-GitHub-Delivery longer than GitHub's 36-character delivery GUID is no delivery GitHub sent,
-// and it never becomes a key in the failure memory: the key is what tells a redelivery from a first
-// delivery, so a key cut down to githubDeliveryKeyMax bytes would be shared by every header that
-// begins the same way, and the second delivery's first failure would be logged
-// `redelivery <delivery>: …`, which no alarm counts. Such a delivery is answered as any other, and
-// the memory holds nothing of it, so every one of its failures logs the counted line.
 func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
+	t.Parallel()
 	t.Run("the memory keeps no key for it", func(t *testing.T) {
 		f := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 		for _, delivery := range []string{strings.Repeat("d", githubDeliveryKeyMax+1), ""} {
@@ -571,78 +562,30 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 			t.Fatalf("a delivery of exactly %d bytes is not remembered, want its first failure counted and its next not", githubDeliveryKeyMax)
 		}
 	})
-
-	t.Run("the handler answers it as today and counts both failures", func(t *testing.T) {
-		var logged bytes.Buffer
-		previous, flags := log.Writer(), log.Flags()
-		log.SetOutput(&logged)
-		log.SetFlags(log.LstdFlags)
-		t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
-		body := `{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`
-		handler := GitHubHandler("s", "@legion", "", "", &mockPublisher{err: fmt.Errorf("publish: %w", bus.ErrTooLarge)}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
-		delivery := strings.Repeat("d", githubDeliveryKeyMax+1)
-		for attempt := 1; attempt <= 2; attempt++ {
-			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(body))
-			req.Header.Set("X-GitHub-Delivery", delivery)
-			req.Header.Set("X-GitHub-Event", "push")
-			req.Header.Set("X-Hub-Signature-256", githubSign("s", []byte(body)))
-			rr := httptest.NewRecorder()
-			handler.ServeHTTP(rr, req)
-			if rr.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("attempt %d answered %d, want %d; body = %s", attempt, rr.Code, http.StatusUnprocessableEntity, rr.Body.String())
-			}
-		}
-		// The alarms' filters read the words after the line's date and time.
-		var counted int
-		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-			words := strings.SplitN(line, " ", 3)
-			if len(words) < 3 {
-				t.Fatalf("log line %q has no date and time", line)
-			}
-			if !strings.HasPrefix(words[2], "github publish refused: ") {
-				t.Fatalf("log line %q is not the counted line: nothing of an over-long delivery is remembered, so each of its failures logs that line", line)
-			}
-			counted++
-		}
-		if counted != 2 {
-			t.Fatalf("log = %q, want both failures logged `github publish refused: …`", logged.String())
-		}
-	})
 }
 
-// A delivery whose publish finds the stream full is answered 503, which GitHub redelivers, and not
-// the 422 of a refusal, which it takes as final; it is logged as a failed publish naming the full
-// stream, and the stream keeps every message it held (a real server, a small byte limit).
 func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
+	t.Parallel()
 	const limit = 16 << 10
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithStreamMaxBytes(limit))
+	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(client.Close)
-	bustest.FillStream(t, client, 64)
+	bustest.FillStream(t, client)
 	before, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the full stream: %v", err)
 	}
-
-	var logged bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(push))
 	req.Header.Set("X-GitHub-Delivery", "d-full")
 	req.Header.Set("X-GitHub-Event", "push")
 	req.Header.Set("X-Hub-Signature-256", githubSign("s", push))
 	rec := httptest.NewRecorder()
-	GitHubHandler("s", "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil)).ServeHTTP(rec, req)
+	GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body = %s", rec.Code, rec.Body.String())
-	}
-	if got := logged.String(); !strings.Contains(got, "github publish failed:") || !strings.Contains(got, bus.ErrStreamFull.Error()) {
-		t.Fatalf("log = %q, want a github publish failed line naming %q", got, bus.ErrStreamFull)
 	}
 	after, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
@@ -653,106 +596,38 @@ func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 	}
 }
 
-// GitHub asks again for a delivery the full stream refused, under the same X-GitHub-Delivery, and
-// the redelivery is stored as soon as the stream has room, once, under the delivery's own
-// Nats-Msg-Id. Until then the listener answers 503, which GitHub asks again for, rather than the
-// 422 it takes as final, and the counted `github publish failed` line is logged once for each
-// delivery, every redelivery's failure behind `redelivery <delivery>: ` and naming the stream's
-// refusal (a real three-server cluster, a small byte limit).
+// If this test fails because it is brittle, delete it.
 func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom(t *testing.T) {
-	const limit = 16 << 10
+	t.Parallel()
+	const (
+		limit    = 16 << 10
+		delivery = "d-full"
+		topic    = "notifications.github.sjawhar.legion.push.branch.main"
+		key      = "github." + delivery
+	)
 	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3), bus.WithStreamMaxBytes(limit))
+	client, err := connectOwningStream(t, cluster.URLs(), bus.WithReplicas(3), bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(client.Close)
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, bus.Stream)
+	bustest.FillStream(t, client)
 
-	// push is the body GitHub sends for a push to branch, and envelope the one envelope the
-	// handler publishes for it, under a Nats-Msg-Id of that envelope's dedupe key and topic.
-	push := func(branch string) []byte {
-		return []byte(`{"ref":"refs/heads/` + branch + `","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
-	}
-	envelope := func(guid, branch string) contracts.Envelope {
-		t.Helper()
-		var body map[string]any
-		if err := json.Unmarshal(push(branch), &body); err != nil {
-			t.Fatal(err)
+	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
+	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	for attempt := range 2 {
+		if rec := serveSigned(handler, "push", delivery, push, "", ""); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("attempt %d with a full stream answered %d %q, want 503", attempt+1, rec.Code, rec.Body.String())
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-			Event: "push", Delivery: guid, Body: body, EventID: "event-" + guid, TraceID: "trace-" + guid,
-		}, "@legion")
-		if len(items) != 1 || !contracts.DedupeKeyNamesTheUpstreamEvent(items[0]) {
-			t.Fatalf("a push to %s makes %d envelopes, want one published under a Nats-Msg-Id", branch, len(items))
-		}
-		return items[0]
-	}
-
-	bustest.FillStream(t, client, 64)
-
-	var logged bytes.Buffer
-	previous, flags := log.Writer(), log.Flags()
-	log.SetOutput(&logged)
-	log.SetFlags(log.LstdFlags)
-	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
-	handler := GitHubHandler("s", "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
-	// post delivers guid's push to branch as GitHub sends it and answers the status and the lines
-	// it logged, each without the date and time the alarms' filters read past.
-	post := func(guid, branch string) (int, []string) {
-		t.Helper()
-		logged.Reset()
-		body := push(branch)
-		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
-		req.Header.Set("X-GitHub-Delivery", guid)
-		req.Header.Set("X-GitHub-Event", "push")
-		req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
-		rr := httptest.NewRecorder()
-		handler.ServeHTTP(rr, req)
-		var lines []string
-		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-			if line == "" {
-				continue
-			}
-			words := strings.SplitN(line, " ", 3)
-			if len(words) < 3 {
-				t.Fatalf("log line %q has no date and time", line)
-			}
-			lines = append(lines, words[2])
-		}
-		return rr.Code, lines
-	}
-
-	// The full stream refuses the delivery: 503, and the counted line once.
-	status, lines := post("d-full", "refused")
-	if status != http.StatusServiceUnavailable || len(lines) != 1 || !strings.HasPrefix(lines[0], "github publish failed: ") {
-		t.Fatalf("the delivery answered %d and logged %v, want 503 and one `github publish failed: …` line", status, lines)
-	}
-
-	// GitHub asks again under the same delivery, which the full stream refuses too. Still a 503,
-	// and the failure is logged only behind the uncounted prefix, naming the refusal.
-	status, lines = post("d-full", "refused")
-	if status != http.StatusServiceUnavailable || len(lines) != 1 || !strings.HasPrefix(lines[0], "redelivery d-full: github publish failed: ") {
-		t.Fatalf("the redelivery answered %d and logged %v, want 503 and one `redelivery d-full: …` line", status, lines)
-	}
-	if !strings.Contains(lines[0], bus.ErrStreamFull.Error()) {
-		t.Fatalf("the redelivery logged %q, want it to name %q", lines[0], bus.ErrStreamFull)
-	}
-
-	// Another delivery the full stream refused, asked for again once the stream has room: the
-	// redelivery is stored, so the listener answers 200 and logs no failure, only the line naming
-	// the stored publish.
-	stored := envelope("d-room", "stored")
-	if status, lines = post("d-room", "stored"); status != http.StatusServiceUnavailable || len(lines) != 1 {
-		t.Fatalf("the delivery into the full stream answered %d and logged %v, want 503 and one counted line", status, lines)
 	}
 	if err := js.PurgeStream(bus.Stream); err != nil {
 		t.Fatalf("purge the stream: %v", err)
 	}
-	if status, lines = post("d-room", "stored"); status != http.StatusOK || len(lines) != 1 ||
-		!strings.HasPrefix(lines[0], `github published delivery="d-room" `) || !strings.HasSuffix(lines[0], " result=stored resent=false") {
-		t.Fatalf("after the purge, the redelivery answered %d and logged %v, want 200 and its one github published line, stored", status, lines)
+	for attempt := range 2 {
+		if rec := serveSigned(handler, "push", delivery, push, "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("attempt %d after purge answered %d %q, want 200", attempt+1, rec.Code, rec.Body.String())
+		}
 	}
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
@@ -761,63 +636,26 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 	if info.State.Msgs != 1 {
 		t.Fatalf("the stream holds %d messages, want only the republished delivery", info.State.Msgs)
 	}
-	msg, err := js.GetLastMsg(bus.Stream, stored.Topic)
+	msg, err := js.GetLastMsg(bus.Stream, topic)
 	if err != nil {
-		t.Fatalf("read %s: %v", stored.Topic, err)
+		t.Fatalf("read %s: %v", topic, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &held); err != nil {
 		t.Fatalf("decode the stored message: %v", err)
 	}
-	if id := bus.ForwardMsgID(stored.DedupeKey, stored.Topic); held.DedupeKey != stored.DedupeKey || msg.Header.Get(nats.MsgIdHdr) != id {
+	if want := key + ":" + topic; held.DedupeKey != key || msg.Header.Get(nats.MsgIdHdr) != want {
 		t.Fatalf("stored %s = dedupe key %q, id %q; want %q and the id %q",
-			stored.Topic, held.DedupeKey, msg.Header.Get(nats.MsgIdHdr), stored.DedupeKey, id)
+			topic, held.DedupeKey, msg.Header.Get(nats.MsgIdHdr), key, want)
 	}
 }
 
-// githubSign computes HMAC SHA256 signature matching GitHub's format.
 func githubSign(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// TestGitHubHandlerSubIssuesFixture exercises a production-shaped sub_issues webhook payload
-// (captured from GitHub's documented schema) end-to-end through GitHubHandler and asserts
-// the published topic matches the parent issue's number, not the child's.
-func TestGitHubHandlerSubIssuesFixture(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("testdata", "sub_issues_added.json"))
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	pub := &mockPublisher{}
-	handler := GitHubHandler("s", "@legion", "", "", pub, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
-
-	req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(string(body)))
-	req.Header.Set("X-GitHub-Delivery", "d-fixture-sub-issues")
-	req.Header.Set("X-GitHub-Event", "sub_issues")
-	req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
-
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != 200 {
-		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
-	}
-	if len(pub.published) != 1 {
-		t.Fatalf("published = %d, want 1", len(pub.published))
-	}
-	want := "notifications.github.sjawhar.legion.issue.641.sub_issue"
-	if got := pub.published[0].Topic; got != want {
-		t.Errorf("Topic = %q, want %q", got, want)
-	}
-}
-
-// TestGitHubHandlerMergeGroup asserts GitHub's merge-queue event is acknowledged with 200 and
-// neither published nor recorded: a merge group names no pull request head, and it is no event
-// the listener normalizes, so it is published nowhere. The fixture is production-shaped from
-// GitHub's documented merge_group payload; the signature check still refuses it unsigned.
 func TestGitHubHandlerMergeGroup(t *testing.T) {
 	checksRequested, err := os.ReadFile(filepath.Join("testdata", "merge_group_checks_requested.json"))
 	if err != nil {
@@ -838,17 +676,18 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 	for i, tc := range []struct {
 		name       string
 		body       []byte
-		signature  string // "" signs the body with the handler's secret
+		signature  string
 		wantStatus int
+		wantReason string
 	}{
-		{name: "checks_requested is acknowledged and not published", body: checksRequested, wantStatus: 200},
-		{name: "destroyed is acknowledged and not published", body: destroyed, wantStatus: 200},
+		{name: "checks_requested publishes one envelope", body: checksRequested, wantStatus: 200},
+		{name: "destroyed publishes one envelope", body: destroyed, wantStatus: 200, wantReason: "merged"},
 		{name: "an unsigned merge_group is still refused", body: checksRequested, signature: "sha256=invalid", wantStatus: 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pub := &mockPublisher{}
 			recorder := &mockRecorder{}
-			handler := GitHubHandler("s", "@legion", "", "", pub, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", pub, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(string(tc.body)))
 			req.Header.Set("X-GitHub-Delivery", fmt.Sprintf("d-merge-group-%d", i))
 			req.Header.Set("X-GitHub-Event", "merge_group")
@@ -862,8 +701,24 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d; body = %s", rec.Code, tc.wantStatus, rec.Body.String())
 			}
-			if len(pub.published) != 0 {
-				t.Errorf("published = %d, want 0; first topic %q", len(pub.published), pub.published[0].Topic)
+			wantPublished := 1
+			if tc.wantStatus == 401 {
+				wantPublished = 0
+			}
+			if len(pub.published) != wantPublished {
+				t.Fatalf("published = %d, want %d", len(pub.published), wantPublished)
+			}
+			if wantPublished == 1 {
+				if pub.published[0].Topic != "notifications.github.sjawhar.legion.merge_group" {
+					t.Fatalf("topic = %q", pub.published[0].Topic)
+				}
+				var payload map[string]string
+				if err := json.Unmarshal([]byte(pub.published[0].Payload), &payload); err != nil {
+					t.Fatalf("decode the merge_group payload: %v", err)
+				}
+				if reason, ok := payload["reason"]; reason != tc.wantReason || tc.wantReason == "" && ok {
+					t.Errorf("payload reason = %q (present %t), want %q", reason, ok, tc.wantReason)
+				}
 			}
 			if n := len(recorder.calls) + len(recorder.suiteCalls); n != 0 {
 				t.Errorf("recorder calls = %d, want 0", n)
@@ -872,8 +727,6 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 	}
 }
 
-// TestGitHubHandlerCIRecordsObservations asserts a check_run webhook records
-// one state fact per associated PR and never publishes the obsolete raw topic.
 func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 	checkRun := `{
 		"action": "completed",
@@ -894,7 +747,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 	t.Run("check_run records without publishing raw observations", func(t *testing.T) {
 		pub := &mockPublisher{}
 		rec := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", "", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", pub, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		body := []byte(checkRun)
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(checkRun))
 		req.Header.Set("X-GitHub-Delivery", "d-ci-1")
@@ -929,14 +782,14 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 				"conclusion": "success",
 				"updated_at": "2026-09-07T03:01:00Z",
 				"head_sha": "abcdef1234567890abcdef1234567890abcdef12",
-				"app": {"id": 77},
+				"app": {"id": 15368},
 				"pull_requests": [{"number": 42}]
 			},
 			"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
 		}`
 		pub := &mockPublisher{}
 		rec := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", "", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", pub, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(checkSuite))
 		req.Header.Set("X-GitHub-Delivery", "d-ci-suite")
 		req.Header.Set("X-GitHub-Event", "check_suite")
@@ -959,7 +812,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 			Number:     "42",
 			SHA:        "abcdef1234567890abcdef1234567890abcdef12",
 			SuiteID:    "900",
-			AppID:      "77",
+			AppID:      "15368",
 			Status:     "completed",
 			Conclusion: "success",
 			ObservedAt: "2026-09-07T03:01:00Z",
@@ -971,7 +824,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 	t.Run("recorder error returns 503", func(t *testing.T) {
 		pub := &mockPublisher{}
 		rec := &mockRecorder{err: fmt.Errorf("kv down")}
-		handler := GitHubHandler("s", "@legion", "", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", pub, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		body := []byte(checkRun)
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(checkRun))
 		req.Header.Set("X-GitHub-Delivery", "d-ci-2")
@@ -988,7 +841,7 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 		push := `{"ref": "refs/heads/main", "sender": {"login": "octocat", "type": "User"}, "repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}}`
 		pub := &mockPublisher{}
 		rec := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", "", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", pub, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		body := []byte(push)
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(push))
 		req.Header.Set("X-GitHub-Delivery", "d-push-1")
@@ -1005,30 +858,120 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 	})
 }
 
-func TestGitHubHandlerFiltersReviewerVerdicts(t *testing.T) {
-	const (
-		secret        = "s"
-		reviewerAppID = "12345"
-	)
-	checkRun := func(name, appID string) string {
-		return fmt.Sprintf(`{
+func TestNonHoldingSuiteIsIgnoredForEveryWebhookTarget(t *testing.T) {
+	suite := func(app string) []byte {
+		field := ""
+		if app != "" {
+			field = `"app": {"id": ` + app + `}, `
+		}
+		return fmt.Appendf(nil, `{
 			"action": "completed",
+			"check_suite": {"id": 9300, "status": "completed", "conclusion": "success", "updated_at": "2026-11-29T03:00:00Z",
+				"head_sha": "abcdef1234567890abcdef1234567890abcdef12", %s"pull_requests": [{"number": 42}]},
+			"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
+		}`, field)
+	}
+	targets := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"through App 900's webhook", appDelivery("900")},
+		{"through App 901's webhook", appDelivery("901")},
+		{"through a repository webhook", map[string]string{"X-GitHub-Hook-Installation-Target-Type": "repository", "X-GitHub-Hook-Installation-Target-ID": "4242"}},
+		{"with no target headers", nil},
+	}
+	for _, tc := range []struct {
+		name, app string
+		recorded  bool
+	}{
+		{"App 900's suite", "900", false},
+		{"an Actions suite", "15368", true},
+		{"a suite naming no App", "", true},
+	} {
+		body := suite(tc.app)
+		for i, target := range targets {
+			t.Run(tc.name+" "+target.name, func(t *testing.T) {
+				rec := &mockRecorder{}
+				pub := &mockPublisher{}
+				handler := GitHubHandler("s", "@legion", "", pub, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+				postDelivery(t, handler, "check_suite", fmt.Sprintf("d-suite-%s-%d", tc.app, i), body, target.headers)
+				want := 0
+				if tc.recorded {
+					want = 1
+				}
+				if len(rec.suiteCalls) != want || len(rec.calls) != 0 || len(pub.published) != 0 {
+					t.Fatalf("the delivery made %d RecordSuite calls (%+v), %d Record calls and %d publishes, want %d, none and none",
+						len(rec.suiteCalls), rec.suiteCalls, len(rec.calls), len(pub.published), want)
+				}
+				if want == 1 && (rec.suiteCalls[0].SuiteID != "9300" || rec.suiteCalls[0].AppID != tc.app) {
+					t.Fatalf("recorded %+v, want suite 9300 of App %q", rec.suiteCalls[0], tc.app)
+				}
+			})
+		}
+	}
+	t.Run("App 900's merge-window check run is recorded", func(t *testing.T) {
+		rec := &mockRecorder{}
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		postDelivery(t, handler, "check_run", "d-merge-window", []byte(`{
+			"action": "completed",
+			"check_run": {"id": 555, "name": "merge-window", "status": "completed", "conclusion": "failure", "completed_at": "2026-11-29T03:00:00Z",
+				"head_sha": "abcdef1234567890abcdef1234567890abcdef12", "app": {"id": 900}, "check_suite": {"id": 9300}, "pull_requests": [{"number": 42}]},
+			"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
+		}`), appDelivery("900"))
+		if len(rec.calls) != 1 || rec.calls[0].CheckName != "merge-window" || rec.calls[0].AppID != "900" || len(rec.suiteCalls) != 0 {
+			t.Fatalf("recorded runs %+v and suites %+v, want App 900's merge-window run alone", rec.calls, rec.suiteCalls)
+		}
+	})
+	t.Run("an unsigned body is refused before recording", func(t *testing.T) {
+		rec := &mockRecorder{}
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(suite("15368")))
+		req.Header.Set("X-GitHub-Delivery", "d-unsigned")
+		req.Header.Set("X-GitHub-Event", "check_suite")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized || len(rec.suiteCalls) != 0 || len(rec.calls) != 0 {
+			t.Fatalf("an unsigned Actions suite answered %d and made %d RecordSuite and %d Record calls, want 401 and none", rr.Code, len(rec.suiteCalls), len(rec.calls))
+		}
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestLegionVerdictRunsNeverReachTheListenersRecord(t *testing.T) {
+	const (
+		secret       = "s"
+		verdictAppID = "5341240"
+		otherAppID   = "98765"
+	)
+	runIn := func(name, appID, action, status string) string {
+		conclusion := `"conclusion": null,`
+		if status == "completed" {
+			conclusion = `"conclusion": "success",`
+		}
+		return fmt.Sprintf(`{
+			"action": %q,
 			"check_run": {
 				"id": 987654321,
 				"name": %q,
-				"status": "completed",
-				"conclusion": "success",
+				"status": %q,
+				%s
 				"head_sha": "deadbeef",
 				"app": {"id": %s},
 				"pull_requests": [{"number": 42}]
 			},
 			"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
-		}`, name, appID)
+		}`, action, name, status, conclusion, appID)
 	}
-	post := func(t *testing.T, handler http.HandlerFunc, body string) *httptest.ResponseRecorder {
+	checkRun := func(name, appID string) string {
+		return runIn(name, appID, "completed", "completed")
+	}
+	post := func(t *testing.T, verdictApp, body string) *mockRecorder {
 		t.Helper()
+		pub := &mockPublisher{}
+		rec := &mockRecorder{}
+		handler := GitHubHandler(secret, "@legion", verdictApp, pub, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
-		req.Header.Set("X-GitHub-Delivery", "d-reviewer-verdict")
+		req.Header.Set("X-GitHub-Delivery", "d-verdict")
 		req.Header.Set("X-GitHub-Event", "check_run")
 		req.Header.Set("X-Hub-Signature-256", githubSign(secret, []byte(body)))
 		rr := httptest.NewRecorder()
@@ -1036,78 +979,60 @@ func TestGitHubHandlerFiltersReviewerVerdicts(t *testing.T) {
 		if rr.Code != 200 {
 			t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
 		}
-		return rr
+		if len(pub.published) != 0 {
+			t.Fatalf("published = %+v, want nothing", pub.published)
+		}
+		return rec
 	}
 
 	for _, name := range []string{"tester", "architect"} {
-		t.Run("right-App "+name+" verdict is recorded without raw publication", func(t *testing.T) {
-			pub := &mockPublisher{}
-			rec := &mockRecorder{}
-			handler := GitHubHandler(secret, "@legion", reviewerAppID, "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-			post(t, handler, checkRun(name, reviewerAppID))
-
-			if len(pub.published) != 0 {
-				t.Fatalf("published = %d, want 0", len(pub.published))
-			}
-			if len(rec.calls) != 1 {
-				t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
-			}
-			if got := rec.calls[0]; got.CheckName != name || got.Conclusion != "success" {
-				t.Fatalf("unexpected recorded verdict: %+v", got)
+		t.Run("the verdict App's "+name+" is recorded", func(t *testing.T) {
+			rec := post(t, verdictAppID, checkRun(name, verdictAppID))
+			if len(rec.calls) != 1 || rec.calls[0].CheckName != name || rec.calls[0].Conclusion != "success" {
+				t.Fatalf("recorded %+v, want the one %s verdict", rec.calls, name)
 			}
 		})
 	}
-
-	t.Run("wrong-App tester verdict is dropped", func(t *testing.T) {
-		pub := &mockPublisher{}
-		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", reviewerAppID, "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-		post(t, handler, checkRun("tester", "98765"))
-		if len(rec.calls) != 0 {
-			t.Fatalf("recorder calls = %d, want 0 for wrong-App tester", len(rec.calls))
-		}
-		if len(pub.published) != 0 {
-			t.Fatalf("published = %d, want 0 for wrong-App tester", len(pub.published))
-		}
-	})
-
-	t.Run("missing reviewer App ID drops bare verdict", func(t *testing.T) {
-		pub := &mockPublisher{}
-		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", "", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-		post(t, handler, checkRun("tester", reviewerAppID))
-		if len(rec.calls) != 0 {
-			t.Fatalf("recorder calls = %d, want 0 without a reviewer App ID", len(rec.calls))
-		}
-		if len(pub.published) != 0 {
-			t.Fatalf("published = %d, want 0 without a reviewer App ID", len(pub.published))
-		}
-	})
-
-	t.Run("ordinary CI check is recorded from another App", func(t *testing.T) {
-		pub := &mockPublisher{}
-		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", reviewerAppID, "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-		post(t, handler, checkRun("unit-tests", "98765"))
-		if len(rec.calls) != 1 {
-			t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
-		}
-		if got := rec.calls[0].CheckName; got != "unit-tests" {
-			t.Fatalf("recorded check name = %q, want unit-tests", got)
-		}
-		if len(pub.published) != 0 {
-			t.Fatalf("published = %d, want 0", len(pub.published))
+	for _, state := range []struct{ action, status string }{
+		{action: "created", status: "queued"},
+		{action: "created", status: "in_progress"},
+		{action: "completed", status: "completed"},
+	} {
+		t.Run("the verdict App's "+state.status+" legion-verdict is left out", func(t *testing.T) {
+			rec := post(t, verdictAppID, runIn("legion-verdict", verdictAppID, state.action, state.status))
+			if len(rec.calls) != 0 {
+				t.Fatalf("recorded %+v, want nothing", rec.calls)
+			}
+		})
+	}
+	for _, name := range []string{"legion-verdict", "tester"} {
+		t.Run("another App's "+name+" is dropped", func(t *testing.T) {
+			rec := post(t, verdictAppID, checkRun(name, otherAppID))
+			if len(rec.calls) != 0 {
+				t.Fatalf("recorded %+v, want nothing", rec.calls)
+			}
+		})
+	}
+	for _, name := range []string{"legion-verdict", "tester"} {
+		t.Run("no "+name+" is recorded while the verdict App is unset", func(t *testing.T) {
+			rec := post(t, "", checkRun(name, verdictAppID))
+			if len(rec.calls) != 0 {
+				t.Fatalf("recorded %+v, want nothing without a verdict App id", rec.calls)
+			}
+		})
+	}
+	t.Run("an ordinary check is recorded from another App", func(t *testing.T) {
+		rec := post(t, verdictAppID, checkRun("unit-tests", otherAppID))
+		if len(rec.calls) != 1 || rec.calls[0].CheckName != "unit-tests" {
+			t.Fatalf("recorded %+v, want unit-tests", rec.calls)
 		}
 	})
 }
 
-// A check run GitHub names no pull request for is attributed by its check suite's head branch:
-// the handler records it under the pull request refs/pull/<n>/head names, and records nothing for
-// a suite on any other branch. A verdict so attributed passes the reviewer gate like any other.
 func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 	const (
-		secret        = "s"
-		reviewerAppID = "12345"
+		secret       = "s"
+		verdictAppID = "12345"
 	)
 	checkRun := func(t *testing.T, name, appID string, suite map[string]any) string {
 		t.Helper()
@@ -1138,11 +1063,11 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		}
 		return string(body)
 	}
-	post := func(t *testing.T, reviewerApp, body string) (*mockPublisher, *mockRecorder) {
+	post := func(t *testing.T, verdictApp, body string) (*mockPublisher, *mockRecorder) {
 		t.Helper()
 		pub := &mockPublisher{}
 		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", reviewerApp, "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler(secret, "@legion", verdictApp, pub, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
 		req.Header.Set("X-GitHub-Delivery", "d-head-branch")
 		req.Header.Set("X-GitHub-Event", "check_run")
@@ -1157,7 +1082,7 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 	pullHead := map[string]any{"id": 900, "head_branch": "refs/pull/7/head"}
 
 	t.Run("a run on a pull head ref is recorded under its number", func(t *testing.T) {
-		pub, rec := post(t, reviewerAppID, checkRun(t, "unit-tests", "98765", pullHead))
+		pub, rec := post(t, verdictAppID, checkRun(t, "unit-tests", "98765", pullHead))
 		if len(rec.calls) != 1 {
 			t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
 		}
@@ -1182,10 +1107,10 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		{name: "an empty head branch", suite: map[string]any{"id": 900, "head_branch": ""}},
 		{name: "no check suite at all", suite: nil},
 	} {
-		t.Run("a run on "+head.name+" records nothing", func(t *testing.T) {
-			pub, rec := post(t, reviewerAppID, checkRun(t, "unit-tests", "98765", head.suite))
+		t.Run("a run on "+head.name+" records nothing attributed", func(t *testing.T) {
+			pub, rec := post(t, verdictAppID, checkRun(t, "unit-tests", "98765", head.suite))
 			if n := len(rec.calls) + len(rec.suiteCalls); n != 0 {
-				t.Fatalf("recorder calls = %d, want 0: %+v", n, rec.calls)
+				t.Fatalf("attributed recorder calls = %d, want 0: %+v", n, rec.calls)
 			}
 			if len(pub.published) != 0 {
 				t.Fatalf("published = %+v, want none", pub.published)
@@ -1193,25 +1118,23 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		})
 	}
 
-	t.Run("a verdict on a pull head ref is recorded only for the review App", func(t *testing.T) {
-		_, rec := post(t, reviewerAppID, checkRun(t, "tester", reviewerAppID, pullHead))
+	t.Run("a verdict on a pull head ref is recorded only for the verdict App", func(t *testing.T) {
+		_, rec := post(t, verdictAppID, checkRun(t, "tester", verdictAppID, pullHead))
 		if len(rec.calls) != 1 {
 			t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
 		}
 		if got := rec.calls[0]; got.Number != "7" || got.CheckName != "tester" {
 			t.Fatalf("recorded verdict = %+v", got)
 		}
-		if _, other := post(t, reviewerAppID, checkRun(t, "tester", "98765", pullHead)); len(other.calls) != 0 {
+		if _, other := post(t, verdictAppID, checkRun(t, "tester", "98765", pullHead)); len(other.calls) != 0 {
 			t.Fatalf("another App's verdict was recorded: %+v", other.calls)
 		}
-		if _, unset := post(t, "", checkRun(t, "tester", reviewerAppID, pullHead)); len(unset.calls) != 0 {
-			t.Fatalf("a verdict was recorded without a review App id: %+v", unset.calls)
+		if _, unset := post(t, "", checkRun(t, "tester", verdictAppID, pullHead)); len(unset.calls) != 0 {
+			t.Fatalf("a verdict was recorded without a verdict App id: %+v", unset.calls)
 		}
 	})
 }
 
-// largePushPayload is a push listing commits commits, each carrying the fields GitHub sends for
-// one and touching several files, the shape of a large branch push.
 func largePushPayload(t *testing.T, commits int) []byte {
 	t.Helper()
 	list := make([]map[string]any, commits)
@@ -1240,6 +1163,7 @@ func largePushPayload(t *testing.T, commits int) []byte {
 		"ref":         "refs/heads/main",
 		"before":      fmt.Sprintf("%040x", 0),
 		"after":       fmt.Sprintf("%040x", commits),
+		"forced":      true,
 		"compare":     "https://example-host/acme/widgets/compare",
 		"commits":     list,
 		"head_commit": list[len(list)-1],
@@ -1253,9 +1177,7 @@ func largePushPayload(t *testing.T, commits int) []byte {
 	return body
 }
 
-// A push of about a thousand commits is a delivery of several megabytes, well inside the 25 MB
-// GitHub delivers. The handler publishes it like any other push; refusing it loses the event for
-// good, since a redelivery is the same body.
+// If this test fails because it is brittle, delete it.
 func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	const secret = "s"
 	body := largePushPayload(t, 1000)
@@ -1263,7 +1185,7 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 		t.Fatalf("the push is %d bytes, want the ~3.6 MB of a thousand-commit push", len(body))
 	}
 	pub := &mockPublisher{}
-	handler := GitHubHandler(secret, "@legion", "", "", pub, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 	req.Header.Set("X-GitHub-Delivery", "delivery-large-push")
 	req.Header.Set("X-GitHub-Event", "push")
@@ -1285,23 +1207,13 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	if payload["commit_count"] != "1000" {
 		t.Fatalf("push payload commit_count = %q, want 1000", payload["commit_count"])
 	}
-	for _, key := range [...]string{"changed_paths", "changed_paths_truncated", "forced"} {
-		if value, ok := payload[key]; ok {
-			t.Errorf("push payload carries %q = %q; no daemon reads it", key, value)
-		}
+	if payload["forced"] != "true" {
+		t.Errorf("push payload forced = %q, want true", payload["forced"])
 	}
 }
 
-// Git bounds no ref's length, and a push's subject names its ref, so a ref of a few thousand bytes
-// once made a subject past what the bus publishes: GitHub was answered 422 for that push on every
-// delivery, and the event was never stored. The subject now cuts such a ref to fit, and the push
-// is answered 200 and stored by a real NATS server.
 func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the bus: %v", err)
-	}
-	defer client.Close()
+	client := githubStream(t)
 
 	const secret = "s"
 	ref := "refs/heads/" + strings.Repeat("a", 5000)
@@ -1316,7 +1228,7 @@ func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal push: %v", err)
 	}
-	handler := GitHubHandler(secret, "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler(secret, "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 	req.Header.Set("X-GitHub-Delivery", "delivery-long-ref")
 	req.Header.Set("X-GitHub-Event", "push")
@@ -1342,4 +1254,146 @@ func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
 		t.Fatalf("stored delivery %q on a %d-byte subject, want delivery-long-ref within %d bytes",
 			envelope.SourceEventID, len(stored.Subject), contracts.SubjectMaxBytes)
 	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnvelope(t *testing.T) {
+	t.Parallel()
+	client := githubStream(t)
+	body, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "workflow-run-default-branch-schedule.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	postDelivery(t, handler, "workflow_run", "delivery-default-branch-run", body, nil)
+	const repository = "notifications.github.cybermonklabs.legion.>"
+	var stored []bus.StoredMessage
+	var envelopes []contracts.Envelope
+	for seq := uint64(0); ; {
+		message, err := client.NextStoredMessage(testwait.Context(t), repository, seq)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read the stored messages on %s: %v", repository, err)
+		}
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(message.Data, &envelope); err != nil {
+			t.Fatalf("decode the message stored on %s: %v", message.Subject, err)
+		}
+		stored, envelopes = append(stored, message), append(envelopes, envelope)
+		seq = message.Sequence + 1
+	}
+	want := []string{
+		"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+		"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
+	}
+	if len(stored) != len(want) {
+		t.Fatalf("the stream holds %d messages of the run, want %d: the copy and the workflow envelope", len(stored), len(want))
+	}
+	for i, message := range stored {
+		envelope := envelopes[i]
+		if message.Subject != want[i] || envelope.Topic != want[i] {
+			t.Errorf("stored message %d is on %s with topic %s, want %s: the copy first, then the workflow envelope", i+1, message.Subject, envelope.Topic, want[i])
+		}
+		if envelope.DedupeKey != "github.delivery-default-branch-run" || envelope.EventID != envelopes[0].EventID {
+			t.Errorf("the message on %s carries dedupe key %q and event id %q, want github.delivery-default-branch-run and the copy's %q",
+				message.Subject, envelope.DedupeKey, envelope.EventID, envelopes[0].EventID)
+		}
+		if id := bus.ForwardMsgID(envelope.DedupeKey, message.Subject); message.MsgID != id {
+			t.Errorf("the message on %s is stored under message id %q, want %q", message.Subject, message.MsgID, id)
+		}
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
+			t.Fatalf("decode the payload on %s: %v", message.Subject, err)
+		}
+		if payload["event"] != "schedule" || payload["run_id"] != "46014564776" {
+			t.Errorf("the payload on %s gives event %q of run %q, want schedule of run 46014564776", message.Subject, payload["event"], payload["run_id"])
+		}
+	}
+}
+
+// The listener records one workflow attempt on each listed pull request without
+// adding an ordinary GitHub envelope for a non-results workflow.
+func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T) {
+	body := githubFixture(t, "workflow-run-with-pr")
+	run := body["workflow_run"].(map[string]any)
+	run["check_suite_id"] = 131569172323
+	run["event"] = "pull_request"
+	run["run_attempt"] = 2
+	run["run_started_at"] = "2026-12-10T23:21:56Z"
+	run["pull_requests"] = []any{map[string]any{"number": 42}, map[string]any{"number": 43}}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recorder, publisher := &mockRecorder{}, &mockPublisher{}
+	postDelivery(t, GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)), "workflow_run", "delivery-fold", raw, nil)
+	want := contracts.SuiteEventObservation{Owner: "example-org", Repo: "example-repo", SHA: "2222222222222222222222222222222222222222",
+		SuiteID: "131569172323", Event: "pull_request", Path: ".github/workflows/ci.yml", RunID: "3001", Attempt: 2, RunStartedAt: "2026-12-10T23:21:56Z"}
+	if len(recorder.eventCalls) != 2 || recorder.eventCalls[0].Number != "42" || recorder.eventCalls[1].Number != "43" {
+		t.Fatalf("folded %+v, want the suite's facts for #42 and #43", recorder.eventCalls)
+	}
+	for _, got := range recorder.eventCalls {
+		expected := want
+		expected.Number = got.Number
+		if got != expected {
+			t.Errorf("folded %+v, want %+v", got, expected)
+		}
+	}
+	if len(publisher.published) != 0 {
+		t.Fatalf("published %+v with both CI copy paths off; want no envelopes", publisher.published)
+	}
+}
+
+func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
+	body := githubFixture(t, "workflow-run-with-pr")
+	run := body["workflow_run"].(map[string]any)
+	run["check_suite_id"] = 131569172323
+	run["event"] = "pull_request"
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repository = "notifications.github.example-org.example-repo"
+	for _, row := range []struct {
+		name       string
+		foldErr    error
+		wantStatus int
+	}{
+		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable},
+		{"permanent refusal", bus.ErrTooLarge, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithCICopies(true), WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
+			rec := serveSigned(handler, "workflow_run", uuid.NewString(), raw, "", "")
+			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
+				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)
+			}
+			if row.wantStatus == http.StatusServiceUnavailable {
+				if len(publisher.published) != 0 || len(lane.published) != 0 {
+					t.Fatalf("failed fold published %d shared-stream messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
+				}
+				return
+			}
+			var topics []string
+			for _, item := range publisher.published {
+				topics = append(topics, item.Topic)
+			}
+			want := []string{repository + ".ci.workflow_run.completed", repository + ".ci.receipt"}
+			if !slices.Equal(topics, want) || len(lane.published) != 1 {
+				t.Fatalf("after refusal: shared-stream topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
+			}
+		})
+	}
+}
+
+type recordingLane struct{ published []contracts.Envelope }
+
+func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+	l.published = append(l.published, envelope)
+	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
 }

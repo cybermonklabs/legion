@@ -4,7 +4,6 @@ import (
 	"net"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -13,11 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A connection through the SOCKS5 proxy keeps the TCP socket under the net.Conn the proxy's dialer
-// returns, so a sever resets that socket: the proxy's net.Conn wraps it and has no linger to set.
-// The negative control is a socks5Proxy whose forward dialer records nothing: the dialer then keeps
-// the proxy's own net.Conn, and the row fails.
+// If this test fails because it is brittle, delete it.
 func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
+	t.Parallel()
 	parsed, err := url.Parse(testnats.URL(t))
 	if err != nil {
 		t.Fatalf("parse the server's URL: %v", err)
@@ -42,22 +39,9 @@ func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
 	}
 }
 
-// A severed connection sends nothing it had not sent, without waiting for nats.go's lock, and the
-// client goes on with a connection of its own.
+// If this test fails because it is brittle, delete it.
 //
-// The row holds a write on the client's link (HoldStalledWrite), which holds nats.go's connection
-// lock on a connection that stays connected, and begins a publish of a marker on that connection,
-// which waits for the lock behind the write. Two subtests:
-//   - the link moves (the control): the publish answers nil, and the marker reaches a subscriber of
-//     the row's own.
-//   - severed while the publish waits: Sever returns while the write still holds its socket, and
-//     the waiting publish answers. Once the link moves, the client dials a connection of its own,
-//     and a second marker it publishes there reaches the subscriber, which has received no first
-//     marker by then.
-//
-// A Sever that only closed the connection would wait for nats.go's lock behind the held write, and
-// the guard on Sever's answer fails it; one that reset no socket would let the first marker go out
-// once the link moves.
+//nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.marker"
@@ -69,7 +53,7 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 		if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 			t.Fatalf("subscribe to the marker: %v", err)
 		}
-		if err := subscriber.Flush(); err != nil {
+		if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the marker's subscription: %v", err)
 		}
 		conn := client.Connection()
@@ -88,21 +72,11 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 	t.Run("the link moves", func(t *testing.T) {
 		_, _, _, received, published, thaw := start(t)
 		thaw()
-		select {
-		case err := <-published:
-			if err != nil {
-				t.Fatalf("control: the marker's publish answered %v once the link moved", err)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("control: the marker's publish did not answer within 30 s of the link moving")
+		if err := testwait.Receive(t, "control: the marker's publish to answer once the link moved", published); err != nil {
+			t.Fatalf("control: the marker's publish answered %v once the link moved", err)
 		}
-		select {
-		case msg := <-received:
-			if string(msg.Data) != "before" {
-				t.Fatalf("control: the subscriber received %q, want the marker", msg.Data)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("control: the marker did not reach the subscriber within 30 s of the link moving")
+		if msg := testwait.Receive(t, "control: the marker to reach the subscriber once the link moved", received); string(msg.Data) != "before" {
+			t.Fatalf("control: the subscriber received %q, want the marker", msg.Data)
 		}
 	})
 
@@ -113,37 +87,25 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 			client.Sever()
 			close(severed)
 		}()
-		select {
-		case <-severed:
-		case <-time.After(30 * time.Second):
-			t.Fatal("Sever did not return within 30 s while a write held nats.go's lock: it waited for that lock")
-		}
-		select {
-		case <-published:
-		case <-time.After(30 * time.Second):
-			t.Fatal("the marker's publish did not answer within 30 s of the sever")
-		}
+		testwait.Receive(t, "Sever to return while a write holds nats.go's lock", severed)
+		testwait.Receive(t, "the marker's publish to answer after the sever", published)
 		if !conn.IsClosed() {
 			t.Fatalf("the severed connection is %v, want CLOSED", conn.Status())
 		}
 		thaw()
-		testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "the client's connection of its own after the sever", func() bool {
-			return client.Connected() && client.Connection() != conn
+		testwait.Until(t, "the client's connection of its own after the sever", func() (bool, bool) {
+			own := client.Connected() && client.Connection() != conn
+			return own, own
 		})
 		replacement := client.Connection()
 		if err := replacement.Publish(subject, []byte("after")); err != nil {
 			t.Fatalf("publish the second marker on the replacement connection: %v", err)
 		}
-		if err := replacement.Flush(); err != nil {
+		if err := replacement.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the replacement connection: %v", err)
 		}
-		select {
-		case msg := <-received:
-			if string(msg.Data) != "after" {
-				t.Fatalf("the subscriber received %q before the second marker: the severed connection sent the publish that waited behind the held write", msg.Data)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("control: the second marker did not reach the subscriber within 30 s")
+		if msg := testwait.Receive(t, "control: the second marker to reach the subscriber", received); string(msg.Data) != "after" {
+			t.Fatalf("the subscriber received %q before the second marker: the severed connection sent the publish that waited behind the held write", msg.Data)
 		}
 	})
 }

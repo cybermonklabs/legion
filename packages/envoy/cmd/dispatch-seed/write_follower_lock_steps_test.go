@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// TestTheSeedsFollowerWriteTakesTheStoreLockOrder holds writeFollowerNodes, the write of the
-// session nodes of the followers one ask batch copies, to the lock order written on
-// api/inbox_read.go's markInboxReadThreads, against a real Postgres. It takes no owner row and
-// appends no event, and it writes node rows alone, in one graphstore.Write: it must take them in
-// ascending (kind, id) whatever order the batch lists them in. The two nodes are new, so each is
-// held as a row another transaction inserted and has not committed, and they are listed with the
-// higher one first.
 func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	lower := graphstore.SessionNode("seed-lock-follower-a", seedAuthor, baseTime, graphstore.NoEvent)
@@ -43,7 +37,7 @@ func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- pgx.BeginFunc(ctx, single.Pool, func(tx pgx.Tx) error {
-			return writeFollowerNodes(ctx, tx, []graphstore.Node{upper, lower})
+			return writeFollowerNodes(ctx, tx, []graphstore.Node{upper, lower}, nil)
 		})
 	}()
 	queued := lockstep.Follow(t, database, "writeFollowerNodes", uint32(pid), done, holds)

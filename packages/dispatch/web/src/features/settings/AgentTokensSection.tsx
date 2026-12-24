@@ -1,45 +1,48 @@
-import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
+  focusWithinRing,
+  successText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   card,
-  checkboxAccent,
-  dangerHoverText,
   dangerText,
-  inputClasses,
   primaryButtonBg,
   primaryButtonHoverBg,
-  successText,
   surfaceMutedBg,
-  textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
-import { Timestamp } from "../refs/Timestamp";
+} from "../../theme/shell-classes";
+import { useDispatchSignIn } from "../credentials/logic/capabilities";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { signedInLogin } from "../writes/write-store";
+import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
+import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {
-  settingsSubmitButton,
-  settingsTableHead,
-  settingsTableRow,
-  settingsTableWrapper,
-} from "./classes";
+  heldScopes,
+  MINT_SCOPES,
+  offeredScopes,
+  WRITING_SCOPES,
+  type WritingTokenScope,
+} from "./agent-token-scopes";
+import { settingsSubmitButton } from "./classes";
+import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
 
@@ -66,167 +69,99 @@ function lostTokens(
     .sort((a, b) => compareTimestamps(b.created_at, a.created_at));
 }
 
-/** A word a personal token's scopes can hold, as its checkbox reads it: what the reader ticks, and
- *  the line under it saying what a token holding it may do. */
-interface TokenScope<Id extends DispatchTokenScope> {
-  readonly id: Id;
-  readonly label: string;
-  readonly allows: string;
-}
-
-const ACT_AS_YOU: TokenScope<"person"> = {
-  allows: "Reads and writes as you: issues, comments, asks, documents and messages.",
-  id: "person",
-  label: "Act as you",
-};
-
-const APPROVE: TokenScope<"approve"> = {
-  allows:
-    "Reviews documents, answers approvals and keeps decisions for you, and approves the credentials agents ask you for.",
-  id: "approve",
-  label: "Approve and control credentials",
-};
-
-const READ_ONLY: TokenScope<"read"> = {
-  allows: "Only reads: Dispatch refuses it every write, whatever else it holds.",
-  id: "read",
-  label: "Read only",
-};
-
-/** The two scopes a token that writes can hold, in the order a row shows them. The ids are the
- *  contract's own (`DISPATCH_SCOPES`), so a row cannot offer a scope the server does not mint, and
- *  a row offers no Read only: no token that writes becomes read only (the server refuses it, 400
- *  TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-const WRITING_SCOPES: readonly TokenScope<DispatchScope>[] = [ACT_AS_YOU, APPROVE];
-
-/** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
-const MINT_SCOPES: readonly TokenScope<DispatchTokenScope>[] = [ACT_AS_YOU, APPROVE, READ_ONLY];
-
-/** Both scopes: what a new token holds unless the reader clears one. */
-const BOTH_SCOPES: readonly DispatchTokenScope[] = DISPATCH_SCOPES;
-
-/** The words a token holds, `read` among them. The route table carries them as plain strings;
- *  `DISPATCH_TOKEN_SCOPES` is the closed list each is one of, so a word this build does not know
- *  is left out rather than drawn as a box nobody can clear, and a token whose list came back
- *  absent holds none. A lost mint is replaced by a token holding this set, so a read-only token's
- *  replacement is read only too. */
-function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
-  return DISPATCH_TOKEN_SCOPES.filter((known) => scopes?.includes(known) ?? false);
-}
-
-/** The whole set after one box is ticked or cleared, in the order `offered` shows them. No token
- *  holds `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you
- *  clears Approve; and no token holds `read` beside `approve`, since approving is a write, so
- *  ticking either clears the other. The server refuses every such pair (400 TOKEN_SCOPES_INPUT),
- *  and a form that offered one would be a refusal waiting to happen. No box is ever disabled for
- *  these rules: each press is taken, and the other boxes follow it. */
-function scopesAfterChoice<Id extends DispatchTokenScope>(
-  offered: readonly TokenScope<Id>[],
-  held: readonly Id[],
-  scope: Id,
-  ticked: boolean
-): Id[] {
-  const next = new Set<DispatchTokenScope>(held);
-  if (ticked) {
-    next.add(scope);
-    if (scope === "approve") {
-      next.add("person");
-      next.delete("read");
-    }
-    if (scope === "read") next.delete("approve");
-  } else {
-    next.delete(scope);
-    if (scope === "person") next.delete("approve");
-  }
-  return offered.filter((each) => next.has(each.id)).map((each) => each.id);
-}
-
-/** The scope boxes `offered`, for a token's row and for the mint form. `subject` is the token
- *  they belong to, so the boxes of one row are told from another row's by name. */
-function TokenScopeChoices<Id extends DispatchTokenScope>({
-  chosen,
-  disabled,
-  offered,
-  onChoose,
-  subject,
-}: {
-  chosen: readonly Id[];
-  disabled: boolean;
-  offered: readonly TokenScope<Id>[];
-  onChoose: (scopes: Id[]) => void;
-  subject: string;
-}): ReactNode {
-  return (
-    <div className="space-y-2">
-      {offered.map((scope) => (
-        <div key={scope.id}>
-          <label
-            className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
-          >
-            <input
-              aria-label={`${scope.label} (${subject})`}
-              checked={chosen.includes(scope.id)}
-              className={`size-4 shrink-0 rounded ${checkboxAccent}`}
-              disabled={disabled}
-              onChange={(event) =>
-                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.target.checked))
-              }
-              type="checkbox"
-            />
-            {scope.label}
-          </label>
-          <p className={`mt-0.5 max-w-xs text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** A read-only token's scopes, shown as words with no box: no token changes to or from read
- *  only, and a read-only token's scopes never change, so a person makes a new token instead. */
-function ReadOnlyScopes({
-  held,
-  subject,
-}: {
-  held: readonly DispatchTokenScope[];
-  subject: string;
-}): ReactNode {
-  return (
-    <ul aria-label={`What ${subject} may do`} className="space-y-1">
-      {MINT_SCOPES.filter((scope) => held.includes(scope.id)).map((scope) => (
-        <li className={`text-sm font-medium ${textSecondaryOnSurface}`} key={scope.id}>
-          {scope.label}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
+/**
+ * Settings, "Agent tokens". Its groups, in this order:
+ *
+ * 1. The heading and its sentence, with the primary New token at the right, which opens the New
+ *    token dialog (`NewTokenDialog`).
+ * 2. A new token's value, shown once, which takes the focus as it is drawn: above the list, as
+ *    GitHub shows a new token at the top of its own, so it stands in view once the New token
+ *    dialog closes however many tokens are listed.
+ * 3. The tokens (`TokenList`): a table of one line per token where the column holds the table
+ *    these tokens need with a 40-character name whole, as the reader's browser measures it, and
+ *    a card of three lines per token where it does not.
+ * 4. Where the deployment serves Dispatch sign-ins, the box that tells a session or tool to use
+ *    one.
+ * 5. A mint whose answer was lost, with the offer to replace the token it made, and a refused
+ *    mint while its dialog is closed.
+ *
+ * A token's Edit, and a tap on its name on a card, opens its dialog (`EditTokenDialog`), where
+ * its scopes change.
+ */
 export function AgentTokensSection(): ReactNode {
   const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  /** What the mint form's boxes hold: both scopes until the reader changes them. */
-  const [newScopes, setNewScopes] = useState<readonly DispatchTokenScope[]>(BOTH_SCOPES);
+  // The sign-in guidance shows only where the deployment serves Dispatch sign-ins.
+  const signInServed = useDispatchSignIn();
+  /** Whether the New token dialog is open. */
+  const [newTokenOpen, setNewTokenOpen] = useState(false);
+  /** The id of the token whose dialog is open. */
+  const [editing, setEditing] = useState<string>();
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
+  /** The first line of the panel that shows a new token's value. */
+  const shownHeading = useRef<HTMLHeadingElement>(null);
+  // A new token's value takes the focus as it is drawn, so the page shows its panel, at the top
+  // of the section, wherever the reader had scrolled. The New token dialog closes in the commit
+  // that draws the value, and gives the focus back to New token in its passive cleanup
+  // (`useDialog`); React runs every cleanup of a commit before any of its effects, so this
+  // effect's focus lands after that one. A mint from a lost mint's offer opens no dialog, and its
+  // value takes the focus all the same. The panel draws the focus as a ring round itself while the
+  // focus is anywhere inside it: its first line draws none of its own, and a script's focus
+  // matches no `:focus-visible` after a press of Create token with the pointer.
+  useEffect(() => {
+    if (shownToken !== undefined) shownHeading.current?.focus();
+  }, [shownToken]);
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
+  const [replacement, setReplacement] = useState<{
+    lost: LostMint;
+    candidates: readonly AgentToken[];
+  } | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
+  // A token passes its expiry while the page is open: the list reads the clock on the tick every
+  // relative time follows, so the token moves under the ended tokens within it.
+  useRelativeTimeTick();
+  const now = Date.now();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The form shows a refused mint beside the name it was refused over.
+  const me = useQuery(meQuery());
+  const projects = useQuery(projectsQuery());
+  const projectKeys = projects.data?.map(({ key }) => key);
+  const limited = me.data?.member_kind === "restricted";
+  const callerScopes = me.data?.scopes ?? undefined;
+  const mintScopes = offeredScopes(MINT_SCOPES, callerScopes).filter(
+    ({ id }) => !limited || id !== "read"
+  );
+  const writingScopes = offeredScopes(WRITING_SCOPES, callerScopes);
+  // The New token dialog shows a refused mint beside the label it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
     label: (input: {
       name: string;
       before: readonly string[];
+      expiresAt: string;
+      projects: readonly string[];
       scopes: readonly DispatchTokenScope[];
     }) => `New agent token ${input.name}`,
     method: "POST",
-    // The whole set the boxes hold, `read` among them for a read-only token.
-    write: ({ name: label, scopes }, bounds) =>
-      api.createAgentToken({ name: label, scopes: [...scopes] }, bounds),
+    // The whole set the boxes hold, `read` among them for a read-only token, and the expiry.
+    write: ({ expiresAt, name: label, projects, scopes }, bounds) =>
+      api.createAgentToken(
+        {
+          expires_at: expiresAt,
+          name: label,
+          scopes: [...scopes],
+          ...(projects.length === 0 ? {} : { projects: [...projects] }),
+        },
+        bounds
+      ),
     onSuccess: (created) => {
-      setName("");
-      setNewScopes(BOTH_SCOPES);
+      setNewTokenOpen(false);
       if (created === null) {
         // Minted, and its value - shown once only - is gone with the answer
         // (`createToken.unanswered`): the token is listed once the list is read again, and the
@@ -260,11 +195,13 @@ export function AgentTokensSection(): ReactNode {
       );
     },
   });
-  /** One writing token's two boxes, written as the whole set the token is to hold, which never
-   *  holds `read`. The row reads the set back from the list, so the boxes follow the write rather
-   *  than the press. */
+  /** One writing token's scopes, written as the whole set the token is to hold, which never holds
+   *  `read`: what its Edit dialog's boxes hold, and each word it holds that the dialog does not
+   *  draw (`scopesAfterChoice`). The list reads the set back from the answer, so its labels follow
+   *  the write rather than the press. The Edit dialog shows a refused change itself. */
   const setTokenScopes = useKeyedWrite({
-    label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
+    inline: true,
+    label: (input: { id: string; name: string; scopes: WritingTokenScope[] }) =>
       `What agent token ${input.name} may do`,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
@@ -274,32 +211,56 @@ export function AgentTokensSection(): ReactNode {
           token.id === input.id ? (updated ?? { ...token, scopes: input.scopes }) : token
         )
       );
+      setEditing((open) => (open === input.id ? undefined : open));
     },
   });
   /** Every token the page lists now, read at a press. */
   const listedIds = () => (tokens.data ?? []).map((token) => token.id);
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    // An emptied form - a mint that landed - sends nothing, whatever submits it.
-    if (name.trim() === "") return;
-    createToken.mutate({ before: listedIds(), name, scopes: newScopes });
+  const mint = ({ expiresAt, name, projects, scopes }: NewTokenInput) => {
+    if (!me.isSuccess || (limited && projects.length === 0)) return;
+    createToken.mutate({
+      before: listedIds(),
+      expiresAt: expiresAt.toISOString(),
+      name,
+      projects: scopes.includes("read") ? [] : projects,
+      scopes,
+    });
   };
   /** A mint whose value was lost with its answer, until the next mint or the reader writes
    *  another label: the press's label and listed tokens, and whether the list has been read
    *  again since it landed. */
   const unanswered = createToken.unanswered;
-  const lost: LostMint | null =
-    unanswered === undefined
+  const activeRecovery = useRef<typeof unanswered>(undefined);
+  useLayoutEffect(() => {
+    activeRecovery.current = unanswered;
+    return () => {
+      activeRecovery.current = undefined;
+    };
+  }, [unanswered]);
+  const lost =
+    replacement?.lost ??
+    (unanswered === undefined
       ? null
       : {
           before: unanswered.variables.before,
           label: unanswered.variables.name,
           listed: rereadAt !== undefined && rereadAt >= unanswered.at,
-        };
-  const candidates = lost === null ? [] : lostTokens(tokens.data, lost);
+        });
+  const candidates =
+    replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
+  const needsProjectRead = candidates.some((token) => (token.projects?.length ?? 0) > 0);
+  const checkingReplacement = needsProjectRead && !projects.isSuccess;
+  const replaceable = candidates.filter((token) => {
+    const names = token.projects ?? [];
+    return (
+      (!limited || names.length > 0) && names.every((name) => projectKeys?.includes(name) === true)
+    );
+  });
   /** Revokes `token` - once the reader confirms it, by its label and when it was made - and then
-   *  mints another under its label, holding the scopes the lost one held. */
-  const replaceLost = (token: AgentToken) => {
+   *  mints another under its label, holding the scopes the lost one held, to the same expiry. */
+  const replaceLost = async (token: AgentToken) => {
+    const login = signedInLogin(queryClient);
+    if (login === undefined || unanswered === undefined || lost === null) return;
     const made = new Date(token.created_at).toLocaleString();
     if (
       !window.confirm(
@@ -308,242 +269,116 @@ export function AgentTokensSection(): ReactNode {
     ) {
       return;
     }
-    revokeToken.mutate(token.id, {
-      onSuccess: () =>
-        createToken.mutate({
-          before: listedIds(),
-          name: token.name,
-          scopes: heldScopes(token.scopes),
-        }),
-    });
+    const names = token.projects ?? [];
+    if (names.length > 0) {
+      if (queryClient.getQueryState(projectsQuery().queryKey)?.fetchStatus === "fetching") return;
+      try {
+        const current = await queryClient.fetchQuery({ ...projectsQuery(), staleTime: 0 });
+        if (!names.every((name) => current.some(({ key }) => key === name))) return;
+      } catch {
+        return;
+      }
+    }
+    if (activeRecovery.current !== unanswered || signedInLogin(queryClient) !== login) return;
+    setReplacement({ candidates, lost });
+    try {
+      await revokeToken.mutateAsync(token.id);
+      if (!mounted.current || signedInLogin(queryClient) !== login) return;
+      await createToken.mutateAsync({
+        before: listedIds(),
+        expiresAt: token.expires_at,
+        name: token.name,
+        projects: names,
+        scopes: heldScopes(token.scopes),
+      });
+    } catch {
+      // The hooks show their own refusals.
+    } finally {
+      setReplacement(null);
+    }
   };
-  const replacing = revokeToken.isPending || createToken.isPending;
+  const replacing =
+    replacement !== null ||
+    revokeToken.isPending ||
+    createToken.isPending ||
+    !me.isSuccess ||
+    (needsProjectRead && projects.isFetching);
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
     }
     copy(shownToken.token);
   };
-  const revoke = (token: AgentToken) => {
-    if (
-      window.confirm(`Revoke ${token.name}? Agents using this token will stop working immediately.`)
-    ) {
-      revokeToken.mutate(token.id);
-    }
+  const actions: TokenActions = {
+    edit: (token) => {
+      // An Edit dialog opens on no refusal of an earlier one; a change still out stays out, and
+      // holds this dialog's Save and boxes until it is answered, as one change at a time is made.
+      if (!setTokenScopes.isPending) setTokenScopes.reset();
+      setEditing(token.id);
+    },
+    revoke: (token) => {
+      if (
+        window.confirm(
+          `Revoke ${token.name}? Agents using this token will stop working immediately.`
+        )
+      ) {
+        revokeToken.mutate(token.id);
+      }
+    },
+    revoking: revokeToken.isPending,
   };
+  const edited = tokens.data?.find((token) => token.id === editing);
+  const mintError = createToken.error instanceof ApiError ? createToken.error : null;
+  const projectRefusalMessage =
+    mintError?.code === "PROJECTS_REQUIRED"
+      ? "Choose at least one project for this token."
+      : mintError?.code === "TOKEN_PROJECTS_INPUT"
+        ? mintError.message
+        : undefined;
+  const mintRefusal = createToken.isError ? (
+    <QueryError
+      message={
+        stoppedNote(createToken, "the new agent token", "made") ??
+        projectRefusalMessage ??
+        "Couldn't create the agent token."
+      }
+      onRetry={projectRefusalMessage === undefined ? createToken.retry : undefined}
+      retrying={createToken.isPending}
+    />
+  ) : null;
 
   return (
     <section aria-labelledby="agent-tokens-heading">
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="agent-tokens-heading">
-        Agent tokens
-      </h2>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-        Create a token for an agent you run. Its writes are attributed to you.
-      </p>
-
-      {tokens.isPending ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
-      ) : null}
-      {tokens.isError ? (
-        <div className="mt-6">
-          <QueryError
-            message="Couldn't load agent tokens."
-            onRetry={() => void tokens.refetch()}
-            retrying={tokens.isFetching}
-          />
-        </div>
-      ) : null}
-      {tokens.isSuccess ? (
-        <div className={settingsTableWrapper}>
-          <table className="w-full text-left text-sm">
-            <thead className={settingsTableHead}>
-              <tr>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Name
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Token
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Created
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  Last used
-                </th>
-                <th className="px-4 py-3 font-semibold" scope="col">
-                  What it may do
-                </th>
-                <th className="px-4 py-3" scope="col">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {tokens.data.length === 0 ? (
-                <tr>
-                  <td className={`px-4 py-5 ${textMutedOnSurface}`} colSpan={6}>
-                    No agent tokens yet.
-                  </td>
-                </tr>
-              ) : (
-                tokens.data.map((token) => {
-                  const held = heldScopes(token.scopes);
-                  return (
-                    <tr className={settingsTableRow} key={token.id}>
-                      <td className={`px-4 py-3 font-medium ${textPrimaryOnSurface}`}>
-                        {token.name}
-                      </td>
-                      <td className={`px-4 py-3 font-mono ${textSecondaryOnSurface}`}>
-                        {`dsp_${token.prefix}…`}
-                      </td>
-                      <td className={`px-4 py-3 ${textSecondaryOnSurface}`}>
-                        <Timestamp at={token.created_at} />
-                      </td>
-                      <td className={`px-4 py-3 ${textSecondaryOnSurface}`}>
-                        {token.last_used_at === null ? (
-                          "Never used"
-                        ) : (
-                          <Timestamp at={token.last_used_at} />
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {held.includes("read") ? (
-                          <ReadOnlyScopes held={held} subject={token.name} />
-                        ) : (
-                          <TokenScopeChoices
-                            chosen={DISPATCH_SCOPES.filter((scope) => held.includes(scope))}
-                            disabled={token.revoked_at !== null || setTokenScopes.isPending}
-                            offered={WRITING_SCOPES}
-                            onChoose={(scopes) =>
-                              setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
-                            }
-                            subject={token.name}
-                          />
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {token.revoked_at === null ? (
-                          <button
-                            aria-label={`Revoke ${token.name}`}
-                            className={`min-h-11 px-2 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${dangerText} ${dangerHoverText}`}
-                            disabled={revokeToken.isPending}
-                            onClick={() => revoke(token)}
-                            type="button"
-                          >
-                            Revoke
-                          </button>
-                        ) : (
-                          <span className={textMutedOnSurface}>Revoked</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-
-      <form
-        className={`mt-6 flex flex-col gap-4 rounded-xl border p-4 ${borderDefault}`}
-        onSubmit={submit}
-      >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <label
-            className={`grid flex-1 gap-1 text-sm font-medium ${textSecondaryOnCanvas}`}
-            htmlFor="agent-token-name"
-          >
-            Token label
-            <input
-              className={`min-h-11 rounded-md px-3 py-2 ${inputClasses(false)} ${textPrimaryOnSurface}`}
-              id="agent-token-name"
-              onChange={(event) => {
-                createToken.forgetUnanswered();
-                setName(event.target.value);
-              }}
-              placeholder="Architect"
-              required
-              value={name}
-            />
-          </label>
-          <button className={settingsSubmitButton} disabled={createToken.isPending} type="submit">
-            New token
-          </button>
-        </div>
-        <TokenScopeChoices
-          chosen={newScopes}
-          disabled={createToken.isPending}
-          offered={MINT_SCOPES}
-          onChoose={setNewScopes}
-          subject="new token"
-        />
-      </form>
-      {lost === null ? null : (
-        <div className="mt-4 space-y-2">
-          <LandedWithoutAnswer what={`Token “${lost.label}”`}>
-            Its value is shown only once and was lost with the answer, so revoke it and mint
-            another.
-          </LandedWithoutAnswer>
-          {!lost.listed ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-              Looking for it…
-            </p>
-          ) : candidates.length === 0 ? (
-            <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
-              No live token “{lost.label}” made since you pressed New token is listed, so none was
-              revoked.
-            </p>
-          ) : candidates.length === 1 ? (
-            <button
-              className={settingsSubmitButton}
-              disabled={replacing}
-              onClick={() => candidates[0] !== undefined && replaceLost(candidates[0])}
-              type="button"
-            >
-              Revoke it and mint another
-            </button>
-          ) : (
-            <>
-              <p className={`text-sm ${textSecondaryOnCanvas}`}>
-                {candidates.length} live tokens “{lost.label}” were made since you pressed New
-                token. Pick the one to revoke:
-              </p>
-              <ul className="space-y-2">
-                {candidates.map((token) => (
-                  <li key={token.id}>
-                    <button
-                      className={settingsSubmitButton}
-                      disabled={replacing}
-                      onClick={() => replaceLost(token)}
-                      type="button"
-                    >
-                      Revoke the one created {new Date(token.created_at).toLocaleString()}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
-      {createToken.isError ? (
-        <div className="mt-4">
-          <QueryError
-            message={
-              stoppedNote(createToken, "the new agent token", "made") ??
-              "Couldn't create the agent token."
-            }
-            onRetry={createToken.retry}
-            retrying={createToken.isPending}
-          />
-        </div>
-      ) : null}
-      {shownToken === undefined ? null : (
-        <div className={`mt-4 rounded-xl border p-4 ${card}`} role="status">
-          <p className={`font-medium ${textPrimaryOnSurface}`}>
-            Copy this token now. It will not be shown again.
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="agent-tokens-heading">
+            Agent tokens
+          </h2>
+          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+            Create a token for an agent you run. Its writes are attributed to you.
           </p>
+        </div>
+        <button
+          className={`shrink-0 ${settingsSubmitButton}`}
+          onClick={() => setNewTokenOpen(true)}
+          type="button"
+        >
+          New token
+        </button>
+      </div>
+
+      {shownToken === undefined ? null : (
+        <div
+          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          role="status"
+        >
+          <h3
+            className={`font-medium outline-none ${textPrimaryOnSurface}`}
+            ref={shownHeading}
+            tabIndex={-1}
+          >
+            Copy this token now. It will not be shown again.
+          </h3>
           <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
             <code
               className={`break-all rounded-md px-3 py-2 select-text ${surfaceMutedBg} ${textPrimaryOnSurface}`}
@@ -569,9 +404,7 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Put this in <code>~/.config/legion/envoy.json</code>:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>
               {JSON.stringify(
                 {
@@ -585,7 +418,7 @@ export function AgentTokensSection(): ReactNode {
                 2
               )}
             </code>
-          </pre>
+          </ScrollingText>
           <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
             If the file exists, replace its <code>dispatch</code> section with this one and keep the
             rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
@@ -595,13 +428,181 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Or set these environment variables:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
-          </pre>
+          </ScrollingText>
         </div>
+      )}
+
+      {tokens.isPending ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
+      ) : null}
+      {tokens.isError ? (
+        <div className="mt-6">
+          <QueryError
+            message="Couldn't load agent tokens."
+            onRetry={() => void tokens.refetch()}
+            retrying={tokens.isFetching}
+          />
+        </div>
+      ) : null}
+      {tokens.isSuccess ? <TokenList actions={actions} now={now} tokens={tokens.data} /> : null}
+
+      {signInServed ? (
+        <div className={`mt-6 rounded-xl border p-4 ${borderDefault}`}>
+          <h3 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+            Sign in a session or tool
+          </h3>
+          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+            A session or tool that needs Dispatch alone can use a Dispatch sign-in instead of a
+            personal token. Run this in your own terminal, with the secrets broker's address:
+          </p>
+          <code className={`mt-2 block text-sm ${textPrimaryOnSurface}`}>
+            AGENT_SECRETS_URL=&lt;broker&gt; dispatch login --device --person &lt;you&gt; --scope
+            person
+          </code>
+          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
+            Approve the code it prints on{" "}
+            {/* A link inside the sentence keeps its line box below 1280 px rather than taking the
+                44 px floor every other link takes there, which broke the sentence. */}
+            <a className="dispatch-inline-link" href="/credentials/machine">
+              Machine login
+            </a>
+            , then start each session with <code>AGENT_SECRETS_MACHINE_IDENTITY=device-login</code>.
+            Whatever you approve, the session writes in Dispatch and works on Envoy as its own
+            session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
+            P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
+            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
+            creation without acting as you on other routes, run it with{" "}
+            <code>--scope issue-create</code>. To ask for no scope, run it with{" "}
+            <code>--scope none</code>.
+          </p>
+        </div>
+      ) : null}
+
+      {lost === null ? null : (
+        <div className="mt-4 space-y-2">
+          <LandedWithoutAnswer what={`Token “${lost.label}”`}>
+            Its value is shown only once and was lost with the answer.
+          </LandedWithoutAnswer>
+          {!lost.listed ? (
+            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+              Looking for it…
+            </p>
+          ) : candidates.length === 0 ? (
+            <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
+              No live token “{lost.label}” made since you pressed Create token is listed, so none
+              was revoked.
+            </p>
+          ) : checkingReplacement ? (
+            projects.isError ? (
+              <QueryError
+                message="Could not check the token's projects."
+                onRetry={() => void projects.refetch()}
+                retrying={projects.isFetching}
+              />
+            ) : (
+              <p role="status">Checking the token's projects…</p>
+            )
+          ) : replaceable.length === 0 ? (
+            <p className={`text-sm ${textSecondaryOnCanvas}`}>
+              Select a project and make a new token. Revoke the old token once the new one works.
+            </p>
+          ) : replaceable.length === 1 && candidates.length === 1 ? (
+            <button
+              className={settingsSubmitButton}
+              {...heldPress(replacing, () => {
+                if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
+              })}
+              type="button"
+            >
+              Revoke it and mint another
+            </button>
+          ) : (
+            <>
+              <p className={`text-sm ${textSecondaryOnCanvas}`}>
+                {replaceable.length === candidates.length
+                  ? `${replaceable.length} live tokens “${lost.label}” were made since you pressed Create token. Pick the one to revoke:`
+                  : `${replaceable.length} of the live tokens “${lost.label}” can be replaced. Pick the one to revoke:`}
+              </p>
+              {replaceable.length < candidates.length ? (
+                <p className={`text-sm ${textSecondaryOnCanvas}`}>
+                  The other tokens list projects you no longer see. Make new tokens for them before
+                  revoking them.
+                </p>
+              ) : null}
+              <ul className="space-y-2">
+                {replaceable.map((token) => (
+                  <li key={token.id}>
+                    <button
+                      className={settingsSubmitButton}
+                      {...heldPress(replacing, () => void replaceLost(token))}
+                      type="button"
+                    >
+                      Revoke the one created {new Date(token.created_at).toLocaleString()}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+      {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
+      {mintRefusal === null || newTokenOpen ? null : <div className="mt-4">{mintRefusal}</div>}
+
+      {newTokenOpen ? (
+        <NewTokenDialog
+          callerPending={!me.isSuccess}
+          limited={limited}
+          minting={createToken.isPending}
+          offered={mintScopes}
+          onCancel={() => setNewTokenOpen(false)}
+          onLabelChange={createToken.forgetUnanswered}
+          onMint={mint}
+          projectError={projects.isError}
+          projectKeys={projectKeys}
+          refusal={
+            me.isError ? (
+              <QueryError
+                message="Could not check which projects the new token needs."
+                onRetry={() => void me.refetch()}
+                retrying={me.isFetching}
+              />
+            ) : (
+              mintRefusal
+            )
+          }
+        />
+      ) : null}
+      {edited === undefined ? null : (
+        <EditTokenDialog
+          key={edited.id}
+          live={isLive(edited, now)}
+          now={now}
+          offered={writingScopes}
+          onCancel={() => setEditing(undefined)}
+          onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
+          refusal={
+            setTokenScopes.isError && setTokenScopes.variables?.id === edited.id ? (
+              <QueryError
+                message={
+                  stoppedNote(setTokenScopes, `the scopes of ${edited.name}`, "changed") ??
+                  refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
+                }
+                onRetry={setTokenScopes.retry}
+                retrying={setTokenScopes.isPending}
+              />
+            ) : null
+          }
+          saving={setTokenScopes.isPending}
+          token={edited}
+        />
       )}
     </section>
   );
 }
+
+/** A new token's settings to copy, as code: a line of it can run past a narrow screen, and the
+ *  block then scrolls sideways (`ScrollingText`). */
+const COPY_BLOCK = `mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`;

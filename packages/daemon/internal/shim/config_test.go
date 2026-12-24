@@ -7,16 +7,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 )
 
-// --connect names the daemon's worker stream in one of its two address families. Anything else
-// is refused naming the flag and the value, before the shim dials anything.
 func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	for _, tc := range []struct {
 		value, network, address string
 	}{
 		{"unix:///run/legion/worker-stream.sock", "unix", "/run/legion/worker-stream.sock"},
+		{"unix:///run/s.sock?x=1", "unix", "/run/s.sock?x=1"},
+		{"unix:///tmp/tmp-q?x/state/worker-stream.sock", "unix", "/tmp/tmp-q?x/state/worker-stream.sock"},
+		{"unix:///tmp/a#b/worker-stream.sock", "unix", "/tmp/a#b/worker-stream.sock"},
+		{"unix:///tmp/100%25 done/worker-stream.sock", "unix", "/tmp/100%25 done/worker-stream.sock"},
 		{"tcp://legion-daemon.legion.svc:13371", "tcp", "legion-daemon.legion.svc:13371"},
 		{"tcp://127.0.0.1:1/", "tcp", "127.0.0.1:1"},
 		{"tcp://[::1]:65535", "tcp", "[::1]:65535"},
@@ -29,17 +32,19 @@ func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	for _, value := range []string{
 		"",
 		"/run/legion/worker-stream.sock",
-		"unix://run/legion/worker-stream.sock", // a host, not an absolute path
+		"unix://run/legion/worker-stream.sock",
 		"unix:/run/legion/worker-stream.sock",
 		"unix:///",
 		"unix:///run/legion/",
-		"unix:///run/s.sock?x=1",
+		"unix://",
 		"tcp://127.0.0.1",
 		"tcp://127.0.0.1:",
 		"tcp://127.0.0.1:0",
 		"tcp://127.0.0.1:65536",
 		"tcp://:13371",
 		"tcp://127.0.0.1:13371/path",
+		"tcp://127.0.0.1:13371?x=1",
+		"tcp://127.0.0.1:13371?",
 		"tcp://user@127.0.0.1:13371",
 		"tcp://127.0.0.1:13371#frag",
 		"http://127.0.0.1:13371",
@@ -78,10 +83,19 @@ func TestReadBootTokenRefusesAnUnreadableOrBlankFile(t *testing.T) {
 	}
 }
 
-// --provider-env-dir exactly as shipped (worker-shim.ts:578-620): every regular file becomes
-// NAME=trimmed contents for the child, a NAME whose NAME_FILE pointer the shim's environment
-// already carries is left to its file's reader, and a NAME that is already a variable of the
-// shim's own environment — an empty value included — is refused naming the key and its file.
+func TestReadBootTokenReadsAGroupReadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legion-omp-legion-42-tester")
+	if err := os.WriteFile(path, []byte("  the-token\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := shim.ReadBootToken(path); err != nil || token != "the-token" {
+		t.Fatalf("ReadBootToken of a 0640 file = %q, %v; want the trimmed token", token, err)
+	}
+}
+
 func TestReadProviderEnvExportsFilesSkipsFilePointersAndRefusesShadows(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) {
@@ -92,7 +106,6 @@ func TestReadProviderEnvExportsFilesSkipsFilePointersAndRefusesShadows(t *testin
 	}
 	write("ANTHROPIC_API_KEY", "sk-provider\n")
 	write("DISPATCH_TOKEN", "read-through-its-file")
-	// A Kubernetes Secret mount: KEY -> ..data/KEY, and ..data -> a timestamped directory.
 	data := filepath.Join(dir, "..2026_09_22")
 	if err := os.Mkdir(data, 0o700); err != nil {
 		t.Fatal(err)
@@ -133,11 +146,6 @@ func TestReadProviderEnvExportsFilesSkipsFilePointersAndRefusesShadows(t *testin
 	}
 }
 
-// Under DISPATCH_TOKEN_BROKER=1 a role's Dispatch credential is the token its client trades its
-// pod's identity for, and its launch carries no DISPATCH_TOKEN_FILE pointer, so a providers-Secret
-// key DISPATCH_TOKEN or DISPATCH_TOKEN_FILE would land in Oh My Pi's environment as a shared
-// credential: the start is refused, naming the key and its file, and leaking neither value.
-// Without DISPATCH_TOKEN_BROKER, DISPATCH_TOKEN is skipped as before where its pointer is set.
 func TestAProvidersDispatchTokenIsRefusedUnderTheBroker(t *testing.T) {
 	for _, key := range []string{"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE"} {
 		t.Run(key, func(t *testing.T) {
@@ -176,7 +184,7 @@ func TestReadAgentSecretsFlagsAreAllOrNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "agent-secrets")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+	if err := execfile.Write(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	all := map[string]bool{"agent-secrets-key-dir": true, "pod-token-file": true, "agent-secrets-bin": true}

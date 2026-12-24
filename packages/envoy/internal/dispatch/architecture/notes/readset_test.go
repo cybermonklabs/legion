@@ -1,14 +1,9 @@
-// These tests judge ReadSet over this package's testdata directories, for what a checkout can
-// hold, and over in-memory directories, for what a checkout cannot hold or this module must not
-// commit: two names that differ only in case, which a case-insensitive filesystem cannot hold,
-// and a note that is not valid UTF-8, which the store's test of every *.md file of this module
-// sends to Postgres. They test the bound with a note they write. cmd/architecture-check's
-// built-binary test reads the same testdata directories.
 package notes
 
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -18,17 +13,17 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
 	"github.com/sjawhar/envoy/internal/runnerlog"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// ReadSet over what a checkout holds: a valid set, a set holding a broken note, and a set beside
-// entries that are not notes.
 func TestReadSetOverTestdata(t *testing.T) {
 	t.Parallel()
 	t.Run("a valid set", func(t *testing.T) {
 		t.Parallel()
 		dir := testdataDir(t, "valid")
-		set, err := ReadSet(os.DirFS(dir), dir)
+		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil || len(set.Rejected) != 0 {
 			t.Fatalf("ReadSet(%s): rejected %v, err %v, want neither", dir, set.Rejected, err)
 		}
@@ -50,7 +45,7 @@ func TestReadSetOverTestdata(t *testing.T) {
 	t.Run("a broken note", func(t *testing.T) {
 		t.Parallel()
 		dir := testdataDir(t, "broken")
-		set, err := ReadSet(os.DirFS(dir), dir)
+		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil || len(set.Rejected) != 0 {
 			t.Fatalf("ReadSet(%s): rejected %v, err %v, want neither", dir, set.Rejected, err)
 		}
@@ -65,8 +60,6 @@ func TestReadSetOverTestdata(t *testing.T) {
 		if len(found) != 1 {
 			t.Fatalf("problems %q, want one", found)
 		}
-		// yaml.v3 answers an unknown key over two lines, which runnerlog.Printable writes as one,
-		// its line break as \n.
 		line := runnerlog.Printable(found[0].Error())
 		if !strings.HasPrefix(line, "beta.md: front matter: ") || !strings.Contains(line, `:\n  line 2: field bogus not found`) || strings.Contains(line, "\n") {
 			t.Errorf("problem %q, want one line naming beta.md and its unknown key bogus", line)
@@ -74,8 +67,8 @@ func TestReadSetOverTestdata(t *testing.T) {
 	})
 	t.Run("entries that are not notes", func(t *testing.T) {
 		t.Parallel()
-		dir := testdataDir(t, "mixed")
-		set, err := ReadSet(os.DirFS(dir), dir)
+		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
+		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil {
 			t.Fatalf("ReadSet(%s): %v", dir, err)
 		}
@@ -96,8 +89,6 @@ func TestReadSetOverTestdata(t *testing.T) {
 	})
 }
 
-// ReadSet over in-memory directories: the two sets a checkout cannot hold or this module must not
-// commit, which Parse refuses, and the kinds of entry the predicate decides by mode alone.
 func TestReadSetOverMemory(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/architecture"
@@ -107,7 +98,7 @@ func TestReadSetOverMemory(t *testing.T) {
 		fsys     fstest.MapFS
 		notes    []string
 		rejected []Rejected
-		problem  string // what a problem Parse answers holds; empty for a valid set
+		problem  string
 	}{
 		{
 			name:    "names that differ only in case",
@@ -135,7 +126,7 @@ func TestReadSetOverMemory(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			set, err := ReadSet(row.fsys, dir)
+			set, err := ReadSet(row.fsys, dir, IsNote)
 			if err != nil {
 				t.Fatalf("ReadSet: %v", err)
 			}
@@ -158,8 +149,6 @@ func TestReadSetOverMemory(t *testing.T) {
 	}
 }
 
-// The bound refuses a set holding a note of MaxFileSize + 1 bytes before ReadSet reads any note,
-// so the note beside it, whose front matter holds an unknown key, is never read.
 func TestTheBoundRefusesTheSetBeforeAnyNoteIsRead(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -168,7 +157,7 @@ func TestTheBoundRefusesTheSetBeforeAnyNoteIsRead(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "broken.md"), []byte("---\nbogus: 1\n---\nA note with an unknown key.\n"))
 
 	opened := &openRecorder{fsys: os.DirFS(dir)}
-	set, err := ReadSet(opened, dir)
+	set, err := ReadSet(opened, dir, IsNote)
 	var refused *SizeRefusal
 	if !errors.As(err, &refused) || !errors.Is(err, ErrFileTooLarge) {
 		t.Fatalf("ReadSet: %v, want a *SizeRefusal of ErrFileTooLarge", err)
@@ -181,12 +170,10 @@ func TestTheBoundRefusesTheSetBeforeAnyNoteIsRead(t *testing.T) {
 	}
 }
 
-// The bound checks each note again once it is read, so a note that grew between the listing and
-// the read is refused as one the listing showed too large is.
 func TestTheBoundRefusesANoteThatGrewAfterItsSizeWasRead(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/architecture"
-	set, err := ReadSet(grownFS{fstest.MapFS{"api.md": {Data: []byte("a")}}}, dir)
+	set, err := ReadSet(grownFS{fstest.MapFS{"api.md": {Data: []byte("a")}}}, dir, IsNote)
 	var refused *SizeRefusal
 	if !errors.As(err, &refused) || !errors.Is(err, ErrFileTooLarge) {
 		t.Fatalf("ReadSet: %v, want a *SizeRefusal of ErrFileTooLarge", err)
@@ -196,12 +183,70 @@ func TestTheBoundRefusesANoteThatGrewAfterItsSizeWasRead(t *testing.T) {
 	}
 }
 
-// A note ReadSet cannot read is its "cannot be read" error, naming the note by its absolute path,
-// though os.DirFS's error names it by its name inside the directory.
+func TestTheSetBoundsRefuseTheSetBeforeAnyNoteIsRead(t *testing.T) {
+	t.Parallel()
+	const dir = "/checkout/.dispatch/spec"
+	for _, row := range []struct {
+		name  string
+		fsys  fstest.MapFS
+		want  string
+		notes int
+	}{
+		{name: "one note over MaxFiles", fsys: notesOfSize(MaxFiles+1, 1), notes: MaxFiles + 1, want: "set too large: " + dir + " holds 1001 files (limit 1000)"},
+		{name: "one byte over MaxSetSize", fsys: notesSumming(MaxSetSize + 1), notes: MaxSetSize/MaxFileSize + 1, want: "set too large: " + dir + " holds 16777217 bytes in its files (limit 16777216)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opened := &openRecorder{fsys: row.fsys}
+			set, err := ReadSet(opened, dir, IsNote)
+			var refused *SizeRefusal
+			if !errors.As(err, &refused) || !errors.Is(err, ErrSetTooLarge) {
+				t.Fatalf("ReadSet: %v, want a *SizeRefusal of ErrSetTooLarge", err)
+			}
+			if set.Files != nil || refused.Held != row.notes || len(refused.Problems) != 1 || refused.Problems[0].Error() != row.want {
+				t.Errorf("ReadSet: %d files, %d notes held, problems %q; want no files, %d notes and the one refusal %q", len(set.Files), refused.Held, refused.Problems, row.notes, row.want)
+			}
+			if !slices.Equal(opened.names, []string{"."}) {
+				t.Errorf("opened %d names, want the directory alone: a note was read", len(opened.names))
+			}
+		})
+	}
+	for _, row := range []struct {
+		name string
+		fsys fstest.MapFS
+	}{
+		{name: "MaxFiles notes", fsys: notesOfSize(MaxFiles, 1)},
+		{name: "notes summing MaxSetSize", fsys: notesSumming(MaxSetSize)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			set, err := ReadSet(row.fsys, dir, IsNote)
+			if err != nil || len(set.Files) != len(row.fsys) {
+				t.Fatalf("ReadSet: %d files, err %v; want all %d read", len(set.Files), err, len(row.fsys))
+			}
+		})
+	}
+}
+
+func TestTheSetBoundsRefuseASetThatGrewAfterItsSizesWereRead(t *testing.T) {
+	t.Parallel()
+	const dir = "/checkout/.dispatch/spec"
+	fsys := notesSumming(MaxSetSize)
+	fsys["zz-empty.md"] = &fstest.MapFile{}
+	set, err := ReadSet(oneByteMoreFS{MapFS: fsys, name: "zz-empty.md"}, dir, IsNote)
+	var refused *SizeRefusal
+	if !errors.As(err, &refused) || !errors.Is(err, ErrSetTooLarge) || set.Files != nil {
+		t.Fatalf("ReadSet: %d files, %v; want no files and a *SizeRefusal of ErrSetTooLarge", len(set.Files), err)
+	}
+	if want := "set too large: " + dir + " holds 16777217 bytes in its files (limit 16777216)"; len(refused.Problems) != 1 || refused.Problems[0].Error() != want {
+		t.Errorf("ReadSet: problems %q, want the one refusal %q", refused.Problems, want)
+	}
+}
+
 func TestReadSetNamesANoteItCannotReadByItsAbsolutePath(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/architecture"
-	set, err := ReadSet(deniedFS{fstest.MapFS{"api.md": {Data: []byte("A note.\n")}}}, dir)
+	set, err := ReadSet(deniedFS{fstest.MapFS{"api.md": {Data: []byte("A note.\n")}}}, dir, IsNote)
 	if !errors.Is(err, fs.ErrPermission) || set.Files != nil {
 		t.Fatalf("ReadSet: files %q, err %v; want no files and an error of fs.ErrPermission", names(set.Files), err)
 	}
@@ -210,8 +255,30 @@ func TestReadSetNamesANoteItCannotReadByItsAbsolutePath(t *testing.T) {
 	}
 }
 
-// parseProblems splits Parse's refusal into its problems: the errors.Join it answers holds one
-// error for each.
+func TestReadSetKeepsTheEntriesItsRuleTakes(t *testing.T) {
+	t.Parallel()
+	const dir = "/checkout/.dispatch/spec"
+	fsys := fstest.MapFS{"api.md": {Data: []byte("A note.\n")}, "spec.yaml": {Data: []byte("---\n")}}
+	yaml := func(name string, kind Kind) bool { return kind == KindFile && strings.HasSuffix(name, ".yaml") }
+	for _, row := range []struct {
+		name     string
+		keep     func(string, Kind) bool
+		files    []string
+		rejected []Rejected
+	}{
+		{"IsNote", IsNote, []string{"api.md"}, []Rejected{{Path: dir + "/spec.yaml", Kind: KindFile}}},
+		{"a rule of .yaml files", yaml, []string{"spec.yaml"}, []Rejected{{Path: dir + "/api.md", Kind: KindFile}}},
+	} {
+		set, err := ReadSet(fsys, dir, row.keep)
+		if err != nil {
+			t.Fatalf("%s: ReadSet: %v", row.name, err)
+		}
+		if got := names(set.Files); !slices.Equal(got, row.files) || !slices.Equal(set.Rejected, row.rejected) {
+			t.Errorf("%s: files %q, rejected %v; want %q and %v", row.name, got, set.Rejected, row.files, row.rejected)
+		}
+	}
+}
+
 func parseProblems(err error) []error {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		return joined.Unwrap()
@@ -219,22 +286,15 @@ func parseProblems(err error) []error {
 	return []error{err}
 }
 
-// testdataDir is the absolute path of name under this package's testdata directory.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("testdata", name))
 }
 
-// names is the names of files, sorted.
 func names(files map[string][]byte) []string {
 	return slices.Sorted(maps.Keys(files))
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, content, 0o644); err != nil {
@@ -242,9 +302,6 @@ func writeFile(t *testing.T, path string, content []byte) {
 	}
 }
 
-// openRecorder is a directory that records every name opened in it, so a test sees which notes
-// ReadSet read. It offers fs.FS's Open alone, so fs.ReadDir and fs.ReadFile both reach the
-// directory through it.
 type openRecorder struct {
 	fsys  fs.FS
 	names []string
@@ -255,18 +312,44 @@ func (r *openRecorder) Open(name string) (fs.File, error) {
 	return r.fsys.Open(name)
 }
 
-// grownFS is a directory whose every note grew after it was listed: its listing gives the size
-// the MapFS holds, and a read answers MaxFileSize + 1 bytes.
 type grownFS struct{ fstest.MapFS }
 
 func (grownFS) ReadFile(string) ([]byte, error) {
 	return bytes.Repeat([]byte("a"), MaxFileSize+1), nil
 }
 
-// deniedFS is a directory that lists its notes and refuses to read any, as os.DirFS answers a note
-// its process may not read: a *fs.PathError naming the note inside the directory.
 type deniedFS struct{ fstest.MapFS }
 
 func (deniedFS) ReadFile(name string) ([]byte, error) {
 	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+}
+
+func notesOfSize(count, size int) fstest.MapFS {
+	content := bytes.Repeat([]byte("a"), size)
+	fsys := fstest.MapFS{}
+	for i := range count {
+		fsys[fmt.Sprintf("n%04d.md", i)] = &fstest.MapFile{Data: content}
+	}
+	return fsys
+}
+
+func notesSumming(total int) fstest.MapFS {
+	fsys := notesOfSize(total/MaxFileSize, MaxFileSize)
+	if rest := total % MaxFileSize; rest > 0 {
+		fsys["rest.md"] = &fstest.MapFile{Data: bytes.Repeat([]byte("a"), rest)}
+	}
+	return fsys
+}
+
+type oneByteMoreFS struct {
+	fstest.MapFS
+	name string
+}
+
+func (f oneByteMoreFS) ReadFile(name string) ([]byte, error) {
+	content, err := f.MapFS.ReadFile(name)
+	if name == f.name {
+		content = append(content, 'a')
+	}
+	return content, err
 }

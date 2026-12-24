@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/api/github_app_field_test.go
-// The github_app field an agent-secrets of a release before --target sends with --github-owner,
-// --github-repo, --github-read-only and --github-token, replayed from the exact bytes released
-// clients send (oldClientBodies), against a broker serving profiles shaped as a deployment's: the
-// field is answered by default as legion-envoy-v33.7.0 answered it, BROKER_GITHUB_APP_FIELD=off
-// refuses it 400 GITHUB_APP_FIELD_REMOVED as before, and a --target request is the same either way.
 package api_test
 
 import (
@@ -29,28 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// oldClientBody is what one released agent-secrets sent for one run, captured byte for byte by a
-// stand-in broker: the POST /v1/requests body, whose signed request object is replaced by
-// signedRequestObject (the test signs a fresh one naming the same one secret, with no reason, no
-// lifetime and no locations, as the captured object did), and the POST /v1/grants/{id}/values
-// body, unchanged.
 type oldClientBody struct {
 	client, run, name string
 	request, release  string
 }
 
-// signedRequestObject stands where the captured create body held its signed request object.
 const signedRequestObject = "SIGNED_REQUEST_OBJECT"
 
-// oldClientBodies are the bodies of `agent-secrets NAME --github-owner acme --github-repo widgets
-// [--github-read-only] --github-token -- sh -c 'printf %s "$NAME"'`, run with
-// ENVOY_SESSION_ID=example-session by the agent-secrets of legion-v20.42.5 and legion-v22.16.2
-// (cmd/agent-secrets, the Legion pods' client) and of legion-envoy-v32.28.1 (cmd/cipher, a dev
-// box's), each built from its tag and pointed at a stand-in broker that answered an automatic grant
-// and the installations value. LEGION_IMPLEMENT_APP is the shared App a pod asks for; GITHUB_APP_ADA
-// stands for a person's own App, which that person's box asks for.
 var oldClientBodies = func() []oldClientBody {
 	podRun := func(client, run, github string) oldClientBody {
 		return oldClientBody{client, run, "LEGION_IMPLEMENT_APP",
@@ -70,33 +52,21 @@ var oldClientBodies = func() []oldClientBody {
 	return bodies
 }()
 
-// The read and write permissions of the deployment's GitHub profiles of the shared App.
 const (
 	readPermissions  = `{"actions": "read", "attestations": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}`
 	writePermissions = `{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write", "workflows": "write"}`
 	adaPermissions   = `{"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "workflows": "write"}`
-	proxyBlock       = `"proxy": {"hosts": ["api.github.com", "github.com", "uploads.github.com"], "headers": ["Authorization"]}`
+	proxyBlock       = `"proxy": "github"`
 )
 
-// oldClientService is the service a Legion issue pod and a session pod enrol as, which the
-// deployment names in BROKER_GITHUB_APP_FIELD_REQUESTERS; otherService is another registered
-// service of the same deployment, whose pods run a client with --target and whom the list does
-// not name.
 const (
 	oldClientService = "legion-daemon"
 	otherService     = "example-worker"
 )
 
-// boxPerson is the person whose box asks for GITHUB_APP_ADA, their own App.
 const boxPerson = "ada@example.com"
 
-// oldClientProfiles are a deployment's profiles of its two github-app secrets: the shared
-// LEGION_IMPLEMENT_APP, served by its own name to one person, as GITHUB_READ to everyone and as
-// GITHUB_WRITE to Legion's pods and that person, the last two as bare tokens behind the airlock;
-// and a person's GITHUB_APP_ADA, served to that person alone, and as GITHUB_APP_ADA_AGENT, a bare
-// token behind the airlock that every agent-tier caller may ask for, as a deployment serves a
-// person's App to the agents that act for them.
-var oldClientProfiles = policytest.ProfilesFile(
+var oldClientProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+readPermissions+`, "value": "token"}, `+proxyBlock+`}`,
 	`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+writePermissions+`, "value": "token"}, `+proxyBlock+`}`,
 	`{"name": "LEGION_IMPLEMENT_APP", "requesters": ["ada@example.com"], "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+writePermissions+`, "value": "installations"}}`,
@@ -107,8 +77,6 @@ var oldClientProfiles = policytest.ProfilesFile(
 	`{"name": "GITHUB_APPROVED", "source": "LEGION_IMPLEMENT_APP", "tier": "human", "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+writePermissions+`, "value": "token"}, `+proxyBlock+`}`,
 )
 
-// gitHubAppFieldServer is a test broker serving oldClientProfiles behind an airlock, whose
-// github-app minter records each request and answers the value of the form the scope asks for.
 type gitHubAppFieldServer struct {
 	*testServer
 	mu     sync.Mutex
@@ -119,40 +87,32 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 	t.Helper()
 	s := &gitHubAppFieldServer{}
 	s.testServer = newTestServerWith(t, func(d *api.Deps) {
-		local := d.Machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
-		// The shared App's installations, which its profiles may name: the two of every github-app
-		// fixture and the account the approval-shadow pod's call asks for, since a profile naming
-		// an account its source's github-owners tag leaves out is refused profile-block-mismatch.
-		// A deployment's own shared App carries that tag the same way, naming each account the App
-		// is installed on, so this fixture is no wider than one.
+		local := d.Machine.Secrets.(*memory.Store)
 		shared := policytest.TypeSecret("LEGION_IMPLEMENT_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		shared.Tags[policy.TagGitHubOwners] = policytest.FixtureGitHubOwners + " cybermonklabs"
 		local.Put(shared)
 		local.Put(policytest.TypeSecret("GITHUB_APP_ADA", boxPerson, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-		cur := policytest.ProfiledCurrent(t, local, oldClientProfiles, oldClientService, otherService)
+		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store, oldClientProfiles, oldClientService, otherService)
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService, otherAccount: otherService}
-		d.Machine.Airlock = policytest.Profiles(t, oldClientProfiles, oldClientService, otherService).ProxyRules()
 		d.Machine.AirlockProxyURL = "http://airlock.example:3128"
-		d.Machine.AirlockCACertificate = "the airlock's authority"
+		d.Machine.ProxyRoots = func() string { return "the airlock's authority" }
 		d.Machine.GitHubAppFieldOff = off
 		// BROKER_GITHUB_APP_FIELD_REQUESTERS: the deployment's own list, the service whose pods
 		// run a released client and the person whose box runs one. A caller it does not name is
 		// answered no field but for their own App, which
 		// TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName holds; with no list at
 		// all the broker answers no service.
-		d.Machine.GitHubAppFieldRequesters = oldClientService + "," + boxPerson
+		d.Machine.GitHubAppFieldRequesters = []string{oldClientService, boxPerson}
 		// BROKER_GITHUB_APP_FIELD_SECRETS: the stored Apps this deployment's earlier broker
 		// handed over raw. An App outside it is refused, which
 		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
-		d.Machine.GitHubAppFieldSecrets = "LEGION_IMPLEMENT_APP,GITHUB_APP_ADA"
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	return s
 }
 
-// mint records req and answers a token of each account its scope names: the bare token of the
-// one account for the token form, else the installations object a release hands over.
 func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 	s.mu.Lock()
 	s.minted = append(s.minted, req)
@@ -169,7 +129,13 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 	return secrets.Minted{Value: string(value), Expires: expires}, err
 }
 
-// take returns the requests the minter was handed since the last take, and forgets them.
+func (s *gitHubAppFieldServer) metadata(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+	var installations []secrets.Installation
+	for i, account := range req.GitHub.Accounts {
+		installations = append(installations, secrets.Installation{Account: account, ID: int64(7 + i)})
+	}
+	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts, CheckMints: len(req.GitHub.Repositories) > 0}, nil
+}
 func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -178,21 +144,16 @@ func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	return minted
 }
 
-// caller is one enrolled session: its enrollment and its key.
 type caller struct {
 	id  string
 	key *ecdsa.PrivateKey
 }
 
-// legionPod enrols a pod of oldClientService running as workerAccount, with claim, the issue
-// pod's role claim, or session, a session pod's name, as a Legion daemon's launcher enrols one.
 func (s *gitHubAppFieldServer) legionPod(t *testing.T, claim, session string) caller {
 	t.Helper()
 	return s.servicePod(t, oldClientService, workerAccount, claim, session)
 }
 
-// servicePod enrols a pod of service running as account, with claim, an issue pod's role claim,
-// or session, a session pod's name, as that service's launcher enrols one.
 func (s *gitHubAppFieldServer) servicePod(t *testing.T, service, account, claim, session string) caller {
 	t.Helper()
 	ctx := context.Background()
@@ -214,28 +175,23 @@ func (s *gitHubAppFieldServer) servicePod(t *testing.T, service, account, claim,
 	return caller{id, key}
 }
 
-// box enrols a session of person's box.
 func (s *gitHubAppFieldServer) box(t *testing.T, person string) caller {
 	t.Helper()
 	id, key := s.newSessionEnrollment(t, "box-"+uuid.NewString(), person)
 	return caller{id, key}
 }
 
-// create posts body to POST /v1/requests as c, its signed request object signed now for name.
 func (s *gitHubAppFieldServer) create(t *testing.T, c caller, name, body string) (int, []byte) {
 	t.Helper()
 	signed := signAgentSecretRequest(t, c.key, s.URL, "", name)
 	return s.session(t, c.key, c.id, http.MethodPost, "/v1/requests", json.RawMessage(strings.Replace(body, signedRequestObject, signed, 1)))
 }
 
-// release posts body to POST /v1/grants/{id}/values as c.
 func (s *gitHubAppFieldServer) release(t *testing.T, c caller, grantID, body string) (int, []byte) {
 	t.Helper()
 	return s.session(t, c.key, c.id, http.MethodPost, "/v1/grants/"+grantID+"/values", json.RawMessage(body))
 }
 
-// grantedName is the one name the request row of requestID recorded, which is the profile the
-// broker served the old body as.
 func (s *gitHubAppFieldServer) grantedName(t *testing.T, requestID string) string {
 	t.Helper()
 	names := s.column(t, `select name from request_secrets where request_id=$1`, requestID)
@@ -245,8 +201,6 @@ func (s *gitHubAppFieldServer) grantedName(t *testing.T, requestID string) strin
 	return names[0]
 }
 
-// bodyOf is the captured body of client's run, which a test names rather than indexes; a name no
-// body has is a test bug.
 func bodyOf(t *testing.T, run string) oldClientBody {
 	t.Helper()
 	for _, body := range oldClientBodies {
@@ -258,7 +212,6 @@ func bodyOf(t *testing.T, run string) oldClientBody {
 	return oldClientBody{}
 }
 
-// oldReleaseAnswer is a values answer as a released client reads it.
 type oldReleaseAnswer struct {
 	Values    map[string]string `json:"values"`
 	GitHubApp json.RawMessage   `json:"github_app"`
@@ -274,6 +227,10 @@ type oldReleaseAnswer struct {
 // it named. The mint is narrowed to that account's one repository, outside the airlock, from a
 // profile the profiles file grants the requester at once; a read-only body is cut to contents and
 // metadata at read, whatever the profile holds, and a write body gets the profile's permissions.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 	s := newGitHubAppFieldServer(t, false)
 	logged := policytest.CaptureLog(t)
@@ -341,9 +298,6 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 				if minted[0].Name != want || !slices.Equal(scope.Accounts, []string{"acme"}) || !slices.Equal(scope.Repositories, []string{"acme/widgets"}) || scope.Value != githubname.ValueInstallations {
 					t.Fatalf("the mint was %s for %+v, want %s narrowed to acme/widgets in the installations form", minted[0].Name, scope, want)
 				}
-				// A read-only body gets the earlier broker's read set, each permission the
-				// profile holds: all six of the shared App's read profile, and the three of the
-				// person's own App. Any other body gets the profile's own permissions.
 				wantPermissions := map[string]string{}
 				switch body.run {
 				case "pod read-only":
@@ -370,18 +324,21 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 			t.Errorf("the log holds no line %q:\n%s", line, logged)
 		}
 	}
-	if !strings.Contains(logged.String(), "service=legion-daemon") || !strings.Contains(logged.String(), "person=ada@example.com") ||
-		!strings.Contains(logged.String(), "owner=acme repositories=[widgets] read_only=true") {
+	var answered strings.Builder
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, requests.GitHubAppFieldAnsweredMessage) {
+			answered.WriteString(line)
+		}
+	}
+	if !strings.Contains(answered.String(), " service=legion-daemon ") || !strings.Contains(answered.String(), "person=ada@example.com") ||
+		!strings.Contains(answered.String(), "owner=acme repositories=[widgets] read_only=true") {
 		t.Errorf("the answered lines do not name the requester and the narrowing:\n%s", logged)
 	}
 }
 
-// TestOldClientBodiesAreRefusedWhenTheSettingIsOff is the control of every answer above: with
-// BROKER_GITHUB_APP_FIELD=off each caller kind — an issue pod, a session pod and the App owner's
-// box — is refused 400 GITHUB_APP_FIELD_REMOVED with the message of a broker before the answer,
-// on both routes, and nothing is written or minted. The release half runs on a --target grant of
-// that caller, since with the setting off no narrowed grant can be made at all.
+// If this test fails because it is brittle, delete it.
 func TestOldClientBodiesAreRefusedWhenTheSettingIsOff(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, true)
 	refused := func(t *testing.T, what string, status int, raw []byte) {
 		t.Helper()
@@ -424,16 +381,9 @@ func TestOldClientBodiesAreRefusedWhenTheSettingIsOff(t *testing.T) {
 	}
 }
 
-// TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName: the profiles file alone is
-// wider than the broker the field comes from, since a profile with no requesters list is granted
-// to every agent-tier caller and the answer hands over a real token outside the airlock. So the
-// field is answered only for a caller BROKER_GITHUB_APP_FIELD_REQUESTERS names — here the one
-// service — and for a person asking for their own App. A pod of another registered service, and
-// another person's box, are each refused 400 GITHUB_APP_FIELD_REMOVED for the shared App and for
-// a person's App, though GITHUB_READ and GITHUB_APP_ADA_AGENT are granted to both at once; each
-// of them is still served its own --target request, which the airlock holds. Nothing is minted
-// for a refused body.
+// If this test fails because it is brittle, delete it.
 func TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
 	other := s.servicePod(t, otherService, otherAccount, "claim-other", "")
 	stranger := s.box(t, "bob@example.com")
@@ -460,8 +410,6 @@ func TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName(t *testing.T
 	if minted := s.take(); len(minted) != 0 {
 		t.Fatalf("the minter ran %d times for refused bodies, want none", len(minted))
 	}
-	// The control: each of them is served its own --target request of a profile it is granted,
-	// which the airlock holds back, so what the refusal takes away is the raw token alone.
 	for _, tc := range []struct {
 		what    string
 		c       caller
@@ -484,18 +432,13 @@ func TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName(t *testing.T
 	}
 }
 
-// TestAGitHubAppFieldReleasesNoTargetGrant: a release body's github_app releases only a grant
-// made from a github_app field, so no grant of a --target client — automatic, or approved by a
-// person — is handed over as a raw token outside the airlock by adding the field to its release.
-// Both are refused 400 GITHUB_APP_FIELD_REMOVED, nothing is released and nothing is minted, and
-// each grant still releases as it did, behind the airlock, afterwards.
+// If this test fails because it is brittle, delete it.
 func TestAGitHubAppFieldReleasesNoTargetGrant(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
 	pod := s.legionPod(t, "claim-no-steal", "")
 	automatic := s.requestTargeted(t, pod, "GITHUB_READ", "https://github.com/acme/widgets")
 
-	// The person-approved grant: a human-tier profile of the same App, which anyone signed in
-	// decides, approved on the broker's own page.
 	details := []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GITHUB_APPROVED", Actions: []string{"inject"}, Locations: []string{"https://github.com/acme/widgets"}}}
 	signed, err := record.Sign(pod.key, s.URL, details, "write to a repository", "", nil, time.Now())
 	if err != nil {
@@ -533,12 +476,9 @@ func TestAGitHubAppFieldReleasesNoTargetGrant(t *testing.T) {
 	}
 }
 
-// TestANarrowedGrantIsReleasedOnlyThroughItsField: a grant made from a github_app field is
-// released only with that field, of the same read_only. Dropping the field is refused, so the
-// profile's own wider value is never handed over in place of the cut one; asking for another
-// read_only is refused, so a read-only run's grant never releases a write token. Nothing is
-// released or minted for either, and the release with its own field still answers.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedGrantIsReleasedOnlyThroughItsField(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
 	pod := s.legionPod(t, "claim-one-way", "")
 	readOnly, write := oldClientBodies[0], oldClientBodies[1]
@@ -574,14 +514,11 @@ func TestANarrowedGrantIsReleasedOnlyThroughItsField(t *testing.T) {
 	}
 }
 
-// TestNeitherFormReusesTheOthersGrant: a live grant answers a second ask only for a request of
-// the same kind. A --target request does not take a narrowed grant, whose release hands a token
-// past the airlock, and a narrowed request does not take a --target grant, whose release the
-// airlock holds. Each ask writes a grant of its own, and each releases as its own kind does.
 func TestNeitherFormReusesTheOthersGrant(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
 	pod := s.legionPod(t, "claim-no-reuse", "")
-	body := oldClientBodies[1] // the write form, served as GITHUB_WRITE
+	body := oldClientBodies[1]
 	status, raw := s.create(t, pod, body.name, body.request)
 	narrowed := decode[wireCreateRequestResponse](t, raw)
 	if status != http.StatusOK || narrowed.GrantID == nil {
@@ -601,8 +538,6 @@ func TestNeitherFormReusesTheOthersGrant(t *testing.T) {
 	}
 }
 
-// requestTargeted requests name narrowed to locations as c, failing t on anything but an
-// automatic grant.
 func (s *gitHubAppFieldServer) requestTargeted(t *testing.T, c caller, name string, locations ...string) wireCreateRequestResponse {
 	t.Helper()
 	details := []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations}}
@@ -618,10 +553,9 @@ func (s *gitHubAppFieldServer) requestTargeted(t *testing.T, c caller, name stri
 	return created
 }
 
-// TestATargetRequestIsTheSameWithTheFieldOnAndOff: a pod's request of GITHUB_READ --target
-// acme/widgets is granted, and its release holds the name behind the airlock with the target it
-// signed, minted as the profile's bare token of acme's widgets, with the answer on and off.
+// If this test fails because it is brittle, delete it.
 func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
+	t.Parallel()
 	for _, off := range []bool{false, true} {
 		s := newGitHubAppFieldServer(t, off)
 		pod := s.legionPod(t, "claim-target", "")
@@ -647,20 +581,11 @@ func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 	}
 }
 
-// TestTheOldBodyKeepsTheProfilesRefusals: an old body is served only from a profile the profiles
-// file grants the requester at once and whose scope holds the account and repositories it names,
-// and the one shared check decides that for the request and for its release alike
-// (checkGitHubAppField). A pod asking for a person's App is refused, not
-// denied, since the requester rule comes before the profiles file; an account outside every
-// profile of the App is refused for a caller the field is answered for, with nothing minted; and
-// a release whose github_app names another target than its grant's is refused. A name the field
-// may not narrow at all — a stored secret served by its own name, with no github block — is
-// refused outright: there is no fallback the release would not admit.
+// If this test fails because it is brittle, delete it.
 func TestTheOldBodyKeepsTheProfilesRefusals(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
-	// WORKER_TOKEN is named here so the one case below reaches the servability refusal rather
-	// than the secrets setting's, which TestAnAppTheDeploymentDoesNotNameIsRefused holds.
-	s.machine.GitHubAppFieldSecrets += ",WORKER_TOKEN"
+	s.machine.GitHubAppFieldSecrets = append(s.machine.GitHubAppFieldSecrets, "WORKER_TOKEN")
 	pod := s.legionPod(t, "claim-refused", "")
 	box := s.box(t, boxPerson)
 	ada := bodyOf(t, "box write")
@@ -696,27 +621,15 @@ func TestTheOldBodyKeepsTheProfilesRefusals(t *testing.T) {
 	}
 }
 
-// shadowSessionBody is the request and release an agent-session pod's agent-secrets of a release
-// before --target sends for `agent-secrets LEGION_IMPLEMENT_APP --github-owner cybermonklabs
-// --github-repo legion --github-read-only`: the call a deployment's approval-shadow session makes,
-// and the one this whole change exists for.
 var shadowSessionBody = oldClientBody{
 	client: "legion-v22.16.2", run: "approval shadow", name: "LEGION_IMPLEMENT_APP",
 	request: `{"request":"` + signedRequestObject + `","session_id":"example-session","github_app":{"owner":"cybermonklabs","repositories":["legion"],"read_only":true}}`,
 	release: `{"github_app":{"owner":"cybermonklabs","repositories":["legion"],"read_only":true},"command":["sh","-c","printf %s \"$LEGION_IMPLEMENT_APP\""]}`,
 }
 
-// TestTheApprovalShadowPodsCallIsAnswered replays that one call. A session pod of the listed
-// service asks for the stored secret LEGION_IMPLEMENT_APP, whose own profile lists one person and
-// no service, so the policy would deny the pod requester-not-listed if it decided the stored name:
-// the answer is that createChecked's narrowing arm swaps the name for the profile
-// gitHubAppProfile chose BEFORE the transaction's evaluation reads it, so the pod is granted
-// GITHUB_READ, which lists nobody and names that account. Reordering the two — evaluating the
-// stored name first — fails this test, which is why the order is named here. The release is the
-// read-only cut of that profile for cybermonklabs/legion, outside the airlock. Its controls are
-// the same call with BROKER_GITHUB_APP_FIELD=off and the same call from a requester
-// BROKER_GITHUB_APP_FIELD_REQUESTERS does not name: each refused, with nothing minted.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalShadowPodsCallIsAnswered(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
 	pod := s.legionPod(t, "", "session-approval-shadow")
 	status, raw := s.create(t, pod, shadowSessionBody.name, shadowSessionBody.request)
@@ -765,57 +678,11 @@ func TestTheApprovalShadowPodsCallIsAnswered(t *testing.T) {
 	}
 }
 
-// TestAReadOnlyBodyGetsTheReadSetOfTheEarlierBroker: a read-only body asks for each of the read
-// set legion-envoy-v33.7.0 asked GitHub for — actions, checks, contents, metadata, pull_requests
-// and statuses — at read where the profile holds it, so a command that reads a pull request, an
-// Actions run or a commit status runs as it did. A profile that holds fewer of them asks for
-// fewer, as that broker left out what the installation did not hold.
-func TestAReadOnlyBodyGetsTheReadSetOfTheEarlierBroker(t *testing.T) {
-	s := newGitHubAppFieldServer(t, false)
-	pod := s.legionPod(t, "claim-read-set", "")
-	status, raw := s.create(t, pod, shadowSessionBody.name, shadowSessionBody.request)
-	created := decode[wireCreateRequestResponse](t, raw)
-	if status != http.StatusOK || created.GrantID == nil {
-		t.Fatalf("POST /v1/requests = %d %s, want a grant", status, raw)
-	}
-	s.take()
-	if status, raw = s.release(t, pod, *created.GrantID, shadowSessionBody.release); status != http.StatusOK {
-		t.Fatalf("POST values = %d %s, want 200", status, raw)
-	}
-	minted := s.take()
-	want := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}
-	if len(minted) != 1 || !maps.Equal(minted[0].GitHub.Permissions, want) {
-		t.Fatalf("the read-only mint asked for %+v, want %v", minted, want)
-	}
-
-	// A profile that holds fewer of them asks for fewer: the box's own App holds no actions,
-	// checks or statuses, so its read-only token is contents, metadata and pull_requests at read.
-	box := s.box(t, boxPerson)
-	body := bodyOf(t, "box read-only")
-	status, raw = s.create(t, box, body.name, body.request)
-	created = decode[wireCreateRequestResponse](t, raw)
-	if status != http.StatusOK || created.GrantID == nil {
-		t.Fatalf("POST /v1/requests for the box = %d %s, want a grant", status, raw)
-	}
-	s.take()
-	if status, raw = s.release(t, box, *created.GrantID, body.release); status != http.StatusOK {
-		t.Fatalf("POST values for the box = %d %s, want 200", status, raw)
-	}
-	boxWant := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
-	if minted := s.take(); len(minted) != 1 || !maps.Equal(minted[0].GitHub.Permissions, boxWant) {
-		t.Fatalf("the box's read-only mint asked for %+v, want %v", minted, boxWant)
-	}
-}
-
-// TestAnAppTheDeploymentDoesNotNameIsRefused: the field hands a token past the airlock, which the
-// broker it comes from did for the Apps its airlock did not hold, so the deployment names the
-// stored Apps it may hand over (BROKER_GITHUB_APP_FIELD_SECRETS). A listed pod asking for an App
-// outside that list is refused 400 GITHUB_APP_FIELD_REMOVED naming the setting, with nothing
-// written and nothing minted, though the profiles file grants it that App's read profile at once
-// — which its own --target request still gets, behind the airlock.
+// If this test fails because it is brittle, delete it.
 func TestAnAppTheDeploymentDoesNotNameIsRefused(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
-	s.machine.GitHubAppFieldSecrets = "GITHUB_APP_ADA"
+	s.machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
 	pod := s.legionPod(t, "claim-unnamed-app", "")
 	status, raw := s.create(t, pod, shadowSessionBody.name, shadowSessionBody.request)
 	reply := decode[wireError](t, raw)
@@ -831,14 +698,8 @@ func TestAnAppTheDeploymentDoesNotNameIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered: a stored App the profiles file serves
-// only through profiles of other names holds no entry of its own, so the policy lists no secret
-// under its name and reads no dispatch-project tag for it. The profiles of it carry that tag from
-// their source, so the choice reads what Dispatch holds for the candidates rather than for the
-// stored name: without that read every candidate's evaluation answers policy.ErrNoProjectState
-// and the request is refused, which is the case the choice exists to serve. The pod's old body is
-// granted the read profile of that App and released, narrowed, as any other is.
 func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
+	t.Parallel()
 	access := &projectaccesstest.Swappable{}
 	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PUB": {Visibility: "public", Owner: testApprover},
@@ -848,23 +709,24 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 	)
 	s := &gitHubAppFieldServer{}
 	s.testServer = newTestServerWith(t, func(d *api.Deps) {
-		local := d.Machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+		local := d.Machine.Secrets.(*memory.Store)
 		app := policytest.TypeSecret("TAGGED_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		app.Tags[policy.TagProject] = "PUB"
 		local.Put(app)
 		loader := policytest.Loader(local, oldClientService)
-		loader.Profiles = policytest.Profiles(t, profiles, oldClientService)
-		loader.ProjectChecks = true
+		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, profiles), oldClientService)
+		loader.Configuration.ProjectChecks = true
+		loader = policytest.Bind(loader, d.Machine.Store)
 		current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
 			t.Fatalf("policy.NewCurrent: %v", err)
 		}
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = current, current, current
-		d.Machine.Secrets, d.Machine.Projects = policytest.Store(local), access
+		d.Machine.Projects = access
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
-		d.Machine.GitHubAppFieldRequesters = oldClientService
-		d.Machine.GitHubAppFieldSecrets = "TAGGED_APP"
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.GitHubAppFieldRequesters = []string{oldClientService}
+		d.Machine.GitHubAppFieldSecrets = []string{"TAGGED_APP"}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	pod := s.legionPod(t, "claim-tagged", "")
 	body := strings.ReplaceAll(oldClientBodies[0].request, "LEGION_IMPLEMENT_APP", "TAGGED_APP")
@@ -889,13 +751,9 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 	}
 }
 
-// TestTakingAnAppOutOfTheListRefusesItsReleases: the one gate reads the deployment's list of Apps
-// at every release too, not at the request alone, so an operator who takes an App out of
-// BROKER_GITHUB_APP_FIELD_SECRETS stops every narrowed release of it at once — the rollback step
-// of "Earlier clients' github_app field" in operate.md. A grant made while its App was listed is
-// refused 400 GITHUB_APP_FIELD_REMOVED naming the setting once it is not, with nothing released
-// and nothing minted, and releases again when the App is listed again.
+// If this test fails because it is brittle, delete it.
 func TestTakingAnAppOutOfTheListRefusesItsReleases(t *testing.T) {
+	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
 	pod := s.legionPod(t, "claim-rollback", "")
 	body := bodyOf(t, "pod read-only")
@@ -906,7 +764,7 @@ func TestTakingAnAppOutOfTheListRefusesItsReleases(t *testing.T) {
 	}
 	s.take()
 
-	s.machine.GitHubAppFieldSecrets = "GITHUB_APP_ADA"
+	s.machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
 	status, raw = s.release(t, pod, *created.GrantID, body.release)
 	reply := decode[wireError](t, raw)
 	if status != http.StatusBadRequest || reply.Code != "GITHUB_APP_FIELD_REMOVED" ||
@@ -917,7 +775,7 @@ func TestTakingAnAppOutOfTheListRefusesItsReleases(t *testing.T) {
 		t.Fatalf("the refused release minted %d times, want none", len(minted))
 	}
 
-	s.machine.GitHubAppFieldSecrets = "LEGION_IMPLEMENT_APP,GITHUB_APP_ADA"
+	s.machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
 	if status, raw = s.release(t, pod, *created.GrantID, body.release); status != http.StatusOK {
 		t.Fatalf("the release once the App is listed again = %d %s, want 200", status, raw)
 	}

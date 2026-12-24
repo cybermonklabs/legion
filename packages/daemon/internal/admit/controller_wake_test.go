@@ -15,17 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// registerController records the project's controller the way the daemon does when
-// `legion controller start` mints a capability and its session registers with it: through the
-// store's own MintController and RegisterController, under the project token, never the Dispatch
-// key.
 func registerController(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -45,7 +41,7 @@ func registerController(t *testing.T, pool *pgxpool.Pool) {
 
 func tick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", eventID, intake.ControllerTick{}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", eventID, intake.ControllerTick{}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -54,12 +50,8 @@ func unlabelledTodo(key string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "M"}
 }
 
-// An issue nobody handed to Legion moving into todo wakes a registered controller, which takes
-// nothing for it (skill://legion-controller, "Free slots"). It wakes a registered controller
-// while a slot stands free, and never while every slot is taken or held for a waiting root. The
-// wake is due todoWakeDelay after the event, and until then every later event finds it pending,
-// so an edit burst is one wake even though the outbox publishes whatever is due at once.
 func TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree(t *testing.T) {
+	t.Parallel()
 	todo := func(issue string) []effect {
 		return []effect{{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
 	}
@@ -99,12 +91,8 @@ func TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree(t *testin
 	})
 }
 
-// The daemon's periodic tick wakes a registered controller whatever the slots, one wake while that
-// wake is still unpublished, named by the project. With every slot taken, it is the only wake a
-// tree waiting on a refused root claim gets: that tree holds its slot, its architect started
-// nothing, and only the controller's turn rechecks the claim. It is also the turn that posts the
-// day's report on a day nothing else wakes the controller.
 func TestTheControllerTickWakesARegisteredControllerWhateverTheSlots(t *testing.T) {
+	t.Parallel()
 	tickNotice := []effect{{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}}}
 	t.Run("no controller registered", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -143,11 +131,8 @@ func TestTheControllerTickWakesARegisteredControllerWhateverTheSlots(t *testing.
 	})
 }
 
-// The tick is the controller's turn for the day's report, so it alone carries the daemon's open
-// capabilities (ReportCapabilities): the names the registered function answers, as the deployment
-// stands when the tick is queued; a todo wake carries none, and a tick before the daemon registers
-// the function, or when it answers none, carries none either.
 func TestTheTickAloneCarriesTheOpenCapabilities(t *testing.T) {
+	t.Parallel()
 	t.Run("a tick names the gaps, a todo wake does not", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -176,20 +161,14 @@ func TestTheTickAloneCarriesTheOpenCapabilities(t *testing.T) {
 	})
 }
 
-// The tick is the turn that posts the day's report, so it alone tells the controller what Legion
-// waits on a Dispatch issue nobody has finished for: here the roots promotion skips and the
-// children the workflow holds at `admitted` (a started issue that gave its slot back for a wait
-// is named the same way), by issue key, with what each waits on. The wait
-// is the controller's to name in the report and nobody else's: a todo wake and a slot-free wake
-// carry none, and a tick with nothing blocked carries none either.
 func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
+	t.Parallel()
 	t.Run("a tick names them, a todo wake does not", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		registerController(t, pool)
 		seedSlotted(t, pool, "LEGION-208", "A")
 		seedWaiting(t, pool, "LEGION-211", "B")
-		// A child of the running tree, held at admitted behind an issue still in progress.
 		putIssue(t, pool, record.Issue{
 			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "C",
@@ -201,11 +180,6 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
 		tick(t, pool, admission, "tick-1")
 
-		// LEGION-301 has no mirror row of its own, which is no finished issue: the wait stands.
-		// The tick carries what the project holds beside what it waits on: the held child stands
-		// in neither the active set nor the line, and its tree's gate is what holds it there
-		// (TestTheTickNoticeCarriesTheHeldIssues), while the waiting root keeps its place in the
-		// line and takes a blocked row alone.
 		assertControllerNotices(t, pool, []effect{
 			{kind: record.OutboxKindControllerNotice, issue: "LEGION-1", payload: record.ControllerNotice{Kind: record.TodoNotice}},
 			{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice, Blocked: []record.BlockedIssue{
@@ -242,9 +216,6 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 	})
 }
 
-// tellOfProviderErrors is the supervisor telling the controller that one claim's turns keep
-// ending in a provider error, as internal/daemon's providerErrorRunReached does: outside any
-// fact, in a transaction of the caller's own (TellController).
 func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission, issue string, role claim.Role) {
 	t.Helper()
 	ctx := context.Background()
@@ -257,13 +228,8 @@ func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission
 	}
 }
 
-// A provider-errors notice is one claim's, so one stands per claim: in an outage every claim's
-// turns fail, and the machine tells at exactly the sixth turn in a row and not again until a
-// turn with no error puts that run back to zero, so a second claim's notice dropped behind the
-// first claim's would never be sent at all. Two claims of one issue — its architect and its
-// worker — are two such claims, so the issue alone is not the key. One claim that keeps failing
-// still tells once: a second notice for the same issue and role finds the first one waiting.
 func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	registerController(t, pool)
@@ -285,10 +251,39 @@ func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
 	})
 }
 
-// The slot wakes keep their own rule: one pending notice of the kind per project, whatever issue
-// each names. Two roots whose slots are released in two facts wake the controller once, and the
-// second release's issue is not a second wake.
+func TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	registerController(t, pool)
+	const keyed = claim.Token("legion-legion-legion-209-implementer")
+	notice := func(named claim.Token) record.ControllerNotice {
+		return record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: named,
+			Reason: "6 turns in a row ended in a provider error"}
+	}
+	tell := func(named claim.Token) {
+		t.Helper()
+		ctx := context.Background()
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			return admission.TellController(ctx, tx, notice(named), "LEGION-209")
+		}); err != nil {
+			t.Fatalf("tell the controller of the provider errors of the claim named %q: %v", named, err)
+		}
+	}
+
+	tell(keyed)
+	tell("")
+	tell(keyed)
+	tell("")
+
+	assertControllerNotices(t, pool, []effect{
+		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice(keyed)},
+		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice("")},
+	})
+}
+
 func TestASlotFreeWakeStaysOnePerProject(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 3)
 	registerController(t, pool)

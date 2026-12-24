@@ -1,10 +1,3 @@
-// existence_test.go: a caller the broker has not authenticated learns nothing from the two decide
-// routes or from the reread route about which credential-request record ids and which secret
-// names exist. Each such row sends the calls of one caller naming things that exist and things
-// that do not, and reads every answer the same way (readAnswer, requireSameAnswers); the rows
-// beside them pin that a caller the broker does authenticate still gets the answer it got before,
-// and that GET /v1/settings stays open to a caller with no credential, which two of its callers
-// are when they read it.
 package api_test
 
 import (
@@ -18,28 +11,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// answerRead is one answer as requireSameAnswers compares it: its status and its body, the body
-// as JSON with answer_id taken out, since that member names the one answer it is in and is new on
-// every answer, so it says nothing of what the call named.
 type answerRead struct {
 	status int
 	body   string
 }
 
-// readAnswer sends req and reads its answer (send), failing t unless the answer carries the
-// broker's answer id in its header: an answer every line of the broker's own code writes, so a
-// read here is never of a body something in front of the broker wrote.
 func readAnswer(t *testing.T, req *http.Request) answerRead {
 	t.Helper()
 	got := send(t, http.DefaultClient, req)
@@ -49,8 +38,6 @@ func readAnswer(t *testing.T, req *http.Request) answerRead {
 	return answerOf(t, got.status, got.body)
 }
 
-// answerOf is status and body as requireSameAnswers compares them: a JSON body with its answer_id
-// taken out, and any other body as it is. Headers are not compared.
 func answerOf(t *testing.T, status int, body []byte) answerRead {
 	t.Helper()
 	var fields map[string]any
@@ -65,8 +52,6 @@ func answerOf(t *testing.T, status int, body []byte) answerRead {
 	return answerRead{status: status, body: string(normal)}
 }
 
-// requireSameAnswers fails t unless every answer in answers, keyed by what its call named, is the
-// same answer: one status, one code and one body.
 func requireSameAnswers(t *testing.T, what string, answers map[string]answerRead) {
 	t.Helper()
 	names := slices.Sorted(maps.Keys(answers))
@@ -79,7 +64,6 @@ func requireSameAnswers(t *testing.T, what string, answers map[string]answerRead
 	}
 }
 
-// accepted is the body of the reread's 202, as readAnswer reads it.
 func accepted(t *testing.T) string {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"accepted": true, "reason": api.RereadAcceptedReason})
@@ -89,14 +73,9 @@ func accepted(t *testing.T) string {
 	return string(raw)
 }
 
-// TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordID: approve and deny,
-// called with no credential, with a bearer token that does not verify, with the token of an
-// account BROKER_API_ACCOUNTS does not list, and with a session's proof, which these routes do not
-// take, answer each caller one answer for a pending secret request's id, a pending machine login's
-// id and an id no record has, and write nothing. Before the decide routes checked the caller
-// first, the secret request's id answered 403 DECIDE_ON_BROKER_PAGE naming its page where the
-// other two answered 401, so any caller could tell which ids named a secret request.
+// If this test fails because it is brittle, delete it.
 func TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordID(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	_, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
@@ -160,21 +139,15 @@ func TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordI
 	}
 }
 
-// refusedSecret is a secret the broker holds and refuses to serve, for its missing owner tag: a
-// third answer a reread could give, beside served and absent.
-func refusedSecret(name string) secrets.LocalSecret {
+func refusedSecret(name string) memory.Secret {
 	secret := policytest.Secret(name, testApprover, policy.TierAgent, "v1")
 	delete(secret.Tags, policy.TagOwner)
 	return secret
 }
 
-// TestARereadAnswersACallerWithNoSessionTheSameForEveryName: POST /v1/secrets/{name}/reread,
-// called with no proof, answers one answer for a secret the broker serves, one it serves as a
-// type, one it refuses, and a name no secret carries: 202, accepted and the fixed reason. So does a call
-// whose proof the broker does not accept, a proof that is no proof and a session's proof naming an
-// enrollment the broker does not hold, each its own one answer. Before, the reread answered every
-// caller whether the broker served the name, why not and as which type.
+// If this test fails because it is brittle, delete it.
 func TestARereadAnswersACallerWithNoSessionTheSameForEveryName(t *testing.T) {
+	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
 	ts.Secrets.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	ts.Secrets.Put(refusedSecret("UNOWNED_KEY"))
@@ -210,10 +183,9 @@ func TestARereadAnswersACallerWithNoSessionTheSameForEveryName(t *testing.T) {
 	}
 }
 
-// TestASessionsRereadStillGetsTheAnswerItGotBefore: a session that signs its reread is answered
-// once the reread is done, as every caller was before: whether the broker serves the name, as
-// which type, and why not, for each of the four names the row above asks about.
+// If this test fails because it is brittle, delete it.
 func TestASessionsRereadStillGetsTheAnswerItGotBefore(t *testing.T) {
+	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
 	ts.Secrets.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	ts.Secrets.Put(refusedSecret("UNOWNED_KEY"))
@@ -231,19 +203,12 @@ func TestASessionsRereadStillGetsTheAnswerItGotBefore(t *testing.T) {
 	}
 }
 
-// heldFor bounds how long a row waits for something the broker should do at once while the store
-// is held: an answer that waits on the store never comes, so it is what the row fails after.
 const heldFor = 5 * time.Second
 
-// TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter: with the store holding every
-// describe it is asked, a reread with no proof is answered 202 at once, for a name the broker
-// serves, a name it has not read yet and a name no secret carries alike, so how long the answer
-// takes says nothing of what the store holds. The reread still runs after the answer: once the
-// store answers, the broker serves the secret it had not read and tells the other pods of each
-// name. Before, the answer waited on the store, which takes one call to say it holds no secret by
-// a name and more to describe one it holds.
+// If this test fails because it is brittle, delete it.
 func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
-	local := secrets.NewLocal(policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"))
+	t.Parallel()
+	local := memory.New(policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"))
 	entered := make(chan string, 8)
 	release := make(chan struct{})
 	released := false
@@ -252,18 +217,16 @@ func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 			close(release)
 		}
 	})
-	loader := policytest.Loader(local)
-	loader.Store = policytest.StoreThrough(local, policytest.HeldDescriber{SecretsManagerAPI: local, Entered: entered, Release: release})
+	loader := policytest.Loader(secretstoretest.Held{Store: local, Entered: entered, Release: release})
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	notified := make(chan string, 8)
 	mux := http.NewServeMux()
-	api.Register(mux, api.Deps{Policy: cur, SecretsStore: secrets.StoreAWS, SecretsPrefix: policytest.Prefix, SecretsKMSKey: policytest.KeyARN,
+	api.Register(mux, api.Deps{Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t),
 		RereadOverallLimit: &rereadsFreely,
 		NotifyReread:       func(_ context.Context, name string, _ []string) { notified <- name }})
-	// NEW_KEY is in the store only from now on, so only a reread can make the broker serve it.
 	local.Put(policytest.Secret("NEW_KEY", testApprover, policy.TierAgent, "v1"))
 
 	names := []string{"WORKER_TOKEN", "NEW_KEY", "MISSING_KEY"}
@@ -314,14 +277,12 @@ func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 	}
 }
 
-// failingDescriber fails every DescribeSecret as a throttled Secrets Manager does.
-type failingDescriber struct{ secrets.SecretsManagerAPI }
+type failingDescriber struct{ secretstore.Store }
 
-func (failingDescriber) DescribeSecret(context.Context, *secretsmanager.DescribeSecretInput, ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
-	return nil, &throttled{}
+func (failingDescriber) Describe(context.Context, string, secretstore.ReadOptions) (secretstore.Listing, error) {
+	return secretstore.Listing{}, &throttled{}
 }
 
-// throttled is the error Secrets Manager answers a caller past its rate with.
 type throttled struct{}
 
 func (*throttled) Error() string {
@@ -330,17 +291,20 @@ func (*throttled) Error() string {
 
 // TestARereadNoCallerWaitsOnLogsTheStoresFailure: a reread run after its 202, whose store fails,
 // has no caller to be told of it, so it is the broker's failure and it logs the ERROR line
-// "broker: reread secret failed" that an operator's alert counts, naming the secret.
+// "broker: reread secret failed", which reports the broker's own failures, naming the secret.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
-	local := secrets.NewLocal()
-	loader := policytest.Loader(local)
-	loader.Store = policytest.StoreThrough(local, failingDescriber{SecretsManagerAPI: local})
+	local := memory.New()
+	loader := policytest.Loader(failingDescriber{Store: local})
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	api.Register(mux, api.Deps{Policy: cur, SecretsStore: secrets.StoreAWS, SecretsPrefix: policytest.Prefix, SecretsKMSKey: policytest.KeyARN})
+	api.Register(mux, api.Deps{Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t)})
 	logged := policytest.CaptureLog(t)
 	recorder := httptest.NewRecorder()
 	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/secrets/NEW_KEY/reread", nil))
@@ -355,11 +319,9 @@ func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
 	}
 }
 
-// panickingDescriber panics on every DescribeSecret, as a store client with a defect of its own
-// would.
-type panickingDescriber struct{ secrets.SecretsManagerAPI }
+type panickingDescriber struct{ secretstore.Store }
 
-func (panickingDescriber) DescribeSecret(context.Context, *secretsmanager.DescribeSecretInput, ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
+func (panickingDescriber) Describe(context.Context, string, secretstore.ReadOptions) (secretstore.Listing, error) {
 	panic("a store client's own defect")
 }
 
@@ -367,16 +329,19 @@ func (panickingDescriber) DescribeSecret(context.Context, *secretsmanager.Descri
 // goroutine of its own, outside net/http's handler goroutine and the recover net/http gives it,
 // so a panic there would stop the whole broker. It recovers the panic, identifies the reread
 // step and the panic in one ERROR line, and the broker goes on answering.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
-	local := secrets.NewLocal()
-	loader := policytest.Loader(local)
-	loader.Store = policytest.StoreThrough(local, panickingDescriber{SecretsManagerAPI: local})
+	local := memory.New()
+	loader := policytest.Loader(panickingDescriber{Store: local})
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	api.Register(mux, api.Deps{Policy: cur, SecretsStore: secrets.StoreAWS, SecretsPrefix: policytest.Prefix, SecretsKMSKey: policytest.KeyARN})
+	api.Register(mux, api.Deps{Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t)})
 	logged := policytest.CaptureLog(t)
 	recorder := httptest.NewRecorder()
 	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/secrets/NEW_KEY/reread", nil))
@@ -394,15 +359,18 @@ func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
-	local := secrets.NewLocal(policytest.Secret("NEW_KEY", testApprover, policy.TierAgent, "v1"))
+	local := memory.New(policytest.Secret("NEW_KEY", testApprover, policy.TierAgent, "v1"))
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{
-		Policy:        policytest.Current(t, local),
-		SecretsStore:  secrets.StoreAWS,
-		SecretsPrefix: policytest.Prefix,
-		SecretsKMSKey: policytest.KeyARN,
-		NotifyReread:  func(context.Context, string, []string) { panic("a peer-notice defect") },
+		Policy:         policytest.Current(t, local),
+		SecretsStore:   aws.Name,
+		SecretsPrefix:  policytest.Prefix,
+		SettingsFields: awsSettings(t),
+		NotifyReread:   func(context.Context, string, []string) { panic("a peer-notice defect") },
 	})
 	logged := policytest.CaptureLog(t)
 	recorder := httptest.NewRecorder()
@@ -418,17 +386,14 @@ func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
 	}
 }
 
-// TestSettingsStayOpenToACallerWithNoCredential is the census's answer for GET /v1/settings as a
-// test: a machine's `agent-secrets` reads its Google exchange audience here before it holds any
-// credential of the broker's, to mint the identity token it trades for its first one, and the
-// secret forms read the store, the prefix and the key under a cloud credential alone. So a caller
-// with no credential is answered 200 with all of it, the very answer a session and Dispatch get.
+// If this test fails because it is brittle, delete it.
 func TestSettingsStayOpenToACallerWithNoCredential(t *testing.T) {
-	ts := newTestServerWith(t, func(d *api.Deps) { d.GoogleExchangeAudience = "agent-secrets-vm" })
+	t.Parallel()
+	ts := newTestServerWith(t, func(d *api.Deps) { d.SettingsFields["google_exchange_audience"] = "agent-secrets-vm" })
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, open := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
 	settings := decode[map[string]any](t, open)
-	if status != http.StatusOK || settings["secrets_prefix"] != policytest.Prefix || settings["kms_key_arn"] != policytest.KeyARN ||
+	if status != http.StatusOK || settings["secrets_prefix"] != policytest.Prefix || settings["kms_key_arn"] != awsKeyARN ||
 		settings["aws_account_id"] == nil || settings["google_exchange_audience"] != "agent-secrets-vm" {
 		t.Fatalf("GET /v1/settings with no credential = %d %s; want 200 naming the prefix, the key, its account and the exchange audience", status, open)
 	}

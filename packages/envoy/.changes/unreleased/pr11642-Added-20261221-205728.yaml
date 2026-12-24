@@ -1,0 +1,5 @@
+kind: Added
+body: The shared GitHub quota observer can report REST and GraphQL refusals without reading ahead of the relay or changing the response it forwards.
+time: 2026-12-21T20:57:28Z
+custom:
+    Issue: pr11642

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// writeDocuments writes every document with its versions and indexes the latest version of each,
-// the only version a block index records (refs.PlanBlocks) and the only one search, the
-// related-item check and every anchor read look at.
 func (r *seedRun) writeDocuments(ctx context.Context) error {
 	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -31,11 +28,63 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 		})
 }
 
-// writeDocument writes one document, its versions and the index of its latest version. The
-// latest version's markdown is the markdown the renderer wrote (RenderWithBlockOffsets), not the
-// markdown the renderer was given, because refs.PlanBlocks indexes `markdown[block.From:block.To]`
-// and those offsets are into that render: a row holding anything else would index the wrong
-// bytes.
+type indexedVersion struct {
+	number   int
+	markdown string
+	blocks   []model.ArtifactBlock
+}
+
+type drawnDocument struct {
+	title      string
+	indexed    []indexedVersion
+	latestTree *pmdoc.Node
+}
+
+func (d drawnDocument) latest() indexedVersion { return d.indexed[len(d.indexed)-1] }
+
+func (r *seedRun) drawDocument(index int, record func(number int, markdown string, schemaVersion int) error) (drawnDocument, error) {
+	document := r.plan.documents[index]
+	drawn := drawnDocument{title: r.plan.vocabulary.phrase(r.random, 4)}
+	firstIndexed := r.sizes.firstIndexedVersion(index, document.Versions)
+	drawn.indexed = make([]indexedVersion, 0, document.Versions-firstIndexed+1)
+	for number := 1; number <= document.Versions; number++ {
+		bytes, band := r.versionBytes(document, number)
+		r.bands[band]++
+		shouldIndex := number >= firstIndexed
+		markdown := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
+		schemaVersion := 0
+		switch {
+		case shouldIndex:
+			rendered, offsets, tableRow, tree, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
+			if err != nil {
+				return drawnDocument{}, err
+			}
+			if r.tableRow != "" && r.tableRow != tableRow {
+				return drawnDocument{}, fmt.Errorf("the table-row block id moved from %s to %s: every indexed version is laid out alike, so an anchor written for one names the same row in each",
+					r.tableRow, tableRow)
+			}
+			r.tableRow = tableRow
+			drawn.indexed = append(drawn.indexed, indexedVersion{number, rendered, offsets})
+			markdown, schemaVersion = rendered, pmdoc.DocumentSince(tree)
+			if record != nil && document.Primary && number == document.Versions {
+				drawn.latestTree = tree
+			}
+		case record != nil && r.form.HasTextForm():
+			tree, err := pmdoc.ParseRendering(markdown)
+			if err != nil {
+				return drawnDocument{}, fmt.Errorf("read version %d back for its schema version: %w", number, err)
+			}
+			schemaVersion = pmdoc.DocumentSince(tree)
+		}
+		if record != nil {
+			if err := record(number, markdown, schemaVersion); err != nil {
+				return drawnDocument{}, err
+			}
+		}
+	}
+	return drawn, nil
+}
+
 func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
 	document := r.plan.documents[index]
 	var issueKey *string
@@ -46,9 +95,25 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 	projectKey := r.plan.projects[document.Project].Key
 	created := timeAt(index, len(r.plan.documents))
-	// The document's node goes in before its row, in its project, as the server's upload writes
-	// it (api's storeArtifact); the seed records no event of a document, so what the node write
-	// states carries the sentinel.
+	versionAt := func(number int) time.Time {
+		return created.Add(time.Duration(number-1) * versionStep)
+	}
+	rows := make([][]any, 0, document.Versions)
+	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
+		row, err := r.form.CopyRow(
+			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
+			document.ID, number, markdown, "[]", number%7 == 0,
+			versionAt(number), schemaVersion,
+		)
+		if err != nil {
+			return fmt.Errorf("version %d row: %w", number, err)
+		}
+		rows = append(rows, row)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", seedAuthor, created)
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
 		return fmt.Errorf("artifact node: %w", err)
@@ -57,126 +122,146 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
 		values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
 	`, document.ID, issueKey, projectKey, document.Slug,
-		r.plan.vocabulary.phrase(r.random, 4), document.Primary, seedActor, created); err != nil {
+		drawn.title, document.Primary, seedActor, created); err != nil {
 		return fmt.Errorf("artifact row: %w", err)
 	}
-
-	var latest string
-	var blocks []model.ArtifactBlock
-	rows := make([][]any, 0, document.Versions)
-	for number := 1; number <= document.Versions; number++ {
-		bytes, band := r.versionBytes(document, number)
-		r.bands[band]++
-		r.startDocument()
-		markdown := r.plan.documentMarkdown(index, number, r.random, bytes)
-		if number == document.Versions {
-			rendered, offsets, tableRow, err := renderVersion(markdown)
-			if err != nil {
-				return err
-			}
-			if r.tableRow != "" && r.tableRow != tableRow {
-				return fmt.Errorf("the table-row block id moved from %s to %s: every latest version is laid out alike, so an anchor written for one names the same row in each",
-					r.tableRow, tableRow)
-			}
-			r.tableRow = tableRow
-			latest, blocks = rendered, offsets
-			markdown = rendered
-		}
-		rows = append(rows, []any{
-			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
-			document.ID, number, markdown, "[]", number%7 == 0,
-			created.Add(time.Duration(number-1) * versionStep),
-		})
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"},
-		[]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"},
-		pgx.CopyFromRows(rows)); err != nil {
+	if err := r.form.CopyVersions(ctx, tx, rows); err != nil {
 		return fmt.Errorf("version rows: %w", err)
 	}
 
-	versionAt := created.Add(time.Duration(document.Versions-1) * versionStep)
-	located := text.ExtractAt(latest, serverURL)
-	// No block pointers: a typed block's `block[]` attribute is what carries one, and every
-	// document this tool writes is plain markdown with no typed block in it, so the list the
-	// server builds from a document's block tree is empty here.
-	//
-	// The index the version is planned against is the one the document holds, which is empty:
-	// this is its first indexing, the rows being written here. The seed's transaction joins no
-	// write phase of anyone's, so the plan's statements run at once, as a batch of their own
-	// (refs.IndexBlocks). The targets the plan moves are counted by nobody: the seed appends no
-	// event for a document write, which is what names them.
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, tx, document.ID, document.Versions, versionAt, latest, blocks, located, nil, serverURL)
-	if err != nil {
-		return fmt.Errorf("index blocks: %w", err)
+	latest := drawn.latest()
+	located := text.ExtractAt(latest.markdown, seedOrigins)
+	for _, rendered := range drawn.indexed {
+		var citations []text.Located
+		if rendered.number == document.Versions {
+			citations = located
+		}
+		_, won, blockWrite, err := refs.IndexBlocks(ctx, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
+			rendered.markdown, rendered.blocks, citations, nil, seedOrigins, refs.TypedFacts{})
+		if err != nil {
+			return fmt.Errorf("index blocks: %w", err)
+		}
+		if !won {
+			return fmt.Errorf("block index refused version %d", rendered.number)
+		}
+		if err := graphstore.Caused(ctx, tx, blockWrite, graphstore.NoEvent); err != nil {
+			return fmt.Errorf("record what the block index stated: %w", err)
+		}
 	}
-	// The seed records no event of a document's version, so what the index stated in the node
-	// and tuple store carries the sentinel, the cause of a write no event recorded.
-	if err := graphstore.Caused(ctx, tx, blockWrite, graphstore.NoEvent); err != nil {
-		return fmt.Errorf("record what the block index stated: %w", err)
-	}
-	// The version write records the blocks and marks the document owed the windows that stand
-	// for them, which the block-index tick's window arm writes (refs.BlockIndexing.Queue), so
-	// the seed writes them here as that arm would: a seeded database a server has to window is
-	// one it would rewrite.
-	if err := refs.WriteDocumentWindows(ctx, tx, document.ID, latest, blocks); err != nil {
+	if err := refs.WriteDocumentWindows(ctx, tx, document.ID, latest.markdown, latest.blocks); err != nil {
 		return fmt.Errorf("write the document's windows: %w", err)
 	}
-	// The document's own references are reconciled after its blocks, as the server's own version
-	// write reconciles them (docs.indexRenderedVersion): the block mentions of a first indexing
-	// date from the document's refs row for their target, so they are written while the document
-	// holds no refs row yet, and take this version's time. Its blocks are indexed, so the
-	// reconciliation settles the document's row of the forms queue too.
-	replacement, err := refs.PlanReplace(ctx, tx, "artifact", document.ID, text.Refs(located), &versionAt)
+	latestAt := versionAt(document.Versions)
+	replacement, err := refs.PlanReplace(ctx, tx, "artifact", document.ID, text.Refs(located), &latestAt)
 	if err != nil {
 		return fmt.Errorf("index references: %w", err)
 	}
-	// The excerpts are stored at this version number, which is the document's highest:
-	// refs.MarkStaleExcerpts re-owes a mention whose excerpt_version is below
-	// max(artifact_versions.number), so a seed that wrote 1 would leave every one of the
-	// 28-version documents owed, which settle.go's owedWorkCounts refuses and a server started
-	// on the data set would rewrite. They are queued after the reconciliation, whose rows the
-	// update reads (refs.QueueRecordExcerpts).
+	excerpts := refs.MentionExcerpts(latest.markdown, latest.blocks, located, seedOrigins)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.SettlingForms().Queue(b)
-		refs.QueueRecordExcerpts(b, document.ID, document.Versions, refs.MentionExcerpts(latest, blocks, located, serverURL))
+		switch {
+		case !r.excerptFreshness:
+			queueRecordExcerptsBeforeFreshness(b, document.ID, document.Versions, excerpts)
+		case !r.excerptOwed:
+			queueRecordExcerptsBeforeOwed(b, document.ID, document.Versions, excerpts)
+		default:
+			refs.QueueRecordExcerpts(b, document.ID, document.Versions, excerpts)
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index references: %w", err)
 	}
 	if document.Primary {
-		if err := docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest); err != nil {
+		if r.taskProgressRules {
+			err = docs.RecordTaskProgress(ctx, tx, document.ID, drawn.latestTree)
+		} else {
+			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, drawn.latestTree)
+		}
+		if err != nil {
 			return fmt.Errorf("record task progress: %w", err)
 		}
 	}
 	return nil
 }
 
-// versionStep is how far apart two versions of one document are written.
+func recordTaskProgressBeforeRules(ctx context.Context, tx pgx.Tx, artifactID string, version int, tree *pmdoc.Node) error {
+	progress := pmdoc.CountTasks(tree)
+	_, err := tx.Exec(ctx, `
+		update issues set tasks_done = $2, tasks_total = $3, tasks_version = $4
+		where key = (select issue_key from artifacts where id = $1 and is_primary)
+	`, artifactID, progress.Done, progress.Total, version)
+	return err
+}
+
+const recordExcerptsBeforeFreshness = `
+	with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))
+	update refs r
+	set excerpt_version = $2,
+	    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
+	where r.from_kind = 'artifact' and r.from_id = $1
+	  and (r.excerpt_version is null or r.excerpt_version < $2)`
+
+func queueRecordExcerptsBeforeFreshness(b *store.WriteBatch, fromID string, version int, excerpts map[refs.Target]model.GraphExcerpt) {
+	kinds, ids, blockIDs, texts := refs.ExcerptColumns(excerpts)
+	b.Queue("record reference excerpts of "+fromID, recordExcerptsBeforeFreshness, fromID, version, kinds, ids, blockIDs, texts)
+}
+
+const recordExcerptsBeforeOwed = `
+	with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
+	document as (
+		select true as recorded,
+		       not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2) as unchecked
+	),
+	cut as (
+		select r.to_kind, r.to_id, e.block_id, e.text,
+		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
+		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
+		from refs r left join e on e.kind = r.to_kind and e.id = r.to_id
+		where r.from_kind = 'artifact' and r.from_id = $1::text and (select recorded from document)
+	),
+	written as (
+		update refs r
+		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
+		from cut c
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
+		  and (r.excerpt_version is null
+		       or (r.excerpt_version < $2 and (select unchecked from document)
+		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
+		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
+	),
+	checked as (
+		insert into reference_excerpt_freshness as f (artifact_id, version)
+		select $1::text::uuid, $2 from document where recorded and unchecked
+		on conflict (artifact_id) do update set version = excluded.version where f.version < excluded.version
+	)
+	select w.to_kind, w.to_id from written w
+	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
+	order by w.to_kind, w.to_id`
+
+func queueRecordExcerptsBeforeOwed(b *store.WriteBatch, fromID string, version int, excerpts map[refs.Target]model.GraphExcerpt) {
+	kinds, ids, blockIDs, texts := refs.ExcerptColumns(excerpts)
+	b.Queue("record reference excerpts of "+fromID, recordExcerptsBeforeOwed, fromID, version, kinds, ids, blockIDs, texts)
+}
+
 const versionStep = 36 * time.Hour
 
-// renderVersion parses the generated markdown and renders it back with its blocks' offsets, the
-// pair a version write stores and indexes together (docs' indexDocument). It also answers the
-// block id of the first table's first body row, which is what an anchor on a table row names.
-//
-// Only a block the renderer writes through its block path carries an offset, so a table is one
-// block and its rows and its cells are none, although pmdoc stamps an id on each of them
-// (EnsureBlockIDsCount). That is why a table-row anchor names a block id that `document_blocks`
-// holds no row for, exactly as a production anchor on a table row does.
-//
-// It refuses a render whose shape is not the one the seed lays out, so a change in pmdoc that
-// moved a block shows up here rather than as a wrong anchor in the data set.
-func renderVersion(markdown string) (string, []model.ArtifactBlock, string, error) {
-	tree, err := pmdoc.Parse(markdown)
+func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlock, string, *pmdoc.Node, error) {
+	block := 0
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
+		block++
+		return fmt.Sprintf("b%d", block)
+	})
 	if err != nil {
-		return "", nil, "", fmt.Errorf("parse the generated markdown: %w", err)
+		return "", nil, "", nil, fmt.Errorf("parse the generated markdown: %w", err)
 	}
 	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("render the generated markdown: %w", err)
+		return "", nil, "", nil, fmt.Errorf("render the generated markdown: %w", err)
 	}
-	if len(offsets) != blocksPerLatestVersion {
-		return "", nil, "", fmt.Errorf("the latest version rendered %d blocks, not the %d the seed lays out",
-			len(offsets), blocksPerLatestVersion)
+	if len(offsets) != wantBlocks {
+		return "", nil, "", nil, fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
+			len(offsets), wantBlocks)
 	}
 	blocks := make([]model.ArtifactBlock, len(offsets))
 	tables := 0
@@ -191,34 +276,36 @@ func renderVersion(markdown string) (string, []model.ArtifactBlock, string, erro
 		}
 	}
 	if blocks[1].ID != firstParagraphBlock || blocks[1].Type != "paragraph" || tables != tablesPerVersion {
-		return "", nil, "", fmt.Errorf("the latest version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
+		return "", nil, "", nil, fmt.Errorf("the version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
 			blocks[1].ID, blocks[1].Type, tables)
 	}
 	rows, err := pmdoc.TableRows(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("read the table rows of the generated markdown: %w", err)
+		return "", nil, "", nil, fmt.Errorf("read the table rows of the generated markdown: %w", err)
 	}
 	if len(rows[firstTable]) < 2 {
-		return "", nil, "", fmt.Errorf("the first table of the latest version has no body row")
+		return "", nil, "", nil, fmt.Errorf("the first table of the version has no body row")
 	}
-	return rendered, blocks, rows[firstTable][1].ID, nil
+	return rendered, blocks, rows[firstTable][1].ID, tree, nil
 }
 
-// versionBytes is how much markdown version number of document holds, and the band the report
-// counts it in. Only the latest version of a large document is large: every other version of it
-// is an ordinary one. The other reading is about 4 GB of markdown, which does not fit the disk
-// the measurement cluster runs on (the plan's Decision "The large documents are large only at
-// their latest version").
+const (
+	band1To5KB     = "1-5 KB"
+	band5To10KB    = "5-10 KB"
+	band10To20KB   = "10-20 KB"
+	band100To660KB = "100-660 KB"
+)
+
 func (r *seedRun) versionBytes(document documentPlan, number int) (int, string) {
 	if document.Large && number == document.Versions {
-		return largeBandMin + r.random.IntN(largeBandMax-largeBandMin), "100-660 KB"
+		return largeBandMin + r.random.IntN(largeBandMax-largeBandMin), band100To660KB
 	}
 	switch draw := r.random.Float64(); {
 	case draw < 0.5:
-		return versionBandMin + r.random.IntN(4<<10), "1-5 KB"
+		return versionBandMin + r.random.IntN(4<<10), band1To5KB
 	case draw < 0.8:
-		return 5<<10 + r.random.IntN(5<<10), "5-10 KB"
+		return 5<<10 + r.random.IntN(5<<10), band5To10KB
 	default:
-		return 10<<10 + r.random.IntN(10<<10), "10-20 KB"
+		return 10<<10 + r.random.IntN(10<<10), band10To20KB
 	}
 }

@@ -12,13 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// midPhaseStart is one supervise start row of an issue, with whether a lane may run it now
-// (record.Store.DueRows, the predicate the outbox claims by) and whether it is a news-only start,
-// which brings no work (workflow's startsWork).
 type midPhaseStart struct {
 	role      claim.Role
 	task      string
@@ -27,13 +26,17 @@ type midPhaseStart struct {
 	news      bool
 }
 
-// startsOf is every supervise start row issue holds, oldest first.
 func startsOf(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
+	t.Helper()
+	return startsOfForProject(t, pool, testProject, issue)
+}
+
+func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string) []midPhaseStart {
 	t.Helper()
 	var rows []midPhaseStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
-		due, err := record.NewStore().DueRows(ctx, tx, testProject, issue, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
+		due, err := record.NewStore().DueRows(ctx, tx, project, issue, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
 		if err != nil {
 			t.Fatalf("list what a lane may run for %s: %v", issue, err)
 		}
@@ -64,8 +67,6 @@ func startsOf(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
 	return rows
 }
 
-// runBranchRows finishes the issue_branch row of each of issues, as that row's lane does once
-// GitHub holds the branch: the starts queued behind it are held by it until it is gone.
 func runBranchRows(t *testing.T, pool *pgxpool.Pool, issues ...string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -97,16 +98,12 @@ func runBranchRows(t *testing.T, pool *pgxpool.Pool, issues ...string) {
 	})
 }
 
-// midPhaseChild records key in root's tree standing mid-phase at stands, with the phases row and
-// the claim of the role that works it as the tree's close left it: suspended by the daemon's own
-// suspend of every claim, since a close retires nothing of the record and only a worker's own
-// handoff moves a phase on.
 func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, status string) claim.Token {
 	t.Helper()
 	parent := root
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: key, Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: key, LastDispatchSeq: 1})
-	role := phase.RoleFor(stands)
+	role := recordtest.LineRole(stands)
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -120,49 +117,26 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
 	})
-	putClaimRow(t, pool, root, key, role, 1, "suspended")
+	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
 	return token
 }
 
-// A3's eighth return, which is admission's own start rather than a transition: a re-admitted
-// tree whose two children stand mid-phase. The child in testing waits for a slot of its own,
-// because the cap counts the issues whose change is still to write and the tree's one root slot
-// no longer carries its children; the child in retro waits for none, since retro keeps no slot
-// (record.KeepsSlot), so its start is claimable as soon as the branch row ahead of it is run.
-//
-// The promotion writes everything but the tasks in the fact's own transaction: the root's new
-// generation and Dispatch status, each child's branch row, and a task-less start of each role of
-// a member that holds a claim row, the durable record that the role has run (startMidPhaseMembers),
-// so the sessions a member has are brought back and answer while its work waits. Each child of
-// this fixture has run one role, the one whose phase it stands in, so no task-less start is
-// written for either of them. Each child then has exactly one start, the phase worker's, which
-// carries that phase's task, and nothing names its worker as a claim nothing will wake.
-//
-// Two assertions of the table in internal/workflow (owed_start_test.go) read differently here,
-// and the rule is the re-admission's. The re-admission cleared the work each role's entry named
-// with the rest of the generation (record.ClearTreeGeneration), so the promotion raises the
-// entry and writes the resume task it hands the role as the work of that entry
-// (workflow.StartPromotedWorker): the row names the entry the start carries, and no completion
-// in flight is refused for an entry nothing ever delivered, since every earlier entry is below
-// it. And the claim this start brings back is the suspended one the tree's close left: the
-// promotion itself stops and resumes nothing, and the start row is what resumes it, when the
-// child's slot comes.
 func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
+	t.Parallel()
 	const root, testing_, retro = "LEGION-208", "LEGION-209", "LEGION-211"
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
-		Clock: func() time.Time { return fixedNow }}, nil)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+	confirmNeverMerged(t, pool, root)
 	tester := midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
 	implementer := midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
 
-	// The re-admission applied: the root carries its new generation and its Dispatch status write,
-	// and each child stands in the phase its own worker left it in.
 	if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Admitted || again.Status != "in_progress" {
 		t.Fatalf("the re-admitted root = %#v, want generation 2 at admitted, in_progress", again)
 	}
@@ -174,27 +148,15 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	if written != "in_progress" {
 		t.Fatalf("the root's Dispatch status write says %q, want in_progress", written)
 	}
-	// The tree's one slot is the root's, so neither child holds one.
 	if !holdsSlot(t, pool, root) || holdsSlot(t, pool, testing_) || holdsSlot(t, pool, retro) {
 		t.Fatalf("the slots are %#v, want the root's alone while the cap is one", slots(t, pool))
 	}
-	// Every start of an issue waits behind that issue's own branch row, which the promotion
-	// queued first so that no role starts before its branch exists on GitHub (store.go's
-	// outboxInOrder). Running those rows, as their lane does, leaves the slot as the one thing
-	// still holding a task back.
 	runBranchRows(t, pool, testing_, retro)
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase
-		// waits says the child's start waits for an admission slot, which the phase it stands
-		// in decides (record.PhaseKeepsSlot, read by workflow.StartOrOwe): the tester's start
-		// waits, and the retro implementer's does not, since retro keeps no row for that start
-		// to wait for.
 		waits bool
 	}{testing_: {role: claim.RoleTester, phase: phase.Testing, waits: true}, retro: {role: claim.RoleImplementer, phase: phase.Retro}} {
-		// The re-admission rewrites no phase: the phase a member's record carries is the phase it
-		// stands in, since the merge is what ends merging and no phase of this workflow waits for
-		// one.
 		if stands := issue(t, pool, child); stands.Phase != want.phase || stands.Generation != 1 {
 			t.Fatalf("%s stands at %s on generation %d, want its own phase on its own generation", child, stands.Phase, stands.Generation)
 		}
@@ -227,8 +189,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	}
 	assertMidPhaseChildrenAreNotStranded(t, pool, root, map[string]claim.Token{testing_: tester, retro: implementer})
 
-	// The slot the testing child takes delivers that child's one task. The retro child's start
-	// waited for no row at all, so the slot of another issue neither frees it nor holds it.
 	takeSlot(t, pool, testing_)
 	for _, row := range startsOf(t, pool, testing_) {
 		if !row.claimable {
@@ -237,9 +197,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	}
 }
 
-// assertMidPhaseChildrenAreNotStranded is A3's fourth assertion for the re-admission: nothing
-// names a mid-phase child's worker as a claim nothing will wake, whether it is live or suspended
-// next, because the start it waits for is queued and StartFor counts a row the slot holds.
 func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root string, workers map[string]claim.Token) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -249,12 +206,12 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	var claims []supervise.Claim
 	for child, token := range workers {
 		stands := issue(t, pool, child)
-		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: phase.RoleFor(stands.Phase),
+		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: recordtest.LineRole(stands.Phase),
 			Generation: 1, State: supervise.StateSuspended}
 		claims = append(claims, c)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, time.Now().UTC())
+		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
 		if err != nil {
 			t.Fatalf("read the stranded claims: %v", err)
 		}
@@ -264,14 +221,12 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	})
 }
 
-// entryOf is the phase entry role's phases row of issue is on and the work that entry names.
 func entryOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) (int64, string) {
 	t.Helper()
-	var entry int64
-	var task string
-	if err := pool.QueryRow(context.Background(), `select entry, entry_task from phases where issue = $1 and role = $2`,
-		issue, string(role)).Scan(&entry, &task); err != nil {
-		t.Fatalf("read the %s's entry on %s: %v", role, issue, err)
+	if role == claim.RoleArchitect {
+		row := phaseRow(t, pool, issue, role)
+		return row.Entry, row.EntryTask
 	}
-	return entry, task
+	run := entryRun(t, pool, issue, role)
+	return run.Entry.Entry, run.Entry.Task
 }

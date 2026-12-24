@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -11,25 +12,35 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// List returns a snapshot copy of the current cached states. Only tests list the cache: the
-// summary loop reads a record at a time, through the change feed (attachSummary).
 func (s *Store) List() []State {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]State, 0, s.cache.Len())
-	for _, state := range s.cache.All() {
-		out = append(out, state)
+	keys := make([]string, 0, s.cache.Len())
+	for key := range s.cache.All() {
+		keys = append(keys, key)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return Key(out[i].Owner, out[i].Repo, out[i].Number, out[i].SHA) <
-			Key(out[j].Owner, out[j].Repo, out[j].Number, out[j].SHA)
-	})
+	s.mu.RUnlock()
+	sort.Strings(keys)
+	out := make([]State, 0, len(keys))
+	for _, key := range keys {
+		if st, ok := s.cachedState(key); ok {
+			out = append(out, st)
+		}
+	}
 	return out
 }
 
-// cacheStateLocked puts state in the copy at revision as a delivered record does (ciCache.Apply),
-// and marks the key changed for the summary loop when it moves the copy on: the benchmarks seed
-// and change a cache with no KV write. Callers hold s.mu.
+func (s *Store) cachedState(key string) (State, bool) {
+	row, ok := s.cached(key)
+	if !ok {
+		return State{}, false
+	}
+	st, err := s.storedAt(key, row.Revision)
+	if err != nil {
+		return State{}, false
+	}
+	return st, true
+}
+
 func (s *Store) cacheStateLocked(key string, state State, revision uint64) {
 	value, err := json.Marshal(state)
 	if err != nil {
@@ -44,24 +55,16 @@ func (s *Store) cacheStateLocked(key string, state State, revision uint64) {
 	}
 }
 
-// testSummarizers holds the summarizer testSummarizer returns for each store, attached to the
-// store at its first use and forgotten when the test that opened the store ends
-// (forgetTestSummarizer).
 var testSummarizers = struct {
 	sync.Mutex
 	byStore map[*Store]*summarizer
 }{byStore: map[*Store]*summarizer{}}
 
-// runSummaryTick runs one pass at time.Now() on store's summarizer (testSummarizer) and returns how
-// many records it held back (verdictHeld).
 func runSummaryTick(store *Store, pub Publisher, debounce time.Duration, logger *logging.Logger) int {
-	held, _, _ := testSummarizer(store, debounce).pass(pub, logger, time.Now().UnixMilli())
+	held, _, _ := testSummarizer(store, debounce).pass(context.Background(), pub, logger, store.clock.Now().UnixMilli())
 	return held
 }
 
-// testSummarizer returns store's summarizer, creating it and attaching it to store at the first
-// call. It panics when a call passes a debounce other than the one store's first call passed, so a
-// test cannot silently run with another debounce.
 func testSummarizer(store *Store, debounce time.Duration) *summarizer {
 	testSummarizers.Lock()
 	z, ok := testSummarizers.byStore[store]
@@ -77,8 +80,6 @@ func testSummarizer(store *Store, debounce time.Duration) *summarizer {
 	return z
 }
 
-// forgetTestSummarizer drops store's summarizer from testSummarizers and detaches it from store,
-// when testSummarizer attached one. openStore runs it when the test that opened store ends.
 func forgetTestSummarizer(store *Store) {
 	testSummarizers.Lock()
 	_, attached := testSummarizers.byStore[store]

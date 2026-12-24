@@ -1,13 +1,11 @@
+/** @stack real a claim is taken, refused and released by the server, and the page reads back what
+ *  it decided */
 import { setLiveSessions } from "./agents";
-import { claimIssue, createIssue, createProject, mintAgentToken } from "./api";
+import { claimIssue, createIssue, createProject, getIssue, mintAgentToken } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// A session title is free text of any length, and the claim chip renders it on the issue
-// header, so a long holder name must not widen the page. The long-payload shape is
-// labels.e2e.ts's; the width assertion is the one above.
-// @pr: The claim chip's only width row: a session title is free text of any length and must not widen the issue page.
-test("a long holder name never widens the issue page @pr", async ({ browser }, testInfo) => {
+test("a long holder name never widens the issue page", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Claimed by a long name" });
   const token = await mintAgentToken("claim-e2e", "alice");
@@ -31,7 +29,6 @@ test("a long holder name never widens the issue page @pr", async ({ browser }, t
       const chip = page.getByTestId("issue-claim");
       await expect(chip).toBeVisible();
       await expect(chip).toHaveAttribute("title", /Claimed by Implementer whose session/);
-      // The holder ellipsizes inside the chip; the page itself never grows a scrollbar.
       const pageWidths = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
@@ -46,6 +43,46 @@ test("a long holder name never widens the issue page @pr", async ({ browser }, t
         path: shot,
       });
     }
+  } finally {
+    await context.close();
+  }
+});
+
+test("Release beside the claim on today's issue header frees the issue", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Claimed, then released" });
+  const token = await mintAgentToken("claim-e2e", "alice");
+  await setLiveSessions([{ session_id: "claim-e2e-session", title: "Implementer" }]);
+  await claimIssue(issue.key, {
+    actor: { id: "claim-e2e-session", kind: "session", origin: { session_title: "Implementer" } },
+    as: "agent",
+    token,
+  });
+
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/issues/${issue.key}`);
+    const attention = page.getByTestId("issue-attention");
+    const chip = attention.getByTestId("issue-claim");
+    const release = attention.getByRole("button", { name: `Release the claim on ${issue.key}` });
+    await expect(chip).toBeVisible();
+    await expect(release).toBeVisible();
+    const [chipBox, releaseBox] = await Promise.all([chip.boundingBox(), release.boundingBox()]);
+    expect(
+      Math.abs(
+        (chipBox?.y ?? 0) +
+          (chipBox?.height ?? 0) / 2 -
+          (releaseBox?.y ?? 0) -
+          (releaseBox?.height ?? 0) / 2
+      )
+    ).toBeLessThan(4);
+
+    await release.click();
+    await expect.poll(async () => (await getIssue(issue.key)).claim).toBeNull();
+    await expect(chip).toHaveCount(0);
+    await expect(release).toHaveCount(0);
   } finally {
     await context.close();
   }

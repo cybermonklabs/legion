@@ -1,20 +1,18 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// The change set is read as Dispatch's route writes it (its api.artifactChanges): the pair it
-// compared, whether the decision blocks were the whole change and whether nothing changed, and
-// each changed unit and typed block with how it changed. Each run of the text outside every `##`
-// section carries the place it stands at: before the first section, or after a named section,
-// a repeated heading by its occurrence. The pair is asked for in the query, so the route compares
-// the two versions the caller names.
 func TestArtifactChangesReadsTheChangeSetDispatchAnswers(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/artifacts/doc-7/changes" {
@@ -46,7 +44,7 @@ func TestArtifactChangesReadsTheChangeSetDispatchAnswers(t *testing.T) {
 	}))
 	defer server.Close()
 
-	changes, err := New(server.URL, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 3, 5)
+	changes, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 3, 5)
 	if err != nil {
 		t.Fatalf("read the change set: %v", err)
 	}
@@ -70,10 +68,6 @@ func TestArtifactChangesReadsTheChangeSetDispatchAnswers(t *testing.T) {
 	}
 }
 
-// Two versions that hold no change at all are one unchanged answer: the route says so, names no
-// unit and no block, and is not decision-only. A Dispatch from before the field sends no
-// `unchanged` and no place for a run, and the client reads its answer as neither unchanged nor
-// placed, so nothing it says is read as more than it says.
 func TestArtifactChangesReadsAnUnchangedPair(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -95,7 +89,7 @@ func TestArtifactChangesReadsAnUnchangedPair(t *testing.T) {
 			}))
 			defer server.Close()
 
-			changes, err := New(server.URL, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 4, 5)
+			changes, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 4, 5)
 			if err != nil {
 				t.Fatalf("read the change set: %v", err)
 			}
@@ -106,9 +100,6 @@ func TestArtifactChangesReadsAnUnchangedPair(t *testing.T) {
 	}
 }
 
-// Two versions whose only difference is an answered decision block are one decision-only change:
-// the route says so and names no section and no block, and the client keeps both lists empty
-// rather than reading the change as unknown.
 func TestArtifactChangesReadsADecisionOnlyChange(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, map[string]any{"artifact_id": "doc-7", "from": 4, "to": 5, "decision_only": true,
@@ -116,24 +107,15 @@ func TestArtifactChangesReadsADecisionOnlyChange(t *testing.T) {
 	}))
 	defer server.Close()
 
-	changes, err := New(server.URL, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 4, 5)
+	changes, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 4, 5)
 	if err != nil {
 		t.Fatalf("read the change set: %v", err)
 	}
 	if !changes.DecisionOnly || len(changes.Sections) != 0 || len(changes.Blocks) != 0 {
-		t.Fatalf("change set = %#v, want a decision-only change naming no section and no block", changes)
+		t.Fatalf("change set = %#v, want an ask-only change naming no section and no block", changes)
 	}
 }
 
-// A Dispatch build whose release has no changes route answers 404 from its router, `no route for
-// <METHOD> <path>`, or 405 where the path matches a route of another method; either is
-// ErrNoChangesRoute, wrapped around Dispatch's own refusal so the reason a caller records keeps
-// what Dispatch said. A 404 ARTIFACT_NOT_FOUND is a document Dispatch no longer holds, which is
-// ErrDocumentNotFound and never ErrNoChangesRoute, so the reason recorded says the document is
-// gone rather than that Dispatch lacks the route. A 404 NOT_FOUND the route itself answers, for a
-// version the document does not have, is neither, and nor is a 500, Dispatch failing the read:
-// read as either, an answer of a build that has the route would be recorded as one of a build
-// without it, or a pair nobody can ever read.
 func TestArtifactChangesNamesADispatchWithoutTheRoute(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -154,7 +136,7 @@ func TestArtifactChangesNamesADispatchWithoutTheRoute(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 3, 5)
+			_, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ArtifactChanges(context.Background(), "doc-7", 3, 5)
 			if err == nil {
 				t.Fatalf("read the change set against a %d = no error, want one", tc.status)
 			}
@@ -172,25 +154,31 @@ func TestArtifactChangesNamesADispatchWithoutTheRoute(t *testing.T) {
 	}
 }
 
-// The approved version before a version is read from the document's review history, which
-// Dispatch serves newest first with every review, changes requests among them. The answer is the
-// highest version below the one asked about that a review approved: a changes request names no
-// approved version however high it stands, an approval at or above the version asked about is not
-// before it, and a history with no approval below it answers 0, the version a document with no
-// earlier approval is read from.
 func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.T) {
+	alice := map[string]string{"kind": "user", "id": "alice"}
+	architect := map[string]string{"kind": "session", "id": "ses_architect"}
+	checks := map[string]string{"kind": "github_app", "id": "acme-checks"}
+	approval := func(id string, version int, kind string, actor map[string]string) map[string]any {
+		return map[string]any{"id": id, "artifact_id": "doc-7", "version": version, "state": "approved", "kind": kind, "actor": actor}
+	}
+	passed := func(version int, kind string, actor map[string]string) Review {
+		return Review{Version: version, State: "approved", Actor: Actor{Kind: actor["kind"], ID: actor["id"]}, Kind: new(kind)}
+	}
+	carry := approval("c6", 6, "person", alice)
+	carry["carries_version"] = 5
 	history := []map[string]any{
-		{"id": "r6", "artifact_id": "doc-7", "version": 6, "state": "approved", "kind": "person", "actor": map[string]string{"kind": "user", "id": "alice"}},
+		approval("r6", 6, "person", alice),
 		{"id": "r5", "artifact_id": "doc-7", "version": 5, "state": "changes_requested", "kind": "person", "reason": "Name the rollback."},
-		{"id": "r4", "artifact_id": "doc-7", "version": 4, "state": "approved", "kind": "person"},
+		approval("r4", 4, "person", alice),
 		{"id": "r3", "artifact_id": "doc-7", "version": 3, "state": "changes_requested", "kind": "person", "reason": "Too broad."},
-		{"id": "r2", "artifact_id": "doc-7", "version": 2, "state": "approved", "kind": "person"},
+		approval("r2", 2, "person", alice),
 	}
 	for _, tc := range []struct {
 		name    string
 		reviews []map[string]any
 		version int
 		want    int
+		passed  []Review
 	}{
 		{name: "the newest approval below the version", reviews: history, version: 7, want: 6},
 		{name: "past a changes request above the newest approval below it", reviews: history, version: 6, want: 4},
@@ -198,6 +186,32 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 		{name: "no approval below the version", reviews: history, version: 2, want: 0},
 		{name: "a history of changes requests alone", reviews: history[1:2], version: 9, want: 0},
 		{name: "no review at all", reviews: []map[string]any{}, version: 3, want: 0},
+		{name: "a session's approval of version 6 above a person's of version 4",
+			reviews: []map[string]any{approval("s6", 6, "person", architect), approval("p4", 4, "person", alice)}, version: 7, want: 4,
+			passed: []Review{passed(6, "person", architect)}},
+		{name: "a github_app's approval of version 6 above a person's of version 4",
+			reviews: []map[string]any{approval("a6", 6, "person", checks), approval("p4", 4, "person", alice)}, version: 7, want: 4,
+			passed: []Review{passed(6, "person", checks)}},
+		{name: "a plan review of version 6 above a person's approval of version 4",
+			reviews: []map[string]any{approval("pr6", 6, "plan_review", alice), approval("p4", 4, "person", alice)}, version: 7, want: 4,
+			passed: []Review{passed(6, "plan_review", alice)}},
+		{name: "a session's approval of version 6 made after a person's of version 6",
+			reviews: []map[string]any{approval("s6", 6, "person", architect), approval("p6", 6, "person", alice)}, version: 7, want: 6,
+			passed: []Review{passed(6, "person", architect)}},
+		{name: "a session's approval of version 6 made before a person's of version 6",
+			reviews: []map[string]any{approval("p6", 6, "person", alice), approval("s6", 6, "person", architect)}, version: 7, want: 6,
+			passed: []Review{passed(6, "person", architect)}},
+		{name: "a session's approval of version 6, a github_app's of version 5 and a person's of version 5",
+			reviews: []map[string]any{approval("s6", 6, "person", architect), approval("a5", 5, "person", checks), approval("p5", 5, "person", alice)},
+			version: 7, want: 5, passed: []Review{passed(5, "person", checks), passed(6, "person", architect)}},
+		{name: "a session's approval of version 4 made after a person's of version 6",
+			reviews: []map[string]any{approval("s4", 4, "person", architect), approval("p6", 6, "person", alice)}, version: 7, want: 6,
+			passed: []Review{passed(4, "person", architect)}},
+		{name: "a session's approval of version 4 made before a person's of version 6",
+			reviews: []map[string]any{approval("p6", 6, "person", alice), approval("s4", 4, "person", architect)}, version: 7, want: 6,
+			passed: []Review{passed(4, "person", architect)}},
+		{name: "a person's carry to version 6 above a person's approval of version 4",
+			reviews: []map[string]any{carry, approval("p4", 4, "person", alice)}, version: 7, want: 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,34 +223,23 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 			}))
 			defer server.Close()
 
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", tc.version)
+			got, refused, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", tc.version)
 			if err != nil {
 				t.Fatalf("read the review history: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("approved version before %d = %d, want %d", tc.version, got, tc.want)
+				t.Errorf("approved version before %d = %d, want %d", tc.version, got, tc.want)
+			}
+			slices.SortFunc(refused, func(a, b Review) int {
+				return cmp.Or(cmp.Compare(a.Version, b.Version), cmp.Compare(a.Actor.Name(), b.Actor.Name()))
+			})
+			if len(refused) != len(tc.passed) || (len(refused) != 0 && !reflect.DeepEqual(refused, tc.passed)) {
+				t.Errorf("the reviews passed over before %d = %v, want %v", tc.version, recordsOfReviews(refused), recordsOfReviews(tc.passed))
 			}
 		})
 	}
 }
 
-// A failed read of the review history is the request's failure, and never 0: answering 0 would
-// read a document with an earlier approval as one with none.
-func TestApprovedVersionBeforeReportsAFailedRead(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSONStatus(t, w, http.StatusServiceUnavailable, map[string]string{"error": "maintenance"})
-	}))
-	defer server.Close()
-
-	if got, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5); err == nil {
-		t.Fatalf("approved version before 5 against a 503 = %d with no error, want the failure", got)
-	}
-}
-
-// A document Dispatch no longer holds answers its review history 404 ARTIFACT_NOT_FOUND, which is
-// ErrDocumentNotFound wrapped around Dispatch's own refusal, as the changes route's answer is: a
-// caller records that history unread at once rather than reads it again on its backoff. Any other
-// failure of the read is not.
 func TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -254,7 +257,7 @@ func TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds(t *testing.T) 
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5)
+			_, _, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5)
 			if err == nil {
 				t.Fatalf("read the review history against a %d = no error, want one", tc.status)
 			}

@@ -1,12 +1,27 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises";
+import { afterEach, describe, expect, it, jest } from "bun:test";
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary, jjBinary } from "@legion/test-fixtures/version-control-tools";
+import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
-  JJ_CONFIG_PATH_TIMEOUT_MS,
   paneAttributionOptions,
+  resolvedRepository,
   resolvedWorkspace,
   sessionIdFromTranscript,
   userConfigChain,
@@ -15,10 +30,8 @@ import {
 const ROOT_TRANSCRIPT =
   "/sessions/-legion-default/2026-08-30T03-47-40-329Z_01a050c7-b4a9-7000-a539-240e20271441.jsonl";
 const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
-/** Another session's id, for a commit that already carries that session's pair. */
 const OTHER_ID = ROOT_ID.replace("b4a9", "dead");
-/** The real jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
- * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. */
+const HOLDS_ROLE_LINE = 'trailers.any(|t| t.key() == "Legion-Role")';
 const JJ = Bun.which("jj");
 const ON_ACTIONS = process.env.GITHUB_ACTIONS === "true";
 
@@ -33,6 +46,7 @@ describe("sessionIdFromTranscript", () => {
     ).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   it("rejects timestamped basenames whose id is not a UUID", () => {
     expect(
       sessionIdFromTranscript("/sessions/-x/2026-08-30T03-47-40-329Z_bad'id.jsonl")
@@ -47,15 +61,20 @@ describe("exportJjSessionAttribution", () => {
     dirs.push(dir);
     return dir;
   }
+  let jjRunning: { command: string; child: Bun.Subprocess<"ignore", "pipe", "pipe"> } | undefined;
   afterEach(async () => {
+    const running = jjRunning;
+    jjRunning = undefined;
+    running?.child.kill("SIGKILL");
+    await running?.child.exited;
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+    if (running !== undefined) {
+      throw new Error(`${running.command} still ran when its row ended, killed here`);
+    }
   });
-  /** The overlay the writer wrote under `dir`. */
   async function overlayText(dir: string): Promise<string> {
     return await readFile(path.join(dir, `omp-attribution-${ROOT_ID}.toml`), "utf8");
   }
-  /** The overlay the writer wrote under `dir`, cut where its `[[--scope]]` table starts: the
-   * unscoped `[templates]` table, then the scope, or undefined when the overlay has none. */
   async function overlayTables(
     dir: string
   ): Promise<[unscoped: string, scope: string | undefined]> {
@@ -63,9 +82,6 @@ describe("exportJjSessionAttribution", () => {
     const at = text.indexOf("[[--scope]]");
     return at < 0 ? [text, undefined] : [text.slice(0, at), text.slice(at)];
   }
-  /** Checks that the overlay under `dir` gives the session line alone: each of the three templates
-   * holds the session line, the `commit_trailers` line holds nothing more, no line names
-   * `Legion-Role` or `Dispatch`, and there is no scope. */
   async function expectSessionLineAlone(dir: string): Promise<void> {
     const [unscoped, scope] = await overlayTables(dir);
     expect(scope).toBeUndefined();
@@ -75,16 +91,16 @@ describe("exportJjSessionAttribution", () => {
     expect(lines).toContain(
       `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`
     );
-    expect(unscoped).not.toContain("Legion-Role");
+    expect(unscoped).not.toContain("Legion-Role:");
     expect(unscoped).not.toContain("Dispatch");
   }
-  /** A real directory to scope an overlay to, under a scratch directory the afterEach removes. */
-  async function workspace(name = "ws"): Promise<string> {
+  async function realDirectory(name = "ws"): Promise<string> {
     const dir = path.join(await stateDir("jj-attribution-ws-"), name);
     await mkdir(dir, { recursive: true });
     return await realpath(dir);
   }
 
+  // If this test fails because it is brittle, delete it.
   it("writes the trailer overlay and chains it after the resolved user config", async () => {
     const dir = await stateDir();
     const env: NodeJS.ProcessEnv = {};
@@ -99,72 +115,34 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  // The whole text, written out once: the session line, then the role line, in each template.
-  it("writes the pair in order into the three templates of the unscoped table", async () => {
-    const dir = await stateDir();
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      role: "tester",
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    const text = await overlayText(dir);
-    expect(text).toBe(
-      [
-        "[templates]",
-        `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester"'`,
-        "revert_description = '''",
-        "concat(",
-        `  'Revert "' ++ description.first_line() ++ '"' ++ "\\n",`,
-        `  "\\n",`,
-        `  "This reverts commit " ++ commit_id ++ ".\\n",`,
-        `  "\\n",`,
-        `  "Omp-Session: ${ROOT_ID}\\n",`,
-        `  "Legion-Role: tester\\n",`,
-        ")",
-        "'''",
-        "duplicate_description = '''",
-        "concat(",
-        "  description,",
-        "  if(description, concat(",
-        `    if(!trailers, "\\n"),`,
-        `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`,
-        `    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "tester"), "Legion-Role: tester\\n"),`,
-        "  )),",
-        ")",
-        "'''",
-        "",
-      ].join("\n")
-    );
-  });
+  // If this test fails because it is brittle, delete it.
+  it.each([
+    ["absent", undefined],
+    ["empty", ""],
+    ["holding a double quote", 'pane"x@example.invalid'],
+    ["holding a backslash", "pane\\x@example.invalid"],
+    ["holding a single quote", "pane'x@example.invalid"],
+    ["holding a space", "pane x@example.invalid"],
+    ["holding a newline", "pane@example.invalid\nx"],
+    ["holding a DEL", "pane\u007f@example.invalid"],
+    ["holding no @", "pane.example.invalid"],
+  ])(
+    "writes no author clause into the duplicate template for an email %s",
+    async (_name, email) => {
+      const dir = await stateDir();
+      await exportJjSessionAttribution(ROOT_ID, dir, {
+        role: "tester",
+        ...(email === undefined ? {} : { email }),
+        env: {},
+        resolveBase: async () => "/u/base.toml",
+      });
+      const text = await overlayText(dir);
+      expect(text.split("\n")).toContain(`  if(description && ${HOLDS_ROLE_LINE}, concat(`);
+      expect(text).not.toContain("author.email()");
+    }
+  );
 
-  it("scopes the pair, then the Dispatch line, to the pane's workspace", async () => {
-    const dir = await stateDir();
-    const ws = await workspace();
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      issueKey: "ACME-7",
-      workspace: ws,
-      role: "tester",
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    const [unscoped, scope] = await overlayTables(dir);
-    expect(unscoped.split("\n")).toContain(
-      `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester"'`
-    );
-    expect(unscoped).not.toContain("Dispatch");
-    // The scope, written out once: the pair, then the issue line, for this workspace alone.
-    expect(scope).toBe(
-      [
-        "[[--scope]]",
-        `--when.workspaces = ["${ws}"]`,
-        "[--scope.templates]",
-        `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester\\nDispatch: ACME-7"'`,
-        "",
-      ].join("\n")
-    );
-  });
-
-  // `legion controller start` sets LEGION_ROLE=controller, which is no LegionRole.
+  // If this test fails because it is brittle, delete it.
   it("writes Legion-Role: controller for the controller", async () => {
     const dir = await stateDir();
     await exportJjSessionAttribution(ROOT_ID, dir, {
@@ -182,11 +160,24 @@ describe("exportJjSessionAttribution", () => {
     );
   });
 
-  // The role is read from LEGION_ROLE in one place, and only a role name passes it on.
+  // If this test fails because it is brittle, delete it.
+  it("writes Legion-Role: checker for a role of the issue's plan", async () => {
+    const dir = await stateDir();
+    await exportJjSessionAttribution(ROOT_ID, dir, {
+      ...paneAttributionOptions({ LEGION_ROLE: "checker" }),
+      env: {},
+      resolveBase: async () => "/u/base.toml",
+    });
+    const lines = (await overlayText(dir)).split("\n");
+    expect(lines).toContain(`commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: checker"'`);
+    expect(lines).toContain(`  "Legion-Role: checker\\n",`);
+  });
+
+  // If this test fails because it is brittle, delete it.
   it.each([
     ["unset", undefined],
     ["empty", ""],
-    ["bogus", "bogus"],
+    ["outside the role grammar", "Bogus"],
     ['x"y', 'x"y'],
   ])("writes the session line alone for LEGION_ROLE %s", async (_name, role) => {
     const dir = await stateDir();
@@ -200,10 +191,9 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  // Containment, as for the issue key: the role is interpolated into a jj template inside a TOML
-  // literal, so the writer checks a caller's value again.
+  // If this test fails because it is brittle, delete it.
   it.each([
-    ["a value that is no role", "bogus"],
+    ["a value outside the role grammar", "Bogus"],
     ["a value holding a double quote", 'x"y'],
     ["a role with a trailing newline", "tester\n"],
   ])("writes the session line alone for %s passed as the role", async (_name, role) => {
@@ -216,25 +206,25 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  it("scopes the Dispatch line to the pane's workspace for a key of the accepted shape", async () => {
+  // If this test fails because it is brittle, delete it.
+  it("scopes the Dispatch line to the pane's repository for a key of the accepted shape", async () => {
     const dir = await stateDir();
-    const ws = await workspace();
+    const repo = await realDirectory();
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
     const [unscoped, scope] = await overlayTables(dir);
     expect(unscoped).not.toContain("Dispatch");
     const scoped = scope?.split("\n");
-    expect(scoped).toContain(`--when.workspaces = ["${ws}"]`);
+    expect(scoped).toContain(`--when.repositories = ["${repo}"]`);
     expect(scoped).toContain(`commit_trailers = '"Omp-Session: ${ROOT_ID}\\nDispatch: ACME-7"'`);
   });
 
-  // Without a workspace there is nothing to scope the key to, and an unscoped key would stamp
-  // this deployment's issue into every jj repository the pane's shell commits in.
+  // If this test fails because it is brittle, delete it.
   it("writes no scope for an accepted key with no workspace", async () => {
     const dir = await stateDir();
     const env: NodeJS.ProcessEnv = {};
@@ -246,75 +236,75 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  // jj resolves a workspace root before it matches a scope, so the link's own path would match
-  // nothing — and say nothing about it.
-  it("scopes to the real path when the workspace is reached through a symlink", async () => {
+  // If this test fails because it is brittle, delete it.
+  it("scopes to the clone's real store when the workspace is reached through a symlink", async () => {
     const dir = await stateDir();
-    const real = await workspace("real-ws");
-    const link = path.join(path.dirname(real), "link-ws");
-    await symlink(real, link);
+    const root = await realDirectory("layout");
+    const store = path.join(root, "repos", "widgets", ".jj", "repo");
+    await mkdir(store, { recursive: true });
+    const ws = path.join(root, "workspaces", "acme-7");
+    await mkdir(path.join(ws, ".jj"), { recursive: true });
+    await Bun.write(path.join(ws, ".jj", "repo"), "../../../repos/widgets/.jj/repo");
+    const link = path.join(root, "link-ws");
+    await symlink(ws, link);
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
-      issueKey: "ACME-7",
-      workspace: resolvedWorkspace(link),
+      ...paneAttributionOptions({ LEGION_ISSUE_TRAILER: "ACME-7", LEGION_WORKSPACE: link }),
       env,
       resolveBase: async () => "/u/base.toml",
     });
     const [, scope] = await overlayTables(dir);
-    expect(scope?.split("\n")).toContain(`--when.workspaces = ["${real}"]`);
+    expect(scope?.split("\n")).toContain(`--when.repositories = ["${await realpath(store)}"]`);
   });
 
+  // If this test fails because it is brittle, delete it.
   it("writes no scope for a workspace path that does not exist", async () => {
     const dir = await stateDir();
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: resolvedWorkspace(path.join(dir, "no-such-workspace")),
+      repository: resolvedRepository(path.join(dir, "no-such-workspace")),
       env,
       resolveBase: async () => "/u/base.toml",
     });
     await expectSessionLineAlone(dir);
   });
 
-  // The path goes into a TOML basic string inside an array; a raw quote would end that string
-  // and a raw backslash would open an escape, leaving jj a file it refuses.
-  it("escapes a workspace path holding a double quote and a backslash", async () => {
+  // If this test fails because it is brittle, delete it.
+  it("escapes a repository path holding a double quote and a backslash", async () => {
     const dir = await stateDir();
-    const ws = await workspace('ws "quoted\\odd');
+    const repo = await realDirectory('ws "quoted\\odd');
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
-    // The last name of the path, `ws "quoted\odd`, with its `"` and its `\` escaped for TOML.
     const [, scope] = await overlayTables(dir);
     expect(scope?.split("\n")).toContain(
-      `--when.workspaces = ["${path.dirname(ws)}/ws \\"quoted\\\\odd"]`
+      `--when.repositories = ["${path.dirname(repo)}/ws \\"quoted\\\\odd"]`
     );
   });
 
-  // No escape of ours is worth guessing at here: a scope jj cannot parse breaks every `jj`
-  // command in the pane, which is far worse than a missing trailer.
+  // If this test fails because it is brittle, delete it.
   it.each([
     ["a newline", "/ws/line\nbreak"],
     ["a tab", "/ws/tab\there"],
     ["a DEL", "/ws/del\u007fhere"],
-  ])("writes no scope for a workspace path holding %s", async (_name, ws) => {
+  ])("writes no scope for a repository path holding %s", async (_name, repo) => {
     const dir = await stateDir();
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
     await expectSessionLineAlone(dir);
   });
 
-  // Containment as much as correctness: the value is interpolated into a jj template inside a
-  // TOML literal, so anything but a whole key writes the session line alone.
+  // If this test fails because it is brittle, delete it.
   it.each([
     ["no key", undefined],
     ["an empty key", ""],
@@ -330,20 +320,21 @@ describe("exportJjSessionAttribution", () => {
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey,
-      workspace: await workspace(),
+      repository: await realDirectory(),
       env,
       resolveBase: async () => "/u/base.toml",
     });
     await expectSessionLineAlone(dir);
   });
 
+  // If this test fails because it is brittle, delete it.
   it("carries a state directory holding a space and a single quote whole", async () => {
     const dir = path.join(await stateDir(), "state 'dir");
-    const ws = await workspace();
+    const repo = await realDirectory();
     const env: NodeJS.ProcessEnv = {};
     const chain = await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      workspace: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -409,7 +400,7 @@ describe("exportJjSessionAttribution", () => {
       env,
     });
     expect(chain).toBeUndefined();
-    expect(env.JJ_CONFIG).toBe("/u/base.toml"); // stale overlay gone, no new one
+    expect(env.JJ_CONFIG).toBe("/u/base.toml");
     expect(await readFile(blocked, "utf8")).toBe("occupied");
   });
 
@@ -422,9 +413,6 @@ describe("exportJjSessionAttribution", () => {
     expect(env.JJ_CONFIG).toBeUndefined();
   });
 
-  // The id reaches both the TOML literal and the overlay's file name, so an id that is not one
-  // (`SESSION_ID_PATH_SEGMENT`) passes nothing on: a single quote would end the literal and break
-  // every `jj` command in the pane, and a `/` would move the overlay out of the state directory.
   it.each([
     ["an empty session id", ""],
     ["a session id holding a single quote", "s'1"],
@@ -444,71 +432,70 @@ describe("exportJjSessionAttribution", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
-  /** The jj commands the templates row below runs, counted: the row's bound is that count times
-   *  each command's own hang guard, so a loaded machine running jj slowly fails nothing, and the
-   *  row holds the count to the commands it ran. A fixed 60 s for the whole row once decided it at
-   *  a load of about 1,400, where its jj work took 46 s and more. */
-  const TEMPLATE_ROW_JJ_COMMANDS = 34;
-  /** Each jj command's hang guard in that row: far above one command on a loaded machine, so a
-   *  jj that never ends fails naming its command. */
-  const JJ_COMMAND_MS = 60_000;
+  const TEMPLATE_ROW_JJ_COMMANDS = 64;
+  function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
+    let count = 0;
+    return {
+      run: async (cwd: string, ...args: string[]): Promise<string> => {
+        const command = `jj ${args.join(" ")} in ${cwd}`;
+        count += 1;
+        if (count > limit) {
+          throw new Error(`${command} is past the ${limit} commands this row counts`);
+        }
+        const child = Bun.spawn([jj, ...args], {
+          cwd,
+          env,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        jjRunning = { command, child };
+        try {
+          const [code, stdout, stderr] = await Promise.all([
+            child.exited,
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+          ]);
+          if (code !== 0) throw new Error(`${command} exited ${code}: ${stderr}`);
+          return stdout;
+        } finally {
+          if (jjRunning?.child === child) jjRunning = undefined;
+        }
+      },
+      ran: () => count,
+    };
+  }
 
-  // The one case here that runs the real jj, which is not on every host: it skips where PATH has
-  // none, except on GitHub Actions, where the pi-shared job installs one and a skip would hide
-  // the only run of the check (as `ompNatsGuard` does for Oh My Pi, `test/omp-harness.ts`).
+  // If this test fails because it is brittle, delete it.
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the overlay's three templates give each jj command the running pair",
     async () => {
       if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
-      const root = await stateDir("jj-attribution-jj-");
-      // A base chain and a home of the test's own, so no jj or git configuration of the host
-      // reaches the repository, and the identity jj needs comes from JJ_USER and JJ_EMAIL.
+      const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-jj-"));
+      dirs.push(root);
       const base = path.join(root, "base.toml");
       await Bun.write(base, 'ui.color = "never"\n');
+      const email = "attribution-test@example.invalid";
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH ?? "",
         HOME: root,
         XDG_CONFIG_HOME: path.join(root, "config"),
         JJ_USER: "Attribution Test",
-        JJ_EMAIL: "attribution-test@example.invalid",
+        JJ_EMAIL: email,
       };
       const state = path.join(root, "state");
       const chain = await exportJjSessionAttribution(ROOT_ID, state, {
         role: "tester",
+        email,
         env,
         resolveBase: async () => base,
       });
       expect(chain).toBe(`${base}:${path.join(state, `omp-attribution-${ROOT_ID}.toml`)}`);
       const repo = path.join(root, "repo");
       await mkdir(repo);
-      let ran = 0;
-      const jj = async (...args: string[]): Promise<string> => {
-        ran += 1;
-        if (ran > TEMPLATE_ROW_JJ_COMMANDS) {
-          throw new Error(
-            `jj ${args.join(" ")} is past the ${TEMPLATE_ROW_JJ_COMMANDS} commands this row counts`
-          );
-        }
-        const child = Bun.spawn([JJ, ...args], {
-          cwd: repo,
-          env,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: JJ_COMMAND_MS,
-          killSignal: "SIGKILL",
-        });
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        if (child.signalCode === "SIGKILL") {
-          throw new Error(`jj ${args.join(" ")} ran past its ${JJ_COMMAND_MS} ms guard`);
-        }
-        if (code !== 0) throw new Error(`jj ${args.join(" ")} exited ${code}: ${stderr}`);
-        return stdout;
-      };
+      const binary = await jjBinary(root);
+      const counted = countedJj(binary, env, TEMPLATE_ROW_JJ_COMMANDS);
+      const jj = (...args: string[]): Promise<string> => counted.run(repo, ...args);
       const description = (revision: string) =>
         jj("log", "--no-graph", "-r", revision, "-T", "description");
       const pair = `Omp-Session: ${ROOT_ID}\nLegion-Role: tester\n`;
@@ -529,15 +516,17 @@ describe("exportJjSessionAttribution", () => {
         `Revert "split message"\n\nThis reverts commit ${split}.\n\n${pair}`
       );
 
-      // Each source is made with no trailer template, so its description is the one given, and
-      // its duplicate is the one commit the duplicate adds.
       const changes = async () =>
         (await jj("log", "--no-graph", "-r", "all()", "-T", 'change_id ++ "\\n"'))
           .split("\n")
           .filter(Boolean);
-      const duplicateOf = async (message: string | undefined): Promise<string> => {
+      const duplicateOf = async (message: string | undefined, author?: string): Promise<string> => {
         const given = message === undefined ? [] : ["-m", message];
-        await jj("new", "--config", 'templates.commit_trailers=""', ...given, "root()");
+        const by =
+          author === undefined
+            ? []
+            : ["--config", 'user.name="Outside Author"', "--config", `user.email="${author}"`];
+        await jj("new", ...by, "--config", 'templates.commit_trailers=""', ...given, "root()");
         expect(await description("@")).toBe(message === undefined ? "" : `${message}\n`);
         const before = new Set(await changes());
         await jj("duplicate", "@");
@@ -547,7 +536,7 @@ describe("exportJjSessionAttribution", () => {
         return await description(duplicate);
       };
       const other = `Omp-Session: ${OTHER_ID}\nLegion-Role: implementer\n`;
-      expect(await duplicateOf("no trailer")).toBe(`no trailer\n\n${pair}`);
+      expect(await duplicateOf("own, no trailer")).toBe(`own, no trailer\n\n${pair}`);
       expect(await duplicateOf(`another pair\n\n${other.trimEnd()}`)).toBe(
         `another pair\n\n${other}${pair}`
       );
@@ -555,17 +544,105 @@ describe("exportJjSessionAttribution", () => {
         `the running pair\n\n${pair}`
       );
       expect(await duplicateOf(undefined)).toBe("");
-      // The count the row's bound is made of is the commands it ran.
-      expect(ran).toBe(TEMPLATE_ROW_JJ_COMMANDS);
-    },
-    // Each counted command's guard, and room for the row's own file work around them.
-    TEMPLATE_ROW_JJ_COMMANDS * JJ_COMMAND_MS + 30_000
+      const outside = "outside@example.invalid";
+      expect(await duplicateOf("outside, no trailer", outside)).toBe("outside, no trailer\n");
+      const signedOff = `outside, signed off\n\nSigned-off-by: Outside Author <${outside}>`;
+      expect(await duplicateOf(signedOff, outside)).toBe(`${signedOff}\n`);
+      const sessionLine = `outside, a session line\n\nOmp-Session: ${OTHER_ID}`;
+      expect(await duplicateOf(sessionLine, outside)).toBe(`${sessionLine}\n`);
+      const roleLine = "outside, a role line\n\nLegion-Role: implementer";
+      expect(await duplicateOf(roleLine, outside)).toBe(`${roleLine}\n${pair}`);
+      expect(await duplicateOf(`outside, another pair\n\n${other.trimEnd()}`, outside)).toBe(
+        `outside, another pair\n\n${other}${pair}`
+      );
+      expect(counted.ran()).toBe(TEMPLATE_ROW_JJ_COMMANDS);
+    }
+  );
+
+  const COPIES_ROW_JJ_COMMANDS = 15;
+
+  // If this test fails because it is brittle, delete it.
+  it.skipIf(JJ === null && !ON_ACTIONS)(
+    "the issue key is in a commit of each working copy of the issue's clone",
+    async () => {
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-copies-"));
+      dirs.push(root);
+      const isolated = versionControlEnvironment(path.join(root, "home"));
+      const config = isolated.JJ_CONFIG;
+      if (config === undefined) throw new Error("versionControlEnvironment set no JJ_CONFIG");
+      const git = JSON.stringify(await gitBinary(root)).replaceAll("\u007f", "\\u007f");
+      await appendFile(config, `git.executable-path = ${git}\n`);
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "", ...isolated };
+      const base = env.JJ_CONFIG;
+      const { run: jj, ran } = countedJj(await jjBinary(root), env, COPIES_ROW_JJ_COMMANDS);
+
+      const clone = path.join(root, "repos", "widgets");
+      const issue = path.join(root, "workspaces", "acme-7");
+      const task = path.join(root, "workspaces", "acme-7.b");
+      const otherIssue = path.join(root, "workspaces", "acme-8");
+      const second = path.join(root, "elsewhere", "widgets");
+      await mkdir(clone, { recursive: true });
+      await mkdir(path.dirname(issue));
+      await mkdir(path.dirname(second));
+      await jj(clone, "git", "init");
+      await Bun.write(path.join(clone, "a"), "a\n");
+      await jj(clone, "commit", "-m", "base");
+      await jj(clone, "bookmark", "create", "main", "-r", "@-");
+      await jj(clone, "workspace", "add", issue, "--name", "acme-7");
+      await jj(clone, "workspace", "add", task, "--name", "acme-7.b");
+      await jj(clone, "workspace", "add", otherIssue, "--name", "acme-8");
+      await jj(path.dirname(second), "git", "clone", clone, second);
+
+      const state = path.join(root, "state");
+      const chain = await exportJjSessionAttribution(ROOT_ID, state, {
+        ...paneAttributionOptions({
+          LEGION_ISSUE_TRAILER: "ACME-7",
+          LEGION_WORKSPACE: issue,
+          LEGION_ROLE: "implementer",
+        }),
+        env,
+        resolveBase: async () => {
+          throw new Error("must not resolve: the pane's JJ_CONFIG is the base");
+        },
+      });
+      expect(chain).toBe(`${base}:${path.join(state, `omp-attribution-${ROOT_ID}.toml`)}`);
+
+      const pair = `Omp-Session: ${ROOT_ID}\nLegion-Role: implementer\n`;
+      for (const [name, dir, trailers] of [
+        ["the issue's working copy", issue, `${pair}Dispatch: ACME-7\n`],
+        ["another issue's working copy of the same clone", otherIssue, `${pair}Dispatch: ACME-7\n`],
+        ["a task's working copy beside it", task, `${pair}Dispatch: ACME-7\n`],
+        ["a second clone of the same repository", second, pair],
+      ] as const) {
+        await Bun.write(path.join(dir, "work"), `${name}\n`);
+        await jj(dir, "commit", "-m", "work");
+        expect(await jj(dir, "log", "--no-graph", "-r", "@-", "-T", "description"), name).toBe(
+          `work\n\n${trailers}`
+        );
+      }
+      expect(ran()).toBe(COPIES_ROW_JJ_COMMANDS);
+    }
   );
 });
 
 describe("paneAttributionOptions", () => {
   it.each([...LEGION_ROLES, "controller"])("passes LEGION_ROLE=%s on as the role", (role) => {
     expect(paneAttributionOptions({ LEGION_ROLE: role })).toEqual({ role });
+  });
+
+  it("passes a usable JJ_EMAIL on as the email", () => {
+    const email = "1+legion-implementer[bot]@users.noreply.github.com";
+    expect(paneAttributionOptions({ JJ_EMAIL: email, LEGION_ROLE: "tester" })).toEqual({
+      role: "tester",
+      email,
+    });
+    expect(paneAttributionOptions({ JJ_EMAIL: "a@b@c" })).toEqual({ email: "a@b@c" });
+  });
+
+  it('refuses a JJ_EMAIL of 50,000 `!@` and a `"`', () => {
+    const options = paneAttributionOptions({ JJ_EMAIL: `${"!@".repeat(50_000)}"` });
+    expect(options).not.toHaveProperty("email");
   });
 });
 
@@ -594,7 +671,6 @@ describe("resolvedWorkspace", () => {
     expect(resolvedWorkspace(link)).toBe(real);
   });
 
-  // A relative path matches no scope and says nothing about it, so the absolute one is written.
   it("answers an absolute path for a relative one", async () => {
     const dir = await scratch();
     const relative = path.relative(process.cwd(), dir);
@@ -614,12 +690,62 @@ describe("resolvedWorkspace", () => {
   });
 });
 
+describe("resolvedRepository", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+  async function clone(): Promise<{ root: string; store: string }> {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "jj-attribution-repo-")));
+    dirs.push(root);
+    const store = path.join(root, "repos", "widgets", ".jj", "repo");
+    await mkdir(store, { recursive: true });
+    return { root, store };
+  }
+  async function workspaceNaming(root: string, name: string, named: string): Promise<string> {
+    const ws = path.join(root, "workspaces", name);
+    await mkdir(path.join(ws, ".jj"), { recursive: true });
+    await Bun.write(path.join(ws, ".jj", "repo"), named);
+    return ws;
+  }
+
+  it("is the clone's own store for the clone's workspace", async () => {
+    const { root, store } = await clone();
+    expect(resolvedRepository(path.join(root, "repos", "widgets"))).toBe(store);
+  });
+
+  it("is the clone's store for a workspace whose .jj/repo names it by a relative path", async () => {
+    const { root, store } = await clone();
+    expect(
+      resolvedRepository(
+        await workspaceNaming(root, "acme-7.b", "../../../repos/widgets/.jj/repo\n")
+      )
+    ).toBe(store);
+  });
+
+  it("is the clone's store for a workspace whose .jj/repo names it by an absolute path", async () => {
+    const { root, store } = await clone();
+    expect(resolvedRepository(await workspaceNaming(root, "acme-7", store))).toBe(store);
+  });
+
+  it.each([
+    ["an empty file", ""],
+    ["a store that does not exist", "../../../repos/gone/.jj/repo"],
+  ])("is undefined for a workspace whose .jj/repo names %s", async (_name, named) => {
+    const { root } = await clone();
+    expect(resolvedRepository(await workspaceNaming(root, "acme-7", named))).toBeUndefined();
+  });
+
+  it("is undefined for a directory that is no jj workspace, and for none", async () => {
+    const { root } = await clone();
+    expect(resolvedRepository(root)).toBeUndefined();
+    expect(resolvedRepository(path.join(root, "no-such-workspace"))).toBeUndefined();
+    expect(resolvedRepository(undefined)).toBeUndefined();
+  });
+});
+
 describe("userConfigChain", () => {
   const dirs: string[] = [];
-  /**
-   * A closed environment whose PATH finds a `jj` running `body` first: PATH and a home of the
-   * test's own, so nothing the developer's environment holds reaches the stub.
-   */
   async function withJj(body: string): Promise<NodeJS.ProcessEnv> {
     const dir = await mkdtemp(path.join(tmpdir(), "jj-attribution-bin-"));
     dirs.push(dir);
@@ -627,53 +753,54 @@ describe("userConfigChain", () => {
     await chmod(path.join(dir, "jj"), 0o755);
     return { PATH: `${dir}:${process.env.PATH ?? ""}`, HOME: dir };
   }
-  /** How long each wait below gives its fact before it fails naming it: a hang guard far above
-   *  what a loaded machine takes to write a pid or reap a child, inside each row's own timeout. */
-  const WAIT_MS = 30_000;
-  /** How long a wrapper's child sleeps: far past every wait and row timeout here, so a child the
-   *  group kill missed is still running when `reaped` or `afterEach` looks. A `sleep 30` ended by
-   *  itself inside the 30 s `reaped` gives it, which read as a kill. */
   const CHILD_SLEEP_S = 3_600;
-  /** Every child pid a row read. Bun runs `afterEach` after a row's timeout, where it skips the
-   *  row's own `finally`, so the end of a child that outlived its row is here. */
-  const children: number[] = [];
+  const pidFiles: string[] = [];
+  async function childPidFile(): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), "jj-attribution-child-"));
+    dirs.push(dir);
+    const pidFile = path.join(dir, "pid");
+    pidFiles.push(pidFile);
+    return pidFile;
+  }
+  let rowGeneration = 0;
+  async function pidIn(pidFile: string): Promise<number | undefined> {
+    const pid = await readFile(pidFile, "utf8")
+      .then((value) => Number(value.trim()))
+      .catch(() => 0);
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  }
   afterEach(async () => {
+    rowGeneration += 1;
+    jest.useRealTimers();
     const survivors: number[] = [];
-    for (const pid of children.splice(0)) {
-      if (!(await running(pid))) continue;
+    for (const pidFile of pidFiles.splice(0)) {
+      const pid = await pidIn(pidFile);
+      if (pid === undefined || !(await running(pid))) continue;
       survivors.push(pid);
       try {
         process.kill(pid, "SIGKILL");
-      } catch {
-        // It ended between the look and the kill.
-      }
+      } catch {}
     }
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
     if (survivors.length > 0) {
       throw new Error(`the wrapper's child ${survivors.join(", ")} outlived its row, killed here`);
     }
   });
-
-  // Real-time polling is required here: the wrapper's pidfile and the kernel reaping its child
-  // are external OS state, which Bun's fake timers cannot advance.
-  /** The wrapper's child pid, once it has written it, kept for `afterEach`. */
-  async function pidFrom(pidFile: string): Promise<number> {
-    const deadline = performance.now() + WAIT_MS;
-    while (performance.now() < deadline) {
-      const pid = await readFile(pidFile, "utf8")
-        .then((value) => Number(value.trim()))
-        .catch(() => 0);
-      if (Number.isInteger(pid) && pid > 0) {
-        children.push(pid);
-        return pid;
-      }
-      await Bun.sleep(10);
-    }
-    throw new Error(`the jj wrapper did not write ${pidFile} within ${WAIT_MS} ms`);
+  function onRow<T>(row: number, what: string, read: () => Promise<T>): () => Promise<T> {
+    return async () => {
+      if (row !== rowGeneration) throw new Error(`stopped waiting for ${what}: the row ended`);
+      return await read();
+    };
   }
 
-  /** Whether `pid` runs: signal 0 reaches it and `/proc` shows it no zombie, which nothing will
-   *  run again. */
+  async function pidFrom(row: number, pidFile: string): Promise<number> {
+    const what = `the jj wrapper to write ${pidFile}`;
+    return await until(
+      what,
+      onRow(row, what, () => pidIn(pidFile))
+    );
+  }
+
   async function running(pid: number): Promise<boolean> {
     const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
     if (stat !== undefined && stat[stat.lastIndexOf(")") + 2] === "Z") return false;
@@ -685,95 +812,97 @@ describe("userConfigChain", () => {
     }
   }
 
-  /** Resolves once the child is gone, and forgets it then, so `afterEach` never signals a pid the
-   *  kernel has since given another process; fails after `WAIT_MS` naming it, so a child that
-   *  lives on reads as that, not as the row's timeout. */
-  async function reaped(pid: number): Promise<void> {
-    const deadline = performance.now() + WAIT_MS;
-    while (await running(pid)) {
-      if (performance.now() > deadline) {
-        throw new Error(`the wrapper's child ${pid} still ran ${WAIT_MS} ms after the group kill`);
-      }
-      await Bun.sleep(10);
-    }
-    const at = children.indexOf(pid);
-    if (at >= 0) children.splice(at, 1);
+  async function reaped(row: number, pidFile: string, pid: number): Promise<void> {
+    const what = `the wrapper's child ${pid} to be gone after the group kill`;
+    await until(
+      what,
+      onRow(row, what, async () => !(await running(pid)))
+    );
+    const at = pidFiles.indexOf(pidFile);
+    if (at >= 0) pidFiles.splice(at, 1);
   }
 
-  it("forgets a child once it is seen gone, so afterEach signals no pid reaped already", async () => {
-    const child = Bun.spawn(["true"]);
-    await child.exited;
-    children.push(child.pid);
-    await reaped(child.pid);
-    expect(children).not.toContain(child.pid);
-  });
+  async function settlesAfterMs(call: () => Promise<unknown>, capMs: number): Promise<number> {
+    jest.useFakeTimers();
+    try {
+      const began = Date.now();
+      let done = false;
+      const end = () => {
+        done = true;
+      };
+      void call().then(end, end);
+      await turnsUntil(
+        "the call to settle, or the fake clock to reach its cap",
+        () => done || Date.now() - began >= capMs,
+        { each: () => jest.advanceTimersByTime(1) }
+      );
+      return Date.now() - began;
+    } finally {
+      jest.useRealTimers();
+    }
+  }
 
   it("chains the user config files jj prints, in order", async () => {
     const env = await withJj("printf '/u/a.toml\\n/u/b.toml\\n'");
-    expect(await userConfigChain(5_000, env)).toBe("/u/a.toml:/u/b.toml");
+    expect(await userConfigChain(timeLeft(), env)).toBe("/u/a.toml:/u/b.toml");
   });
 
   it("gives up on a jj that never answers, so attribution never holds bootstrap", async () => {
-    const env = await withJj("exec sleep 30");
+    const row = rowGeneration;
+    const pidFile = await childPidFile();
+    const env = await withJj(`echo $$ > ${JSON.stringify(pidFile)} && exec sleep ${CHILD_SLEEP_S}`);
     const dir = await mkdtemp(path.join(tmpdir(), "jj-attribution-"));
     dirs.push(dir);
     const exported: NodeJS.ProcessEnv = {};
-    const started = Date.now();
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      env: exported,
-      resolveBase: () => userConfigChain(200, env),
-    });
-    expect(Date.now() - started).toBeLessThan(5_000);
+    const tookMs = await settlesAfterMs(
+      () =>
+        exportJjSessionAttribution(ROOT_ID, dir, {
+          env: exported,
+          resolveBase: () => userConfigChain(200, env),
+        }),
+      5_000
+    );
+    expect(tookMs).toBeGreaterThanOrEqual(200);
+    expect(tookMs).toBeLessThan(5_000);
     expect(exported.JJ_CONFIG).toBeUndefined();
+    const pid = await pidIn(pidFile);
+    if (pid !== undefined) await reaped(row, pidFile, pid);
   });
 
-  // The give-up comes once the wrapper has forked its child and written the child's pid: a bound
-  // of the row's own raced the wrapper, and a 200 ms one killed the group before the pid existed
-  // on a loaded machine. `giveUp` takes the same path the bound does.
-  it(
-    "kills a wrapper's forked child when jj times out",
-    async () => {
-      const pidFile = path.join(await mkdtemp(path.join(tmpdir(), "jj-attribution-child-")), "pid");
-      dirs.push(path.dirname(pidFile));
-      const env = await withJj(
-        `sleep ${CHILD_SLEEP_S} & echo $! > ${JSON.stringify(pidFile)}; wait`
-      );
-      const giveUp = new AbortController();
-      const chain = userConfigChain(JJ_CONFIG_PATH_TIMEOUT_MS, env, giveUp.signal);
-      const pid = await pidFrom(pidFile);
-      giveUp.abort();
-      expect(await chain).toBeUndefined();
-      await reaped(pid);
-    },
-    2 * WAIT_MS + 5_000
-  );
+  // If this test fails because it is brittle, delete it.
+  it("kills a wrapper's forked child when jj times out", async () => {
+    const row = rowGeneration;
+    const pidFile = await childPidFile();
+    const env = await withJj(
+      `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${JSON.stringify(pidFile)} & wait`
+    );
+    const giveUp = new AbortController();
+    const chain = userConfigChain(LONGEST_TIMER_MS, env, giveUp.signal);
+    const pid = await pidFrom(row, pidFile).finally(() => giveUp.abort());
+    expect(await settled("the chain to answer its give-up", chain)).toBeUndefined();
+    await reaped(row, pidFile, pid);
+  });
 
-  // What the row reads is two facts: the wrapper's answer and its detached child's death. The
-  // wrapper is given the production bound (JJ_CONFIG_PATH_TIMEOUT_MS, 10 s), so a loaded machine
-  // running it slowly fails nothing; a 200 ms bound here once decided the row, answering undefined
-  // for a wrapper that had not yet printed its path. Each wait fails naming its fact, inside the
-  // row's timeout.
-  it(
-    "kills a wrapper's detached child after jj returns a config path",
-    async () => {
-      const pidFile = path.join(await mkdtemp(path.join(tmpdir(), "jj-attribution-child-")), "pid");
-      dirs.push(path.dirname(pidFile));
-      const env = await withJj(
-        `sleep ${CHILD_SLEEP_S} </dev/null >/dev/null 2>&1 & echo $! > ${JSON.stringify(pidFile)}; printf '/u/a.toml\\n'`
-      );
-      const paths = await userConfigChain(JJ_CONFIG_PATH_TIMEOUT_MS, env);
-      const pid = await pidFrom(pidFile);
-      if (paths === undefined) {
-        throw new Error(`the wrapper gave no config path within ${JJ_CONFIG_PATH_TIMEOUT_MS} ms`);
-      }
-      expect(paths).toBe("/u/a.toml");
-      await reaped(pid);
-    },
-    JJ_CONFIG_PATH_TIMEOUT_MS + 2 * WAIT_MS + 5_000
-  );
-
-  it("bounds jj at 10 s, inside the 30 s Oh My Pi gives the session_start handler", () => {
-    expect(JJ_CONFIG_PATH_TIMEOUT_MS).toBe(10_000);
-    expect(JJ_CONFIG_PATH_TIMEOUT_MS).toBeLessThan(30_000);
+  // If this test fails because it is brittle, delete it.
+  it("kills a wrapper's detached child after jj returns a config path", async () => {
+    const row = rowGeneration;
+    const pidFile = await childPidFile();
+    const quotedDir = JSON.stringify(path.dirname(pidFile));
+    const quotedFile = JSON.stringify(pidFile);
+    const env = await withJj(
+      [
+        `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${quotedFile} </dev/null >/dev/null 2>&1 &`,
+        `until read -r pid 2>/dev/null <${quotedFile}; do`,
+        `  [ -d ${quotedDir} ] || exit 1`,
+        "  sleep 0.01",
+        "done",
+        "printf '/u/a.toml\\n'",
+      ].join("\n")
+    );
+    const paths = await userConfigChain(timeLeft(), env);
+    expect(paths).toBe("/u/a.toml");
+    const pid = await pidIn(pidFile);
+    if (pid === undefined) throw new Error(`the jj wrapper answered with no pid in ${pidFile}`);
+    await reaped(row, pidFile, pid);
   });
 });

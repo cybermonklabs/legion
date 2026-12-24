@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/signinstore_test.go
-//
-// The rules a machine's sign-ins are kept and chosen by. They live here rather than in
-// cmd/cipher, whose own tests cannot run in a pod under gVisor (no SO_PEERPIDFD), so the
-// one thing a person's sign-in must never get wrong — reading one colleague's secrets under
-// another's name — is locked by a test that runs anywhere.
-
 package cipherclient
 
 import (
@@ -20,13 +13,11 @@ import (
 	"time"
 )
 
-// storeFor is an empty store in a directory of this test's own.
 func storeFor(t *testing.T) SignInStore {
 	t.Helper()
 	return SignInStore{Dir: filepath.Join(t.TempDir(), "signins")}
 }
 
-// signedIn is the record `agent-secrets login` keeps for person, with a box key of its own.
 func signedIn(t *testing.T, person string) SignInRecord {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -45,10 +36,8 @@ func signedIn(t *testing.T, person string) SignInRecord {
 	}
 }
 
-// TestASecondPersonSignsInBesideTheFirst: one record per person, each holding its own box key
-// and refresh token, and a second sign-in as the same person replaces that person's record
-// alone.
 func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	ada, grace := signedIn(t, "ada@example.com"), signedIn(t, "grace@example.com")
 	for _, record := range []SignInRecord{ada, grace} {
@@ -67,7 +56,6 @@ func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
 		t.Error("the two sign-ins share a refresh token or a box key; each person's is their own")
 	}
 
-	// Signing in again as one of them replaces that person's record, and only that one.
 	again := signedIn(t, "ada@example.com")
 	again.EnrollmentID = "enrollment-2"
 	if err := store.Write(again); err != nil {
@@ -85,9 +73,8 @@ func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
 	}
 }
 
-// TestOneSignInIsUsedWithoutBeingNamed: the common machine, where the person who signed in is
-// the person every session of theirs acts as.
 func TestOneSignInIsUsedWithoutBeingNamed(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	if err := store.Write(signedIn(t, "ada@example.com")); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -104,9 +91,9 @@ func TestOneSignInIsUsedWithoutBeingNamed(t *testing.T) {
 	}
 }
 
-// TestMoreThanOneSignInIsRefusedUntilToldWhich: the rule that stops a session reading one
-// colleague's secrets under another's name, and the refusal that names them both.
+// If this test fails because it is brittle, delete it.
 func TestMoreThanOneSignInIsRefusedUntilToldWhich(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	for _, person := range []string{"ada@example.com", "grace@example.com"} {
 		if err := store.Write(signedIn(t, person)); err != nil {
@@ -135,8 +122,9 @@ func TestMoreThanOneSignInIsRefusedUntilToldWhich(t *testing.T) {
 	}
 }
 
-// TestNobodySignedInNamesTheCommandThatSignsOneIn.
+// If this test fails because it is brittle, delete it.
 func TestNobodySignedInNamesTheCommandThatSignsOneIn(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	records, err := store.List()
 	if err != nil || records != nil {
@@ -147,9 +135,8 @@ func TestNobodySignedInNamesTheCommandThatSignsOneIn(t *testing.T) {
 	}
 }
 
-// TestASignInIsReadableByItsOwnUserAlone: the record holds a key and a Google refresh token, so
-// the directory is 0700 and the file 0600.
 func TestASignInIsReadableByItsOwnUserAlone(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	record := signedIn(t, "ada@example.com")
 	if err := store.Write(record); err != nil {

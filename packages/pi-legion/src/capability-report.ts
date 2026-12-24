@@ -1,38 +1,15 @@
+import { chmodSync, closeSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { LegionCapabilityReportBody, LegionCapabilityRow } from "@legion/contracts/legion-api";
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors";
+import { withinBudget } from "@legion/pi-shared/daemon-client";
 
-/**
- * The six live capability rows a Legion session measures (LEGION-663): what the daemon's
- * `capabilities` table calls `subagents`, `web-search`, `mcp`, `repository-extensions`,
- * `dispatch-envoy-tools` and `github`. Each check proves the capability from inside the session,
- * the way the agent would use it: the `task` tool resolving the agents the role's prompts
- * dispatch, one real web search, the configured MCP servers connecting, the repository's own
- * extensions and skills loaded, the Envoy tools registered and `dispatch read` answering, and the
- * role's App login through `gh api graphql {viewer{login}}`.
- *
- * This module measures the rows; when a session measures them and sends them on a `claims/ready`
- * of its own is `./capability-schedule`'s — an idle tick of the session's own 5 s interval, never
- * its boot, which measures nothing (INFRA-927).
- *
- * The daemon renders the report and never refuses a session for it, so a failing check is a
- * failing row and never an error its caller has to handle: `measureCapabilities` never throws.
- * Every row's detail leaves cleaned (`cleanDetail`), since a check quotes upstream errors and the
- * report reaches the daemon's unauthenticated state route. Every collaborator a check needs is
- * behind `CapabilityHost`, so a test fakes it; `ompCapabilityHost()` is the production one.
- */
-
-/** The budget of one check; a check still pending at it is a failing row. */
 export const CAPABILITY_CHECK_TIMEOUT_MS = 8_000;
-/** The budget of the whole report; a row still pending at it is a failing row. */
-export const CAPABILITY_REPORT_TIMEOUT_MS = 10_000;
-/** The one query the web-search check runs, against a subject every provider answers. */
+const CAPABILITY_REPORT_TIMEOUT_MS = 10_000;
 export const WEB_SEARCH_PROBE_QUERY = "jujutsu version control";
 
-/** The Envoy tools `@sjawhar/pi-envoy` registers (`envoyToolSpecs` in
- * `@legion/envoy-client/tool-contract`): the ten `envoy_*` tools and `slack_post`, each of which
- * the dispatch-envoy-tools check expects among the session's active tools. */
 export const ENVOY_TOOL_NAMES = [
   "envoy_subscribe",
   "envoy_unsubscribe",
@@ -47,7 +24,6 @@ export const ENVOY_TOOL_NAMES = [
   "slack_post",
 ] as const;
 
-/** The live rows, in the daemon's table order (`internal/capabilities`, `Live()`). */
 export const LIVE_CAPABILITIES = [
   "subagents",
   "web-search",
@@ -59,84 +35,67 @@ export const LIVE_CAPABILITIES = [
 
 export type LiveCapability = (typeof LIVE_CAPABILITIES)[number];
 
-/** What one web search answered, as far as the check reads it. */
 export interface SearchQueryResult {
   readonly content?: readonly { readonly type: string; readonly text?: string }[];
   readonly details?: unknown;
 }
 
-/** The slice of Oh My Pi's MCP server manager the mcp check drives. */
 export interface MCPServerManager {
   waitForPendingConnections(): Promise<void>;
   getConnectionStatus(name: string): string;
   disconnectAll(): Promise<void>;
 }
 
-/** What a finished child command left: its exit code (null when a signal ended it), and both
- * streams in full. */
 export interface CommandResult {
   readonly code: number | null;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-/**
- * Every collaborator a check needs: Oh My Pi's own discovery and search functions, its settings,
- * and the two child commands. The production host (`ompCapabilityHost`) reaches each lazily; a
- * test fakes the whole object. Every member answers a promise, since the production ones load
- * their module first.
- */
+export interface RunOptions {
+  readonly cwd: string;
+  readonly signal: AbortSignal;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
 export interface CapabilityHost {
-  /** `discoverAgents(cwd)`: the task agents the `task` tool resolves in this workspace. */
   readonly discoverAgents: (
     cwd: string
   ) => Promise<{ readonly agents: readonly { readonly name: string }[] }>;
-  /** The `task.disabledAgents` setting (`cfgTaskDisabledAgents.get(settings)`). */
   readonly disabledAgents: () => Promise<readonly string[]>;
-  /** `runSearchQuery`: one web search through the session's configured provider. */
   readonly runSearchQuery: (
     args: { readonly query: string; readonly limit: number },
     options: { readonly sessionId?: string; readonly signal: AbortSignal }
   ) => Promise<SearchQueryResult>;
-  /** `loadAllMCPConfigs(cwd)`: every configured MCP server by name, and the file each came from. */
   readonly loadMCPConfigs: (cwd: string) => Promise<{
     readonly configs: Readonly<Record<string, unknown>>;
     readonly sources: Readonly<Record<string, { readonly path: string }>>;
   }>;
-  /** `discoverMCPServers(cwd)`: a manager connecting to every configured server, and the errors
-   * the connections raised. */
   readonly discoverMCPServers: (
     cwd: string
   ) => Promise<{ readonly manager: MCPServerManager; readonly errors: readonly unknown[] }>;
-  /** `discoverExtensionPaths([], cwd, disabled)`: the module path of every extension Oh My Pi
-   * would load for this workspace. */
   readonly discoverExtensionPaths: (cwd: string) => Promise<readonly string[]>;
-  /** `loadSkills({...skills settings, cwd, disabledExtensions})`: every skill it loads. */
   readonly loadSkills: (
     cwd: string
   ) => Promise<{ readonly skills: readonly { readonly filePath: string }[] }>;
-  /** One child command resolved on PATH, run in `cwd`, ended by `signal`. */
+  readonly namesIn: (directory: string) => Promise<readonly string[]>;
+  readonly kindOf: (file: string) => Promise<"file" | "directory" | undefined>;
   readonly run: (
     command: string,
     args: readonly string[],
-    options: { readonly cwd: string; readonly signal: AbortSignal }
+    options: RunOptions
   ) => Promise<CommandResult>;
 }
 
-/** What the checks measure against: the pane's workspace and session, the claim's issue, the
- * agents the role's prompts dispatch (the registration's `promptAgents`), and the host's tool
- * surface as `session_start` sees it. */
 export interface CapabilityInput {
   readonly cwd: string;
   readonly sessionId: string;
   readonly issue: string;
   readonly promptAgents: readonly string[];
   readonly activeTools: readonly string[];
-  /** Whether the host exposes `pi.agents`, the extension API the `task` tool's agents live behind. */
   readonly agentsExposed: boolean;
 }
 
-/** The two budgets; a test shortens them. */
 export interface CapabilityBudgets {
   readonly checkMs: number;
   readonly reportMs: number;
@@ -152,26 +111,30 @@ interface Outcome {
   readonly detail: string;
 }
 
+interface CheckRow {
+  readonly deadline: number;
+  onDeadline(read: () => string | undefined): void;
+  missed(): Outcome;
+}
+
 type Check = (
   host: CapabilityHost,
   input: CapabilityInput,
-  signal: AbortSignal
+  signal: AbortSignal,
+  row: CheckRow
 ) => Promise<Outcome>;
 
 const ok = (detail: string): Outcome => ({ ok: true, detail });
 const failed = (detail: string): Outcome => ({ ok: false, detail });
 
-/** The first line of `text`, without surrounding blank lines. */
 function firstLine(text: string): string {
   return text.trim().split("\n", 1)[0] ?? "";
 }
 
-/** A command's failure as its first stderr line, else its exit code. */
 function commandFailure(result: CommandResult): string {
   return firstLine(result.stderr) || `exit code ${result.code ?? "none"}`;
 }
 
-/** The first executable `name` on `process.env.PATH`, or `name` itself when none is. */
 function whichOnPath(name: string): string {
   return Bun.which(name, { PATH: process.env.PATH ?? "" }) ?? name;
 }
@@ -224,9 +187,6 @@ const checkWebSearch: Check = async (host, input, signal) => {
   return ok(`web_search registered; provider ${String(provider)} answered in ${elapsed} ms`);
 };
 
-/** The error `discoverMCPServers` recorded for `name`, when its `errors` carry one. Oh My Pi
- * records `{path: "mcp:<name>", error}`; a `server` or `name` member and a `message` are read the
- * same way, and anything else naming the server is quoted whole. */
 function mcpErrorFor(errors: readonly unknown[], name: string): string | undefined {
   for (const entry of errors) {
     if (typeof entry !== "object" || entry === null) {
@@ -247,11 +207,6 @@ const checkMCP: Check = async (host, input, signal) => {
   const configured = Object.keys(configs);
   if (configured.length === 0) return ok("no MCP server configured");
   const { manager, errors } = await host.discoverMCPServers(input.cwd);
-  // The session's own MCP clients are the host's; these are a second, short-lived set, torn down
-  // when the check ends and when its budget aborts it, so a server that never finishes connecting
-  // leaves no client running for the session's lifetime. The listener covers an abort after the
-  // manager exists; the line after it, one that came while the manager was still being made,
-  // which no listener added since can hear.
   let torn: Promise<void> | undefined;
   const tearDown = () => {
     torn ??= manager.disconnectAll().catch(() => undefined);
@@ -287,61 +242,37 @@ const EXTENSION_MODULE = /\.(?:ts|js|mjs|cjs)$/;
 const EXTENSION_INDEXES = ["index.ts", "index.js", "index.mjs", "index.cjs"];
 const SKILL_DIRECTORIES = [path.join(".omp", "skills"), path.join(".claude", "skills")];
 
-/** The names in `directory`, or none where there is no such directory. */
-async function namesIn(directory: string): Promise<readonly string[]> {
-  try {
-    return await readdir(directory);
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return [];
-    throw error;
-  }
-}
-
-async function kindOf(file: string): Promise<"file" | "directory" | undefined> {
-  try {
-    const stats = await stat(file);
-    return stats.isFile() ? "file" : stats.isDirectory() ? "directory" : undefined;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return undefined;
-    throw error;
-  }
-}
-
 interface RepositoryEntry {
-  /** Absolute. */
   readonly path: string;
-  /** A directory extension: discovered when a discovered module path is inside it. */
   readonly directory: boolean;
 }
 
-/** What the repository carries for Oh My Pi to load: `.omp/extensions/` modules (a file, or a
- * directory with an index), and the `SKILL.md` of each `.omp/skills/*` and `.claude/skills/*`. */
-async function repositoryEntries(cwd: string): Promise<RepositoryEntry[]> {
+async function repositoryEntries(host: CapabilityHost, cwd: string): Promise<RepositoryEntry[]> {
   const entries: RepositoryEntry[] = [];
   const extensions = path.join(cwd, ".omp", "extensions");
-  for (const name of await namesIn(extensions)) {
+  for (const name of await host.namesIn(extensions)) {
     const candidate = path.join(extensions, name);
-    const kind = await kindOf(candidate);
+    const kind = await host.kindOf(candidate);
     if (kind === "file" && EXTENSION_MODULE.test(name)) {
       entries.push({ path: candidate, directory: false });
     } else if (kind === "directory") {
       const indexes = await Promise.all(
-        EXTENSION_INDEXES.map((index) => kindOf(path.join(candidate, index)))
+        EXTENSION_INDEXES.map((index) => host.kindOf(path.join(candidate, index)))
       );
       if (indexes.includes("file")) entries.push({ path: candidate, directory: true });
     }
   }
   for (const skills of SKILL_DIRECTORIES) {
-    for (const name of await namesIn(path.join(cwd, skills))) {
+    for (const name of await host.namesIn(path.join(cwd, skills))) {
       const skill = path.join(cwd, skills, name, "SKILL.md");
-      if ((await kindOf(skill)) === "file") entries.push({ path: skill, directory: false });
+      if ((await host.kindOf(skill)) === "file") entries.push({ path: skill, directory: false });
     }
   }
   return entries;
 }
 
 const checkRepositoryExtensions: Check = async (host, input) => {
-  const entries = await repositoryEntries(input.cwd);
+  const entries = await repositoryEntries(host, input.cwd);
   if (entries.length === 0) {
     return ok("the repository carries no .omp/extensions, .omp/skills or .claude/skills");
   }
@@ -387,19 +318,81 @@ const checkDispatchEnvoyTools: Check = async (host, input, signal) => {
   );
 };
 
-/** The role's own GitHub identity through GraphQL `viewer`, never REST `GET /user`: a role's `gh`
- * runs on its App's installation token, which GitHub answers `GET /user` to with 403 "Resource not
- * accessible by integration", and `{viewer{login}}` is how such a token reads its own identity —
- * the read the repository's proofs make (`internal/api/real_github_test.go`,
- * `scripts/e2e/stage4b-sandbox-tree.sh`). */
-const checkGitHub: Check = async (host, input, signal) => {
-  const result = await host.run(
-    "gh",
-    ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"],
-    { cwd: input.cwd, signal }
-  );
-  if (result.code !== 0) return failed(`gh viewer login failed: ${commandFailure(result)}`);
-  return ok(`gh viewer login: ${result.stdout.trim()}`);
+const GH_STEP_LINE = /^(config|help|check|visibility|rules|gh) (0|[1-9][0-9]*)\n$/;
+const GH_STEP_FILE_MAX_BYTES = 64;
+const GH_NO_STEP = "legion gh wrote no step";
+
+function makeStepDirectory(): string | undefined {
+  let directory: string;
+  try {
+    directory = mkdtempSync(path.join(os.tmpdir(), "legion-gh-step-"));
+  } catch {
+    return undefined;
+  }
+  try {
+    chmodSync(directory, 0o700);
+    return directory;
+  } catch {
+    removeStepDirectory(directory);
+    return undefined;
+  }
+}
+
+function removeStepDirectory(directory: string): void {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+  } catch {}
+}
+
+function stepAt(file: string): string {
+  let text: string;
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(GH_STEP_FILE_MAX_BYTES + 1);
+      const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+      if (bytes > GH_STEP_FILE_MAX_BYTES) return GH_NO_STEP;
+      text = buffer.toString("utf8", 0, bytes);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return GH_NO_STEP;
+  }
+  const step = GH_STEP_LINE.exec(text);
+  return step === null ? GH_NO_STEP : `at ${step[1]}, ${step[2]} ms after legion gh started`;
+}
+
+const GITHUB_PROBE_CWD = "/";
+
+const checkGitHub: Check = async (host, _input, signal, row) => {
+  const stepDirectory = makeStepDirectory();
+  const env: Record<string, string> = { LEGION_GH_DEADLINE: String(row.deadline) };
+  if (stepDirectory !== undefined) {
+    const file = path.join(stepDirectory, "step");
+    env.LEGION_GH_STEP_FILE = file;
+    row.onDeadline(() => {
+      const step = stepAt(file);
+      removeStepDirectory(stepDirectory);
+      return step;
+    });
+  } else {
+    row.onDeadline(() => GH_NO_STEP);
+  }
+  try {
+    const result = await host.run(
+      "gh",
+      ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"],
+      { cwd: GITHUB_PROBE_CWD, signal, env }
+    );
+    if (result.code !== 0) {
+      if (Date.now() >= row.deadline) return row.missed();
+      return failed(`gh viewer login failed: ${commandFailure(result)}`);
+    }
+    return ok(`gh viewer login: ${result.stdout.trim()}`);
+  } finally {
+    if (stepDirectory !== undefined) removeStepDirectory(stepDirectory);
+  }
 };
 
 const CHECKS: Readonly<Record<LiveCapability, Check>> = {
@@ -411,33 +404,30 @@ const CHECKS: Readonly<Record<LiveCapability, Check>> = {
   github: checkGitHub,
 };
 
-/** The longest detail a row carries, in UTF-8 bytes: the daemon's `capabilities.MaxReportDetail`. */
-const MAX_DETAIL_BYTES = 1024;
+export const MAX_DETAIL_BYTES = 1024;
 
-/** What `cleanDetail` holds a control character as while it redacts, what it holds U+009B as, and
- * what its second reading holds a control sequence's introducer as: the daemon's `held`,
- * `c1Introducer` and `opener`. */
 const HELD = "\uffff";
 const C1_INTRODUCER = "\ufffe";
 const OPENER = "\ufdd0";
 
-/** `cleanDetail`'s readings of held text after the first, in order: the daemon's `heldReadings`,
- * whose second takes no `.` as an intermediate, since it separates a JWT's segments. */
-const HELD_READINGS: readonly (readonly [RegExp, string])[] = [
-  [/(?:\uffff\[|\ufffe)[0-?]*[!-)+,/-]*/g, OPENER],
-  [/\ufdd0[@-~]?/g, HELD],
-  [/\uffff/g, " "],
+export const HELD_READINGS: readonly {
+  readonly name: string;
+  readonly pattern: RegExp;
+  readonly replacement: string;
+}[] = [
+  {
+    name: "introducer-as-opener",
+    pattern: /(?:\uffff\[|\ufffe)[0-?]*[!-)+,/-]*/g,
+    replacement: OPENER,
+  },
+  { name: "opener-as-held", pattern: /\ufdd0[@-~]?/g, replacement: HELD },
+  { name: "held-as-space", pattern: /\uffff/g, replacement: " " },
 ];
 
-/** `C1_INTRODUCER`, `OPENER`, held alone, or a held escape with the `[`, parameters and final byte
- * that complete a control sequence: the daemon's `heldSequence`, as regular-expression source. */
 const HELD_SEQUENCE = String.raw`\ufffe|\ufdd0|\uffff(?:\[[0-?]*[@-~])?`;
 
-/** `HELD_SEQUENCE` without `OPENER`: what a JWT's first segment runs across, the daemon's
- * `jwtFirstHeldSequence`. */
 const JWT_FIRST_HELD_SEQUENCE = String.raw`\ufffe|\uffff(?:\[[0-?]*[@-~])?`;
 
-/** Go's `unicode.IsSpace`, the space runes the daemon's cleanup splits on. */
 function isSpace(code: number): boolean {
   return (
     (code >= 0x09 && code <= 0x0d) ||
@@ -454,7 +444,6 @@ function isSpace(code: number): boolean {
   );
 }
 
-/** `text` cut to at most `max` UTF-8 bytes on a character boundary. */
 function truncateUtf8(text: string, max: number): string {
   let bytes = 0;
   let end = 0;
@@ -467,137 +456,249 @@ function truncateUtf8(text: string, max: number): string {
   return text.slice(0, end);
 }
 
-/** The value of the API-key and bare bearer rules, as the daemon's `labeledWord`, whose comment
- * explains it: the word after the label up to the next space or quote, held markers included,
- * whatever its shape, except a trailing run of backslashes, closing brackets and the punctuation
- * `,;:.!?`, which stays outside the word where only a space, a quote or the line's end follows it.
- * So a quoted value keeps its closing quote, a word keeps the punctuation of the sentence after it
- * (`Bearer ***, retrying`), a header the Authorization rule masked keeps its closing bracket and
- * the text after it where only that punctuation or a space follows the bracket (`): 401`), and a
- * word made only of such characters is not masked. A run that any other character follows is
- * masked with the word (a URL's `://`, `ab).x`, `ab).)x`), a masked header's bracket glued to
- * anything else among them (`)\n401`), whose tail is then lost: where the word's end is in doubt
- * the rule masks too much and never too little. Only the run's alternative takes a character of
- * the run, and the run shares no character with the one that must follow it, so the word reads
- * each run once, from the character that starts it: JavaScriptCore backtracks, where the daemon's
- * RE2 does not, and an alternative that could start inside a run would read that run once per
- * start. */
+export interface CredentialRule {
+  readonly name: string;
+  readonly patterns: Readonly<Record<string, RegExp>>;
+  readonly redact: (text: string) => string;
+}
+
+function replacing(name: string, pattern: RegExp, replacement: string): CredentialRule {
+  return {
+    name,
+    patterns: { [name]: pattern },
+    redact: (text) => text.replace(pattern, replacement),
+  };
+}
+
+const URL_USERINFO = /([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^ /?#]+@|[a-z0-9+.-]+/gi;
+
+function redactUserinfo(text: string): string {
+  return text.replace(URL_USERINFO, (match, scheme: string | undefined) =>
+    scheme === undefined ? match : `${scheme}***@`
+  );
+}
+
+const JWT_FIRST_UNHELD = new RegExp(
+  String.raw`eyJ(?:[A-Za-z0-9_-]|${JWT_FIRST_HELD_SEQUENCE}){8,}\.`,
+  "y"
+);
+const JWT_FIRST_AFTER_HELD = /eyJ(?:[A-Za-z0-9_-]|\ufffe){8,}\./y;
+const JWT_FIRST_AFTER_SEQUENCE = /eyJ[A-Za-z0-9_-]*\ufffe(?:[A-Za-z0-9_-]|\ufffe)*\./y;
+
+const JWT_SECOND = new RegExp(String.raw`(?:[A-Za-z0-9_-]|${HELD_SEQUENCE}){8,}\.`, "y");
+const JWT_THIRD = new RegExp(`(?:[A-Za-z0-9_-]|${HELD_SEQUENCE})*`, "y");
+
+function isHexDigit(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+function isJwtValue(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x5f ||
+    code === 0x2d ||
+    code === 0xfffe ||
+    code === 0xffff
+  );
+}
+
+function escapeEndsAt(text: string, end: number): boolean {
+  if (end < 6 || text.charCodeAt(end - 6) !== 0x5c || text.charCodeAt(end - 5) !== 0x75) {
+    return false;
+  }
+  for (let at = end - 4; at < end; at++) if (!isHexDigit(text.charCodeAt(at))) return false;
+  return true;
+}
+
+function percentEndsAt(text: string, end: number): boolean {
+  return (
+    end >= 3 &&
+    text.charCodeAt(end - 3) === 0x25 &&
+    isHexDigit(text.charCodeAt(end - 2)) &&
+    isHexDigit(text.charCodeAt(end - 1))
+  );
+}
+
+function parametersEndAt(text: string, end: number): boolean {
+  let at = end;
+  while (at > 0 && text.charCodeAt(at - 1) >= 0x30 && text.charCodeAt(at - 1) <= 0x3f) at--;
+  return at >= 2 && text.charCodeAt(at - 1) === 0x5b && text.charCodeAt(at - 2) === 0xffff;
+}
+
+function sequenceEndsAt(text: string, end: number): boolean {
+  if (parametersEndAt(text, end)) return true;
+  const last = end > 0 ? text.charCodeAt(end - 1) : -1;
+  if (last >= 0x40 && last <= 0x7e && parametersEndAt(text, end - 1)) return true;
+  return escapeEndsAt(text, end) && parametersEndAt(text, end - 6);
+}
+
+function jwtStartAt(text: string, at: number): RegExp | undefined {
+  if (sequenceEndsAt(text, at)) return JWT_FIRST_AFTER_SEQUENCE;
+  const before = at > 0 ? text.charCodeAt(at - 1) : -1;
+  if (before === 0xffff) return JWT_FIRST_AFTER_HELD;
+  if (!isJwtValue(before) || percentEndsAt(text, at) || escapeEndsAt(text, at)) {
+    return JWT_FIRST_UNHELD;
+  }
+  return undefined;
+}
+
+function matchEnd(pattern: RegExp, text: string, at: number): number {
+  pattern.lastIndex = at;
+  return pattern.test(text) ? pattern.lastIndex : -1;
+}
+
+function jwtEnd(text: string, at: number): number {
+  const first = jwtStartAt(text, at);
+  if (first === undefined) return -1;
+  const afterFirst = matchEnd(first, text, at);
+  if (afterFirst === -1) return -1;
+  const afterSecond = matchEnd(JWT_SECOND, text, afterFirst);
+  return afterSecond === -1 ? -1 : matchEnd(JWT_THIRD, text, afterSecond);
+}
+
+function redactJwts(text: string): string {
+  let redacted = "";
+  let kept = 0;
+  for (let at = text.indexOf("eyJ"); at !== -1; ) {
+    const end = jwtEnd(text, at);
+    if (end === -1) {
+      at = text.indexOf("eyJ", at + 1);
+      continue;
+    }
+    redacted += `${text.slice(kept, at)}***`;
+    kept = end;
+    at = text.indexOf("eyJ", end);
+  }
+  return `${redacted}${text.slice(kept)}`;
+}
+
 const LABELED_WORD = String.raw`(?:[^ "'\\)\]}>,;:.!?]|[\\)\]}>,;:.!?]+[^ "'\\)\]}>,;:.!?])+`;
 
-/**
- * The credential shapes `cleanDetail` replaces, as the daemon's `credentialRules` in
- * `packages/daemon/internal/capabilities` and in its order, which its comment explains. The shared
- * fixture is the fixed list of the shapes they cover, each with an example; a secret that no named
- * pattern marks, such as a positional argument (`mysql -p hunter2`, `curl -u user:pw`), is not
- * masked. A value class runs across a `HELD_SEQUENCE`, and a separator takes a space or `HELD`. The
- * userinfo rule starts only where a run of scheme characters starts. After an API-key label or a
- * bare `Bearer`, the word up to the next space or quote is masked (`LABELED_WORD`, which says what
- * it leaves outside), whatever its shape, so a URL there reads `Bearer ***` with or without a
- * userinfo. The JWT rule starts nowhere its first segment's class
- * could have run on from: not after held, a C1 introducer or a value character, and not after a
- * held `[` and its parameters, followed by any final byte or by a `\uXXXX` escape whose backslash
- * is that final byte. Its one lookbehind for the held prefix reads like the daemon's rule, which
- * matches that prefix with `eyJ` and gives it back. It may start after an opener, which its first
- * segment does not run across, and right after a percent or `\u` escape that no held sequence
- * closes. It may also start right after held when its first segment crosses no held character and
- * no opener, only a C1 introducer, and right after a held `[`, its parameters and an optional final
- * byte or `\uXXXX` when its first segment holds a C1 introducer and crosses nothing else held, as
- * the daemon's comment explains. These segments stop at the next held character, and a first
- * segment ends at its one dot, so no start reads another's run: JavaScriptCore backtracks, where
- * the daemon's RE2 does not, and a start inside a run its first segment reads through would read
- * that run once per start.
- */
-const CREDENTIAL_RULES: readonly (readonly [RegExp, string])[] = [
-  [/(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^ /?#]+@/gi, "$1***@"],
-  [
+export const CREDENTIAL_RULES: readonly CredentialRule[] = [
+  { name: "url-userinfo", patterns: { "url-userinfo": URL_USERINFO }, redact: redactUserinfo },
+  replacing(
+    "query-credential",
     /([?&](?:token|key|secret|password|access_token|accesstoken|refresh_token|id_token|auth_token|private_token|api_key|apikey|client_secret|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature)=)[^ &#"'<>]+/gi,
-    "$1***",
-  ],
-  [
+    "$1***"
+  ),
+  replacing(
+    "connection-string-password",
     /\b(password[ \ufffe\uffff]*=[ \ufffe\uffff]*)(?:(')(?:[^'\\]|\\.)*('?)|[^ &#"'<>]+)/gi,
-    "$1$2***$3",
-  ],
-  [
+    "$1$2***$3"
+  ),
+  replacing(
+    "authorization-header",
     /(authorization\\?["']?[ \ufffe\uffff]*[:=][ \ufffe\uffff]*)(?:(\\["'](?:(?:bearer|basic|token|digest)[ \ufffe\uffff]+)?)[^"'\\]+|(["'](?:(?:bearer|basic|token|digest)[ \ufffe\uffff]+)?)(?:[^"'\\]|\\.)+|(\[?(?:(?:bearer|basic|token|digest)[ \ufffe\uffff]+)?)[^)\]}>]+)/gi,
-    "$1$2$3$4***",
-  ],
-  [
+    "$1$2$3$4***"
+  ),
+  replacing(
+    "api-key-header",
     new RegExp(
       String.raw`((?:api-key|application-key|ocp-apim-subscription-key|x-subscription-token)\\?["']?[ \ufffe\uffff]*[:=][ \ufffe\uffff]*\\?["']?)${LABELED_WORD}`,
       "gi"
     ),
-    "$1***",
-  ],
-  [
+    "$1***"
+  ),
+  replacing(
+    "json-member",
     /(\\?["'](?:api_key|access_token)\\?["'][ \ufffe\uffff]*:[ \ufffe\uffff]*\\?["'])[^"'\\]+/gi,
-    "$1***",
-  ],
-  [new RegExp(String.raw`\b(bearer[ \ufffe\uffff]+)${LABELED_WORD}`, "gi"), "$1***"],
-  [
+    "$1***"
+  ),
+  replacing(
+    "bearer",
+    new RegExp(String.raw`\b(bearer[ \ufffe\uffff]+)${LABELED_WORD}`, "gi"),
+    "$1***"
+  ),
+  replacing(
+    "github-token",
     new RegExp(String.raw`\b(gh[pousr]_|github_pat_)(?:[A-Za-z0-9._-]|${HELD_SEQUENCE}){20,}`, "g"),
-    "$1***",
-  ],
-  [
-    new RegExp(
-      String.raw`(?:(?=eyJ)(?<!\uffff\[[0-?]*(?:[@-~]?|\\u[0-9A-Fa-f]{4}))(?:(?<![A-Za-z0-9_\ufffe\uffff-])|(?<=%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}))eyJ(?:[A-Za-z0-9_-]|${JWT_FIRST_HELD_SEQUENCE}){8,}|(?<=\uffff)eyJ(?:[A-Za-z0-9_-]|\ufffe){8,}|(?=eyJ)(?<=\uffff\[[0-?]*(?:[@-~]|\\u[0-9A-Fa-f]{4})?)eyJ[A-Za-z0-9_-]*\ufffe(?:[A-Za-z0-9_-]|\ufffe)*)\.(?:[A-Za-z0-9_-]|${HELD_SEQUENCE}){8,}\.(?:[A-Za-z0-9_-]|${HELD_SEQUENCE})*`,
-      "g"
-    ),
-    "***",
-  ],
-  [
+    "$1***"
+  ),
+  {
+    name: "jwt",
+    patterns: {
+      "jwt-first-unheld": JWT_FIRST_UNHELD,
+      "jwt-first-after-held": JWT_FIRST_AFTER_HELD,
+      "jwt-first-after-sequence": JWT_FIRST_AFTER_SEQUENCE,
+      "jwt-second": JWT_SECOND,
+      "jwt-third": JWT_THIRD,
+    },
+    redact: redactJwts,
+  },
+  replacing(
+    "prefixed-token",
     new RegExp(
       String.raw`\b(sk-|dsp_|ddsat_|ddpat_|ddapp_|ya29\.|xox[a-z]-|glpat-|npm_)(?:[A-Za-z0-9_-]|${HELD_SEQUENCE}){20,}`,
       "g"
     ),
-    "$1***",
-  ],
-  [new RegExp(String.raw`\b(AIza)(?:[A-Za-z0-9_-]|${HELD_SEQUENCE}){35,}`, "g"), "$1***"],
-  [new RegExp(String.raw`\b(AKIA|ASIA)(?:(?:${HELD_SEQUENCE})*[A-Z0-9]){16}\b`, "g"), "$1***"],
+    "$1***"
+  ),
+  replacing(
+    "google-api-key",
+    new RegExp(String.raw`\b(AIza)(?:[A-Za-z0-9_-]|${HELD_SEQUENCE}){35,}`, "g"),
+    "$1***"
+  ),
+  replacing(
+    "aws-access-key-id",
+    new RegExp(String.raw`\b(AKIA|ASIA)(?:(?:${HELD_SEQUENCE})*[A-Z0-9]){16}\b`, "g"),
+    "$1***"
+  ),
 ];
 
-/** The most passes `redactCredentials` makes: the daemon's `maxRedactionPasses`. */
+export const CLEAN_DETAIL_PATTERNS: Readonly<Record<string, RegExp>> = Object.fromEntries([
+  ...CREDENTIAL_RULES.flatMap((rule) => Object.entries(rule.patterns)),
+  ...HELD_READINGS.map(({ name, pattern }) => [name, pattern] as const),
+]);
+
 const MAX_REDACTION_PASSES = 8;
 
-/** `text` with every `CREDENTIAL_RULES` match replaced, rule by rule, pass after pass until a pass
- * changes nothing (at most `MAX_REDACTION_PASSES`), as the daemon's `redactCredentials` does. */
+let ruleCharactersHanded = 0;
+let trimCharactersHanded = 0;
+
+export function credentialRuleCharacters(): number {
+  return ruleCharactersHanded;
+}
+
+export function trailingSpaceTrimCharacters(): number {
+  return trimCharactersHanded;
+}
+
 function redactCredentials(text: string): string {
   let line = text;
   for (let pass = 0; pass < MAX_REDACTION_PASSES; pass++) {
-    const next = CREDENTIAL_RULES.reduce(
-      (redacted, [pattern, replacement]) => redacted.replace(pattern, replacement),
-      line
-    );
+    let next = line;
+    for (const rule of CREDENTIAL_RULES) {
+      ruleCharactersHanded += next.length;
+      next = rule.redact(next);
+    }
     if (next === line) break;
     line = next;
   }
   return line;
 }
 
-/** `text` without its last code point, a surrogate pair's two halves together. */
+function withoutTrailingSpaces(text: string): string {
+  trimCharactersHanded += text.length;
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0x20) end--;
+  return text.slice(0, end);
+}
+
 function withoutLastCodePoint(text: string): string {
   const last = text.charCodeAt(text.length - 1);
   return text.slice(0, last >= 0xdc00 && last <= 0xdfff && text.length > 1 ? -2 : -1);
 }
 
-/**
- * A detail as the daemon's `cleanDetail` (`packages/daemon/internal/capabilities`) keeps it, in its
- * steps, which its comment explains, and held to the same shared fixture: one line, every
- * credential redacted, cut at 1024 UTF-8 bytes. Every space rune is a space, U+009B is held as
- * `C1_INTRODUCER`, and every other control character (and each marker itself) is held; the rules
- * run on that, then, when anything was held, on each of `HELD_READINGS` in turn, each time until a
- * pass changes nothing. After a cut, trailing space goes, then trailing words, and within a last
- * word trailing characters, while the rules would still change what is left, but never the last
- * character; so cleaning what this returns gives it back unchanged, and a cut never empties a
- * detail that had text. The daemon cleans the report again, which leaves it as it is; this copy
- * keeps a credential inside the pod when the daemon is a contract-21 release from before that
- * cleaning (legion-v11.5.0, v11.5.1).
- */
 export function cleanDetail(text: string): string {
   let marked = "";
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0;
-    // Go's unicode.IsControl (C0, DEL and C1), the three markers themselves, and the replacement
-    // character an invalid UTF-8 byte decodes to.
     const control =
       code < 0x20 ||
       (code >= 0x7f && code < 0xa0) ||
@@ -608,7 +709,7 @@ export function cleanDetail(text: string): string {
   }
   let redacted = redactCredentials(marked);
   if (marked.includes(HELD) || marked.includes(C1_INTRODUCER)) {
-    for (const [pattern, replacement] of HELD_READINGS) {
+    for (const { pattern, replacement } of HELD_READINGS) {
       const read = redacted.replace(pattern, replacement);
       if (read !== redacted) redacted = redactCredentials(read);
     }
@@ -617,7 +718,7 @@ export function cleanDetail(text: string): string {
     .split(" ")
     .filter((field) => field !== "")
     .join(" ");
-  let cut = truncateUtf8(line, MAX_DETAIL_BYTES).replace(/ +$/, "");
+  let cut = withoutTrailingSpaces(truncateUtf8(line, MAX_DETAIL_BYTES));
   if (cut.length < line.length) {
     while (redactCredentials(cut) !== cut) {
       const space = cut.lastIndexOf(" ");
@@ -627,32 +728,10 @@ export function cleanDetail(text: string): string {
   return cut;
 }
 
-/** A budget as a message reads it: `8 s` for a whole number of seconds, else the milliseconds.
- * Exported so the schedule's send bound writes its timeout the same way this module's checks
- * write theirs (`./capability-schedule`). */
 export function budgetLabel(ms: number): string {
   return ms % 1_000 === 0 ? `${ms / 1_000} s` : `${ms} ms`;
 }
 
-/** `work`'s answer, or `onDeadline()` once `ms` have passed without one. */
-async function withinBudget<T>(work: Promise<T>, ms: number, onDeadline: () => T): Promise<T> {
-  const deadline = Promise.withResolvers<T>();
-  const timer = setTimeout(() => deadline.resolve(onDeadline()), ms);
-  try {
-    return await Promise.race([work, deadline.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Measures the six live rows concurrently: each check under `budgets.checkMs` (its signal is
- * aborted at the deadline), the whole report under `budgets.reportMs`. A check that throws, or
- * is still pending at its deadline, is a failing row with the reason; the function itself never
- * throws. Every row's detail is cleaned here (`cleanDetail`), the one place every check's outcome
- * passes, so no branch of a check quotes a credential into the report. `measuredAt` is when the
- * measuring started, `elapsedMs` how long it took, and the rows are in `LIVE_CAPABILITIES` order.
- */
 export async function measureCapabilities(
   host: CapabilityHost,
   input: CapabilityInput,
@@ -665,14 +744,27 @@ export async function measureCapabilities(
   const checks = LIVE_CAPABILITIES.map(async (name) => {
     const controller = new AbortController();
     controllers.push(controller);
+    let reading: (() => string | undefined) | undefined;
+    const row: CheckRow = {
+      deadline: Date.now() + budgets.checkMs,
+      onDeadline: (read) => {
+        reading = read;
+      },
+      missed: () => {
+        const said = reading?.();
+        const missed = `did not finish within ${budgetLabel(budgets.checkMs)}`;
+        return failed(said === undefined ? missed : `${missed}; ${said}`);
+      },
+    };
     const outcome = await withinBudget(
-      CHECKS[name](host, input, controller.signal).catch((error: unknown) =>
+      CHECKS[name](host, input, controller.signal, row).catch((error: unknown) =>
         failed(firstLine(messageFor(error)))
       ),
       budgets.checkMs,
       () => {
+        const missed = row.missed();
         controller.abort();
-        return failed(`did not finish within ${budgetLabel(budgets.checkMs)}`);
+        return missed;
       }
     );
     outcomes.set(name, outcome);
@@ -691,15 +783,14 @@ export async function measureCapabilities(
   return { measuredAt, elapsedMs: Date.now() - started, rows };
 }
 
-/** `command` run from PATH in `cwd`, ended by `signal`, with both streams read in full. */
 async function runCommand(
   command: string,
   args: readonly string[],
-  options: { readonly cwd: string; readonly signal: AbortSignal }
+  options: RunOptions
 ): Promise<CommandResult> {
   const child = Bun.spawn([command, ...args], {
     cwd: options.cwd,
-    env: process.env,
+    env: options.env === undefined ? process.env : { ...process.env, ...options.env },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -713,16 +804,6 @@ async function runCommand(
   return { code: child.exitCode, stdout, stderr };
 }
 
-/**
- * The production host: Oh My Pi's own modules, and the pane's `dispatch` and `gh`.
- *
- * Every `@oh-my-pi/pi-coding-agent` import below is a lazy, string-literal `import()`, and must
- * stay one: the package and its subpaths exist only inside Oh My Pi's bundle, whose loader
- * resolves a bare specifier of it only when written as a string literal (a variable specifier
- * fails with "Cannot find package"), and a top-level import of a subpath would fail `bun test`
- * and every non-Legion session this entry loads in, which never measure. Loaded here, the
- * modules are reached only inside a Legion session, at measurement time.
- */
 export function ompCapabilityHost(): CapabilityHost {
   const hostSettings = async () =>
     (await import("@oh-my-pi/pi-coding-agent/config/settings")).settings;
@@ -747,7 +828,12 @@ export function ompCapabilityHost(): CapabilityHost {
         import("@oh-my-pi/pi-coding-agent/extensibility/settings"),
         hostSettings(),
       ]);
-      return discoverExtensionPaths([], cwd, cfgDisabledExtensions.get(settings));
+      const entries: readonly (string | { readonly path: string })[] = await discoverExtensionPaths(
+        [],
+        cwd,
+        cfgDisabledExtensions.get(settings)
+      );
+      return entries.map((entry) => (typeof entry === "string" ? entry : entry.path));
     },
     loadSkills: async (cwd) => {
       const [{ loadSkills }, { cfgDisabledExtensions, cfgSkills }, settings] = await Promise.all([
@@ -760,6 +846,23 @@ export function ompCapabilityHost(): CapabilityHost {
         cwd,
         disabledExtensions: cfgDisabledExtensions.get(settings),
       });
+    },
+    namesIn: async (directory) => {
+      try {
+        return await readdir(directory);
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return [];
+        throw error;
+      }
+    },
+    kindOf: async (file) => {
+      try {
+        const stats = await stat(file);
+        return stats.isFile() ? "file" : stats.isDirectory() ? "directory" : undefined;
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return undefined;
+        throw error;
+      }
     },
     run: runCommand,
   };

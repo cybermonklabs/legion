@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// insertAnchoredReferenceAsk records an ask anchored on anchorArtifactID, whatever that text is,
-// optionally naming an ask block on blockArtifactID. The anchor is written as the server writes
-// one, so the only difference between the rows a test seeds is the artifact_id it holds.
 func insertAnchoredReferenceAsk(t *testing.T, tx pgx.Tx, id, issueKey, anchorArtifactID string, blockArtifactID *string) string {
 	t.Helper()
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: anchorArtifactID, MarkID: id, Version: 1, Quote: "brown"})
@@ -29,16 +26,8 @@ func insertAnchoredReferenceAsk(t *testing.T, tx pgx.Tx, id, issueKey, anchorArt
 	return id
 }
 
-// An ask an earlier release could store holds an anchor artifact_id that is not a uuid beside a
-// block_artifact_id: asks_anchor_artifact (migration 0032) casts the anchor only where
-// block_artifact_id is null, so an ask carrying both columns holds an artifact_id no index has
-// ever cast. loadAskNodes guards its cast with store.CastableUUID, so that row reads rather than
-// answering SQLSTATE 22P02 for the whole read: an artifact_id that casts to no uuid names no
-// document, so the ask belongs to its ask block's document, as it would with no artifact_id at
-// all and as both search arms link it, at that branch's version - none here, since Dispatch has
-// recorded no text of the block and so does not know the version that first held it. The ask
-// anchored canonically beside it keeps the document parent and version it had.
 func TestAskNodeAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
