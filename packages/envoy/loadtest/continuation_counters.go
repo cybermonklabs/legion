@@ -206,7 +206,8 @@ type pageRead struct {
 // request (its last before) to its settled reading after (its last after), by table. again names
 // why the window is measured again, empty for a window that measured its request: a maintenance
 // pass that ended in it (duty_passes' boundary moved from the one that opened it), the lease held
-// at any read (a pass under way, which records its boundary only once it has run), rows deleted
+// at any read (a pass under way, which records its boundary only once it has run), a phase whose
+// last two readings disagree (it never settled, as continuationCost.settle requires), rows deleted
 // from either table (n_tup_del moved), or a vacuum or an analyze of either table that ended in it,
 // whose own block reads the counters then hold. A window that lacks a phase or a table is an error.
 func (w counterWindow) measure() (read pageRead, again string, err error) {
@@ -224,13 +225,21 @@ func (w counterWindow) measure() (read pageRead, again string, err error) {
 		}
 	}
 	before, after := w.Before[len(w.Before)-1], w.After[len(w.After)-1]
-	reads := map[string]tableRead{}
 	for _, name := range []string{headerTable, keysTable} {
-		b, okBefore := before.Tables[name]
-		a, okAfter := after.Tables[name]
+		_, okBefore := before.Tables[name]
+		_, okAfter := after.Tables[name]
 		if !okBefore || !okAfter {
 			return read, "", fmt.Errorf("the window %s (try %d) holds no counters of %s before and after its request", w.Name, w.Try, name)
 		}
+	}
+	for _, phase := range [][]counterReading{w.Before, w.After} {
+		if n := len(phase); n < 2 || !phase[n-1].sameCounters(phase[n-2]) {
+			return read, fmt.Sprintf("its counters %s its request did not settle: its last two readings there disagree", phase[0].Phase), nil
+		}
+	}
+	reads := map[string]tableRead{}
+	for _, name := range []string{headerTable, keysTable} {
+		b, a := before.Tables[name], after.Tables[name]
 		switch {
 		case a.NTupDel != b.NTupDel:
 			return read, fmt.Sprintf("n_tup_del of %s moved from %d to %d: rows were deleted in it", name, b.NTupDel, a.NTupDel), nil

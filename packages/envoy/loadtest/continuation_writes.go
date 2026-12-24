@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -194,22 +195,11 @@ select json_build_object('issues', count(*) filter (where i.status = 'done' and 
   from public.issues i left join public.issue_list_times s using (key)
  where i.key = any($1::text[])`
 
-const writesCapabilitiesStatement = `
-select json_build_object(
-  'physical replication slot', (select rolsuper or rolreplication from pg_roles where rolname = current_user)
-    and has_function_privilege('pg_catalog.pg_create_physical_replication_slot(name,boolean,boolean)', 'EXECUTE'),
-  'CHECKPOINT', pg_has_role(current_user, 'pg_checkpoint', 'USAGE'),
-  'alter issues and issue_list_times', (select bool_and(pg_has_role(relowner, 'USAGE')) from pg_class
-    where oid in ('public.issues'::regclass, 'public.issue_list_times'::regclass)),
-  'read issues, events and side rows', has_table_privilege('public.issues', 'SELECT')
-    and has_table_privilege('public.events', 'SELECT') and has_table_privilege('public.issue_list_times', 'SELECT'),
-  'synchronize side rows', has_table_privilege('public.issue_list_times', 'INSERT,UPDATE'),
-  'read WAL and table statistics', pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
-    and has_function_privilege('pg_catalog.pg_current_wal_lsn()', 'EXECUTE')
-    and has_function_privilege('pg_catalog.pg_stat_force_next_flush()', 'EXECUTE')
-    and has_function_privilege('pg_catalog.pg_stat_clear_snapshot()', 'EXECUTE'),
-  'writable primary with replication slots', not pg_is_in_recovery() and current_setting('transaction_read_only') = 'off'
-    and current_setting('wal_level') <> 'minimal' and current_setting('max_replication_slots')::integer > 0)`
+// writesCapabilitiesStatement answers one row naming each capability the write phases need that
+// the login lacks; continuation-run.sh's copy_preflight runs the same file before a copy's boot.
+//
+//go:embed continuation-writes-capabilities.sql
+var writesCapabilitiesStatement string
 
 type writesSummary struct {
 	SchemaVersion                   int                          `json:"schema_version"`
@@ -1158,18 +1148,12 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	if err := meta.refusal(); err != nil {
 		return err
 	}
-	var capabilities map[string]bool
-	if err := w.sqlJSON(ctx, "capabilities", writesCapabilitiesStatement, &capabilities); err != nil {
+	var missing []string
+	if err := w.sqlJSON(ctx, "capabilities", "select coalesce(json_agg(capability), '[]'::json) from (\n"+writesCapabilitiesStatement+"\n) missing", &missing); err != nil {
 		return err
 	}
-	for _, capability := range []string{
-		"physical replication slot", "CHECKPOINT", "alter issues and issue_list_times",
-		"read issues, events and side rows", "synchronize side rows", "read WAL and table statistics",
-		"writable primary with replication slots",
-	} {
-		if !capabilities[capability] {
-			return fmt.Errorf("preflight requires %s capability before changing the database", capability)
-		}
+	if len(missing) > 0 {
+		return fmt.Errorf("preflight requires these capabilities before changing the database: %s", strings.Join(missing, "; "))
 	}
 	fmt.Printf("continuation-writes: preflight: PostgreSQL %s, %s; checkpoint_timeout %s, max_wal_size %s\n", meta.ServerVersion, meta.LCCollate, meta.CheckpointTimeout, meta.MaxWALSize)
 	w.sideName, w.inspectSchema = meta.SideName, meta.Walinspect.Schema

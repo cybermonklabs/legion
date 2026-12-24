@@ -179,22 +179,40 @@ type checkpointQueryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// readCheckpoint reads the count before pg_control: the checkpointer counts a completion only after
-// it writes pg_control, so each completion the count holds is one the later pg_control read shows,
-// or one a newer checkpoint replaced there. In one statement the two reads have no set order.
+// readCheckpoint reads pg_control, the count and pg_control again, and reads the count and
+// pg_control again while the last two pg_control reads differ, so no checkpoint completed while the
+// count was read and the sample's start and count belong to one moment. The checkpointer counts a
+// completion only after it writes pg_control, so the count can still trail pg_control
+// (checkpointPoll.run). In one statement the reads have no set order.
 func readCheckpoint(ctx context.Context, conn checkpointQueryer) (checkpointReading, error) {
-	var done *int64
-	if err := conn.QueryRow(ctx, continuationCheckpointsDoneStatement).Scan(&done); err != nil {
-		return checkpointReading{}, fmt.Errorf("read pg_stat_checkpointer: %w", err)
+	readStart := func() (time.Time, error) {
+		var start time.Time
+		if err := conn.QueryRow(ctx, continuationCheckpointTimeStatement).Scan(&start); err != nil {
+			return start, fmt.Errorf("read pg_control_checkpoint(): %w", err)
+		}
+		return start, nil
 	}
-	if done == nil {
-		return checkpointReading{}, errors.New("pg_stat_checkpointer has no num_done: -checkpoint-poll needs PostgreSQL 18 or later")
+	start, err := readStart()
+	if err != nil {
+		return checkpointReading{}, err
 	}
-	r := checkpointReading{Done: *done}
-	if err := conn.QueryRow(ctx, continuationCheckpointTimeStatement).Scan(&r.Start); err != nil {
-		return checkpointReading{}, fmt.Errorf("read pg_control_checkpoint(): %w", err)
+	for {
+		var done *int64
+		if err := conn.QueryRow(ctx, continuationCheckpointsDoneStatement).Scan(&done); err != nil {
+			return checkpointReading{}, fmt.Errorf("read pg_stat_checkpointer: %w", err)
+		}
+		if done == nil {
+			return checkpointReading{}, errors.New("pg_stat_checkpointer has no num_done: -checkpoint-poll needs PostgreSQL 18 or later")
+		}
+		again, err := readStart()
+		if err != nil {
+			return checkpointReading{}, err
+		}
+		if again.Equal(start) {
+			return checkpointReading{Start: start, Done: *done}, nil
+		}
+		start = again
 	}
-	return r, nil
 }
 
 // checkpointPoll samples the checkpoints of a database whose PostgreSQL log is not on this machine

@@ -377,6 +377,13 @@ func continuationShellCommand(t *testing.T, bin, dsn, body string) (*exec.Cmd, s
 	if err := os.WriteFile(filepath.Join(migrationDir, "20261218234549_issues_rank_list_order.up.sql"), migration, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	loadtestDir := filepath.Join(work, "src", "packages", "envoy", "loadtest")
+	if err := os.MkdirAll(loadtestDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(loadtestDir, "continuation-writes-capabilities.sql"), []byte(writesCapabilitiesStatement), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	script := scriptDefinitions(t, continuationRunScript) + `
 work=$TEST_WORK out=$TEST_WORK/out src=$TEST_WORK/src head_commit=fixture mode=copy
 pg_bin=$TEST_PGBIN pgfile=$TEST_WORK/pg-url
@@ -442,15 +449,19 @@ revoke create on schema public from public;
 grant usage, create on schema public to copy_probe;
 grant create on database postgres to copy_probe;
 alter table issues owner to copy_probe;
+create table events (key text);
+grant select on events to copy_probe;
+create table issue_list_times (key text primary key, updated_at timestamptz, closed_at timestamptz);
+alter table issue_list_times owner to copy_probe;
 grant pg_checkpoint, pg_read_all_stats to copy_probe;
 grant alter system on parameter checkpoint_timeout, max_wal_size to copy_probe;
 revoke execute on function pg_catalog.pg_show_all_file_settings(), pg_catalog.pg_reload_conf(),
   pg_catalog.pg_control_checkpoint(), pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
-  pg_catalog.pg_drop_replication_slot(name) from public;
+  pg_catalog.pg_current_wal_lsn(), pg_catalog.pg_stat_force_next_flush(), pg_catalog.pg_stat_clear_snapshot() from public;
 grant select on pg_catalog.pg_file_settings to copy_probe;
 grant execute on function pg_catalog.pg_show_all_file_settings(), pg_catalog.pg_reload_conf(),
   pg_catalog.pg_control_checkpoint(), pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
-  pg_catalog.pg_drop_replication_slot(name) to copy_probe;
+  pg_catalog.pg_current_wal_lsn(), pg_catalog.pg_stat_force_next_flush(), pg_catalog.pg_stat_clear_snapshot() to copy_probe;
 grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn),
   public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe;
 `)
@@ -538,6 +549,27 @@ grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		out, err, _ = runContinuationShell(t, bin, credential.String(), `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
 		if err == nil || strings.Contains(out, "private") {
 			t.Fatalf("malformed credential: err=%v output=%q", err, out)
+		}
+		// libpq parses an unencoded @ or / of a password, or a : of a user, into another field,
+		// whose failed connection would print it, so the parser refuses such a URL before psql runs.
+		// Each URL's userinfo stays apart from its scheme, so no source line holds a URL with a
+		// password.
+		port := parsed.Port()
+		for _, malformed := range [][2]string{
+			{"copy_credential:FAKEPW", "LEAKPART.invalid@127.0.0.1:" + port + "/postgres?sslmode=disable"},
+			{"copy_credential:FAKEPW/LEAKPART", "127.0.0.1:" + port + "/postgres?sslmode=disable"},
+			{"copy_credential", "127.0.0.1:" + port + "/postgres?sslmode=disable&hostaddr=127.0.0.1%40LEAKPART"},
+			{"copy%3ALEAKPART", "127.0.0.1:" + port + "/postgres?sslmode=disable"},
+		} {
+			tools := writeFakeTools(t, map[string]string{"psql": ": >\"$TEST_WORK/psql-ran\"\nexec " + shellword.Word(filepath.Join(bin, "psql")) + " \"$@\"\n"})
+			out, err, work := runContinuationShell(t, tools, "postgresql://"+malformed[0]+"@"+malformed[1], `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Contains(out, "LEAKPART") || strings.Contains(out, "FAKEPW") {
+				t.Errorf("a URL libpq reads a credential into another field of: err=%v output=%q, want status 2 and no part of it", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(work, "psql-ran")); !os.IsNotExist(err) {
+				t.Errorf("psql ran on a URL libpq reads a credential into another field of (%v)", err)
+			}
 		}
 	})
 
@@ -647,7 +679,14 @@ grant insert on index_builds to copy_probe;`)
 			{"pg_reload_conf", "revoke execute on function pg_catalog.pg_reload_conf() from copy_probe", "grant execute on function pg_catalog.pg_reload_conf() to copy_probe"},
 			{"physical replication slot", "alter role copy_probe noreplication", "alter role copy_probe replication"},
 			{"physical replication slot EXECUTE", "revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) from copy_probe", "grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) to copy_probe"},
-			{"physical replication slot cleanup", "revoke execute on function pg_catalog.pg_drop_replication_slot(name) from copy_probe", "grant execute on function pg_catalog.pg_drop_replication_slot(name) to copy_probe"},
+			{"writable primary database", "alter role copy_probe set default_transaction_read_only = on", "alter role copy_probe reset default_transaction_read_only"},
+			{"ownership of public.issue_list_times", "alter table issue_list_times owner to postgres", "alter table issue_list_times owner to copy_probe"},
+			{"SELECT on public.events", "revoke select on events from copy_probe", "grant select on events to copy_probe"},
+			{"INSERT on public.issue_list_times", "revoke insert on issue_list_times from copy_probe", "grant insert on issue_list_times to copy_probe"},
+			{"UPDATE on public.issue_list_times", "revoke update on issue_list_times from copy_probe", "grant update on issue_list_times to copy_probe"},
+			{"pg_current_wal_lsn EXECUTE", "revoke execute on function pg_catalog.pg_current_wal_lsn() from copy_probe", "grant execute on function pg_catalog.pg_current_wal_lsn() to copy_probe"},
+			{"pg_stat_force_next_flush EXECUTE", "revoke execute on function pg_catalog.pg_stat_force_next_flush() from copy_probe", "grant execute on function pg_catalog.pg_stat_force_next_flush() to copy_probe"},
+			{"pg_stat_clear_snapshot EXECUTE", "revoke execute on function pg_catalog.pg_stat_clear_snapshot() from copy_probe", "grant execute on function pg_catalog.pg_stat_clear_snapshot() to copy_probe"},
 			{"pg_control_checkpoint", "revoke execute on function pg_catalog.pg_control_checkpoint() from copy_probe", "grant execute on function pg_catalog.pg_control_checkpoint() to copy_probe"},
 			{"pg_read_all_stats", "revoke pg_read_all_stats from copy_probe", "grant pg_read_all_stats to copy_probe"},
 			{"CREATE in public", "revoke create on schema public from copy_probe", "grant create on schema public to copy_probe"},
@@ -732,19 +771,28 @@ issues_counters counters
 	}
 }
 
+// TestContinuationRunnerForwardsShutdown runs each phase's loadgen through this tree's own stack.sh
+// loadgen, under the stack's environment (its PATH leads with the stack's bin), and a TERM of the
+// Job's shell reaches loadgen and waits for its cleanup.
 func TestContinuationRunnerForwardsShutdown(t *testing.T) {
 	t.Parallel()
 	tools := writeFakeTools(t, map[string]string{"loadgen": `
 trap 'kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; printf "%s\n" "$1" >"$LOADTEST_ROOT/../cleaned"; exit 0' TERM
+printf '%s\n' "$PATH" >"$LOADTEST_ROOT/../path"
 sleep 60 &
 sleeper=$!
 : >"$LOADTEST_ROOT/../out/ready"
 wait "$sleeper"
 `})
+	lt, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, phase := range []string{"cost", "writes"} {
 		t.Run(phase, func(t *testing.T) {
 			out, err, work := runContinuationShell(t, "", "", `
-LOADTEST_ROOT=$work/root lt=$work/lt
+export LOADTEST_ROOT=$work/root
+lt=`+shellword.Word(lt)+`
 mkdir -p "$LOADTEST_ROOT/bin" "$LOADTEST_ROOT/tmp" "$LOADTEST_ROOT/home"
 cp `+shellword.Word(filepath.Join(tools, "loadgen"))+` "$LOADTEST_ROOT/bin/loadgen"
 copy_logs() { :; }
@@ -763,6 +811,10 @@ logged_runner `+phase+` continuation-`+phase+`
 			cleaned, err := os.ReadFile(filepath.Join(work, "cleaned"))
 			if err != nil || string(cleaned) != "continuation-"+phase+"\n" {
 				t.Fatalf("runner cleanup did not finish before shutdown: %q (%v)\n%s", cleaned, err, out)
+			}
+			path, err := os.ReadFile(filepath.Join(work, "path"))
+			if root, _ := filepath.EvalSymlinks(filepath.Join(work, "root")); err != nil || !strings.Contains(string(path), root+"/bin:") {
+				t.Errorf("loadgen ran with PATH %q (%v), want stack.sh's, which leads with %s/bin", path, err, root)
 			}
 		})
 	}

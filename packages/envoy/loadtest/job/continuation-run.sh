@@ -553,20 +553,22 @@ on_stop() {
   exit 143
 }
 
+# logged_runner NAME ARG...: `stack.sh loadgen ARG...` in the background, which execs loadgen in
+# its place, so on_stop's TERM reaches loadgen, with its output on this log as it comes and in
+# $out/NAME.log through a FIFO's tee; its status is the caller's to read.
 logged_runner() {
-  local name=$1 rc=0
+  local name=$1 fifo=$work/$1.fifo rc=0 tee_pid
   shift
-  (
-    cd -- "$LOADTEST_ROOT"
-    exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$LOADTEST_ROOT/home" TMPDIR="$LOADTEST_ROOT/tmp" \
-      XDG_CONFIG_HOME="$LOADTEST_ROOT/home/.config" XDG_DATA_HOME="$LOADTEST_ROOT/home/.local/share" \
-      XDG_CACHE_HOME="$LOADTEST_ROOT/home/.cache" XDG_STATE_HOME="$LOADTEST_ROOT/home/.local/state" \
-      LOADTEST_ROOT="$LOADTEST_ROOT" LOADTEST_STACK_SH="$lt/stack.sh" "$LOADTEST_ROOT/bin/loadgen" "$@"
-  ) >"$out/$name.log" 2>&1 &
+  rm -f -- "$fifo"
+  mkfifo -- "$fifo"
+  tee -- "$out/$name.log" <"$fifo" &
+  tee_pid=$!
+  "$lt/stack.sh" loadgen "$@" >"$fifo" 2>&1 &
   active_runner=$!
   wait "$active_runner" || rc=$?
   active_runner=""
-  cat -- "$out/$name.log"
+  wait "$tee_pid" || true
+  rm -f -- "$fifo"
   return "$rc"
 }
 
@@ -812,11 +814,17 @@ try:
             pq.PQfreemem(error)
         raise ValueError()
     environment = os.environb.copy()
+    fields = {}
     for option in options:
         if option.keyword is None:
             break
+        fields[option.keyword] = option.val or b""
         if option.keyword == b"service" and option.val is not None:
             os.environb[b"PGSERVICE"] = option.val
+    # libpq ends a password at its first unencoded @ or / and a user at its first :, and reads the
+    # rest into the host, hostaddr or dbname, which a failed connection prints.
+    if any(b"@" in fields.get(key, b"") for key in (b"host", b"hostaddr", b"dbname")) or b":" in fields.get(b"user", b""):
+        raise ValueError()
     defaults = pq.PQconndefaults()
     if not defaults:
         raise ValueError()
@@ -866,18 +874,23 @@ PY
   return "$rc"
 )
 
+# copy_preflight PGFILE: before anything boots on the copy PGFILE names or writes to it, each
+# capability the run's login lacks, by name: the write phases' (continuation-writes-capabilities.sql
+# of the tree, which loadgen continuation-writes checks too) and the copy's own, read in a
+# read-only transaction.
 copy_preflight() {
-  local pgfile=$1 missing capability
-  if ! missing=$(PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' pgfile_psql "$pgfile" -qAt <<'SQL'
-with identity as (
-  select oid, rolsuper, rolreplication from pg_roles where rolname = current_user
+  local pgfile=$1 missing capability writes=$src/packages/envoy/loadtest/continuation-writes-capabilities.sql
+  [ -f "$writes" ] || fail "the tree at $head_commit holds no $writes; no copy change was attempted"
+  if ! missing=$(
+    {
+      printf 'begin transaction read only;\nwith writes(capability) as (\n'
+      cat -- "$writes"
+      cat <<'SQL'
 ), needed_functions(signature, capability) as (
   values ('pg_catalog.pg_reload_conf()', 'pg_reload_conf EXECUTE'),
-    ('pg_catalog.pg_control_checkpoint()', 'pg_control_checkpoint EXECUTE'),
-    ('pg_catalog.pg_create_physical_replication_slot(name,boolean,boolean)', 'physical replication slot EXECUTE'),
-    ('pg_catalog.pg_drop_replication_slot(name)', 'physical replication slot cleanup EXECUTE')
+    ('pg_catalog.pg_control_checkpoint()', 'pg_control_checkpoint EXECUTE')
 ), failures(capability) as (
-  select 'CHECKPOINT (superuser or pg_checkpoint)' where not pg_has_role(current_user, 'pg_checkpoint', 'USAGE')
+  select capability from writes
   union all select 'pg_file_settings SELECT and pg_show_all_file_settings EXECUTE'
     where not has_table_privilege('pg_catalog.pg_file_settings', 'SELECT')
        or not has_function_privilege('pg_catalog.pg_show_all_file_settings()', 'EXECUTE')
@@ -888,22 +901,14 @@ with identity as (
     where current_setting('server_version_num')::integer < 180000
   union all select capability from needed_functions
     where not coalesce(has_function_privilege(to_regprocedure(signature), 'EXECUTE'), false)
-  union all select 'physical replication slot (superuser or REPLICATION)'
-    from identity where not (rolsuper or rolreplication)
-  union all select 'physical replication slot capacity (max_replication_slots)'
-    where current_setting('max_replication_slots')::integer <= (select count(*) from pg_replication_slots)
-  union all select 'physical replication slot WAL (wal_level replica or logical)'
-    where current_setting('wal_level') not in ('replica', 'logical')
-  union all select 'writable primary database' where pg_is_in_recovery()
-  union all select 'pg_read_all_stats' where not pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
   union all select 'CREATE in public' where not has_schema_privilege('public', 'CREATE')
   union all select 'CREATE in database' where not has_database_privilege(current_database(), 'CREATE')
   union all select 'ownership of public.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname in ('issues', 'issue_list_times', 'issue_continuations', 'issue_continuation_keys')
+    where n.nspname = 'public' and c.relname in ('issue_continuations', 'issue_continuation_keys')
       and not pg_has_role(current_user, c.relowner, 'USAGE')
   union all select 'install pg_walinspect (superuser and available extension)'
     where not exists (select from pg_extension where extname = 'pg_walinspect')
-      and (not (select rolsuper from identity)
+      and (not (select rolsuper from pg_roles where rolname = current_user)
         or not exists (select from pg_available_extensions where name = 'pg_walinspect'))
   union all select f.name || ' EXECUTE in the pg_walinspect schema'
     from (values ('pg_get_wal_records_info', 'pg_lsn, pg_lsn'),
@@ -914,7 +919,9 @@ with identity as (
       and has_function_privilege(p.oid, 'EXECUTE'))
 )
 select capability from failures order by capability;
+rollback;
 SQL
+    } | PGOPTIONS='-c statement_timeout=30000' pgfile_psql "$pgfile" -qAt
   ); then
     fail "could not read the copy's required capabilities; no copy change was attempted"
   fi
@@ -963,8 +970,8 @@ writes_settings_restore() {
 }
 
 # measure_writes URL PGFILE PROJECT: the write phases after the reads, on the database the reads
-# ran on, which PGFILE names (loadgen continuation-writes): first the capabilities they need, before
-# any change (copy_preflight); then each kind's 1,000 writes on issues of PROJECT without the
+# ran on, which PGFILE names (loadgen continuation-writes, whose capabilities a copy's run checked
+# before its boot, copy_preflight): each kind's 1,000 writes on issues of PROJECT without the
 # triggers of issue_list_times, with them and without them again, into writes/, which reaches the
 # bucket within a minute of each write. It installs pg_walinspect, which gives each write's WAL by
 # relation, moves the time and WAL size of a timed checkpoint past the run, so the only checkpoints
@@ -974,7 +981,6 @@ writes_settings_restore() {
 # ends the mode here with 4.
 measure_writes() {
   local url=$1 pgfile=$2 project=$3
-  copy_preflight "$pgfile"
   writes_settings_keep "$pgfile"
   # The reads leave thousands of continuations, about 2 GB of key rows, which the maintenance sweep
   # deletes 1,000 at a pass once they expire; those deletes and their vacuums write hundreds to

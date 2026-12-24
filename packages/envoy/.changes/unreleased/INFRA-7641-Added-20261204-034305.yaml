@@ -35,11 +35,15 @@ body: |-
   one transaction that locks out writes of `issues`, after writes that fired no trigger.
   The continuation cost harness rejects incomplete measurement walks and missing page-counter
   pairs, samples table growth across both callers, and measures qualifying labeled time windows
-  in the dirty state too. Copy runs preflight required database capabilities before mutation
-  and measure a second rank index without removing the serving index. Checkpoint sampling reports
-  possible overlap and its uncertainty, with bounded reads and joined cancellation. Interrupted
-  write measurements restore trigger and autovacuum settings under bounded cleanup and retain
-  WAL with a connection-owned temporary slot.
+  in the dirty state too. Copy runs preflight required database capabilities before mutation, from
+  one list (`continuation-writes-capabilities.sql`) that `continuation-writes` checks too, refuse a
+  database URL whose password or user libpq would read into another field, and measure a second
+  rank index without removing the serving index. Checkpoint sampling reports possible overlap and
+  its uncertainty, with bounded reads, a count read between two equal pg_control reads, and joined
+  cancellation. A measurement window must settle in both phases, and puts autovacuum back on also
+  where turning it off failed. Interrupted write measurements restore trigger and autovacuum
+  settings under bounded cleanup and retain WAL with a connection-owned temporary slot. The Job
+  runs each phase's `loadgen` through `stack.sh loadgen`, which now replaces itself with `loadgen`.
 time: 2026-12-04T03:43:05Z
 custom:
     Issue: INFRA-7641

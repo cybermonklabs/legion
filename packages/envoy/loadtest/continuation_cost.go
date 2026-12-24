@@ -357,19 +357,20 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 // as name (measure-second-<list> or measure-last-<list>), outside every timed sample, with
 // autovacuum off on issue_continuations and issue_continuation_keys from before its first try to
 // after its last (continuationTablesAutovacuumOffStatement says why), and back on
-// as the migration leaves it at its end, whatever its tries answered. A failure to turn it off or
-// back on ends the run as a harness failure naming it, beside the failure of its tries where they
-// failed too.
+// as the migration leaves it at its end, whatever its tries answered. It arms that restore before
+// it turns autovacuum off, since a turn-off whose answer a cancel cut can still have committed. A
+// failure to turn it off or back on ends the run as a harness failure naming it, beside the failure
+// of its tries where they failed too.
 func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (read pageRead, again []string, err error) {
-	if _, err := r.statement(ctx, continuationTablesAutovacuumOffStatement); err != nil {
-		return pageRead{}, nil, fmt.Errorf("%s: turn autovacuum off on %s and %s for the window: %w", name, headerTable, keysTable, err)
-	}
-	fmt.Printf("continuation-cost: %s: autovacuum off on %s and %s for the window\n", name, headerTable, keysTable)
 	defer func() {
 		if resetErr := r.restore(ctx, continuationTablesAutovacuumResetStatement); resetErr != nil {
 			read, err = pageRead{}, errors.Join(err, fmt.Errorf("%s: put autovacuum back on %s and %s after the window: %w", name, headerTable, keysTable, resetErr))
 		}
 	}()
+	if _, err := r.statement(ctx, continuationTablesAutovacuumOffStatement); err != nil {
+		return pageRead{}, nil, fmt.Errorf("%s: turn autovacuum off on %s and %s for the window: %w", name, headerTable, keysTable, err)
+	}
+	fmt.Printf("continuation-cost: %s: autovacuum off on %s and %s for the window\n", name, headerTable, keysTable)
 	return r.measureTries(ctx, name, target)
 }
 

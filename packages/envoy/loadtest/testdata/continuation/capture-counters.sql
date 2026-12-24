@@ -14,8 +14,9 @@
 -- pads them with 2,000 other continuations, analyzed, so the planner reads a continuation's rows by
 -- their primary key as it does on a deployment; writes a continuation of 11 chunks (2,700 keys) as
 -- the first page's statement writes one, between two reads of pg_stat_wal; and then reads five
--- windows, each a reading of the counters, the statements of the window, a flush of this session's
--- pending counters (pg_stat_force_next_flush) and a reading again. Every reading carries, beside
+-- windows, each two readings of the counters, the statements of the window, a flush of this
+-- session's pending counters (pg_stat_force_next_flush) and two readings again, as the cost run
+-- reads a phase until its last two readings agree. Every reading carries, beside
 -- each table's counters and the vacuums and analyzes that ended on it, the boundary of the
 -- duty_passes row of the maintenance lease's passes, which the script writes as a pass writes it,
 -- and whether that lease's advisory lock is held, read as the cost run reads them
@@ -54,14 +55,14 @@ create temp table captured (
   tidx_blks_read bigint, vacuums bigint, analyzes bigint);
 create temp table wal_read (seq serial, at text, wal_records bigint, wal_fpi bigint, wal_bytes bigint);
 
--- capture(window, phase, opened): one reading of the two tables' counters, as the cost run reads
--- them, after a clear of this session's statistics snapshot.
-create function pg_temp.capture(window_name text, phase_name text, opened bigint) returns void language sql as $$
+-- capture(window, phase, opened, read): one reading of the two tables' counters, as the cost run
+-- reads them, after a clear of this session's statistics snapshot.
+create function pg_temp.capture(window_name text, phase_name text, opened bigint, read_number int) returns void language sql as $$
   select pg_stat_clear_snapshot();
   insert into captured ("window", try, phase, read, opened_us, boundary_us, lease_held, relname,
     seq_tup_read, idx_tup_fetch, n_tup_del, heap_blks_hit, heap_blks_read, idx_blks_hit, idx_blks_read,
     toast_blks_hit, toast_blks_read, tidx_blks_hit, tidx_blks_read, vacuums, analyzes)
-  select window_name, 1, phase_name, 1, opened,
+  select window_name, 1, phase_name, read_number, opened,
          coalesce((select (extract(epoch from p.boundary) * 1000000)::bigint from duty_passes p where p.lease = 'suggestion-outcomes/60000000000'), 0),
          exists (select 1 from pg_locks l
                   where l.locktype = 'advisory' and l.granted and l.objsubid = 2
@@ -77,6 +78,12 @@ create function pg_temp.capture(window_name text, phase_name text, opened bigint
     from pg_stat_user_tables s
     join pg_statio_user_tables io on io.relid = s.relid
    where s.relid in ('issue_continuations'::regclass, 'issue_continuation_keys'::regclass);
+$$;
+
+-- settled(window, phase, opened): two readings of the phase, which agree once its counters settled.
+create function pg_temp.settled(window_name text, phase_name text, opened bigint) returns void language sql as $$
+  select pg_temp.capture(window_name, phase_name, opened, 1);
+  select pg_temp.capture(window_name, phase_name, opened, 2);
 $$;
 
 -- wal(at): one reading of pg_stat_wal, after a clear of the snapshot.
@@ -149,7 +156,7 @@ select pg_sleep(1);
 select (extract(epoch from boundary) * 1000000)::bigint as opened from duty_passes where lease = :'passkey' \gset
 
 -- second: the second page's reads, chunk 1.
-select pg_temp.capture('second', 'before', :opened);
+select pg_temp.settled('second', 'before', :opened);
 select clock.now, c.owner, c.route, c.path, c.filters, c.projects, c.total, c.expires_at
   from (select now() as now) as clock
   left join issue_continuations c on c.id = $1
@@ -160,10 +167,10 @@ select chunk, keys
  order by chunk
 \bind :cid 1 1 \g /dev/null
 select pg_stat_force_next_flush();
-select pg_temp.capture('second', 'after', :opened);
+select pg_temp.settled('second', 'after', :opened);
 
 -- last: the last page's reads, chunk 10.
-select pg_temp.capture('last', 'before', :opened);
+select pg_temp.settled('last', 'before', :opened);
 select clock.now, c.owner, c.route, c.path, c.filters, c.projects, c.total, c.expires_at
   from (select now() as now) as clock
   left join issue_continuations c on c.id = $1
@@ -174,10 +181,10 @@ select chunk, keys
  order by chunk
 \bind :cid 10 10 \g /dev/null
 select pg_stat_force_next_flush();
-select pg_temp.capture('last', 'after', :opened);
+select pg_temp.settled('last', 'after', :opened);
 
 -- prefix: the key rows from chunk 0 to the last page's chunk, the negative control's read.
-select pg_temp.capture('prefix', 'before', :opened);
+select pg_temp.settled('prefix', 'before', :opened);
 select clock.now, c.owner, c.route, c.path, c.filters, c.projects, c.total, c.expires_at
   from (select now() as now) as clock
   left join issue_continuations c on c.id = $1
@@ -188,11 +195,11 @@ select chunk, keys
  order by chunk
 \bind :cid 0 10 \g /dev/null
 select pg_stat_force_next_flush();
-select pg_temp.capture('prefix', 'after', :opened);
+select pg_temp.settled('prefix', 'after', :opened);
 
 -- sweep: a pass's sweep, which deletes the expired continuation and its key row, and the pass's
 -- record of its boundary, which moves inside the window.
-select pg_temp.capture('sweep', 'before', :opened);
+select pg_temp.settled('sweep', 'before', :opened);
 delete from issue_continuations where id in (
   select id from issue_continuations
   where expires_at <= now()
@@ -201,12 +208,12 @@ delete from issue_continuations where id in (
 \bind 1000 \g /dev/null
 update duty_passes set boundary = boundary + interval '1 minute' where lease = :'passkey';
 select pg_stat_force_next_flush();
-select pg_temp.capture('sweep', 'after', :opened);
+select pg_temp.settled('sweep', 'after', :opened);
 
 -- lease: a second session holds the maintenance lease, as a pass under way does, and sweeps
 -- nothing; the boundary and n_tup_del stay as they were.
 select (extract(epoch from boundary) * 1000000)::bigint as opened from duty_passes where lease = :'passkey' \gset
-select pg_temp.capture('lease', 'before', :opened);
+select pg_temp.settled('lease', 'before', :opened);
 \setenv PGHOST :HOST
 \setenv PGPORT :PORT
 \setenv PGUSER :USER
@@ -214,7 +221,7 @@ select pg_temp.capture('lease', 'before', :opened);
 \! psql -X -q -v ON_ERROR_STOP=1 -c "select pg_advisory_lock(x'4C4F4F50'::int, hashtext('suggestion-outcomes'))" -c "delete from issue_continuations where id in (select id from issue_continuations where expires_at <= now() order by expires_at limit 1000)" -c "select pg_sleep(6)" >/dev/null 2>&1 &
 select pg_sleep(2);
 select pg_stat_force_next_flush();
-select pg_temp.capture('lease', 'after', :opened);
+select pg_temp.settled('lease', 'after', :opened);
 select pg_sleep(8);
 
 \o :out/table-counters.tsv

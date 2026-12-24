@@ -289,14 +289,19 @@ loadgen_env() {
   [ -z "${LOADTEST_GENERATOR_CPUS:-}" ] || printf '%s\n' "LOADTEST_GENERATOR_CPUS=$LOADTEST_GENERATOR_CPUS"
 }
 
-# loadgen runs the stack's loadgen binary under the stack's environment, from the root, pinned to
-# LOADTEST_GENERATOR_CPUS when it is set.
-loadgen() {
+# exec_loadgen replaces this shell with the stack's loadgen binary under the stack's environment,
+# from the root, pinned to LOADTEST_GENERATOR_CPUS when it is set: the top-level `stack.sh loadgen`
+# runs it, so a caller's signal to stack.sh reaches loadgen, and loadgen runs it in a subshell for
+# this script's own calls.
+exec_loadgen() {
   local envs pin
   mapfile -t envs < <(loadgen_env)
   mapfile -t pin < <(pin_words "${LOADTEST_GENERATOR_CPUS:-}")
-  (cd -- "$ROOT" && env -i "${envs[@]}" "${pin[@]}" "$BIN/loadgen" "$@")
+  cd -- "$ROOT"
+  exec env -i "${envs[@]}" "${pin[@]}" "$BIN/loadgen" "$@"
 }
+
+loadgen() { (exec_loadgen "$@"); }
 
 # psql_db DB ARGS...: a psql client on the stack's Postgres, no ~/.psqlrc, no PG* from this shell.
 # The command dispatcher validates the data and installation before any caller reaches this.
@@ -1460,6 +1465,6 @@ case ${1:-} in
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
-  loadgen) loadgen "${@:2}" ;;
+  loadgen) exec_loadgen "${@:2}" ;;
   *) usage ;;
 esac

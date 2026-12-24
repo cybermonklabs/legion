@@ -1005,7 +1005,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | `stack.sh stop [NAME...]` | Stops `dispatch`, `envoy_proxy`, `listener`, `nats`, `proxy` and `postgres`, or only the named ones. |
 | `stack.sh status` | Prints this root's ports and the `stack.json` that records them, each process's pid and ports, and the seed's migration, build commit, counts and event extension. |
 | `stack.sh build-info` | Prints the commit of the Dispatch checkout (`LOADTEST_DISPATCH_SRC`) and `true` or `false` for uncommitted changes in its tree, as `<commit> <dirty>`. `run-step.sh` records them in `meta.json`. |
-| `stack.sh loadgen ARGS...` | Runs `$LOADTEST_ROOT/bin/loadgen` with the stack's environment, from the root, with `LOADTEST_STACK_SH` (this script's path), the run's `LOADTEST_LOCK_TOKEN`, and, under `LOADTEST_SERVER_CPUS`, that list's CPU count as `LOADTEST_SERVER_CPU_COUNT` (`common.sh` `server_cpu_count`, the count Dispatch's `GOMAXPROCS` defaults to), without which `loadgen run` refuses a server list. `run-step.sh` and `run-series.sh` call `loadgen` this way. |
+| `stack.sh loadgen ARGS...` | Runs `$LOADTEST_ROOT/bin/loadgen` in its own place (`exec`), so a signal to it reaches `loadgen`, with the stack's environment, from the root, with `LOADTEST_STACK_SH` (this script's path), the run's `LOADTEST_LOCK_TOKEN`, and, under `LOADTEST_SERVER_CPUS`, that list's CPU count as `LOADTEST_SERVER_CPU_COUNT` (`common.sh` `server_cpu_count`, the count Dispatch's `GOMAXPROCS` defaults to), without which `loadgen run` refuses a server list. `run-step.sh` and `run-series.sh` call `loadgen` this way, and so do the continuation Job's cost and write phases. |
 
 `setup`, `start`, `seed`, `reset`, `restart-dispatch`, `stop`, `replay-seed`, `replay-get` and
 `replay-prepare` take the run lock for their run, and are refused while another run holds it (One
@@ -5036,9 +5036,11 @@ script's header describes in full:
   `dispatch-scratch` of cluster `dispatch`: the same builds and `stack.sh start`, for the stack's
   listener (its own Postgres stays unused), then `envoy-dispatch` started on
   `CONTINUATION_DATABASE_URL`, which the manifest takes from the copy's Secret. Before boot or
-  any copy write, the run checks ownership, schema/index rights, checkpoint, WAL-inspection,
-  settings/reload and replication-slot capabilities. A missing capability ends it without a
-  verdict and names each missing capability; no phase is skipped and no grant is made.
+  any copy write, the run checks each capability the write phases need, from
+  `continuation-writes-capabilities.sql`, which `loadgen continuation-writes` checks too, and the
+  copy's own: ownership of the continuation tables, schema/index rights, checkpoint reads,
+  WAL inspection and settings/reload. A missing capability ends it without a verdict and names
+  each missing capability; no phase is skipped and no grant is made.
   The supported cluster copy uses its Postgres pod's `POSTGRES_USER` superuser.
   Dispatch's boot runs the head's migrations there, with the stack's listener as `ENVOY_URL`,
   so `route_status=no_holder` reads its roster; no seed.
@@ -5231,9 +5233,10 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    counts sit outside the window), the one request, and a settled reading after it. A failure of
    the vacuum ends the run as a harness failure naming it. Each read also reads that `boundary` and
    whether the lease's advisory lock is held in `pg_locks`. A window in which the `boundary` moved
-   again, the lease was held at a read, `n_tup_del` of either table moved, or a vacuum or an
-   analyze of either table ended (each counts the blocks it read) is measured again, at most three
-   times, and the run fails after the third. A page's reads of a table are its rows (`seq_tup_read`
+   again, the lease was held at a read, a phase's last two readings disagree, `n_tup_del` of either
+   table moved, or a vacuum or an analyze of either table ended (each counts the blocks it read) is
+   measured again, at most three times, and the run fails after the third. A page's reads of a
+   table are its rows (`seq_tup_read`
    plus `idx_tup_fetch`) and its bytes (the blocks hit and read of the heap, its indexes, its TOAST
    table and the TOAST index, 8,192 bytes each); every reading is in `table-counters.tsv`. After
    the largest list's dirty group, before any window, the run reads the largest continuation's size
@@ -5252,9 +5255,9 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    this read's end, not at an exact time. Where `num_done` rose by more than the new values account
    for, a checkpoint completed between two reads unseen; checkpoints run one at a time, so it ran
    from after the newest completion seen before it to this read, and that span is marked. Each
-   read takes `num_done` first, which the checkpointer reports after it writes pg_control, so the
-   count never holds a completion pg_control cannot show; the counts are compared from the poll's
-   start.
+   read takes pg_control, then `num_done`, then pg_control again, and reads again while the two
+   pg_control values differ, so no checkpoint completed while the count was read; the counts are
+   compared from the poll's start.
    Sampled annotations state possible overlap, not exact intervals.
    At the judge the poll waits for a completed checkpoint whose start is after the last group,
    or at most three `checkpoint_timeout` periods; an idle period alone proves no completion, and a
@@ -5276,7 +5279,8 @@ The judge alone:
 Table-size samples use one request counter across the full and limited callers, including the
 limited caller's count and filtered requests.
 When counters are supplied, the judge requires both the second- and last-page window for each
-of the largest and project lists; partial counter evidence is a harness failure, not a pass.
+of the largest and project lists, each settled (its last two readings before and after its
+request agree); partial or unsettled counter evidence is a harness failure, not a pass.
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen continuation-judge -lines <dispatch.log> -by form [-counters <table-counters.tsv> -chunk-row-bytes <n>]
@@ -5326,7 +5330,7 @@ db="pgcap_$(date +%s)" && createdb -h 127.0.0.1 -p 5433 -U legion_test "$db" &&
   dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
 ```
 
-The write phases check database and WAL-retention capabilities before changing the side table.
+The write phases check the capabilities `continuation-writes-capabilities.sql` names before changing the database.
 A temporary physical replication slot belongs to the measurement connection, so closing that
 session releases retained WAL even if the process cannot run cleanup.
 TERM and INT cancel measurements; cleanup uses fresh connections under a 25-second total bound.

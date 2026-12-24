@@ -70,3 +70,49 @@ func TestContinuationCheckpointReadCountsACompletedCheckpoint(t *testing.T) {
 		t.Errorf("after a CHECKPOINT pg_control's checkpoint_time is %s, want at or after %s and within a minute of now", after.Start, before.Start)
 	}
 }
+
+// checkpointTimeline is a database on which checkpoint `after` completes once `completeAfter` of
+// readCheckpoint's statements have run: pg_control and num_done answer `before` until then.
+type checkpointTimeline struct {
+	statements, completeAfter int
+	before, after             checkpointReading
+}
+
+type checkpointRow struct{ scan func(any) }
+
+func (r checkpointRow) Scan(dest ...any) error {
+	r.scan(dest[0])
+	return nil
+}
+
+func (c *checkpointTimeline) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	now := c.before
+	if c.statements >= c.completeAfter {
+		now = c.after
+	}
+	c.statements++
+	switch sql {
+	case continuationCheckpointTimeStatement:
+		return checkpointRow{func(dest any) { *dest.(*time.Time) = now.Start }}
+	case continuationCheckpointsDoneStatement:
+		return checkpointRow{func(dest any) { *dest.(**int64) = &now.Done }}
+	}
+	panic("the timeline answers no statement " + sql)
+}
+
+// TestContinuationCheckpointReadCountsEveryCompletionItsControlShows: a checkpoint that completes
+// between a sample's reads is either both shown and counted or neither, wherever it falls, so
+// checkpointPoll.run's count of completions pg_control did not show never misses one.
+func TestContinuationCheckpointReadCountsEveryCompletionItsControlShows(t *testing.T) {
+	a := checkpointReading{Start: time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC), Done: 1}
+	b := checkpointReading{Start: a.Start.Add(5 * time.Minute), Done: 2}
+	for completeAfter := range 4 {
+		got, err := readCheckpoint(context.Background(), &checkpointTimeline{completeAfter: completeAfter, before: a, after: b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != a && got != b {
+			t.Errorf("with B completing after %d statements, the sample read %+v, want A (%+v) or B (%+v) whole", completeAfter, got, a, b)
+		}
+	}
+}

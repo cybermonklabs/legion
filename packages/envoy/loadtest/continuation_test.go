@@ -380,11 +380,11 @@ func cloneWindow(window counterWindow) counterWindow {
 // plus idx_tup_fetch) and the bytes (every block hit and read, 8,192 bytes each) a page read, one
 // header row and one key row for the second page and the last, eleven key rows for the prefix
 // read; the window in which a pass's boundary moved is measured again, as is the window in which
-// the lease was held though the boundary and n_tup_del stayed, a window whose n_tup_del moved, and
-// a window in which a vacuum or an analyze of either table ended (the lease window's autovacuum and
-// autoanalyze did); and a window that lacks either table is refused. The readings the run writes
-// read back as they were, and the first pages' WAL bytes are the after reading's wal_bytes less the
-// before one's.
+// the lease was held though the boundary and n_tup_del stayed, a window whose n_tup_del moved, a
+// window in which a vacuum or an analyze of either table ended (the lease window's autovacuum and
+// autoanalyze did), and a window whose last two readings of a phase disagree, which never settled;
+// and a window that lacks either table is refused. The readings the run writes read back as they
+// were, and the first pages' WAL bytes are the after reading's wal_bytes less the before one's.
 //
 // Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
 // compile there.
@@ -421,12 +421,21 @@ func TestTheContinuationCostReadsTheServersOwnExecutions(t *testing.T) {
 		{"analyze", func(c *tableCounters) { c.Analyzes++ }},
 	} {
 		changed := cloneWindow(windows["second"])
-		counters := changed.After[len(changed.After)-1].Tables[keysTable]
-		change.change(&counters)
-		changed.After[len(changed.After)-1].Tables[keysTable] = counters
+		for i := len(changed.After) - 2; i < len(changed.After); i++ {
+			counters := changed.After[i].Tables[keysTable]
+			change.change(&counters)
+			changed.After[i].Tables[keysTable] = counters
+		}
 		if _, again, err := changed.measure(); err != nil || !strings.Contains(again, change.what) {
 			t.Errorf("a window whose %s moved measures again for %q (%v), want it named", change.what, again, err)
 		}
+	}
+	unsettled := cloneWindow(windows["second"])
+	counters := unsettled.After[len(unsettled.After)-1].Tables[keysTable]
+	counters.HeapBlksHit++
+	unsettled.After[len(unsettled.After)-1].Tables[keysTable] = counters
+	if _, again, err := unsettled.measure(); err != nil || !strings.Contains(again, "settle") {
+		t.Errorf("a window whose last two readings after its request disagree measures again for %q (%v), want it named unsettled", again, err)
 	}
 	lacking := cloneWindow(windows["second"])
 	delete(lacking.After[len(lacking.After)-1].Tables, headerTable)
@@ -1069,8 +1078,9 @@ func (f *fakeWindowDB) filterValues(context.Context) (continuationFilterValues, 
 // measured again, keeping the guard, and the next clean try answers its page read while
 // table-counters.tsv keeps every try's readings; a vacuum failure ends the window at once as a
 // harness failure (not errContinuationVerdict) naming the vacuum, before any boundary read or
-// request, and still puts autovacuum back on, naming that failure too where it fails; and a window
-// that measured its request but could not put autovacuum back on is a harness failure naming that.
+// request, and still puts autovacuum back on, naming that failure too where it fails; a window
+// that measured its request but could not put autovacuum back on is a harness failure naming that;
+// and a window whose turn-off failed puts autovacuum back on before it ends.
 //
 // Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
 // compile.
@@ -1174,6 +1184,28 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 	read, _, err = resetCost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "autovacuum back on") || !strings.Contains(err.Error(), "lock timeout") || read != (pageRead{}) {
 		t.Errorf("a window that could not put autovacuum back on answered %+v and %v, want no read and a harness failure naming the reset and its cause", read, err)
+	}
+
+	// A cancelled ALTER can be one the server committed, so the window puts autovacuum back on
+	// after it fails too.
+	var offCalls []string
+	offCost := &continuationCost{
+		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"),
+		db: &fakeWindowDB{
+			calls:         &offCalls,
+			windows:       []counterWindow{fixtures["second"]},
+			execErrs:      map[string]error{continuationTablesAutovacuumOffStatement: context.Canceled},
+			boundaryValue: 1_796_361_240_000_000,
+		},
+		sleep: func(time.Duration) {},
+		out:   t.TempDir(),
+	}
+	_, _, err = offCost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "autovacuum off") {
+		t.Errorf("a window whose autovacuum change failed ended with %v, want a harness failure naming it", err)
+	}
+	if want := []string{"exec:" + continuationTablesAutovacuumOffStatement, "exec:" + continuationTablesAutovacuumResetStatement}; !slices.Equal(offCalls, want) {
+		t.Errorf("after a failed autovacuum change the window ran %v, want %v: autovacuum put back on and nothing measured", offCalls, want)
 	}
 }
 
