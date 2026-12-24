@@ -18,6 +18,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
+	st := migratedStore(t)
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
 	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
@@ -35,6 +36,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	stacked := b
 	stacked.Base = "legion/LEGION-200"
 
+	caseNumber := 1000
 	for _, action := range []struct {
 		name    string
 		whole   bool
@@ -64,6 +66,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 		}},
 		{name: "PutPullRequest of another pull request on the branch", inserts: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
 			next := taskPullRequest(issue.Key, "not-the-stored-task", target.Branch, 10)
+			next.Repo = target.Repo
 			next.HeadUpdatedAt = at.Add(24 * time.Hour)
 			return records.PutPullRequest(ctx, tx, next)
 		}},
@@ -88,10 +91,18 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			{name: "no plan keeps a sole row on another branch", noPlan: true, rows: []PullRequest{c}, target: c, want: mergeOf(c)},
 			{name: "no plan prefers the issue branch to newer rows", noPlan: true, rows: []PullRequest{c, b, a}, target: a, want: mergeOf(a)},
 		} {
+			caseNumber++
+			suffix := strconv.Itoa(caseNumber)
 			t.Run(action.name+"/"+tc.name, func(t *testing.T) {
-				st := migratedStore(t)
-				issue := issueFixture(planIssue)
+				issue := issueFixture("LEGION-" + suffix)
 				issue.Parent = nil
+				issue.Repo += "-" + suffix
+				issue.GitHubRepo += "-" + suffix
+				pullOnIssue := func(pr PullRequest) PullRequest {
+					pr.Issue, pr.Repo = issue.Key, issue.Repo
+					pr.Branch = strings.Replace(pr.Branch, planIssue, issue.Key, 1)
+					return pr
+				}
 				inTx(t, st, func(tx pgx.Tx) {
 					must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 					if !tc.noPlan {
@@ -111,21 +122,27 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 							must(t, err)
 						}
 					}
-					if tc.before.Merged() {
-						written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, tc.before)
+					if before := tc.before; before.Merged() {
+						before.Repo = issue.Repo
+						written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, before)
 						if err != nil || !written {
 							t.Fatalf("seed the previous snapshot = %t, %v, want it written", written, err)
 						}
 					}
 					for _, pr := range tc.rows {
+						pr = pullOnIssue(pr)
 						pr.Task, pr.Generation = "not-the-stored-task", 100
 						must(t, records.PutPullRequest(ctx, tx, pr))
 					}
 				})
-				inTx(t, st, func(tx pgx.Tx) { must(t, action.write(tx, issue, tc.target)) })
+				target := pullOnIssue(tc.target)
+				inTx(t, st, func(tx pgx.Tx) { must(t, action.write(tx, issue, target)) })
 				want := tc.want
 				if action.inserts {
 					want = tc.before
+				}
+				if want.Merged() {
+					want.Repo = issue.Repo
 				}
 				if got := readIssue(t, st, records, issue.Key).Merge; got != want {
 					t.Fatalf("the snapshot after %s = %+v, want %+v", action.name, got, want)
@@ -139,7 +156,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						}
 						if removed {
 							wantClocks = append(wantClocks, strconv.Itoa(pr.Number))
-							clock, err := records.ClearedPullRequestClock(ctx, tx, pr.Repo, pr.Number)
+							clock, err := records.ClearedPullRequestClock(ctx, tx, issue.Repo, pr.Number)
 							must(t, err)
 							if !clock.Equal(pr.HeadUpdatedAt) {
 								t.Fatalf("the kept clock of #%d = %s, want %s", pr.Number, clock, pr.HeadUpdatedAt)

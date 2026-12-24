@@ -59,6 +59,7 @@ func TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue(t *testing.T) {
 }
 
 func TestTaskAttestationReadQueuedFencesTheRunEntry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()

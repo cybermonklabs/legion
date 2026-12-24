@@ -566,7 +566,6 @@
 ["TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel"]	300
 ["TestTheRecordNamesTheAgentOfARunThatIsNotEnded"]	300
 ["TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted"]	300
-["TestTheRecordsClaimReadsKeepTheirAnswers"]	300
 ["TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims"]	300
 ["TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep"]	300
 ["TestTheRowNowOfARoleOnATaskIsThatTasksOwnRow"]	300
