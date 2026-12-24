@@ -820,3 +820,40 @@ func TestASubjectReadAndAConditionalWriteAnswerAtTheirBoundDuringAHeldHandshake(
 		return fmt.Sprintf("%q at %d (%v)", message.Data, message.Sequence, err), err == nil && string(message.Data) == "second"
 	})
 }
+
+// The sent observer of a conditional write runs once for each request handed to nats.go, a refused
+// one among them, never for a write refused before that: a client whose connection has ended answers
+// ErrConnectionEnded with no observation. A message past the server's max payload is observed and
+// answered ErrTooLarge, which proves nothing went out, and a send whose answer the frozen link holds
+// is observed and answered ErrUnacknowledged, which may have reached the stream.
+func TestAConditionalWriteObservesOnlyItsActualSend(t *testing.T) {
+	t.Parallel()
+	client, proxy := withoutReconnectClient(t, "OBSERVED_SEND", "observed")
+	ctx := testwait.Context(t)
+	var sent int
+	seq, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.a", Data: []byte("a")}, "", 0, func() { sent++ })
+	if err != nil || seq == 0 || sent != 1 {
+		t.Fatalf("first write = %d, %v with %d observations; want one stored send", seq, err, sent)
+	}
+	if _, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.a", Data: []byte("b")}, "", 0, func() { sent++ }); !errors.Is(err, ErrWrongLastSequence) || sent != 2 {
+		t.Fatalf("refused write = %v with %d observations; want a refusal observed as sent", err, sent)
+	}
+	if _, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.big", Data: make([]byte, 2<<20)}, "", 0, func() { sent++ }); !errors.Is(err, ErrTooLarge) || sent != 3 {
+		t.Fatalf("oversized write = %v with %d observations; want ErrTooLarge after its observation", err, sent)
+	}
+	proxy.Freeze()
+	frozen, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	_, err = client.PublishIfLastSubjectSequenceSent(frozen, "OBSERVED_SEND", SubjectWrite{Subject: "observed.frozen", Data: []byte("f")}, "", 0, func() { sent++ })
+	cancel()
+	if !errors.Is(err, ErrUnacknowledged) || sent != 4 {
+		t.Fatalf("frozen write = %v with %d observations; want ErrUnacknowledged after its observation", err, sent)
+	}
+	proxy.Restore()
+	changed := client.ConnectionChanged()
+	proxy.Cut()
+	testwait.Receive(t, "the client to read its connection ended", changed)
+	testwait.Until(t, "the client to report its connection down", func() (bool, bool) { return client.Connected(), !client.Connected() })
+	if _, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.c", Data: []byte("c")}, "", 0, func() { sent++ }); !errors.Is(err, ErrConnectionEnded) || sent != 4 {
+		t.Fatalf("ended client's write = %v with %d observations; want ErrConnectionEnded unobserved", err, sent)
+	}
+}

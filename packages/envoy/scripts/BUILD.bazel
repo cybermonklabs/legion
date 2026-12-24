@@ -467,6 +467,13 @@ go_srcs(
     deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
+# keep
+go_srcs(
+    name = "forced_order_controlwalk_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/catchup:catchup_test"],
+)
+
 hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
@@ -564,13 +571,6 @@ go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/cmd/listener:listener_test"],
-)
-
-# keep
-go_srcs(
-    name = "forced_order_controlwalk_go_srcs",
-    testonly = True,
-    deps = ["//packages/envoy/internal/catchup:catchup_test"],
 )
 
 # keep

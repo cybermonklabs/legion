@@ -1,0 +1,19 @@
+# nats-verify-containment-names-capturing-stream: containment-account names the stream that captures what the creator reaches in place of the stream it creates consumers on.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/context-records-in-legacy
+# must fail: TestTheVerifierRefuses/roles-in-legacy
+# must fail: TestTheVerifierRefuses/ci-state-in-legacy
+# must fail: TestTheVerifierRefuses/redelivery-in-legacy
+# must fail: TestTheVerifierRefuses/mailboxes-in-notifications
+# must fail: TestTheVerifierRefuses/leases-and-succession-together
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -692,7 +692,7 @@
+ 		}
+ 		for _, p := range j.in.Captures[t] {
+ 			if !c.writes(p) {
+-				j.refuseReach(RuleContainmentAccount, a.Name, p, c.name, s, p, "%s creates consumers on %s and does not write %s, which %s captures beside it", c.name, s, p, t)
++				j.refuseReach(RuleContainmentAccount, a.Name, p, c.name, t, p, "%s creates consumers on %s and does not write %s, which %s captures beside it", c.name, s, p, t)
+ 			}
+ 		}
+ 	}

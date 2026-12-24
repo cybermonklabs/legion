@@ -49,6 +49,12 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 	return callOnDialClock(t, dialClock, what, call)
 }
 
+// AskedBounds is askedBounds, a client's fake clock that counts the bounds asked of it, for a test
+// outside the package whose publish asks two bounds that end together.
+type AskedBounds = askedBounds
+
+func NewAskedBounds(start time.Time) *AskedBounds { return newAskedBounds(start) }
+
 func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }

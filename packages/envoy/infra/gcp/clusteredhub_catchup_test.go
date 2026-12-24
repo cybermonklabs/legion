@@ -61,7 +61,7 @@ func withEveryCatchupSetting(c *gcp.ClusteredHubCatchupArgs) *gcp.ClusteredHubCa
 	c.ResponseThreshold = pulumi.StringRef("30m")
 	c.PageBytes = pulumi.IntRef(1048576)
 	c.SenderMessagesPerMinute, c.SenderMessageBurst = pulumi.IntRef(600), pulumi.IntRef(20)
-	c.LandingWait = pulumi.StringRef("15s")
+	c.LandingWait = pulumi.StringRef("10s")
 	c.DispatchHealthUrl = pulumi.StringRef(catchupDispatchHealthURL)
 	return c
 }
@@ -286,6 +286,8 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 			[]string{`catchup.landingWait "soon" must be a Go duration of at least 1ms`}},
 		{"a landing wait below a millisecond", func(a *A) { withCatchup(a).LandingWait = str("500us") }, "catchup.landingWait",
 			[]string{`catchup.landingWait "500us" must be a Go duration of at least 1ms`}},
+		{"a landing wait above ten seconds", func(a *A) { withCatchup(a).LandingWait = str("11s") }, "catchup.landingWait",
+			[]string{`catchup.landingWait "11s" must be at most 10s`, "request_time's 40s default"}},
 	})
 }
 
@@ -397,7 +399,7 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 		"ENVOY_CATCHUP_NATS_TOKEN_FILE": "/var/run/secrets/envoy/nats-token",
 		"ENVOY_CATCHUP_HEALTH_PORT":     "8080",
 		"ENVOY_CATCHUP_CONTEXT_CAP":     "8",
-		"ENVOY_CATCHUP_DRAIN_LIMIT":     "30s",
+		"ENVOY_CATCHUP_DRAIN_LIMIT":     "45s",
 	}, env)
 
 	order, env = names(func(c *gcp.ClusteredHubCatchupArgs) { withEveryCatchupSetting(c) })
@@ -412,7 +414,7 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 		"ENVOY_CATCHUP_READ_BOUND": "2m", "ENVOY_CATCHUP_MAX_QUEUE_AGE": "3m",
 		"ENVOY_CATCHUP_RESPONSE_THRESHOLD": "30m", "ENVOY_CATCHUP_PAGE_BYTES": "1048576",
 		"ENVOY_SENDER_MESSAGES_PER_MINUTE": "600", "ENVOY_SENDER_MESSAGE_BURST": "20",
-		"ENVOY_CATCHUP_LANDING_WAIT": "15s", "ENVOY_CATCHUP_DISPATCH_HEALTH_URL": catchupDispatchHealthURL,
+		"ENVOY_CATCHUP_LANDING_WAIT": "10s", "ENVOY_CATCHUP_DISPATCH_HEALTH_URL": catchupDispatchHealthURL,
 	} {
 		require.Equal(t, want, env[name], name)
 	}

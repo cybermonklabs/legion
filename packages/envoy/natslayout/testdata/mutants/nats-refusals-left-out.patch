@@ -1,0 +1,13 @@
+# nats-refusals-left-out: the store table leaves KV_envoy_refusals out of every step.
+# package: ./natslayout/
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestGlobalSourceStoresAreTheMovesOutOfG
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -82,6 +82,5 @@
+ 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, true)
+ 	bucket(bus.LastSeenBucket, StoreAccount, true)
+-	bucket(bus.RefusalsBucket, StoreAccount, true)
+ 	bucket(consumernames.SessionBucket, StoreAccount, true)
+ 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
+ 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})

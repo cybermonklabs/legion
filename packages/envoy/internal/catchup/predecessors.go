@@ -221,6 +221,11 @@ func (s *Service) storeProgress(ctx context.Context, conn *bus.Client, sid, cid,
 		if err != nil {
 			return err
 		}
+		progress, err := s.readProgress(ctx, conn, sid, cid, entry.Session, identity)
+		if err != nil {
+			return err
+		}
+		s.visibilityWaits.forgetInherited(sid, cid, identity, entry.Session, progress.value.Progress)
 		if changed && capped {
 			s.logger.Warn("catch-up stored a predecessor progress report capped at the last sequence it sent", "session", sid, "context", cid, "predecessor", entry.Session, "reported", entry.LastSeq)
 		}
@@ -279,7 +284,11 @@ func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainR
 	}, nil
 }
 
-func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string, floors *mergedView, frame native.Frame) (bool, error) {
+func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string, floors *mergedView, frame native.Frame, data []byte) (bool, error) {
+	return s.inheritableAt(ctx, in, pred, floors, frame, data, nil)
+}
+
+func (s *Service) inheritableAt(ctx context.Context, in *inheritance, pred string, floors *mergedView, frame native.Frame, data []byte, applied *passView) (bool, error) {
 	item := frame.Item.Copy
 	if frame.Mailbox != native.MailboxKindSession || frame.MailboxSession != pred || frame.Item.Type != native.ItemTypeCopy || item == nil {
 		return false, nil
@@ -294,7 +303,15 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string,
 	if err != nil || frame.Sequence <= floor {
 		return false, err
 	}
-	return s.permitted(ctx, in.conn, &in.visibilities, in.scope, item.OriginProject, item.OriginSubject)
+	if _, _, _, _, mergeState := native.ParseMergeStateSubject(item.OriginSubject); mergeState {
+		view, err := s.decisionView(ctx, in.conn, applied)
+		if err != nil {
+			return false, err
+		}
+		verdict, err := s.githubCopyVerdict(ctx, in.conn, view, in.scope, frame, data)
+		return verdict == copySend, err
+	}
+	return s.permitted(ctx, in.conn, &visibilities{view: applied}, in.scope, item.OriginProject, item.OriginSubject)
 }
 
 // inheritedRecord is a record of a predecessor's mailboxes that an inherited read delivers:
@@ -305,6 +322,7 @@ type inheritedRecord struct {
 	msg      bus.SubjectMessage
 	eligible bool
 	refused  error
+	wait     error
 	gap      bool
 }
 
@@ -333,14 +351,22 @@ func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecesso
 			break
 		}
 		eligible, refused, err := s.inheritedCopy(ctx, in, p, record.msg)
-		if err != nil {
-			return nil, err
-		}
 		gap := false
 		if record.gap {
-			if gap, err = s.successorsGap(ctx, p, record.msg, record.missing); err != nil {
-				return nil, err
+			var gapErr error
+			if gap, gapErr = s.successorsGap(ctx, p, record.msg, record.missing); gapErr != nil {
+				return nil, gapErr
 			}
+		}
+		if err != nil {
+			if errors.Is(err, errVisibilityWait) {
+				if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
+					wait.key = copyKey{mailbox: record.msg.Subject, identity: in.identity, seq: record.msg.Sequence}
+				}
+				records = append(records, inheritedRecord{msg: record.msg, wait: err, gap: gap})
+				break
+			}
+			return nil, err
 		}
 		records = append(records, inheritedRecord{msg: record.msg, eligible: eligible, refused: refused, gap: gap})
 		if refused != nil {
@@ -357,7 +383,7 @@ func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecesso
 // neither inherited nor passed over: refused is the builder's refusal, and the read ends before
 // it. One at or below that floor, which the predecessor's context handled, is passed with no count.
 func (s *Service) inheritedCopy(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage) (eligible bool, refused error, err error) {
-	if p.row.State == PredecessorLive || msg.Sequence <= p.progress.value.Progress || !msg.Time.Before(p.row.EffectiveEnd) {
+	if !inheritedRange(p, msg) {
 		return false, nil, nil
 	}
 	frame, refused := storedFrame(msg, in.identity, in.requestID)
@@ -368,8 +394,24 @@ func (s *Service) inheritedCopy(ctx context.Context, in *inheritance, p *predece
 		}
 		return false, refused, nil
 	}
-	eligible, err = s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame)
+	eligible, err = s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame, msg.Data)
 	return eligible, nil, err
+}
+
+// inheritedRange reports whether msg lies in the range the successor inherits from p: p is not
+// live, and msg is above the successor's progress through p and stored before the link's
+// effective end.
+func inheritedRange(p *predecessor, msg bus.SubjectMessage) bool {
+	return p.row.State != PredecessorLive && msg.Sequence > p.progress.value.Progress && msg.Time.Before(p.row.EffectiveEnd)
+}
+
+// inheritedCopyAt is inheritedCopy's verdict of msg, whose frame the builder already gave, under
+// the applied copy that the final decision before its send reads.
+func (s *Service) inheritedCopyAt(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage, frame native.Frame, applied *passView) (bool, error) {
+	if !inheritedRange(p, msg) {
+		return false, nil
+	}
+	return s.inheritableAt(ctx, in, p.row.Predecessor, p.floors, frame, msg.Data, applied)
 }
 
 // aboveFloor reports whether seq is above the floor of the context that subject, a mailbox subject
@@ -428,6 +470,12 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 				break
 			}
 			for _, record := range records {
+				if record.wait != nil {
+					if record.gap || owed[record.msg.Subject] {
+						return true, nil
+					}
+					return false, record.wait
+				}
 				if record.eligible || record.refused != nil {
 					return true, nil
 				}

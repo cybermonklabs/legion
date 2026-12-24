@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series and on the delivery probe's series.
+`delivery.rules.yaml` holds five listener and delivery-probe rules and fourteen catch-up-owned rules.
 `docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes each series.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
@@ -19,29 +19,45 @@ rules:
         reason: A session's next registration, about 103 s away, makes its consumer, so one still missing after 10 minutes is a fault.
 ```
 
-The file holds one list, `rules`, and each rule has every one of these fields:
+The file holds one list, `rules`, with these fields:
 
 | Field | What it holds |
 | --- | --- |
 | `name` | The alert's name |
+| `owner` | Optional policy owner; exactly the fourteen catch-up rules carry `catchup`, and the render writes it as an annotation |
 | `summary` | One line a person reads when the alert fires |
-| `expr` | A PromQL expression with a placeholder `${<parameter>}` for each threshold, where `<parameter>` is a key of the rule's `params`; any other `$`, a regular expression's `$` anchor or `label_replace`'s `$1`, stays as written |
-| `for` | How long the expression must hold before the alert fires, as a Prometheus duration; `0s` fires at the first evaluation that holds |
+| `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
+| `for` | How long the expression must hold; catch-up-owned durations must be whole minutes, including `0s` for the first matching evaluation |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
 
 The file is one YAML document.
-`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, or a parameter's `reason` is empty, and a file with anything after its one document.
+`alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, and content after the one document.
 
-Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
+Every expression except `EnvoySessionHoldOver15Minutes` aggregates away the scrape's `pod` and `instance` labels.
+That session-hold rule checks each fan-out replica alone so one stalled replica cannot be hidden by another.
+Every catch-up and fan-out selector uses equality matchers for project, cluster and namespace.
+An absence-capable rule on catch-up's own series joins `and on ()` to its Deployment's presence, including at zero replicas.
+The empty matching list is required because Managed Prometheus does not preserve selector labels on absence results.
+The broker's `iat` absence term and the session-hold rule take no catch-up Deployment join.
 A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
 
 ## The render
 
-`alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each placeholder replaced by its parameter's value, `for` its `for`, and `summary` an annotation.
-It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
-It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's.
-The render with the production values is committed beside the file as `delivery.rules.rendered.yaml`.
-`TestTheCommittedRenderIsAFreshRender` (`packages/envoy/alertrules`) holds it equal to a fresh render, so a change to the rules file commits its render in the same change; `go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update`, from `packages/envoy`, writes it.
+`alertrules` renders one group, `envoy_delivery`, without an `interval`; the policies evaluate every 30 seconds.
+Each rule writes its name as `alert`, its expanded expression as `expr`, its duration as `for`, and its `summary` and optional `owner` as annotations.
+`File.Render(alertrules.Values)` substitutes threshold values and preserves all four stack placeholders.
+`File.RenderForStack(alertrules.Values, alertrules.Stack)` also fills those placeholders.
+Stack values must be nonempty literal quoted label values, without quotes, backslashes, controls or placeholder syntax.
+Unknown rule or parameter overrides are refused.
+
+The production render is `delivery.rules.rendered.yaml`, with threshold values filled and stack placeholders intact.
+The promtool render is `delivery.rules.test-stack.yaml`, with `test-project`, `test-cluster`, `test-namespace` and `test-catchup`.
+`TestTheCommittedRenderIsAFreshRender` holds both equal to fresh renders.
+From the repository root, this command writes both:
+
+```bash
+go -C packages/envoy test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update
+```
 
 ## The rules and their production values
 
@@ -68,9 +84,13 @@ The other probe rule needs no selector: `other`'s overdue counter stays at 0, so
 
 ## The rule tests
 
-`delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+`delivery.rules.test.yaml` names `delivery.rules.test-stack.yaml` in `rule_files` and runs under `promtool test rules`.
+Evaluations are 30 seconds apart; listener inputs remain 60 seconds apart and probe inputs 10 seconds apart.
+Catch-up groups use 30-second inputs and may combine catch-up, broker, fan-out and Deployment series.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
+Each catch-up rule also has three stack cases, with the broker's counter at 0 in each: the listener's Deployment alone, catch-up's series in another namespace, and catch-up's series and Deployment under another `project_id`; no catch-up rule fires in any of them.
+The session-hold rule stays silent with a hold at 901 seconds in another namespace, cluster or project beside the stack's own at 600, and fires at 901 with no catch-up Deployment.
+The peer rule, the one catch-up rule that can match on absence, fires with catch-up's Deployment present and its gauge absent, present only in another namespace or project, or at 0 replicas, and stays silent with the Deployment only in another namespace.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, and a last send 150 s and 120 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
@@ -87,33 +107,175 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener and the probe serve (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update`) by their paths in the tree:
+Unowned rules use only the listener and probe served-series lists.
+Catch-up-owned rules use `internal/catchup/testdata/served-series.txt`, `internal/cipher/natscallout/testdata/served-series.txt`, the contracts' `native.FanoutHoldSecondsSeries` and `native.FanoutHoldOldestAgeSeries`, and `kube_deployment_spec_replicas`, which kube-state-metrics serves.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name. Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter` checks the owner-specific series sources and every rule's threshold parameters. Histograms contribute `_bucket`, `_sum` and `_count`, not the family name.
 
-- `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`. It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
+- `TestEveryRuleAggregatesAwayTargetLabels` refuses expressions whose results may retain `pod` or `instance`. Only the session-hold rule with `owner: catchup` is exempt; a join alone grants no exemption.
 
-- `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot`: the rule tests above, each group of one program's series at that program's interval; for each threshold a `promql_expr_test` of the compared expression past the production value where the alert fires, after an empty alert list at every evaluation before, and one at the production value where the alert list is empty.
+- `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot` pairs each threshold with firing and exact-threshold quiet cases on the test-stack render. Groups testing only unowned rules must still contain one program's series at its scrape interval, regardless of the alert's name.
 
 - `TestThePromQLParserIsTheReleaseOfThePromtoolRow`: the parser the test binary links is the release of the promtool row's version.
+
+- `TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList` checks every vector/vector operation except `or`, including nested absence operands. Scalar operations require no vector matching.
+
+- `TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod`, `TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField`, `TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField` and `TestTheOneProgramCheckUsesTheOwnerField` exercise the checks on independent YAML fixtures.
+
+- `TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars`, `TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment` and `TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources` exercise invalid joins, selectors and series.
+
+- `TestEveryCatchupRuleHasARunbookHeading` and `TestTheReadMissRunbookNamesARefusedItemByItsLogLine` keep the policy links and the refused-item diagnosis available.
+
+- `TestTheScriptRunsEveryTestOfThisModule` requires every check-module test in the runner's `CHECKS`.
 
 The parser cannot enter the envoy module.
 Prometheus `v0.316.0` requires later versions of modules the envoy module shares, `github.com/Microsoft/go-winio`, `github.com/docker/go-connections` and `github.com/klauspost/compress` among them, and Go's version selection would raise each of them in every envoy, daemon and infra binary.
 So the check module requires the parser, and `github.com/sjawhar/envoy` with `replace github.com/sjawhar/envoy => ../..`, and repeats envoy's `replace` of `github.com/reearth/ygo`, since a `replace` acts only in the main module.
-It compiles only `alertrules`, the parser and the packages the parser imports, so the versions its own graph selects reach no other binary, and the envoy, daemon and infra modules require nothing new.
+It compiles `alertrules`, the standard-library-only `listenerwire/native` contracts, the parser and the parser's dependencies; no parser dependency enters an Envoy server.
 It is in no `go.work`, so its commands run with `GOWORK=off`.
 `alertrules` itself is in the envoy module: it loads, refuses and renders with the standard library and the YAML package envoy already requires, and its tests run with the envoy module's.
 
 ## Running the checks
 
-From the repository root, `bash packages/envoy/alerts/test-rules.sh` runs every check: it checks the committed render, runs the check module's four tests by name, then runs `promtool check rules` on the render and `promtool test rules` on the rule tests.
+From the repository root, `bash packages/envoy/alerts/test-rules.sh` runs every check: it checks both committed renders, runs each check-module test named in `CHECKS`, then runs `promtool check rules` on both renders and `promtool test rules` on the rule tests.
 It runs the `promtool` on `PATH` where that promtool answers exactly version 3.16.0, the script's `PROMTOOL_VERSION`.
 Otherwise it fetches the archive into a directory of its own under `$TMPDIR`, checks its SHA-256 against `PROMTOOL_SHA256` before it takes anything out of it, runs the promtool inside, and removes that directory when it ends; that archive is built for linux-amd64, so another machine needs the pinned promtool on `PATH`.
+The owner and stack tests of `alertrules` run with that package's other tests, `go -C packages/envoy test -count=1 ./alertrules/`.
 The check module's tests alone run with:
 
 ```bash
-GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow)$' .
+GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestEveryCatchupRuleHasARunbookHeading|TestTheReadMissRunbookNamesARefusedItemByItsLogLine|TestTheScriptRunsEveryTestOfThisModule|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources)$' .
 ```
 
 In CI, `//packages/envoy/alerts:test_rules`, the script's Bazel target, runs on an x86_64 test leg, which its tag `x86_64` chooses.
 There it takes the promtool row's release as data, which `MODULE.bazel`'s `promtool_linux_amd64` fetches from either source the row names and holds to the row's digest, and the script runs that promtool, named by `PROMTOOL_RUNFILE`, and fetches nothing.
+
+## Catch-up rules and runbooks
+
+The fourteen rules below carry `owner: catchup`.
+Their parameter values and reasons live beside their expressions in `delivery.rules.yaml`.
+The two log-based policies, `EnvoyCatchupBudgetOverchargeLogged` and `hub-file-store-errors`, are declared by the deployment, not by this rules file.
+Use the incident's project, cluster and namespace for every metric and log query.
+
+### envoy_catchup_read_refusals
+
+The threshold is more than 1% refused stored reads divided by admitted reads of the same caller `kind` over ten minutes.
+Inspect `envoy_catchup_stored_read_refusals_total` by `kind` and `reason`, and compare admitted reads, held slots and the replica's readiness.
+`rate` means no admission remained; `in_flight` means the same context already had a read on that replica.
+Restore slot ownership or the failing dependency before increasing load.
+
+### envoy_catchup_no_slot
+
+No replica has held a slot for one minute, and at least one replica is not waiting at its start.
+Read `envoy_catchup_slots_held` and `envoy_catchup_start_waiting` on every replica.
+All replicas waiting at start is suppressed; one waiting replica does not suppress stopped or hub-refused replicas.
+Inspect hub-check verdicts, the pinned connection, lease renewals and the start checks for Dispatch's native removal step and fan-out ownership.
+Repair the refusing dependency or restore serving replicas; do not mark a hub refusal as a start wait.
+
+### EnvoyCatchupCollectionPassUnfinished
+
+One collection pass reached its hour unfinished.
+Inspect the collector's progress and the context or storage request where it stopped.
+The pass continues to its end; repair the blocking read or write rather than restarting it repeatedly.
+Check stream health and context-hold incidents before changing collection capacity.
+
+### EnvoySessionHoldOver15Minutes
+
+One fan-out replica reports a session hold above 900 seconds.
+The rule reads `envoy_fanout_hold_seconds`, not oldest owed mail, and fires even if catch-up's Deployment is absent.
+Find the held session and its presence, then inspect fan-out's hold reason, context record and catch-up readiness.
+Restore the dependency that prevents the hold from ending.
+A low value on another replica does not clear this incident.
+
+### EnvoyCatchupContextHoldOverdue
+
+The rule fires on one overdue second read, one completed hold above 150 seconds, or one held attempt with any outcome but `landed` or `cancelled`, such as `timed_out`, `connection_ended`, `hold_lost` or `failed`, within five minutes.
+An outcome that a later release adds pages until this rule names it among the expected endings.
+Find the context's hold nonce and the holder's logs.
+Inspect the pinned connection, its hub-check verdict, the head write and its landing proof.
+Repair the failed connection or storage operation before retrying the context.
+Do not delete a live hold merely to clear the metric.
+
+### EnvoyCatchupBudgetOvercharge
+
+An increase with kind `refund_unknown` or `refund_dropped` means a refund may have left a context overcharged.
+Query catch-up container logs for `jsonPayload.msg="budget refund lost"` and `jsonPayload.kind=~"refund_unknown|refund_dropped"`.
+The line names `sid`, `ctx`, `charge` and `nonce`, the last sent refund write.
+Use those fields to inspect the context's byte-budget record and that write's outcome.
+Repair the storage or drain fault and reconcile the refund through the supported context recovery procedure; do not credit an uncertain write twice.
+The log-based `EnvoyCatchupBudgetOverchargeLogged` policy covers a refund lost just before exit, before a scrape can count it.
+
+### envoy_catchup_lease_store_refused
+
+One sending-lease event has `event="store_refused"`.
+Read the lease log for its connection and the storage refusal.
+Check the witness, the pinned connection and the current ENVOY_CONTROL identity.
+Restore a passing sending connection; never reuse an expired or unwitnessed one.
+
+### envoy_catchup_iat_offset
+
+The broker counted a `catchup-answer` authentication whose issued-at offset exceeded three seconds, or no counter sample was stored for 600 seconds.
+Inspect the broker's request log for the server and distinguish a clock offset from request transit or queue delay.
+For absence, inspect the exporter, scrape target, collector, network path and metric export filter.
+The rise uses 120 seconds, four 30-second scrapes and at least two evaluations plus one scrape.
+An entire broker's missing path alerts even without catch-up's Deployment.
+One pod's missing samples while another is stored, and samples too sparse to observe a rise, are not detected.
+cipherd's `iat` policy is in cipherd's own project, so its operators, not catch-up's, read its series and logs.
+
+### envoy_catchup_peer_inactive
+
+The largest ENVOY_NOTIFICATIONS peer inactivity exceeded 60 seconds, or the gauge has no sample in its 60-second range.
+The rule is enabled by catch-up Deployment presence, including at zero replicas.
+Check each peer's process and node, raft connectivity, leader STREAM.INFO reads and catch-up's scrape path.
+Restore peer progress or the observation path; a cached scrape must not be mistaken for a fresh leader read.
+
+### envoy_catchup_clock_offset
+
+The largest absolute replica offset, less half that witness's round trip, exceeded 0.5 seconds.
+Compare `envoy_catchup_clock_offset_seconds` and `envoy_catchup_witness_round_trip_seconds` for the same replica.
+Inspect chronyd, node restarts or blackouts, the witness's leader-read stored time and its send/acknowledgement interval.
+Correct the clock or timing fault through node operations; do not infer stored time from a publish acknowledgement.
+The measure compares the replica with the hub leader, not with real time, so shared drift is not detected.
+
+### envoy_catchup_context_cap_refusal
+
+One registration was refused `too_many_contexts`.
+Inspect the session's slot record and retained contexts, including pending retirement or landing work.
+Resolve the context lifecycle fault or retire contexts through their normal operation.
+Do not discard context records to make space.
+
+### envoy_catchup_read_miss_persisting
+
+A second read still missed a record, or a stored item could not be framed.
+Use the reader label and the log's stream, subject and sequence to locate the block.
+For the shared request queue, move its leader or recreate the queue; session libraries ask again, so recreating that queue loses no mail.
+The line `catch-up ends a read before a stored item its frame builder refuses` identifies a refused item.
+It records `stream`, `subject`, `seq`, `headers` with every header value, and the refusal.
+An unsupported kind written by a newer release is not a damaged record.
+Deploy a release that frames the item; the read stops before it, returns `unavailable`, and retries without passing it or inventing a gap.
+For a damaged record or a persisting storage fault, inspect hub file-store logs and use the stream damage procedure below.
+
+### envoy_catchup_stream_lost_messages
+
+ENVOY_NOTIFICATIONS or ENVOY_MAILBOXES reports nonzero `state.lost`.
+Treat either as stream damage and preserve the affected stream, sequence and server evidence.
+Use the [INFRA-7052 stream restore procedure](https://dispatch.tail12ec1c.ts.net/issues/INFRA-7052).
+The restore gives the stream a new identity; `stream_replaced` gaps then tell recipients.
+Do not hide the loss by resetting the gauge or manually advancing positions.
+
+### envoy_catchup_undecided_copy_wait
+
+A merged or inherited read has repeatedly met one undecided GitHub copy for more than 720 seconds on a replica.
+The rule takes the largest replica wait and excludes `read="own"`.
+The wait's log line names context, project and cause.
+Read the current cause: `control_empty` means an aged-out ENVOY_CONTROL pass subject; `identity` means a restore waiting for fan-out's first pass or an authority record above `restored_through`; `stale` means an authority writer stores no fresh pass or a project line is below the revision already applied; `no_line` means fan-out's Dispatch read failed to provide visibility.
+Repair that missing input and inspect the next fan-out pass; a wait may change cause without restarting.
+The wait ends within 72 hours, when retention removes the copy if no earlier decision or floor movement ends it.
+An incident can remain open for up to fifteen minutes after another replica sends the copy.
+
+### hub-file-store-errors
+
+The hub log contains `loadBlock error` or `indexCacheBuf corrupt`.
+Treat the affected stream as damaged even if catch-up's counters are quiet.
+Preserve server, stream, block and sequence evidence and use the [INFRA-7052 stream restore procedure](https://dispatch.tail12ec1c.ts.net/issues/INFRA-7052).
+The restore's new stream identity produces `stream_replaced` gaps for recipients; a successful second read does not prove the store undamaged.

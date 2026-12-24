@@ -7,14 +7,14 @@
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
 // publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does
-// each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
-// (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
-// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
-// Legion daemon's publisher, controller probe and agent registry writer, which are another module
-// and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
-// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet. It also holds
-// the requests, answers and records of the catch-up service (catchup.go and catchup_generated.go),
+// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
+// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
+// harness's listener client (loadtest/listenerclient), the refill rig
+// (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the Legion
+// daemon's publisher, controller probe and agent registry writer, which are another module and so
+// need this package public. LegionHandoff is not an HTTP body: the listener publishes it on the bus
+// for a prospective daemon hand-off reader; no daemon opens that reader yet. It also holds the
+// requests, answers and records of the catch-up service (catchup.go and catchup_generated.go),
 // which sessions, the Legion daemon, the operator, fan-out and the catch-up service read and write.
 //
 // It imports the standard library, httpoutage and listenerwire/native, each of which imports the
@@ -520,17 +520,28 @@ type Health struct {
 }
 
 const (
+	// FanoutReadinessService is fan-out's logical identity, the Service of its readiness body.
 	FanoutReadinessService = "envoy-fanout"
-	FanoutRouterSlot       = "router"
-	FanoutReadinessActive  = "active"
-	fanoutLongestPhase     = "acquiring"
+	// FanoutRouterSlot is the slot token of the read-once layout's router.
+	FanoutRouterSlot = "router"
+	// FanoutReadinessActive is the one owner phase in which a slot counts as owned (fan-out's
+	// FanoutPhase active).
+	FanoutReadinessActive = "active"
+	fanoutLongestPhase    = "acquiring"
 )
 
+// FanoutOwnerPhase is one slot of a readiness body's OwnerPhases: the slot's token, the partition
+// number as a decimal string from "0" to P-1 or FanoutRouterSlot, and its owner key's phase as
+// fan-out's FanoutPhase writes it.
 type FanoutOwnerPhase struct {
 	Slot  string `json:"slot"`
 	Phase string `json:"phase"`
 }
 
+// ReadinessHealthMaxBytes is the encoded size of the largest readiness body fan-out stores with
+// partitions partitions, and the router's slot where router is set: Status healthy, Service
+// FanoutReadinessService, Partitions, one OwnerPhases entry for each slot in fan-out's longest
+// phase, and Google and OIDC null.
 func ReadinessHealthMaxBytes(partitions int, router bool) int {
 	const entry = len(`{"slot":"","phase":""}`) + len(fanoutLongestPhase)
 	size := len(`{"google":null,"oidc":null,"owner_phases":[],"partitions":,"service":"","status":""}`) +

@@ -54,8 +54,9 @@ func TestTheInPackageTestServiceSetsItsHubRule(t *testing.T) {
 	settings := Values{
 		NATSURLs: []string{url}, Identity: "catchup-test", NATSTokenFile: "token",
 		HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
-		ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
+		ResponseThreshold: time.Hour, DrainLimit: 45 * time.Second, LandingWait: time.Second,
 		FollowsRate: 40,
+		RequestTime: 40 * time.Second,
 	}
 	for _, row := range []struct {
 		name   string

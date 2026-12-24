@@ -662,7 +662,7 @@ func TestEveryKeyReaderChecksTheIndexOnAMiss(t *testing.T) {
 			clock := &collectionClock{}
 			k := &keyRig{t: t, r: r, clock: clock}
 			k.a = r.start("a", 0, replicaConfig{now: clock.now})
-			k.collector = catchup.NewCollectorForTest(k.a.service, catchup.CollectionAgesForTest{})
+			k.collector = catchup.NewCollectorForTest(k.a.service, catchup.CollectionAges{})
 			s := k.a.service
 
 			base := row.instance(t, k)

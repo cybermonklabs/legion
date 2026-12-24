@@ -10,6 +10,7 @@ exports_files(
     [
         "delivery.rules.yaml",
         "delivery.rules.rendered.yaml",
+        "delivery.rules.test-stack.yaml",
         "delivery.rules.test.yaml",
     ],
     visibility = ["//packages/envoy/alertrules:__pkg__"],
@@ -21,8 +22,10 @@ harness_test(
     src = "test-rules.sh",
     checkout = True,
     data = [
+        "README.md",
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
+        "delivery.rules.test-stack.yaml",
         "delivery.rules.yaml",
         "//:.github/ci-tools.yaml",
         "//:go_work",
@@ -30,6 +33,9 @@ harness_test(
         "//packages/envoy/alerts/check:srcs",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "//packages/envoy/internal/catchup:testdata/served-series.txt",
+        "//packages/envoy/internal/cipher/natscallout:testdata/served-series.txt",
+        "//packages/envoy/listenerwire/native:alerts_srcs",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},

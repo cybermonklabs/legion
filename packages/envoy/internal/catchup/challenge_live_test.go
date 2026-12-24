@@ -209,7 +209,7 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 					raw, _ := json.Marshal(answer)
 					t.Errorf("%s answered %s, want an unknown challenge", what, raw)
 				} else {
-					bindsHead(t, r, c, what, *answer.Challenge)
+					bindsHead(t, r, c, what, answer.Challenge.ContextChallenge)
 				}
 				onlyLandingSyncs(t, r, what, before, fenceSubject(t, c.sid))
 				if got := fences(); got != 1 {

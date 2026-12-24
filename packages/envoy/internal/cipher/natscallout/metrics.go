@@ -11,10 +11,11 @@ type Metrics struct {
 	seconds     *metrics.Histogram
 	drops       *metrics.Counter
 	holdUnknown *metrics.Gauge
+	iatOffset   *metrics.Counter
 }
 
 func NewMetrics(registry *metrics.Registry) *Metrics {
-	return &Metrics{
+	m := &Metrics{
 		decisions: registry.NewCounter("broker_nats_callout_decisions_total",
 			"NATS connections the auth service decided, by credential kind (session, service, clickhouse, none), outcome (admitted, refused) and the refusal's reason."),
 		seconds: registry.NewHistogram("broker_nats_callout_seconds",
@@ -30,7 +31,20 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 			"1 while the auth service's last reading of the NATS writer hold's row was unknown (no row, a row that does not verify, "+
 				"a gen below the one already read, a phase outside the three, or a failed read), when every client but the operator "+
 				"is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
+		iatOffset: registry.NewCounter("cipher_callout_iat_offset_exceeded_total",
+			"catchup-answer authorization requests whose iat lay more than 3 s from the auth service's clock, each also logged "+
+				"with its server: the hub's clock, which caps a catch-up sending connection at iat plus L, or this one has drifted."),
 	}
+	// A rate over a series that appears only at its first count reads no change at that count.
+	m.iatOffset.Declare()
+	return m
+}
+
+func (m *Metrics) iatOffsetExceeded() {
+	if m == nil {
+		return
+	}
+	m.iatOffset.Inc()
 }
 
 func (m *Metrics) dropped(reason string, n int64) {

@@ -1,0 +1,17 @@
+# nats-verify-alias-family-unchecked: jsapi-alias looks for no protected family over an alias, so an alias under a valid $JS.<alias>.API. prefix that lies in a protected family passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-in-protected-family
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -998,11 +998,6 @@
+ 					j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under the stream import %s", alias, x.Subject)
+ 				}
+ 			}
+-			for _, f := range j.rows.families {
+-				if subjectUnder(alias, f.Pattern) {
+-					j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies in the protected family %s", alias, f.Pattern)
+-				}
+-			}
+ 			for _, name := range aliasNames(tokens) {
+ 				if slices.Contains(a.JetStream.Streams, name) {
+ 					j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias names %s, a stream the account holds", name)

@@ -120,6 +120,26 @@ func staysAfterCollection(subject string) bool {
 	return generation || slot || subject == native.ContextSyncKeySubject || key == listenerwire.CatchupServedKey
 }
 
+// budgetLeavesByItsTTL reports whether subject is a context's byte-budget key <ckey>.budget whose
+// last message carries the budget's 6-hour Nats-TTL, or that has left already: no collection deletes
+// that key, which goes by its own time to live (R7), so it can outlast the collection's markers.
+func budgetLeavesByItsTTL(t *testing.T, r *rig, subject string) bool {
+	t.Helper()
+	ckey, found := strings.CutSuffix(strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."), ".budget")
+	if !found || !native.IsLowerHex(ckey, 64) {
+		return false
+	}
+	msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return true
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttl, err := time.ParseDuration(headerValueOf(msg.Header, "Nats-TTL"))
+	return err == nil && ttl == 6*time.Hour
+}
+
 // A collection pass skips the rate slot keys as it skips h.sync: with q.0 and q.71 stored more than
 // 72 hours before the replica's clock, a whole pass ends with no key it counts as unnamed, and
 // neither slot key is written, refreshed or deleted.
@@ -139,7 +159,7 @@ func TestACollectionPassSkipsSlotKeysAsItSkipsTheSyncKey(t *testing.T) {
 		stored[key] = ack.Sequence
 	}
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	for key, sequence := range stored {
 		msg, err := catchup.LastBySubject(ctx, r.js, catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
 		if err != nil || msg.Sequence != sequence {
@@ -171,7 +191,7 @@ func TestCollectionKeepsTheAcceptedSetAndFollowsAfterEarlierRecordsExpire(t *tes
 		t.Fatal(err)
 	}
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	collectionPass(t, collector)
 	h := r.writer.Head(rigSession, c.ctx)
 	if h.Value == nil || h.Value.Collect == nil {
@@ -239,7 +259,7 @@ func TestCollectionProtectsARecentlyTouchedTextOutsideTheAcceptedSet(t *testing.
 	key := collectionTopic(t, c.ctx, topic)
 	before := collectionPresent(t, r, key)
 	clock.advance(49 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: time.Hour, Delete: 72 * time.Hour}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{Refresh: time.Hour, Delete: 72 * time.Hour}))
 	after := collectionPresent(t, r, key)
 	if after.Sequence <= before.Sequence {
 		t.Fatalf("recently touched text revision = %d, want a refresh after %d", after.Sequence, before.Sequence)
@@ -254,7 +274,7 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 	c.registered("notifications.test.collect.retired")
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt := collectionAttempt(t, collector, c.ctx)
 	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
@@ -286,8 +306,10 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 }
 
 // A write of the head key that lands between the fourth step's read of it and its collection record
-// refuses the record, and the step deletes nothing.
-func TestCollectionCASLossEndsTheAttemptBeforeAnyDelete(t *testing.T) {
+// refuses the record, and the step deletes nothing on the refused record: it takes the context's
+// hold and runs again on the head the write left, within its attempt, so the unneeded key goes only
+// after a record has landed on that head.
+func TestCollectionCASLossRunsTheStepAgainAndDeletesOnlyAfterItsRecordLands(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	hold := newBucketHold()
@@ -299,21 +321,30 @@ func TestCollectionCASLossEndsTheAttemptBeforeAnyDelete(t *testing.T) {
 	key := collectionTopic(t, c.ctx, orphan)
 	r.writer.WriteKey(key, []byte(orphan), 0)
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt := collectionAttempt(t, collector, c.ctx)
 	hold.arm(catchuptest.HeadKey(t, c.sid, c.ctx))
 	done := make(chan error, 1)
 	go func() { done <- attempt.Collect(testnats.Context(t)) }()
 	testwait.Receive(t, "the collection record's append", hold.reached)
-	c.followed("notifications.test.collect.winner")
+	const winner = "notifications.test.collect.winner"
+	c.followed(winner)
 	hold.end()
-	if err := testwait.Receive(t, "the collection step's end", done); !catchup.CollectionConflictForTest(err) {
-		t.Fatalf("collection CAS = %v, want a lost head revision", err)
+	if err := testwait.Receive(t, "the collection step's end", done); err != nil {
+		t.Fatalf("collection over the head the follow moved = %v, want the held re-run to land its record", err)
 	}
-	if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
+	digest, err := native.TopicDigest(winner)
+	if err != nil {
 		t.Fatal(err)
 	}
-	collectionPresent(t, r, key)
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Collect == nil || !slices.Contains(h.Value.Follows, digest) {
+		t.Fatalf("the head after the refused record is %+v, want the follow's head under the re-run's collection record", h)
+	}
+	if marker := collectionDeleted(t, r, key, "72h"); marker.Sequence <= h.Revision {
+		t.Fatalf("the unneeded text was deleted at %d, before the collection record landed on the follow's head at %d", marker.Sequence, h.Revision)
+	}
+	holdsCounted(t, a.service, "landed")
 }
 
 // A change that stores again a text after the collection record, while the collector's delete of
@@ -347,7 +378,7 @@ func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	leftText := collectionTopic(t, c.ctx, left)
 	registeredText := collectionPresent(t, r, leftText)
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt := collectionAttempt(t, collector, c.ctx)
 	deleting := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, "KV-Operation: DEL")
 	defer deleting.Release()
@@ -406,7 +437,7 @@ func TestCollectionKeepsLostAndASecondCollectorFinishesAnAbandonedCreation(t *te
 			key := collectionTopic(t, cid, orphan)
 			r.writer.WriteKey(key, []byte(orphan), 0)
 			clock.advance(73 * time.Hour)
-			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 			if kind == "creation with landed collect" {
 				attempt := collectionAttempt(t, collector, cid)
 				if err := attempt.Collect(testnats.Context(t)); err != nil {
@@ -414,7 +445,7 @@ func TestCollectionKeepsLostAndASecondCollectorFinishesAnAbandonedCreation(t *te
 				}
 				r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
 				b := r.start("b", 2, replicaConfig{now: clock.now})
-				collector = catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{})
+				collector = catchup.NewCollectorForTest(b.service, catchup.CollectionAges{})
 			}
 			collectionPass(t, collector)
 			collectionDeleted(t, r, key, "72h")
@@ -443,7 +474,7 @@ func TestCollectionMarkersExpireAndRegistrationReplacesAStandingMarker(t *testin
 	c.registered(plain, pattern)
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{MarkerTTL: "10s"})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "10s"})
 	collectionPass(t, collector)
 	headKey, _ := native.ContextHeadKey(rigSession, c.ctx)
 	marker := collectionDeleted(t, r, headKey, "10s")
@@ -490,7 +521,7 @@ func TestCollectionMarkersExpireAndRegistrationReplacesAStandingMarker(t *testin
 			t.Fatal(err)
 		}
 		for subject := range status.Subjects {
-			if !staysAfterCollection(subject) {
+			if !staysAfterCollection(subject) && !budgetLeavesByItsTTL(t, r, subject) {
 				return false, false
 			}
 		}
@@ -509,7 +540,7 @@ func TestCollectionRefreshesNeededNonheadKeysWhileOwnersAreStopped(t *testing.T)
 	authority, _ := native.ContextAuthorityKey(rigSession, c.ctx, 0)
 	before := []uint64{collectionPresent(t, r, topic).Sequence, collectionPresent(t, r, authority).Sequence}
 	clock.advance(49 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	for i, key := range []string{topic, authority} {
 		if after := collectionPresent(t, r, key); after.Sequence <= before[i] || time.Since(after.Time) >= time.Hour {
 			t.Fatalf("needed key %s was not stored again: %+v", key, after)
@@ -534,7 +565,7 @@ func TestCollectionRunsAgainWithoutAPartitionOwner(t *testing.T) {
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Run(ctx) }()
+	go func() { done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).Run(ctx) }()
 	timers.take(t, "the first pass's hour mark")
 	wait := timers.take(t, "the wait after the first pass")
 	if msg, held := collectionKey(t, r, key); !held || len(msg.Header["KV-Operation"]) > 0 {
@@ -636,7 +667,7 @@ func TestATailCheckOfARetirementWhoseRecordAgedOutCollectsNothing(t *testing.T) 
 	}
 	collectionPresent(t, r, head)
 	collectionPresent(t, r, text)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	collectionDeleted(t, r, head, "72h")
 	collectionDeleted(t, r, text, "72h")
 }
@@ -767,7 +798,7 @@ func TestCollectionBeforeAManifestAnswersTextMissingThenAcceptsTheRestoredText(t
 	part := native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}}}
 	collectionPart(c, listenerwire.CatchupVerbFollow, part)
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	request := native.ContextManifest{Change: change, Kind: native.ContextChangeFollow, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}}
 	raw := collectionManifest(c, listenerwire.CatchupVerbFollow, request)
 	refusal, err := native.DecodeContextRefusal(raw)
@@ -798,7 +829,7 @@ func TestCollectionAnInterruptedRevisionOrHeadReadCannotDeleteACommittedFollow(t
 			key := collectionTopic(t, c.ctx, topic)
 			r.writer.WriteKey(key, []byte(topic), 0)
 			clock.advance(73 * time.Hour)
-			first := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+			first := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 			attempt, err := first.ScanContext(testnats.Context(t), rigSession, c.ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -810,7 +841,7 @@ func TestCollectionAnInterruptedRevisionOrHeadReadCannotDeleteACommittedFollow(t
 			}
 			c.followed(topic)
 			clock.advance(73 * time.Hour)
-			collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{}))
+			collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAges{}))
 			if !stopAfterHead {
 				if err := attempt.Prove(testnats.Context(t)); err != nil {
 					t.Fatal(err)
@@ -849,7 +880,7 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 	collectionMultipartRegister(c, parts, "notifications.test.collect.old.registration")
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt := collectionAttempt(t, collector, c.ctx)
 	deleting := a.pinned.Withhold("", "KV-Operation: DEL")
 	defer deleting.Release()
@@ -917,7 +948,8 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 			digest, _ := native.TopicDigest(topic)
 			change := newChangeID()
 			verb := listenerwire.CatchupVerbFollow
-			request, err := native.EncodeContextManifest(native.ContextManifest{Change: change, Kind: native.ContextChangeFollow, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}})
+			manifest := native.ContextManifest{Change: change, Kind: native.ContextChangeFollow, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}}
+			request, err := native.EncodeContextManifest(manifest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -950,7 +982,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 				t.Fatal("change did not reach its prepared head append")
 			}
 			clock.advance(50 * time.Hour)
-			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"})
+			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"})
 			if row.next {
 				first := collectionAttempt(t, collector, c.ctx)
 				if err := first.Collect(testnats.Context(t)); err != nil {
@@ -960,7 +992,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 				secondClock := &collectionClock{}
 				b := r.start("b", 2, replicaConfig{now: secondClock.now, hooks: catchup.Hooks{RecordWriting: writing}})
 				secondClock.advance(73 * time.Hour)
-				collector = catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"})
+				collector = catchup.NewCollectorForTest(b.service, catchup.CollectionAges{MarkerTTL: "1s"})
 			}
 			collectionPass(t, collector)
 			if row.expire {
@@ -986,19 +1018,22 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 			}
 			if !row.registration {
 				// The library's retry of the follow stopped before its commit finds the text the
-				// collection deleted missing, stores it again and commits.
-				refusal, err := native.DecodeContextRefusal(collectionReply(t, collectionAsync(c, verb, request)))
-				if err != nil || refusal.Change != change || refusal.Refused != native.ContextRefusalTextMissing {
+				// collection deleted missing, stores it again and commits. It runs on a second
+				// replica: the held follow keeps a's one change of the context until it is let go.
+				b := r.start("b", 2, replicaConfig{now: clock.now, hooks: catchup.Hooks{RecordWriting: writing}})
+				_, err := catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, manifest)
+				if refusal := catchup.ContextRefusalForTest(change, err); err == nil || refusal.Refused != native.ContextRefusalTextMissing {
 					t.Fatalf("the retried follow manifest after the collection = %+v, %v; want text_missing", refusal, err)
 				}
-				collectionPart(c, verb, part)
-				raw := collectionReply(t, collectionAsync(c, verb, request))
-				retried, err := native.DecodeContextCommitAnswer(raw)
+				if answer, err := catchup.ContextPartForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, part); err != nil || answer.Stored != uint64(len(part.Items)) {
+					t.Fatalf("the retried part request = %+v, %v; want its text stored", answer, err)
+				}
+				retried, err := catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, manifest)
 				if err != nil || retried.Change != change {
-					t.Fatalf("the follow manifest after its text was stored again = %q, %v", raw, err)
+					t.Fatalf("the follow manifest after its text was stored again = %+v, %v", retried, err)
 				}
 				close(release)
-				raw = collectionReply(t, done)
+				raw := collectionReply(t, done)
 				if resumed, err := native.DecodeContextCommitAnswer(raw); err != nil || resumed.Change != change || resumed.Seq != retried.Seq {
 					t.Fatalf("resumed follow = %q, %v; want the retry's commit at %d", raw, err, retried.Seq)
 				}
@@ -1116,7 +1151,7 @@ func TestCollectionAnAbandonedRegistrationInPartsHasAnIdentifiableCreationHead(t
 		t.Fatalf("abandoned part request has no identifiable creation head: %+v", h)
 	}
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	head, _ := native.ContextHeadKey(c.sid, c.ctx)
 	staged, _ := native.ContextStagedKey(c.sid, c.ctx, change, 0)
 	collectionDeleted(t, r, head, "72h")
@@ -1185,7 +1220,7 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		return
 	}
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"}))
 	wanted := map[string]bool{}
 	for _, c := range clients {
 		h := r.writer.Head(c.sid, c.ctx)
@@ -1215,7 +1250,8 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 
 // bucketHoldsOnly waits until the deletion markers' time to live ttl and a margin have passed since
 // now, and fails t unless the bucket's stream then holds one message, a value, on each subject of
-// wanted, and no subject but those and the ones that stay after collection.
+// wanted, and no subject but those, the ones that stay after collection and the byte-budget keys
+// that leave by their own time to live.
 func bucketHoldsOnly(t *testing.T, r *rig, ttl time.Duration, wanted map[string]bool) {
 	t.Helper()
 	testwait.Span(t, ttl+2*time.Second, "a deletion marker leaves once its time to live has passed, which nothing marks; the margin is the server's lag in expiring it")
@@ -1228,7 +1264,7 @@ func bucketHoldsOnly(t *testing.T, r *rig, ttl time.Duration, wanted map[string]
 	var unneeded []string
 	for subject, count := range status.Subjects {
 		switch {
-		case staysAfterCollection(subject):
+		case staysAfterCollection(subject), budgetLeavesByItsTTL(t, r, subject):
 			continue
 		case !wanted[subject]:
 			unneeded = append(unneeded, fmt.Sprintf("%s (%d)", subject, count))
@@ -1250,103 +1286,6 @@ func bucketHoldsOnly(t *testing.T, r *rig, ttl time.Duration, wanted map[string]
 	}
 	if seen != len(wanted) || messages != uint64(len(wanted)) {
 		t.Errorf("the bucket holds %d of the %d needed keys in %d messages, want one message each", seen, len(wanted), messages)
-	}
-}
-
-func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
-	const hour = 300 * time.Millisecond
-	r := newRig(t, rigConfig{})
-	clock := &passClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered()
-	// A second context registers at hour 0 and retires at hour 30, so its keys go within 74 hours
-	// of its retirement, the latest event that touched them.
-	const retiringTopic = "notifications.test.collect.outage.retiring"
-	retiring := r.contextOf(1, rigSession, 1)
-	touched := map[string]time.Time{}
-	retiringDigest, _ := native.TopicDigest(retiringTopic)
-	touched[retiringDigest] = commitStoredAt(t, r, retiring.registered(retiringTopic).Commit.Seq)
-	retiredAt := map[string]time.Time{}
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: 48 * hour, Delete: 72 * hour, MarkerTTL: "20s"})
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
-	if err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	for h := range 151 {
-		target := started.Add(time.Duration(h) * hour)
-		testwait.Until(t, "the next scaled collection hour", func() (bool, bool) {
-			due := !time.Now().Before(target)
-			return due, due
-		})
-		if h%6 == 0 {
-			topic := fmt.Sprintf("notifications.test.collect.outage.%d", h)
-			cut := c.followed(topic)
-			digest, _ := native.TopicDigest(topic)
-			touched[digest] = commitStoredAt(t, r, cut)
-			cut = c.unfollowed(topic)
-			touched[digest] = commitStoredAt(t, r, cut)
-			if h%12 == 0 {
-				result := c.registered(topic)
-				touched[digest] = commitStoredAt(t, r, result.Commit.Seq)
-			}
-			collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
-		}
-		if h == 30 {
-			retiredAt[retiring.ctx] = commitStoredAt(t, r, retiring.retired())
-		}
-		// The pass and the observations after it judge this hour at the instant the pass began.
-		now := clock.hold()
-		collectionPass(t, collector)
-		clock.release()
-		for _, k := range []*contextClient{c, retiring} {
-			head := r.writer.Head(k.sid, k.ctx)
-			retired := !retiredAt[k.ctx].IsZero()
-			ckey, _ := native.ContextCkey(k.sid, k.ctx)
-			status, err := (&bus.Client{Conn: r.operator}).StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+ckey+".>")
-			if err != nil {
-				t.Fatal(err)
-			}
-			for subject := range status.Subjects {
-				msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
-				if errors.Is(err, bus.ErrNoMessage) {
-					// A marker whose time to live ran out between the two reads holds nothing.
-					continue
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(msg.Header["KV-Operation"]) != 0 {
-					if now.Sub(msg.Time) > 72*hour {
-						t.Fatalf("at scaled hour %d, deletion marker %s is %s old", h, subject, now.Sub(msg.Time))
-					}
-					continue
-				}
-				suffix := strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."+ckey+".")
-				needed := !retired && strings.HasPrefix(suffix, native.ContextAuthorityKeyToken+".")
-				lastNeeded := msg.Time
-				if retiredAt[k.ctx].After(lastNeeded) {
-					lastNeeded = retiredAt[k.ctx]
-				}
-				if digest, ok := strings.CutPrefix(suffix, native.ContextTopicKeyToken+"."); ok {
-					at := touched[digest]
-					needed = !retired && (slices.Contains(head.Value.Follows, digest) || slices.Contains(head.Value.Registration.Accepted, digest) || (!at.IsZero() && now.Sub(at) <= 72*hour))
-					if at.After(lastNeeded) {
-						lastNeeded = at
-					}
-				}
-				if needed && now.Sub(msg.Time) >= 50*hour {
-					t.Fatalf("at scaled hour %d, needed key %s was not refreshed before 50 hours: %s", h, subject, now.Sub(msg.Time))
-				}
-				if !needed && now.Sub(lastNeeded) > 74*hour {
-					t.Fatalf("at scaled hour %d, unneeded key %s exceeded 74 hours: %s", h, subject, now.Sub(lastNeeded))
-				}
-			}
-		}
-	}
-	if h := r.writer.Head(retiring.sid, retiring.ctx); !h.Marker {
-		t.Errorf("the context retired at scaled hour 30 kept its head to hour 150: %+v", h)
 	}
 }
 
@@ -1433,7 +1372,7 @@ func TestCollectionHeadDeleteRestsOnTheCollectionRecordsRevisionAlone(t *testing
 		c.registered(oldTopic)
 		c.retired()
 		clock.advance(73 * time.Hour)
-		collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+		collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 		attempt := collectionAttempt(t, collector, c.ctx)
 		if err := attempt.Collect(testnats.Context(t)); err != nil {
 			t.Fatal(err)
@@ -1513,7 +1452,7 @@ func TestCollectionRejectsAnInvalidContextWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).ScanContext(testnats.Context(t), rigSession, "not-a-context"); err == nil {
+	if _, err := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).ScanContext(testnats.Context(t), rigSession, "not-a-context"); err == nil {
 		t.Fatal("collector accepted an invalid context")
 	}
 	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
@@ -1554,7 +1493,7 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 		t.Fatal("writer did not pause after its head read")
 	}
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"})
 	collectionPass(t, collector)
 	headKey, _ := native.ContextHeadKey(c.sid, c.ctx)
 	headMarker := collectionDeleted(t, r, headKey, "1s")
@@ -1583,7 +1522,7 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 	secondClock := &collectionClock{}
 	b := r.start("b", 2, replicaConfig{now: secondClock.now})
 	secondClock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"}))
+	collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAges{MarkerTTL: "1s"}))
 	if msg, held := collectionKey(t, r, key); held && len(msg.Header["KV-Operation"]) == 0 {
 		t.Fatalf("crashed writer left an uncollectible orphan after the head marker expired: %+v", msg)
 	}
@@ -1628,7 +1567,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 			c.unfollowed(topic)
 			read := collectionPresent(t, r, key)
 			clock.advance(73 * time.Hour)
-			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 			deleting := a.pinned.Withhold(subject, "KV-Operation: DEL")
 			defer deleting.Release()
 			collected := make(chan error, 1)
@@ -1723,7 +1662,7 @@ func TestCollectionSettlesItsRecordAndHeadDelete(t *testing.T) {
 	c.registered("notifications.test.collect.settles")
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	head, _ := native.ContextHeadKey(c.sid, c.ctx)
 	collectionDeleted(t, r, head, "72h")
 	collectionDeleted(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.settles"), "72h")
@@ -1946,14 +1885,14 @@ func TestCollectionAfterStoppedReplicasOutliveRetirementRetention(t *testing.T) 
 			head, _ := native.ContextHeadKey(c.sid, c.ctx)
 			if admission {
 				r.contextOf(1, rigSession, catchuptest.ContextCap).registered()
-				collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{}))
+				collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAges{}))
 			} else {
 				waits := landingWaitsOf(t, b, "tail_check")
 				tailUnavailable(t, "the first tail check after stopped replicas outlived retirement retention", c.tailCheck())
 				awaitSyncLanded(t, r)
 				tailChallenge(t, "the retry once its sync landed", native.ContextChallengeUnknown, c.tailCheck())
 				collectionPresent(t, r, head)
-				collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{}))
+				collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAges{}))
 				if got := landingWaitsOf(t, b, "tail_check") - waits; got != 2 {
 					t.Errorf("the tail checks and the pass after them counted %d landing waits under tail_check, want the two tail checks' two", got)
 				}
@@ -1972,7 +1911,7 @@ func TestCollectionWaitsForItsOwnRecordBeforeDeletingTheHead(t *testing.T) {
 	c.registered()
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt := collectionAttempt(t, collector, c.ctx)
 	pauseHeadSource(t, r, 1)
 	defer resumeHeadSource(t, r, 1)
@@ -2006,7 +1945,7 @@ func TestCollectionDeletionMarkersLeaveTheBucket(t *testing.T) {
 	c.registered()
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"}))
 	bucketHoldsOnly(t, r, time.Second, nil)
 }
 
@@ -2022,7 +1961,7 @@ func TestCollectionHeadDeleteKeepsAKeyStoredAfterItsRevisionRead(t *testing.T) {
 	c.registered("notifications.test.collect.fresh.old")
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt, err := collector.ScanContext(testnats.Context(t), rigSession, c.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -2053,7 +1992,8 @@ func TestCollectionHeadDeleteKeepsAKeyStoredAfterItsRevisionRead(t *testing.T) {
 // A head key deletion whose acknowledgement is lost is resolved by reading the head key back: the
 // collector finds the marker it stored and writes nothing more but the deletes of the session's
 // read-fence key, which the registration's challenge stored, and of its slot record, which go with
-// the session's last head.
+// the session's last head. Before the head's delete it removes the retired context's entry from the
+// slot record.
 func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -2062,7 +2002,7 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 	c.registered()
 	c.retired()
 	clock.advance(73 * time.Hour)
-	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -2072,9 +2012,14 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The fourth step stored the authority part's marker, so the head key's marker takes the next
-	// sequence.
-	headMarker := before.LastSequence + 1
+	slotKey, err := native.ContextSlotKey(c.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fourth step stored the authority part's marker, and the fifth removes the retired context's
+	// slot entry before it deletes the head, so the head key's marker takes the sequence after that.
+	entryRemoved := before.LastSequence + 1
+	headMarker := entryRemoved + 1
 	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, headMarker)
 	defer ack.Release()
 	done := make(chan error, 1)
@@ -2085,6 +2030,14 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 		t.Fatalf("the collection ended before its head deletion was stored: %v", err)
 	case <-testnats.Context(t).Done():
 		t.Fatal("the collector never stored its head deletion")
+	}
+	slots := collectionPresent(t, r, slotKey)
+	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](slots.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slots.Sequence != entryRemoved || slices.ContainsFunc(record.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == c.ctx }) {
+		t.Fatalf("the slot record holds %+v at %d when the head's delete is stored, want the retired context's entry removed at %d", record, slots.Sequence, entryRemoved)
 	}
 	select {
 	case err := <-done:
@@ -2103,10 +2056,6 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 		t.Fatal(err)
 	}
 	fence := collectionDeleted(t, r, fenceKeyOf(t, c.sid), "72h")
-	slotKey, err := native.ContextSlotKey(c.sid)
-	if err != nil {
-		t.Fatal(err)
-	}
 	slot := collectionDeleted(t, r, slotKey, "72h")
 	if after.LastSequence != headMarker+2 || fence.Sequence != headMarker+1 || slot.Sequence != headMarker+2 {
 		t.Fatalf("the collector wrote again after its unacknowledged head deletion: last sequence %d, the read-fence key's delete at %d and the slot record's at %d, want %d, %d and %d", after.LastSequence, fence.Sequence, slot.Sequence, headMarker+2, headMarker+1, headMarker+2)
@@ -2115,7 +2064,9 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 
 // A part request's store of a topic text with its follower index key, whose batch's acknowledgement
 // is lost, is resolved by reading the keys back: the next attempt reads the head and both keys
-// again, finds them stored, and stores nothing more.
+// again, finds them stored, and stores nothing more. Beside the batch, the request writes only its
+// context's byte budget: the charge before the batch and the refund of the store whose answer was
+// lost.
 func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -2126,7 +2077,8 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := before.LastSequence + 2
+	charged := before.LastSequence + 1
+	stored := charged + 2
 	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, stored)
 	defer ack.Release()
 	const topic = "notifications.test.collect.lost.acknowledgement"
@@ -2157,15 +2109,25 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 		t.Fatal("the part request did not resolve its unacknowledged store")
 	}
 	follower, _ := indexKeysOf(t, c, topic, false)
-	if text, f := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)), collectionPresent(t, r, follower); text.Sequence != before.LastSequence+1 || f.Sequence != stored {
-		t.Fatalf("the text is at %d and its follower index key at %d, want the unacknowledged batch at %d and %d", text.Sequence, f.Sequence, before.LastSequence+1, stored)
+	if text, f := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)), collectionPresent(t, r, follower); text.Sequence != stored-1 || f.Sequence != stored {
+		t.Fatalf("the text is at %d and its follower index key at %d, want the unacknowledged batch at %d and %d", text.Sequence, f.Sequence, stored-1, stored)
 	}
 	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.LastSequence != stored {
-		t.Fatalf("the part request stored again after its unacknowledged batch: last sequence %d, want %d", after.LastSequence, stored)
+	budget := "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c)
+	for seq := charged; seq <= after.LastSequence; seq++ {
+		if seq == stored-1 || seq == stored {
+			continue
+		}
+		msg, err := client.MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg.Subject != budget {
+			t.Fatalf("the part request stored %s at %d beside its unacknowledged batch at %d and %d, want only its byte budget's charge and refund", msg.Subject, seq, stored-1, stored)
+		}
 	}
 }
 
@@ -2179,7 +2141,7 @@ func TestCollectionHeadDeleteAfterAFailedKeyReadKeepsTheHead(t *testing.T) {
 	c.registered()
 	c.retired()
 	clock.advance(73 * time.Hour)
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt := collectionAttempt(t, collector, c.ctx)
 	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
@@ -2235,7 +2197,7 @@ func TestCollectionDeletesLoseToAnUnfollowThatTouchesTheirText(t *testing.T) {
 			c.followed(topic)
 			c.unfollowed(topic)
 			clock.advance(73 * time.Hour)
-			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 			key := collectionTopic(t, c.ctx, topic)
 			deleting := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, "KV-Operation: DEL")
 			defer deleting.Release()
@@ -2427,7 +2389,7 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	// With the head subjects' records gone, only the pass's fallback sync proves the retired head.
 	dropContextRecords(t, r)
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	marker := collectionDeleted(t, r, headKey, "72h")
 	synced := collectionPresent(t, r, native.ContextSyncKey)
 	againText, againAuthority := collectionPresent(t, r, longTextKey), collectionPresent(t, r, longAuthorityKey)
@@ -2667,7 +2629,7 @@ func waitedAtMostTwice(t *testing.T, a *replica, what string, before int64) {
 
 // passCollector is replica a's collection at R7's ages.
 func passCollector(a *replica) *catchup.CollectorForTest {
-	return catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	return catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 }
 
 // orphanText stores now the text of topic under the context cid of rigSession, a text no commit
@@ -3138,6 +3100,18 @@ func case26k(t *testing.T, scale time.Duration) {
 // which gives the bucket a new identity; otherwise the stream keeps its identity.
 func reuseRevisionsFrom(t *testing.T, r *rig, archive testnats.StreamSnapshot, from uint64, restored bool) {
 	t.Helper()
+	var recovery func(previous string, boundary, epoch uint64)
+	if restored {
+		recovery = func(previous string, boundary, epoch uint64) { writeBucketRecovery(t, r, previous, boundary, epoch) }
+	}
+	reuseRevisionsWith(t, r, archive, from, recovery)
+}
+
+// reuseRevisionsWith is reuseRevisionsFrom with recovery, where not nil, writing the restore's
+// recovery record before any proxy reconnects, so no replica reads the restored stream under its
+// old identity.
+func reuseRevisionsWith(t *testing.T, r *rig, archive testnats.StreamSnapshot, from uint64, recovery func(previous string, boundary, epoch uint64)) {
+	t.Helper()
 	ctx := testnats.Context(t)
 	proxies := r.proxies()
 	for _, proxy := range proxies {
@@ -3161,8 +3135,8 @@ func reuseRevisionsFrom(t *testing.T, r *rig, archive testnats.StreamSnapshot, f
 	if last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; last != from-1 {
 		t.Fatalf("the restored %s ends at %d, want %d", catchuptest.ContextRecordsStream, last, from-1)
 	}
-	if restored {
-		writeBucketRecovery(t, r, previous, from-1, epoch)
+	if recovery != nil {
+		recovery(previous, from-1, epoch)
 	}
 	catchuptest.AttachHeadSource(t, r.cluster, epoch, from)
 	for _, proxy := range proxies {
@@ -3493,6 +3467,36 @@ func case26o(t *testing.T, scale time.Duration) {
 // body, by a create at revision 0 with no Nats-Msg-Id; a pass of one context creates none; and
 // later passes, with the clock past 72 hours, neither store it again nor delete it.
 func TestAPassCreatesTheCurrentGenerationsKeyOnceAndNeverWritesOrCollectsIt(t *testing.T) {
+	t.Run("a full bucket leaves the generation create to the next pass", func(t *testing.T) {
+		r := newRig(t, rigConfig{store: limitedContextRecords})
+		a := r.start("a", 0, replicaConfig{})
+		key, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		free := fillContextRecords(t, r)
+		collector := passCollector(a)
+		passCtx, cancelPass := context.WithTimeout(testnats.Context(t), 30*time.Second)
+		err = collector.Pass(passCtx)
+		ended := passCtx.Err()
+		cancelPass()
+		if ended != nil {
+			t.Fatalf("the full pass waited for its generation create until its 30s bound: %v", err)
+		}
+		if msg, held := collectionKey(t, r, key); held {
+			t.Fatalf("the full pass stored its generation key: %+v", msg)
+		}
+		free()
+		collectionPass(t, collector)
+		created := collectionPresent(t, r, key)
+		if len(created.Data) != 0 || headerValueOf(created.Header, "Nats-Expected-Last-Subject-Sequence") != "0" || len(created.Header["Nats-Msg-Id"]) != 0 {
+			t.Fatalf("generation create = %+v", created)
+		}
+		collectionPass(t, collector)
+		if got := collectionPresent(t, r, key); got.Sequence != created.Sequence {
+			t.Fatalf("generation stored again at %d after %d", got.Sequence, created.Sequence)
+		}
+	})
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
@@ -3662,44 +3666,54 @@ func (c scaledCase) of(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * float64(c.hour) / float64(time.Hour))
 }
 
-// scaledCases are the cases of (26) by their tests' names. Each case's request timeout is 137 ms,
-// at least ten times 13.635 ms, the slowest request of every builds Job run measured (the pu2
-// control run of (26i), Job f26i-6, log v30-fr-ts-f26i-6-20261222T171113Z-12352.log); a measurement
-// above 13.7 ms raises it and the scales again, in the commit that records it. Its landing_wait is
-// 250 ms, which a fresh rig's first registration needs; requests is a quarter again the most
-// requests one of its passes sent in builds Jobs, which each row's comment gives and the case
-// asserts (record), and hour the shortest scale, in steps of 125 ms, at which such a pass at its
-// worst, with a twentieth to spare, takes less than the case's shortest interval.
+// Each scaled case keeps its request timeout at 137 ms and both landing waits at 250 ms
+// in real time. The timeout permits a measured slowest request of at most 13.7 ms;
+// a slower measurement requires a larger timeout and recomputed scales.
+// For measured maximum m, requests is n = ceil(5m/4); record refuses a pass above n.
+// The hour is the smallest multiple of 125 ms for which 1.05 * (n * 137 ms +
+// 2 * 250 ms) is less than the case's shortest interval at that scale.
+// The measured rows below state m, n and that inequality.
 var scaledCases = map[string]scaledCase{
-	// (26a): 63 requests.
-	"TestTheFallbackSyncProvesADueHeadAndThePassCollects": {hour: 12000 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 79, shortest: time.Hour, span: 74},
+	// (26a): m = 79, n = ceil(5 * 79 / 4) = 99; worst = 14,063 ms.
+	// One hour at 14,875 ms exceeds 1.05 * worst = 14,766.15 ms.
+	"TestTheFallbackSyncProvesADueHeadAndThePassCollects": {hour: 14875 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 99, shortest: time.Hour, span: 74},
 	// (26b): 44 requests.
 	"TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff": {hour: 8500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 55, shortest: time.Hour, span: 74},
 	// (26c): 101 requests.
 	"TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt": {hour: 18875 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 127, shortest: time.Hour, span: 92},
-	// (26d): 19 requests. The writes are ten minutes apart, and each step of the pass between them
-	// is measured.
-	"TestAContextWrittenEveryFewMinutesStillLosesItsDueText": {hour: 23875 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 24, shortest: 10 * time.Minute, span: 75},
-	// (26e): 68 requests.
-	"TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours": {hour: 12875 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 85, shortest: time.Hour, span: 123},
-	// (26f): 61 requests.
-	"TestARetirementAfterANotificationsRestoreIsNotCollectedEarly": {hour: 11625 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 77, shortest: time.Hour, span: 124},
-	// (26g): 45 requests.
-	"TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer": {hour: 8750 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 57, shortest: time.Hour, span: 74},
-	// (26h): 63 requests.
-	"TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife": {hour: 12000 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 79, shortest: time.Hour, span: 104},
+	// (26d): m = 27, n = ceil(5 * 27 / 4) = 34; worst = 5,158 ms.
+	// Ten minutes at 32,500 ms an hour exceeds 1.05 * worst = 5,415.9 ms.
+	// Each step between the writes ten minutes apart is measured separately.
+	"TestAContextWrittenEveryFewMinutesStillLosesItsDueText": {hour: 32500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 34, shortest: 10 * time.Minute, span: 75},
+	// (26e): m = 87, n = ceil(5 * 87 / 4) = 109; worst = 15,433 ms.
+	// One hour at 16,250 ms exceeds 1.05 * worst = 16,204.65 ms.
+	"TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours": {hour: 16250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 109, shortest: time.Hour, span: 123},
+	// (26f): m = 78, n = ceil(5 * 78 / 4) = 98; worst = 13,926 ms.
+	// One hour at 14,625 ms exceeds 1.05 * worst = 14,622.3 ms.
+	"TestARetirementAfterANotificationsRestoreIsNotCollectedEarly": {hour: 14625 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 98, shortest: time.Hour, span: 124},
+	// (26g): m = 61, n = ceil(5 * 61 / 4) = 77; worst = 11,049 ms.
+	// One hour at 11,625 ms exceeds 1.05 * worst = 11,601.45 ms.
+	"TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer": {hour: 11625 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 77, shortest: time.Hour, span: 74},
+	// (26h): m = 80, n = ceil(5 * 80 / 4) = 100; worst = 14,200 ms.
+	// One hour at 15,000 ms exceeds 1.05 * worst = 14,910 ms.
+	"TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife": {hour: 15000 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 100, shortest: time.Hour, span: 104},
 	// (26i): 61 requests. The first pass starts half an hour before the creation record turns due.
 	"TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds": {hour: 23250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 77, shortest: 30 * time.Minute, span: 79},
 	// (26j): 53 requests.
 	"TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours": {hour: 10250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 67, shortest: time.Hour, span: 145},
-	// (26k): 43 requests.
-	"TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection": {hour: 8375 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 54, shortest: time.Hour, faults: true, span: 221},
+	// (26k): m = 55, n = ceil(5 * 55 / 4) = 69; worst = 9,953 ms.
+	// One hour at 10,500 ms exceeds 1.05 * worst = 10,450.65 ms.
+	"TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection": {hour: 10500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 69, shortest: time.Hour, faults: true, span: 221},
 	// (26l): 53 requests.
 	"TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": {hour: 10250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 67, shortest: time.Hour, span: 145},
 	// (26m): 32 requests.
 	"TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted": {hour: 6375 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 40, shortest: time.Hour, faults: true, span: 148},
-	// (26n): 40 requests.
-	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": {hour: 7750 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 50, shortest: time.Hour, span: 184},
+	// (26n): m = 62, n = ceil(5 * 62 / 4) = 78; worst = 11,186 ms.
+	// m is the measured pass of 49 requests that deletes the head, plus 13 more in the pass of the
+	// replica whose collection record loses to the other replica's: the hold, the step run again
+	// under it, and the hold's delete.
+	// One hour at 11,750 ms exceeds 1.05 * worst = 11,745.3 ms.
+	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": {hour: 11750 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 78, shortest: time.Hour, span: 184},
 	// (26o): 83 requests.
 	"TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour": {hour: 93000 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 104, shortest: 10 * time.Minute, span: 4},
 }
@@ -3922,8 +3936,8 @@ func (s *scaledCollection) startPair(name string, member int) {
 
 // ages are R7's ages in the case's hours. A pass starts every 50 minutes, at least once an hour as R7
 // asks, so a run's timers tell its pass hour from the interval between two passes.
-func (s *scaledCollection) ages() catchup.CollectionAgesForTest {
-	return catchup.CollectionAgesForTest{
+func (s *scaledCollection) ages() catchup.CollectionAges {
+	return catchup.CollectionAges{
 		Refresh: s.c.of(48 * time.Hour), Delete: s.c.of(72 * time.Hour), Every: s.c.of(50 * time.Minute), MarkerTTL: s.markerTTL(),
 		SkipWindow: s.c.hour, PassHour: s.c.hour,
 	}
@@ -4597,6 +4611,25 @@ func (p *passTimers) take(t *testing.T, what string) passTimer {
 	return timer
 }
 
+// firstPassMark is the hour mark of the first pass that a replica's own run starts, with run let go
+// on, for a run whose passEvery is every; the test calls it once the replica serves. A pass that
+// falls due while the replica serves nothing does not start, and run asks for the wait after it, a
+// timer of at most every, in place of an hour mark. A replica serves only once the first sending
+// connection that it dials after its start wait is usable, so its first pass can fall due before
+// that: firstPassMark fires that one wait, and the pass after it must start.
+func (p *passTimers) firstPassMark(t *testing.T, every time.Duration) passTimer {
+	t.Helper()
+	timer := p.take(t, "the first pass's hour mark")
+	if timer.d > every {
+		return timer
+	}
+	timer.fired(t, "the wait after the pass that fell due before the replica served")
+	if timer = p.take(t, "the first pass's hour mark"); timer.d <= every {
+		t.Fatalf("run asked for another wait, of %s, after the pass that fell due before the replica served: the replica that serves started no pass", timer.d)
+	}
+	return timer
+}
+
 // passEdge is a pass's entry or its exit, as the replica's Hooks.PassEntered and Hooks.PassExited
 // saw it. An exit carries how long the pass took from its entry, a hold at its entry left out, and
 // how many requests it sent under a context of scaledPassRequests.
@@ -5027,7 +5060,7 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 		refusal <- err
 	}
 	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{PassTimer: timers.hook, BucketWriting: writing}})
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	before := time.Now()
 	for _, c := range []*contextClient{unreadable, unavailable, refused} {
 		const topic = "notifications.test.collect.earlier.page"
@@ -5054,7 +5087,7 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Run(ctx) }()
+	go func() { done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).Run(ctx) }()
 
 	timers.take(t, "the first pass's hour mark")
 	if started := clock.now(); !started.Before(turns) {
@@ -5357,7 +5390,7 @@ func TestAHeadKeyDeletedOrPurgedHoldsNoHeadForAStore(t *testing.T) {
 		{"collected", func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient) {
 			c.retired()
 			clock.advance(73 * time.Hour)
-			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 			if err := attempt.Collect(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}

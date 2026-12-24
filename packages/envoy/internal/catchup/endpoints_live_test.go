@@ -293,6 +293,8 @@ var decoders = map[string]func([]byte) error{
 	"CatchupSettleAnswer":            decodes[listenerwire.CatchupSettleAnswer],
 	"CatchupStoredReadRequest":       decodes[listenerwire.CatchupStoredReadRequest],
 	"CatchupStoredReadAnswer":        decodes[listenerwire.CatchupStoredReadAnswer],
+	"CatchupTextsRequest":            decodes[listenerwire.CatchupTextsRequest],
+	"CatchupTextsAnswer":             decodes[listenerwire.CatchupTextsAnswer],
 	"CatchupDaemonReadRequest":       decodes[listenerwire.CatchupDaemonReadRequest],
 	"CatchupDaemonReadAnswer":        decodes[listenerwire.CatchupDaemonReadAnswer],
 	"CatchupReplayRequest":           decodes[listenerwire.CatchupReplayRequest],

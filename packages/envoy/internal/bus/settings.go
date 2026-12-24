@@ -22,6 +22,13 @@ const (
 
 const MaxSenderMessagesPerMinute = 60000
 
+// ParseSenderLimit reads SenderMessagesPerMinuteEnvVar and SenderMessageBurstEnvVar through lookup:
+// perMinute messages a minute and burst of them at once, both 0 where the operator set no limit.
+// Each value is trimmed and a blank one is unset, as ParseStreamMaxBytes reads its own. An unset
+// rate, or 0, is no limit. The rate is a whole number from 0 to MaxSenderMessagesPerMinute, and the
+// burst a whole number of 1 or more, which unset equals the rate. Anything else is refused naming
+// the variable and the value, and so is a burst with no rate, or with a rate of 0, since it would
+// limit nothing.
 func ParseSenderLimit(lookup func(string) string) (perMinute, burst int, err error) {
 	rawRate := strings.TrimSpace(lookup(SenderMessagesPerMinuteEnvVar))
 	rawBurst := strings.TrimSpace(lookup(SenderMessageBurstEnvVar))

@@ -3175,7 +3175,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			})
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			if errors.Is(err, errRegistrationContinuity) {
-				writeJSONError(w, http.StatusForbidden, err.Error())
+				refusals.writeError(w, r, refusedPrincipalChangeUnproven, http.StatusForbidden, err.Error())
 				return
 			}
 			logger.Warn("listener refused a registration whose principal it could not record first",

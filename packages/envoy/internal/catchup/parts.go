@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -31,6 +32,9 @@ func contextRefusal(change string, err error) native.ContextRefusal {
 	if word == native.ContextRefusalUnavailable || word == native.ContextRefusalTransferPending {
 		retry = listenerwire.CatchupUnavailableRetryAfterMs
 	}
+	if word == native.ContextRefusalUnavailable {
+		retry = *unavailableFor(err).RetryAfterMs
+	}
 	return native.ContextRefusal{Change: change, Refused: word, RetryAfterMs: retry}
 }
 
@@ -49,6 +53,13 @@ func contextKind(verb listenerwire.CatchupVerb) (string, error) {
 }
 
 func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listenerwire.CatchupVerb, request native.ContextPartRequest) (native.ContextPartAnswer, error) {
+	ctx, budgetRequest, ownsBudget := s.beginContextBudgetRequest(ctx, sid, cid)
+	if ownsBudget {
+		defer func() { budgetRequest.finish(time.Now()) }()
+	}
+	if err := s.checkContextHold(ctx, sid, cid); err != nil {
+		return native.ContextPartAnswer{}, err
+	}
 	kind, err := contextKind(verb)
 	if err != nil {
 		return native.ContextPartAnswer{}, err
@@ -84,8 +95,27 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 	}
 	registration := kind == native.ContextChangeRegistration
 	follows := registration || kind == native.ContextChangeFollow
-	var stored uint64
-	for _, item := range request.Items {
+	units, err := contextPartUnits(sid, cid, request, follows)
+	if err != nil {
+		return native.ContextPartAnswer{}, err
+	}
+	if err := s.chargeContextStores(ctx, conn, sid, cid, units); err != nil {
+		return native.ContextPartAnswer{}, err
+	}
+	var decided []topicDecision
+	if follows && !budgetRefused(ctx) {
+		var texts [][]topicKey
+		for n, item := range request.Items {
+			if item.Kind == native.ContextPartTopicText {
+				texts = append(texts, units[n].keys)
+			}
+		}
+		if decided, err = s.topicBatches(ctx, conn, texts, false); err != nil {
+			return native.ContextPartAnswer{}, err
+		}
+	}
+	var stored, headRevision uint64
+	for n, item := range request.Items {
 		var store func() error
 		switch item.Kind {
 		case native.ContextPartTopicText:
@@ -97,7 +127,15 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 				return native.ContextPartAnswer{}, refusal
 			}
 			if follows {
-				store = func() error { return s.storeTopic(ctx, conn, sid, cid, topic, 0, false) }
+				var first *topicDecision
+				if decided != nil {
+					first, decided = &decided[0], decided[1:]
+				}
+				store = func() error {
+					err := s.storePartTopic(ctx, conn, sid, cid, topic, units[n].keys, &headRevision, first)
+					first = nil
+					return err
+				}
 				break
 			}
 			digest, err := native.TopicDigest(topic)
@@ -110,7 +148,7 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 			}
 			store = func() error { return s.ensureKey(ctx, conn, sid, cid, key, item.Bytes, 0) }
 		case native.ContextPartStagedAuthorityPart:
-			if len(item.Bytes) == 0 || len(item.Bytes) > listenerwire.CatchupAuthorityPartMaxBytes {
+			if len(item.Bytes) > listenerwire.CatchupAuthorityPartMaxBytes {
 				return native.ContextPartAnswer{}, contextRule(native.ContextRefusalAuthorityMismatch)
 			}
 			key, err := native.ContextStagedKey(sid, cid, request.Change, item.Index)
@@ -129,12 +167,41 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 	return native.ContextPartAnswer{Change: request.Change, Stored: stored}, nil
 }
 
-// manifestTexts is the topic of each text request follows, read from the key its part requests
-// stored at the leader, each checked against its key's digest: text_missing where a text is not
-// held or does not hash to its digest. It stores nothing: the change's step 1 and step 2 store the
-// texts again, after the read that decides the change.
+// storePartTopic is a part request's store of the text of topic of context cid of session sid with
+// its index keys, keys (storeTopic), under *headRevision, the head the request's last store of a
+// text read, so that one read of the head serves each text of the request. Where that is 0 it
+// reads the head (fencedHead) and stores under the head it finds. A store under a head an earlier
+// store read that finds the head moved reads it once and stores again, as a store that read the
+// head itself would have; one under the head it read itself answers errHeadMoved. first is what
+// the request's reads of the keys decided for the first send (topicBatches), nil for none.
+func (s *Service) storePartTopic(ctx context.Context, conn *bus.Client, sid, cid, topic string, keys []topicKey, headRevision *uint64, first *topicDecision) error {
+	for {
+		read := *headRevision == 0
+		if read {
+			revision, err := s.fencedHead(ctx, conn, sid, cid, "the text of "+topic, 0)
+			if err != nil {
+				return err
+			}
+			*headRevision = revision
+		}
+		err := s.storeTopic(ctx, conn, sid, cid, topic, keys, *headRevision, false, first)
+		if err == nil {
+			return nil
+		}
+		*headRevision, first = 0, nil
+		if read || !errors.Is(err, errHeadMoved) {
+			return err
+		}
+	}
+}
+
+// manifestTexts is the topic of each text request follows, read together from the keys its part
+// requests stored at the leader (readContextKeys), each checked against its key's digest:
+// text_missing where a text is not held or does not hash to its digest. It stores nothing: a
+// follow's step 1 and step 2 store the texts again, after the read that decides the change, and a
+// registration's step 2, whose step 1 rests on this read (register).
 func (s *Service) manifestTexts(ctx context.Context, conn *bus.Client, sid, cid string, request native.ContextManifest) ([]string, error) {
-	var topics []string
+	var digests, subjects []string
 	for _, touched := range request.Topics {
 		if !touched.Follows {
 			continue
@@ -143,18 +210,22 @@ func (s *Service) manifestTexts(ctx context.Context, conn *bus.Client, sid, cid 
 		if err != nil {
 			return nil, err
 		}
-		msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
-		if err != nil {
-			return nil, err
-		}
-		if !held {
+		digests, subjects = append(digests, touched.Digest), append(subjects, "$KV."+native.ContextRecordsBucket+"."+key)
+	}
+	texts, err := s.readContextKeys(ctx, conn, subjects)
+	if err != nil {
+		return nil, err
+	}
+	var topics []string
+	for n, text := range texts {
+		if !text.held {
 			return nil, contextRule(native.ContextRefusalTextMissing)
 		}
-		topic, err := listenerwire.DecodeCatchupTopicText(msg.Data)
+		topic, err := listenerwire.DecodeCatchupTopicText(text.msg.Data)
 		if err != nil {
 			return nil, contextRule(native.ContextRefusalTextMissing)
 		}
-		if digest, err := native.TopicDigest(topic); err != nil || digest != touched.Digest {
+		if digest, err := native.TopicDigest(topic); err != nil || digest != digests[n] {
 			return nil, contextRule(native.ContextRefusalTextMissing)
 		}
 		if refusal := topicRefusal(sid, []string{topic}); refusal != nil {
@@ -166,26 +237,32 @@ func (s *Service) manifestTexts(ctx context.Context, conn *bus.Client, sid, cid 
 }
 
 // stagedAuthority is the scope, read_only and projects that request's staged authority parts
-// encode, read in order at the leader: authority_missing where a part is not held, and
-// authority_mismatch where they do not hash to the context. It stores nothing: the registration's
-// step 1 stores the authority parts, whose bytes are the staged parts', since the encoding of an
-// authority into its parts is fixed.
+// encode, read in order at the leader, keyReadsInFlight at a time (readContextKeys):
+// authority_missing where a part is not held, and authority_mismatch where they do not hash to the
+// context. It stores nothing: the registration's step 1 stores the authority parts, whose bytes are
+// the staged parts', since the encoding of an authority into its parts is fixed.
 func (s *Service) stagedAuthority(ctx context.Context, conn *bus.Client, sid, cid string, request native.ContextManifest) (string, bool, []string, error) {
 	var parts [][]byte
 	// Read until the first absent part rather than allocating the untrusted manifest count.
-	for n := uint64(0); n < request.Parts; n++ {
-		key, err := native.ContextStagedKeySubject(sid, cid, request.Change, n)
+	for from := uint64(0); from < request.Parts; from += keyReadsInFlight {
+		subjects := make([]string, 0, min(request.Parts-from, keyReadsInFlight))
+		for n := from; n < request.Parts && n < from+keyReadsInFlight; n++ {
+			key, err := native.ContextStagedKeySubject(sid, cid, request.Change, n)
+			if err != nil {
+				return "", false, nil, err
+			}
+			subjects = append(subjects, key)
+		}
+		read, err := s.readContextKeys(ctx, conn, subjects)
 		if err != nil {
 			return "", false, nil, err
 		}
-		msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, key)
-		if err != nil {
-			return "", false, nil, err
+		for _, part := range read {
+			if !part.held {
+				return "", false, nil, contextRule(native.ContextRefusalAuthorityMissing)
+			}
+			parts = append(parts, part.msg.Data)
 		}
-		if !held {
-			return "", false, nil, contextRule(native.ContextRefusalAuthorityMissing)
-		}
-		parts = append(parts, msg.Data)
 	}
 	scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts)
 	if err != nil {
@@ -221,12 +298,23 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 	if err != nil || request.Kind != kind {
 		return native.ContextCommitAnswer{}, nil, fmt.Errorf("context manifest kind %s does not match verb %s", request.Kind, verb)
 	}
+	if kind != native.ContextChangeRetirement {
+		var ownsBudget bool
+		var budgetRequest *contextBudgetRequest
+		ctx, budgetRequest, ownsBudget = s.beginContextBudgetRequest(ctx, sid, cid)
+		if ownsBudget {
+			defer func() { budgetRequest.finish(time.Now()) }()
+		}
+		if err := s.checkContextHold(ctx, sid, cid); err != nil {
+			return native.ContextCommitAnswer{}, nil, err
+		}
+	}
 	switch kind {
 	case native.ContextChangeRetirement:
 		commit, err := s.retire(ctx, sid, cid, request.Change)
 		return commit, nil, err
 	case native.ContextChangeRegistration:
-		result, err := s.register(ctx, sid, cid, listenerwire.CatchupRegisterRequest{Change: request.Change, Acknowledges: request.Acknowledges}, &request)
+		result, err := s.register(ctx, sid, cid, listenerwire.CatchupRegisterRequest{Change: request.Change, ExpectsChange: request.ExpectsChange, Acknowledges: request.Acknowledges}, &request)
 		return result.Commit, &result, err
 	}
 	var conn *bus.Client
@@ -276,7 +364,7 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 	if err != nil {
 		return native.ContextCommitAnswer{}, nil, err
 	}
-	commit, err := s.changeTopics(ctx, sid, cid, listenerwire.CatchupChangeFollow, request.Change, topics)
+	commit, err := s.changeTopics(ctx, sid, cid, listenerwire.CatchupChangeFollow, request.Change, topics, false)
 	return commit, nil, err
 }
 
@@ -331,7 +419,7 @@ func validateContextPart(sid string, request native.ContextPartRequest) error {
 				return refusal
 			}
 		} else if item.Kind != native.ContextPartStagedAuthorityPart ||
-			len(item.Bytes) == 0 || len(item.Bytes) > listenerwire.CatchupAuthorityPartMaxBytes {
+			len(item.Bytes) > listenerwire.CatchupAuthorityPartMaxBytes {
 			return refusedWith(listenerwire.CatchupRefusalBadRequest)
 		}
 	}

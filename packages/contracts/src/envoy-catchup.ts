@@ -1,6 +1,9 @@
 import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES } from "./envoy-native-context-records";
+import {
+  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
+  ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
+} from "./envoy-native-context-records";
 import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
@@ -55,6 +58,7 @@ export const CATCHUP_VERBS = [
   "reserve",
   "settle",
   "read",
+  "texts",
 ] as const;
 export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
 
@@ -64,8 +68,9 @@ export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
  *   request queued, a duplicate or unconfirmed store, a request queued longer than its bound, a
  *   history read that failed or could not be verified, a read of the session's chain of
  *   predecessors that failed or that no reader serves, a reservation the sender's empty budget
- *   refuses); it carries `retry_after_ms`, and `reason` where CATCHUP_REFUSAL_REASONS names its
- *   cause.
+ *   refuses, a texts read of a context that has one in flight on the replica or has spent its
+ *   rate bucket there); it carries `retry_after_ms`, and `reason` where CATCHUP_REFUSAL_REASONS
+ *   names its cause.
  * - `transfer_pending`: a sender reservation whose verified current profile is `legacy`; it carries
  *   `retry_after_ms`.
  * - `retired`: the context's record in force is a retirement; it carries `retirement_seq`.
@@ -76,8 +81,9 @@ export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
  *   repository with no authority in force among them, refused without saying whether a message
  *   exists.
  * - `other_project`: a daemon read of a role mailbox of another project.
- * - `copy_not_found`: a dead letter whose mailbox sequence holds no data copy of the session, nor a
- *   copy of a predecessor in its chain that an inherited read of the context sent it.
+ * - `copy_not_found`: a dead letter whose mailbox sequence holds no data copy of the session and
+ *   no predecessor copy the context could inherit. An inheritable copy above the recorded sent
+ *   bound answers `unavailable` until the bound is stored or a later read sends the copy again.
  * - `bad_request`: a body that does not decode as the endpoint's request type, an unlisted read
  *   kind among them, and an inherited read that goes on from a session not in the chain.
  * - `not_native`: Dispatch's removal of a session whose `sid` fails the native session-id rule
@@ -401,6 +407,23 @@ export const CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES = 23735;
 export const CATCHUP_TAIL_REGISTRATION_MAX_BYTES = 417;
 
 /**
+ * The requested registration set adds its echo (24 bytes), newest change id (51), a transfer
+ * (104 with a 20-digit start), accepted digests (17,165), the session latch id (54), and follows
+ * (17,164) to the ordinary member's bound. The largest legal encoding adds 34,961 bytes.
+ */
+export const CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES =
+  CATCHUP_TAIL_REGISTRATION_MAX_BYTES + 24 + 51 + 104 + 17165 + 54 + 17164;
+
+/** A flagged challenge adds its echo, latch, transfer and accepted digests to the native bound.
+ * The transfer_topics alternative is smaller and never accompanies a transfer. */
+export const CATCHUP_TAIL_CHALLENGE_MAX_BYTES =
+  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES + 24 + 54 + 104 + 17165;
+
+/** A texts read resolves at most 64 topics, keeping even JSON-escaped maximum-length texts below
+ * one NATS message. */
+export const CATCHUP_TEXTS_DIGESTS_MAX = 64;
+
+/**
  * The bytes of one authority part, the value of `<ckey>.authority.<n>` and of a staged part,
  * `<ckey>.staged.<change>.<n>`: part n holds bytes n × 262,144 up to (n + 1) × 262,144 of the UTF-8
  * JSON text a context id hashes, so every part but the last holds exactly this many.
@@ -493,12 +516,12 @@ export const CATCHUP_IMPORT_REPLY_PREFIX = "_R_." as const;
  * The encoding of a registration whose topics are at their bounds, CATCHUP_LIMITS.topics topics of
  * CATCHUP_LIMITS.topic_bytes each, every byte one JSON writes as two, with its request id and
  * change id, its token answer's fields (scope, read_only, projects) at the size its committed
- * vector uses, since no bound of their own is stated, and `acknowledges` at the largest native
- * binding, 509 bytes. Measured by `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
- * packages/envoy/listenerwire/catchup_live_test.go, which fails when the encoding grows. It is
- * past NATS's 1 MiB max payload.
+ * vector uses, since no bound of their own is stated, `expects_change` at 32 bytes, and
+ * `acknowledges` at the largest native binding, 509 bytes.
+ * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` measures it and fails when it grows.
+ * It is past NATS's 1 MiB max payload.
  */
-export const CATCHUP_REQUEST_MAX_BYTES = 2062289;
+export const CATCHUP_REQUEST_MAX_BYTES = 2062341;
 
 /**
  * The largest encoded queued request, measured with the real encoders: an inherited read with no

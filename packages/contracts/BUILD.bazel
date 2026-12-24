@@ -32,6 +32,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/dispatch-events/step-recorded.json",
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/envelope.json",
+    "fixtures/envoy-native/lane-message-id.json",
     "fixtures/go-unicode-isspace.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
@@ -226,7 +227,6 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-        "testdata/approval-readers.json",
     ] + glob(["fixtures/envoy-native/*.json"]),
     visibility = ["//packages/envoy-client:__pkg__"],
 )

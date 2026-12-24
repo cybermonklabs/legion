@@ -1,0 +1,17 @@
+# nats-non-writer-creates-streams: the first hold's non-writer fixture grant allows every stream create, so its stream whose republish names a protected target, catch-up's witness and the control store's catch-up records among them, is made where the server must refuse it.
+# package: ./infra/core/
+# must fail: TestNoAnswerFromCLIENTSLandsOnAProtectedFamily/catchup-witness
+# must fail: TestNoAnswerFromCLIENTSLandsOnAProtectedFamily/control-catchup-visibility
+# must fail: TestNoAnswerFromCLIENTSLandsOnAProtectedFamily/control-catchup-witness
+--- a/packages/envoy/natslayout/reviewed/cut-writers.json
++++ b/packages/envoy/natslayout/reviewed/cut-writers.json
+@@ -11,7 +11,8 @@
+       "$JS.API.DIRECT.GET.KV_envoy_roles.>",
+       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+-      "$JS.ACK.ENVOY_NOTIFICATIONS.>"
++      "$JS.ACK.ENVOY_NOTIFICATIONS.>",
++      "$JS.API.STREAM.CREATE.>"
+     ],
+     "subscribe": ["_INBOX.>"],
+     "publish_deny": [],

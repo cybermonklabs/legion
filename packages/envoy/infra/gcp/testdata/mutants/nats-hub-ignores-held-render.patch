@@ -1,0 +1,13 @@
+# nats-hub-ignores-held-render: the clustered hub reads heldRender but never sets it on its authorization, so a hub set to the held render renders the release render and rolls no pod.
+# package: ./infra/gcp/
+# must fail: TestTheClusteredHubHeldRenderRollsThePods
+--- a/packages/envoy/infra/gcp/clusteredhub.go
++++ b/packages/envoy/infra/gcp/clusteredhub.go
+@@ -635,7 +635,6 @@
+ 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
+ 	}
+ 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
+-	auth.Held = args.HeldRender
+ 	auth.StaticUsersTCPOnly = s.websocket != nil
+ 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
+ 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)

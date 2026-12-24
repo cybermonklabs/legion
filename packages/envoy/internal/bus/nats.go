@@ -54,6 +54,7 @@ type connectOpts struct {
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
+	pullExpires                 time.Duration
 	subjectsRereadClock         clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
@@ -276,6 +277,17 @@ func WithRemoteNATSAuthorization(authorized bool) DialOption {
 	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
 }
 
+// WithoutStreamSubjects has Connect's client read none of ENVOY_NOTIFICATIONS' subjects: not at its
+// first connection, not every streamSubjectsRefresh after it, and not again for a judgement of a
+// publish. It is for an identity whose grant may not make that request (STREAM.INFO of the
+// stream), such as the catch-up service's answering user, for which the server would log a
+// permissions violation at each start. Such a client holds no deployed subjects: it decides each
+// topic's transport by the subjects this binary compiles, as a client whose read the server
+// refused does (subjectsRefused), and it refuses a stored publish of an envelope that the deployed
+// subjects would judge (Store, PublishStoredAck, PublishStoredAs) with an ErrRefused before anything is
+// sent (ErrNoStreamSubjects). StoreMessage, PublishIfLastSubjectSequence and the reads of a named
+// stream use no deployed subjects, so they work on such a client as on any other.
+// ConnectOwningStream ignores it: its client ensures the stream, which reads the subjects.
 func WithoutStreamSubjects() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.withoutStreamSubjects = true })
 }
@@ -318,6 +330,12 @@ func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
 
+// WithRequestTimeout bounds each request the client sends through requestBound or request by d,
+// on the wall clock, as well as by its caller's ctx, whatever deadline that ctx names, and tells
+// ended, where it is not nil, of each such request's end with the ctx its caller gave: how long the
+// request took, and whether d ended it, its error then context.DeadlineExceeded. It is for a test
+// that must know how long a run of requests takes at its worst, each request bounded by d, and
+// that fails on a request that reached d. No deployment sets it.
 func WithRequestTimeout(d time.Duration, ended func(ctx context.Context, took time.Duration, timedOut bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestTimeout, o.requestEnded = d, ended })
 }
@@ -336,13 +354,11 @@ func WithSendCheck(stream string, check func(subject string, header map[string][
 	return clientOption(func(o *connectOpts) { o.sendCheck = sendCheck{stream: stream, check: check} })
 }
 
-// sendCheck is WithSendCheck's check of the stored writes to stream, none where check is nil.
 type sendCheck struct {
 	stream string
 	check  func(subject string, header map[string][]string) error
 }
 
-// allows is check's answer for msg, a write to stream, nil where the client checks no write of it.
 func (c sendCheck) allows(stream string, msg *nats.Msg) error {
 	if c.check == nil || stream != c.stream {
 		return nil
@@ -501,6 +517,7 @@ type Client struct {
 	jetStreamDefaultTimeout time.Duration
 	keepClock               clock.Clock
 	pullClock               clock.Clock
+	pullExpires             time.Duration
 	clock                   clock.Clock
 	dialClock               clock.Clock
 	requestWait             time.Duration
@@ -688,6 +705,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
+		pullExpires:                 opts.pullExpires,
 		subjectsRereadClock:         opts.subjectsRereadClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -711,9 +729,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.retention.enabled.Store(opts.retentionDurable)
 		c.retention.interest = opts.interestRetention
 	} else if opts.withoutStreamSubjects {
-		// The client holds no deployed subjects and reads none: subjectsRefused stops every later
-		// read, a judgement's (subjectsReadSince, rereadForTransport) and the periodic one
-		// (followDeployedSubjects), and the first read is not made below.
 		c.withoutStreamSubjects = true
 		c.subjectsRefused.Store(true)
 	}

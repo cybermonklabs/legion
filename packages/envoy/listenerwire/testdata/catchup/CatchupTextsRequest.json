@@ -1,0 +1,16 @@
+{
+  "description": "A context's topic-text read: one to 64 distinct topic digests, returned in request order.",
+  "type": "CatchupTextsRequest",
+  "valid": [
+    {
+      "name": "two digests in request order, not sorted order",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"0000000000000000000000000000000000000000000000000000000000000000\"]}"
+    }
+  ],
+  "refused": [
+    { "name": "no digests", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[]}" },
+    { "name": "a repeated digest", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"]}" },
+    { "name": "a malformed digest", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"f\"]}" },
+    { "name": "no request id", "value": "{\"digests\":[\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"]}" }
+  ]
+}

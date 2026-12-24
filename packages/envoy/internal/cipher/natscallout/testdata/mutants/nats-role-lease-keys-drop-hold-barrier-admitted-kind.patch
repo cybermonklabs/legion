@@ -1,0 +1,27 @@
+# nats-role-lease-keys-drop-hold-barrier-admitted-kind: the role-lease keys (natsgrant.RoleLeaseKeys) drop $KV.envoy_role_leases.hold.barrier while the daemon's grant, as this service takes it, gains that key, so an admitted kind publishes it with no deny, which a check that took its keys from RoleLeaseKeys would not look for.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindRefusesTheRoleLeaseKeys
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -256,7 +256,9 @@
+ 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
+ 		return grant
+ 	case config.NATSDaemon:
+-		return natsgrant.Daemon()
++		grant := natsgrant.Daemon()
++		grant.Publish = append(grant.Publish, "$KV.envoy_role_leases.hold.barrier")
++		return grant
+ 	case config.NATSMeasure:
+ 		return natsgrant.Measure()
+ 	case config.NATSJSRead:
+--- a/packages/envoy/natsgrant/role_leases.go
++++ b/packages/envoy/natsgrant/role_leases.go
+@@ -10,7 +10,7 @@
+ // writes, under a hold: bus.RoleLeaseDroppedRebuiltKeys, bus.RoleLeaseHoldBarrierKey and
+ // bus.RoleLeaseAccountsMovedKey, in that order. Each call returns a list of its own.
+ func RoleLeaseKeys() []string {
+-	return []string{bus.RoleLeaseDroppedRebuiltKeys, bus.RoleLeaseHoldBarrierKey, bus.RoleLeaseAccountsMovedKey}
++	return []string{bus.RoleLeaseDroppedRebuiltKeys, bus.RoleLeaseAccountsMovedKey}
+ }
+ 
+ // built is p under the two deny rules every grant this package builds goes through: the

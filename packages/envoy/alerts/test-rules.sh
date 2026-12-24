@@ -4,7 +4,7 @@ set -euo pipefail
 PROMTOOL_VERSION=3.16.0
 PROMTOOL_SHA256=68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
 
-CHECKS='^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow)$'
+CHECKS='^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestEveryCatchupRuleHasARunbookHeading|TestTheReadMissRunbookNamesARefusedItemByItsLogLine|TestTheScriptRunsEveryTestOfThisModule)$'
 
 die() {
   echo "test-rules.sh: $*" >&2
@@ -58,11 +58,11 @@ if [ -z "$promtool" ]; then
   promtool=$work/prometheus-$PROMTOOL_VERSION.linux-amd64/promtool
 fi
 
-echo "test-rules.sh: the committed render is a fresh render"
+echo "test-rules.sh: the committed renders are fresh renders"
 go -C "$envoy" test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/
 
-echo "test-rules.sh: the check module's four tests"
+echo "test-rules.sh: the check module's tests"
 GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
 
 echo "test-rules.sh: promtool check rules and promtool test rules"
-(cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml && "$promtool" test rules delivery.rules.test.yaml)
+(cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml delivery.rules.test-stack.yaml && "$promtool" test rules delivery.rules.test.yaml)

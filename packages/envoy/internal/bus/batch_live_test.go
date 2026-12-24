@@ -157,6 +157,37 @@ func TestABatchCommitsWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
+// A batch whose sending ends after the stream took its first message sends no further message,
+// though its ctx still lives: it answers ErrBatchUnsent, and the stream stores none of it, which a
+// commit sent after that end would have stored whole.
+func TestABatchSendsNothingOnceItsSendingEnds(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_SENDING"
+	client, _ := batchStream(t, stream, "batch.>")
+	ctx := testwait.Context(t)
+	sending, stop := context.WithCancel(ctx)
+	defer stop()
+	staged := 0
+	client.batchStaged = func(_ string, seq int) {
+		staged = seq
+		if seq == 1 {
+			stop()
+		}
+	}
+	msgs := []BatchMessage{{Subject: "batch.a", Data: []byte("a")}, {Subject: "batch.b", Data: []byte("b")}, {Subject: "batch.c", Data: []byte("c")}}
+	seqs, err := client.PublishBatchSentWithin(ctx, sending, stream, msgs)
+	client.batchStaged = nil
+	if !errors.Is(err, ErrBatchUnsent) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the batch whose sending ended after its first message answered %v, %v; want ErrBatchUnsent", seqs, err)
+	}
+	if staged != 1 {
+		t.Fatalf("the stream took %d messages of the batch, want 1 before its sending ended", staged)
+	}
+	if last := streamLast(t, client, stream); last != 0 {
+		t.Fatalf("the unsent batch stored up to %d, want nothing", last)
+	}
+}
+
 // A batch whose one message's expectation moved is refused whole with ErrBatchConflict: the first
 // message's own subject, or the second's expected subject in its own subject's place. Each refused
 // batch stores nothing. With every expectation at its subject's last sequence the batch commits,

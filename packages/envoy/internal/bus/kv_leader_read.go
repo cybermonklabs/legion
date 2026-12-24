@@ -219,7 +219,6 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	if err != nil {
 		return nil, named(err)
 	}
-	// A recording client keeps what the read answered (RecordConditionalSendsForTest).
 	message, err := leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		if recorder := kv.owner.recording(); recorder != nil {
 			return recorder.keyRead(kv.owner, kv.streams.Conn(), stream, "$KV."+kv.Bucket()+"."+key, revision, func() (*nats.RawStreamMsg, error) {

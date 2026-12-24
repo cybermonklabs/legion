@@ -293,7 +293,7 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
-			fake := clocktest.New(start)
+			fake := newAskedBounds(start)
 			client, server := ownServerClient(t, WithClock(fake))
 			if !client.UsesCoreTransport(item.Topic) {
 				t.Fatalf("control: %s does not travel over core NATS", item.Topic)
@@ -301,14 +301,58 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
 			end := start.Add(publishBound)
-			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
-			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
+			fake.AwaitAskedAt(t, "the publish's bounds", end, row.bounds)
+			endsOnlyAt(t, fake.Fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
 			if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("the publish ended with %v, want ErrReconnecting with its deadline passed", err)
 			}
 		})
 	}
+}
+
+// askedBounds is a client's fake clock that holds when each bound asked of it with WithTimeout
+// ends, until the bound's caller cancels it. A bound that ends no earlier than the deadline of the
+// same fake it runs under arms no timer of its own (clocktest), so the fake's armed timers leave it
+// out.
+type askedBounds struct {
+	*clocktest.Fake
+	mu   sync.Mutex
+	held map[*time.Time]struct{}
+}
+
+func newAskedBounds(start time.Time) *askedBounds {
+	return &askedBounds{Fake: clocktest.New(start), held: map[*time.Time]struct{}{}}
+}
+
+func (c *askedBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	end := c.Now().Add(d)
+	ctx, cancel := c.Fake.WithTimeout(ctx, d)
+	c.mu.Lock()
+	c.held[&end] = struct{}{}
+	c.mu.Unlock()
+	return ctx, func() {
+		c.mu.Lock()
+		delete(c.held, &end)
+		c.mu.Unlock()
+		cancel()
+	}
+}
+
+// AwaitAskedAt waits until n of the bounds the clock holds end at end.
+func (c *askedBounds) AwaitAskedAt(t testing.TB, what string, end time.Time, n int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s asked %d times for %s", what, n, end.Format(time.RFC3339Nano)), func() (int, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		asked := 0
+		for at := range c.held {
+			if at.Equal(end) {
+				asked++
+			}
+		}
+		return asked, asked >= n
+	})
 }
 
 func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {

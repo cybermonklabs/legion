@@ -1,0 +1,16 @@
+# nats-read-auth-hook-unread: the reads take an authorization block's callout only under the name auth_callout, though nats-server also reads it as auth_hook, so a hub that names it auth_hook skips the floor and the step's read refuses it as having no callout.
+# package: ./infra/barrierread/
+# must fail: TestTheReadReadsAnAuthHookAsTheCallout/barrier-read-floor
+# must fail: TestTheReadReadsAnAuthHookAsTheCallout/step-read-hub
+# must fail: TestTheReadReadsAnAuthHookAsTheCallout/step-read-expected-render
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -341,7 +341,7 @@
+ 		return false, err
+ 	}
+ 	authorization, _ := confKey(parsed, "authorization").(map[string]any)
+-	return confKey(authorization, "auth_callout") != nil || confKey(authorization, "auth_hook") != nil, nil
++	return confKey(authorization, "auth_callout") != nil, nil
+ }
+ 
+ func confKey(fields map[string]any, key string) any {

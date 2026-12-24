@@ -27,7 +27,7 @@ const (
 	// OldestOwedSeries is the age in seconds of the oldest data item a live context still owes: the
 	// largest age over the contexts the replica's tail checks read in the last heartbeat period
 	// (observeOwed, owedAges). The query takes the largest of this gauge and of fan-out's
-	// envoy_fanout_hold_oldest_age_seconds over replicas.
+	// native.FanoutHoldOldestAgeSeries over replicas.
 	OldestOwedSeries = "envoy_messages_oldest_owed_age_seconds"
 )
 
@@ -155,6 +155,8 @@ func (s *Service) observeOwed(ctx context.Context, conn *bus.Client, requestID s
 // captured, and its request id, which the frames it reads items back as name.
 type owedReading struct {
 	identity, requestID string
+	mailbox             string
+	scope               contextScope
 	tail                uint64
 }
 
@@ -191,7 +193,7 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 	if err != nil {
 		return 0, err
 	}
-	r := owedReading{identity: taken.identity, requestID: requestID, tail: taken.tail}
+	r := owedReading{identity: taken.identity, requestID: requestID, tail: taken.tail, mailbox: mailbox, scope: reg.scope}
 	activated, err := s.activated(ctx, conn, r, mailbox, pair, position)
 	if err != nil {
 		return 0, err
@@ -285,8 +287,16 @@ func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading
 			if err != nil || frame.Item.Type != native.ItemTypeCopy {
 				continue
 			}
-			if view != nil {
-				in, err := s.admits(ctx, view, frame)
+			if frame.Subject == r.mailbox {
+				verdict, err := s.ownCopyVerdict(ctx, conn, s.applied(), r.scope, frame, record.msg.Data)
+				if err != nil && !errors.Is(err, errVisibilityWait) {
+					return nil, err
+				}
+				if verdict == copyWithhold {
+					continue
+				}
+			} else if view != nil {
+				in, err := s.admits(ctx, view, frame, record.msg.Data)
 				if err != nil {
 					return nil, err
 				}

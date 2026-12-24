@@ -1,0 +1,19 @@
+# nats-core-validator-refuses-protected-subjects: core.Authorization's generic Validate, which the ECS service and the start script run, refuses a keyed user whose publish admits a stream barrier or a flow-control form of the context records, a refusal only the hub components hold.
+# package: ./infra/core/
+# must fail: TestTheGenericValidatorHoldsNoHubRefusal/hold-barrier
+# must fail: TestTheGenericValidatorHoldsNoHubRefusal/mailbox-hold-barrier
+# must fail: TestTheGenericValidatorHoldsNoHubRefusal/first-form
+# must fail: TestTheGenericValidatorHoldsNoHubRefusal/second-form
+# must fail: TestTheGenericValidatorHoldsNoHubRefusal/every-subject
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -176,6 +176,9 @@
+ 		if err = granted.validate(); err != nil {
+ 			return Authorization{}, fmt.Errorf("%s %q: %w", u.label(i), u.Name, err)
+ 		}
++		if admitted := AdmittedRequiredDenySubjects(granted.Publish); u.NKey != "" && len(admitted) > 0 {
++			return Authorization{}, InputErrorf("users", "%s: its publish rules admit %s", u.label(i), strings.Join(admitted, ", "))
++		}
+ 		if u.NKey != "" {
+ 			keyed++
+ 		}

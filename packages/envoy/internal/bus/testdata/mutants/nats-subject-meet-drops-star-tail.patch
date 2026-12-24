@@ -1,0 +1,14 @@
+# nats-subject-meet-drops-star-tail: SubjectsMeet writes each * of a tail it takes at the other side's terminal > as the literal _, a meeting narrower than the intersection, which every side still contains.
+# package: ./natsgrant/
+# must fail: TestSubjectsOverlapIsTheServersRelation/intersections
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1333,7 +1333,7 @@
+ 		case aToken == ">":
+ 			return strings.Join(append(meet, bTokens[index:]...), "."), true
+ 		case bToken == ">":
+-			return strings.Join(append(meet, aTokens[index:]...), "."), true
++			return strings.Join(append(meet, strings.ReplaceAll(strings.Join(aTokens[index:], "."), "*", "_")), "."), true
+ 		case aToken == "*":
+ 			meet = append(meet, bToken)
+ 		default:

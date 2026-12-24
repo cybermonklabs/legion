@@ -7,6 +7,14 @@
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
     },
     {
+      "name": "a registration fenced on a prior registration",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"expects_change\":\"fedcba9876543210fedcba9876543210\",\"topics\":[]}"
+    },
+    {
+      "name": "a registration fenced on no registration",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"expects_change\":\"\",\"topics\":[]}"
+    },
+    {
       "name": "a read-only registration of no topic and no project",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[]}"
     },
@@ -38,6 +46,14 @@
     }
   ],
   "refused": [
+    {
+      "name": "an expects_change that is no change id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"expects_change\":\"old\",\"topics\":[]}"
+    },
+    {
+      "name": "a null expects_change",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"expects_change\":null,\"topics\":[]}"
+    },
     {
       "name": "not JSON",
       "value": "{"

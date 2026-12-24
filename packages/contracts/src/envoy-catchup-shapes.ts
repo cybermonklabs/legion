@@ -25,6 +25,8 @@ import {
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SLOT_RECORD_MAX_BYTES,
   CATCHUP_SLOTS_MAX,
+  CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
+  CATCHUP_TEXTS_DIGESTS_MAX,
   type CatchupVerb,
 } from "./envoy-catchup";
 import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
@@ -80,7 +82,10 @@ import {
 /** The JSON type and rule of one field. */
 export type CatchupFieldType =
   /** 128 random bits as 32 lowercase hexadecimal characters (`isRandomId`). */
-  | { readonly of: "random_id" }
+  | { readonly of: "random_id"; readonly allowEmpty?: true }
+  /** 64 random bits as 16 lowercase hexadecimal characters: a nonce that tells one writer's
+   *  record from another's, short enough to keep a maintenance record within 64 bytes. */
+  | { readonly of: "nonce64" }
   /** A SHA-256 digest as 64 lowercase hexadecimal characters (`isDigestHex`). */
   | { readonly of: "digest" }
   /** A session id of the native path (`isNativeSessionId`). */
@@ -98,6 +103,8 @@ export type CatchupFieldType =
   | { readonly of: "recovery_id"; readonly maxBytes: number }
   /** A whole number from min to max, digits alone. */
   | { readonly of: "count"; readonly min: number; readonly max: number }
+  /** A whole number from min to max that min may put below 0, digits alone after one minus sign. */
+  | { readonly of: "integer"; readonly min: number; readonly max: number }
   | { readonly of: "bool" }
   /** A time in its canonical RFC 3339 text in UTC (`parseCanonicalTime`), not Go's zero time. */
   | { readonly of: "time" }
@@ -194,6 +201,8 @@ export interface CatchupShape {
   /** For a `native` shape alone: the piece of the native catch-up codec
    *  (`envoy-native-catchup.ts`) that the shape is, whole. */
   readonly native?: CatchupNativePiece;
+  /** A native form whose fields precede this body's additive fields. */
+  readonly base?: "context_challenge";
   /** For a `record` alone: the protocol it carries, CATCHUP_RECORD_PROTOCOL where it names none.
    *  A record that gained a field carries the next. */
   readonly protocol?: number;
@@ -262,7 +271,7 @@ function answer(verb: string, result: CatchupFieldType, challenge = false): Catc
             {
               name: "challenge",
               go: "Challenge",
-              type: { of: "challenge" },
+              type: { of: "object", shape: "CatchupTailChallenge" },
               optional: true,
               doc: "The native challenge answer, with its binding, in place of a result: the state the library's host reports before the context registers again.",
             } satisfies CatchupField,
@@ -318,6 +327,30 @@ const topics = (what: string, minItems: 0 | 1): CatchupField => ({
   },
   doc: `${what}, each once, at most CatchupTopicsMax.`,
 });
+
+const activationFields: readonly CatchupField[] = [
+  {
+    name: "transfer",
+    go: "Transfer",
+    type: { of: "object", shape: "CatchupHeadTransfer" },
+    optional: true,
+    doc: "The transfer the registration activated, present exactly with accepted, including a no-op answer of that registration.",
+  },
+  {
+    name: "accepted",
+    go: "Accepted",
+    type: {
+      of: "list",
+      item: { of: "digest" },
+      minItems: 0,
+      maxItems: CATCHUP_LIMITS.topics,
+      unique: true,
+      sorted: true,
+    },
+    optional: true,
+    doc: "The registration descriptor's accepted digests, never its current follows, each once in ascending order; present exactly with transfer.",
+  },
+];
 
 const tailFields: readonly CatchupField[] = [
   {
@@ -485,6 +518,13 @@ export const CATCHUP_SHAPES = {
         optional: true,
         doc: "A heartbeat's progress report, which the service stores before it answers.",
       },
+      {
+        name: "registration_set",
+        go: "RegistrationSet",
+        type: { of: "bool" },
+        optional: true,
+        doc: "When true, asks for the registration in force's activation and accepted set.",
+      },
     ],
   },
   CatchupTailResult: {
@@ -514,6 +554,43 @@ export const CATCHUP_SHAPES = {
     ],
   },
   CatchupTailAnswer: answer("tail", { of: "object", shape: "CatchupTailResult" }, true),
+  CatchupTailChallenge: {
+    kind: "body",
+    base: "context_challenge",
+    maxBytes: CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
+    doc: "The native tail challenge with optional flagged transfer metadata; its binding and native fields keep the native challenge codec's rules.",
+    fields: [
+      {
+        name: "registration_set",
+        go: "RegistrationSet",
+        type: { of: "bool" },
+        optional: true,
+        doc: "True exactly when the tail request asked for the registration set.",
+      },
+      {
+        name: "session_transfer",
+        go: "SessionTransfer",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "The session slot record's activation-latch transfer id, under the echo.",
+      },
+      ...activationFields,
+      {
+        name: "transfer_topics",
+        go: "TransferTopics",
+        type: {
+          of: "list",
+          item: { of: "digest" },
+          minItems: 0,
+          maxItems: CATCHUP_LIMITS.topics,
+          unique: true,
+          sorted: true,
+        },
+        optional: true,
+        doc: "The matching latched transfer key's committed topic digests when no activating descriptor is answered; never accepted or a promise that texts remain.",
+      },
+    ],
+  },
   CatchupTailRegistration: {
     kind: "body",
     doc: "The registration in force that a tail check answers registered with: its change id, its resolved pair, the watermark triple it captured, and the first watermark.",
@@ -551,6 +628,42 @@ export const CATCHUP_SHAPES = {
         type: { of: "time" },
         optional: true,
         doc: "The first watermark's time; absent when one of the watermarks it covers has none.",
+      },
+      {
+        name: "registration_set",
+        go: "RegistrationSet",
+        type: { of: "bool" },
+        optional: true,
+        doc: "True exactly when the request asked for the registration set; false is never sent.",
+      },
+      {
+        name: "newest_change",
+        go: "NewestChange",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "The newest head change of any kind, present exactly with registration_set:true; the caller fences its next registration with this id.",
+      },
+      ...activationFields,
+      {
+        name: "session_transfer",
+        go: "SessionTransfer",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "The session slot record's activation-latch transfer id, only with registration_set:true, whether this context activated it or not.",
+      },
+      {
+        name: "follows",
+        go: "Follows",
+        type: {
+          of: "list",
+          item: { of: "digest" },
+          minItems: 0,
+          maxItems: CATCHUP_LIMITS.topics,
+          unique: true,
+          sorted: true,
+        },
+        optional: true,
+        doc: "The current head's follows, each once in ascending order, present exactly when transfer or session_transfer is present.",
       },
     ],
   },
@@ -640,6 +753,13 @@ export const CATCHUP_SHAPES = {
       requestId,
       changeId,
       ...scopeFields,
+      {
+        name: "expects_change",
+        go: "ExpectsChange",
+        type: { of: "random_id", allowEmpty: true },
+        optional: true,
+        doc: "The newest head change read by the caller, or empty when the head holds no change. Where step 2 does not find the registration committed and the context classifies registered, a mismatch refuses registration_moved without a commit.",
+      },
       topics("The topics the registration accepts", 0),
       {
         name: "start",
@@ -686,15 +806,61 @@ export const CATCHUP_SHAPES = {
         optional: true,
         doc: "The first watermark's time, the oldest of the same; absent when one of them has none.",
       },
+      ...activationFields,
+    ],
+  },
+  CatchupTextsRequest: {
+    kind: "body",
+    doc: "A context's topic-text read, envoy.catchup.v1.texts.session.<sid>.<ctx>, restricted to its registration's accepted set, its follows and registrations touched by commits of the last 72 hours.",
+    fields: [
+      requestId,
       {
-        name: "transfer",
-        go: "Transfer",
-        type: { of: "object", shape: "CatchupHeadTransfer" },
-        optional: true,
-        doc: "For an activation: the transfer id, start and floor_unknown the registration copied from the open transfer key, the head's activation member (CatchupHeadTransfer). The registration follows the subjects of the transfer's topic keys, never the request's.",
+        name: "digests",
+        go: "Digests",
+        type: {
+          of: "list",
+          item: { of: "digest" },
+          minItems: 1,
+          maxItems: CATCHUP_TEXTS_DIGESTS_MAX,
+          unique: true,
+        },
+        doc: "The digests to resolve, each once, in the order their texts are wanted.",
       },
     ],
   },
+  CatchupTextsResult: {
+    kind: "body",
+    doc: "A texts read's answer to each requested digest, exactly once: the texts the store still holds and the digests whose texts it no longer holds, each list in request order and absent when it would be empty, so a result holds at least one of them and one text that is gone never refuses the others.",
+    fields: [
+      {
+        name: "texts",
+        go: "Texts",
+        type: {
+          of: "list",
+          item: { of: "topic" },
+          minItems: 1,
+          maxItems: CATCHUP_TEXTS_DIGESTS_MAX,
+          unique: true,
+        },
+        optional: true,
+        doc: "The text of each requested digest the store still holds, in request order, each text's digest the requested digest it answers; absent when the store holds none of them.",
+      },
+      {
+        name: "missing",
+        go: "Missing",
+        type: {
+          of: "list",
+          item: { of: "digest" },
+          minItems: 1,
+          maxItems: CATCHUP_TEXTS_DIGESTS_MAX,
+          unique: true,
+        },
+        optional: true,
+        doc: "Each requested digest whose text the store no longer holds, in request order; absent when none is gone.",
+      },
+    ],
+  },
+  CatchupTextsAnswer: answer("texts", { of: "object", shape: "CatchupTextsResult" }),
   CatchupRecordResult: {
     kind: "body",
     doc: "What a request that stores one record answers once the record is stored: its sequence.",
@@ -1673,6 +1839,35 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
+  CatchupContextHold: {
+    kind: "record_part",
+    maxBytes: 64,
+    doc: "The collector's conditional, TTL-bound hold of one context.",
+    fields: [
+      { name: "r", go: "Replica", type: { of: "nonce64" }, doc: "The replica's 64-bit nonce." },
+      {
+        name: "a",
+        go: "Attempt",
+        type: { of: "nonce64" },
+        doc: "The held attempt's 64-bit nonce.",
+      },
+    ],
+  },
+  CatchupContextByteBudget: {
+    kind: "record_part",
+    maxBytes: 64,
+    doc: "The byte budget shared by every writer of one context.",
+    fields: [
+      {
+        name: "b",
+        go: "Balance",
+        type: { of: "integer", min: -264448, max: 20157440 },
+        doc: "The available bytes after this write.",
+      },
+      { name: "t", go: "AtMs", type: seq(), doc: "The last refill's Unix milliseconds." },
+      { name: "n", go: "Nonce", type: { of: "nonce64" }, doc: "The last write's 64-bit nonce." },
+    ],
+  },
   CatchupAuthorityRepository: {
     kind: "record_part",
     doc: "One repository of an authority record's key, its owner and name as Dispatch answers them, with the projects whose last successful answer names it.",
@@ -2391,6 +2586,7 @@ export const CATCHUP_VERB_TYPES = {
   reserve: ["CatchupReserveRequest", "CatchupReserveAnswer"],
   settle: ["CatchupSettleRequest", "CatchupSettleAnswer"],
   read: ["CatchupStoredReadRequest", "CatchupStoredReadAnswer"],
+  texts: ["CatchupTextsRequest", "CatchupTextsAnswer"],
 } as const satisfies Record<
   CatchupVerb,
   readonly [CatchupShapeName] | readonly [CatchupShapeName, CatchupShapeName]
@@ -2432,5 +2628,7 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupVisibilityConfirmation",
   "CatchupWitness",
   "CatchupSlotRecord",
+  "CatchupContextHold",
+  "CatchupContextByteBudget",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

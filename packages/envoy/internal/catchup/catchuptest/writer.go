@@ -1048,7 +1048,7 @@ func (w *Writer) ValidationRecord(subject string, names uint64) uint64 {
 func (w *Writer) lastOn(subject string) uint64 {
 	w.t.Helper()
 	stream := bus.Stream
-	if strings.HasPrefix(subject, strings.TrimSuffix(controlSubjects, ">")) {
+	if strings.HasPrefix(subject, topology.ControlPrefix) {
 		stream = native.ControlStream
 	}
 	msg, err := w.client().LastBySubject(testnats.Context(w.t), stream, subject)

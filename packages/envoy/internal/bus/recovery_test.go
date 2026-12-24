@@ -209,7 +209,7 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			t.Parallel()
 			srv, uri := startNATS(t)
 			start := time.Now()
-			clock := clocktest.New(start)
+			clock := bus.NewAskedBounds(start)
 			dialClock := clocktest.New(start)
 			client, err := bus.CallOnDialClock(t, dialClock, "the constructor", func() (*bus.Client, error) {
 				return bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))...)
@@ -238,14 +238,14 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			}()
 
 			deadline := start.Add(bus.PublishBound)
-			clock.AwaitArmedCountAt(t, "the publish's bounds", deadline, 2)
+			clock.AwaitAskedAt(t, "the publish's bounds", deadline, 2)
 			for wait := bus.ConnectRetryWait; wait < bus.PublishBound; wait += bus.ConnectRetryWait {
 				at := dialStart.Add(wait)
 				dialClock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s past the dial clock's moment once NATS was gone", wait), at)
 				bus.RequireNothingYet(t, result, "the publish's end")
 				dialClock.Set(at)
 			}
-			err = bus.EndsOnlyAt(t, clock, deadline, "the publish's bound", result)
+			err = bus.EndsOnlyAt(t, clock.Fake, deadline, "the publish's bound", result)
 			if err == nil {
 				t.Fatal("publish unexpectedly succeeded without NATS")
 			}

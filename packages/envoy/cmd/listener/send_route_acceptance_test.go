@@ -45,7 +45,7 @@ func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-ch
 	return startWebhookDelivery(handler, req.WithContext(testwait.Context(t)))
 }
 
-func finishUnansweredPublish(t *testing.T, fake *clocktest.Fake, started time.Time, awaitPublish func()) {
+func finishUnansweredPublish(t *testing.T, fake, acks *clocktest.Fake, started time.Time, awaitPublish func()) {
 	t.Helper()
 	budgetEnd := started.Add(sendRequestBudget)
 	stampEnd := started.Add(senderStampReadTimeout)
@@ -55,9 +55,9 @@ func finishUnansweredPublish(t *testing.T, fake *clocktest.Fake, started time.Ti
 	}
 	fake.Set(stampEnd)
 	awaitPublish()
-	armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound", 2)
-	if len(armed) != 2 || !armed[0].Equal(budgetEnd) || !armed[1].After(budgetEnd) {
-		t.Fatalf("armed deadlines = %v, want route budget %s followed by the publish acknowledgement bound", armed, budgetEnd)
+	bound := acks.AwaitArmed(t, "the publish acknowledgement bound", 1)[0].Sub(acks.Now())
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(budgetEnd) || !stampEnd.Add(bound).After(budgetEnd) {
+		t.Fatalf("armed route deadlines = %v and a publish acknowledgement bound of %s from %s, want the route budget %s alone, ending before that bound", armed, bound, stampEnd, budgetEnd)
 	}
 	fake.Set(budgetEnd)
 }
@@ -182,8 +182,9 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	const target = "ses_cut_bus_target"
 	relay := startListenerRelay(t, testnats.URL(t))
 	fake := clocktest.New(time.Unix(0, 0))
+	acks := clocktest.New(time.Unix(0, 0))
 	published := make(chan struct{}, 1)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake),
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(acks),
 		bus.WithAfterPublishTransport(func(topic string, _ bool) {
 			if topic == contracts.LegacyAgentSubject(target) {
 				select {
@@ -221,7 +222,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	started := fake.Now()
 	answered := routeAnswer(t, handler, request())
 	fake.AwaitArmedAt(t, "the send request budget", started.Add(sendRequestBudget))
-	finishUnansweredPublish(t, fake, started, func() { testwait.Receive(t, "the send to begin its publish", published) })
+	finishUnansweredPublish(t, fake, acks, started, func() { testwait.Receive(t, "the send to begin its publish", published) })
 	recorder := testwait.Receive(t, "the send to refuse the cut bus at the request budget", answered)
 	wantWriteBusUnanswered(t, "send with the bus cut", recorder)
 }
@@ -258,7 +259,8 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			t.Parallel()
 			relay := startListenerRelay(t, testnats.URL(t))
 			fake := clocktest.New(time.Unix(0, 0))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+			acks := clocktest.New(time.Unix(0, 0))
+			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(acks))
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
@@ -283,7 +285,7 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			answered := routeAnswer(t, handler, request())
 			fake.AwaitArmedAt(t, "the "+route.name+" request budget", started.Add(sendRequestBudget))
 			testwait.Receive(t, "the relay to swallow the "+route.name+"'s bus traffic", relay.swallowed)
-			finishUnansweredPublish(t, fake, started, func() {
+			finishUnansweredPublish(t, fake, acks, started, func() {
 				testwait.Until(t, "the relay to hold the "+route.name+"'s publish to "+route.topic, func() (string, bool) {
 					held, ok := relay.holds("PUB " + route.topic + " ")
 					return fmt.Sprintf("the relay holds %d bytes, no publish to %s among them", held, route.topic), ok

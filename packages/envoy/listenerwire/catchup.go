@@ -40,13 +40,15 @@ import (
 // and pattern index values (DecodeCatchupFollowerIndex, DecodeCatchupPatternIndex) and the
 // authority parts (DecodeCatchupAuthorityParts). A message of an authority subject or of the pass
 // subject, a record or a validation record, is read with its sequence and header by
-// DecodeCatchupChained.
+// DecodeCatchupChained, and a texts answer against the request it answers by
+// DecodeCatchupTextsAnswer.
 
 // catchupKind is the JSON type and rule of one field (CatchupFieldType in the TypeScript).
 type catchupKind int
 
 const (
 	catchupRandomID catchupKind = iota
+	catchupNonce64
 	catchupDigest
 	catchupSession
 	catchupDispatchSession
@@ -54,6 +56,7 @@ const (
 	catchupStreamID
 	catchupRecoveryID
 	catchupCount
+	catchupInteger
 	catchupBool
 	catchupTime
 	catchupText
@@ -100,17 +103,18 @@ const (
 // its Go value holds as a nil pointer or an empty string, or, for a field of a flat piece, as a nil
 // piece.
 type catchupField struct {
-	json, goName       string
-	kind               catchupKind
-	optional, nullable bool
-	allowEmpty         bool
-	min, max           uint64
-	maxBytes           int
-	list, shape        string
-	item               *catchupField
-	minItems, maxItems uint64
-	unique, sorted     bool
-	by                 string
+	json, goName         string
+	kind                 catchupKind
+	optional, nullable   bool
+	allowEmpty           bool
+	min, max             uint64
+	signedMin, signedMax int64
+	maxBytes             int
+	list, shape          string
+	item                 *catchupField
+	minItems, maxItems   uint64
+	unique, sorted       bool
+	by                   string
 	// landed marks a pair that names a landed record: beside native's retirement-pair rule, which
 	// takes seq 0 and any stream identity, it takes the rule of the commit answer's registration_seq
 	// and registration_stream, seq at least 1 and stream 64 lowercase hexadecimal characters.
@@ -124,6 +128,7 @@ type catchupShape struct {
 	kind catchupShapeKind
 	// native is a native shape's piece (catchupNativePieces).
 	native string
+	base   string
 	// protocol is a record's protocol where it is not CatchupRecordProtocol.
 	protocol uint64
 	// answer is a shape of request_id and exactly one of result and refusal.
@@ -252,6 +257,82 @@ func EncodeCatchup[T CatchupWireType](v T) ([]byte, error) {
 		return nil, err
 	}
 	return raw, nil
+}
+
+// DecodeCatchupTextsAnswer is the texts answer to request that raw holds, as DecodeCatchup reads
+// it, checked against request as native.DecodeRoleCatchupAnswer is checked against its own: it also
+// refuses an answer naming another request id, a digest in missing that the request did not name, a
+// result that does not answer each requested digest exactly once, and a text or a missing digest
+// that is not the requested digest at its place in request order, so each text's digest
+// (native.TopicDigest) is the digest it answers. The TypeScript twin is decodeCatchupTextsAnswer,
+// and both run the request-paired rows of testdata/catchup/CatchupTextsAnswer.json.
+func DecodeCatchupTextsAnswer(raw []byte, request CatchupTextsRequest) (CatchupTextsAnswer, error) {
+	const what = "CatchupTextsAnswer"
+	answer, err := DecodeCatchup[CatchupTextsAnswer](raw)
+	if err != nil {
+		return CatchupTextsAnswer{}, err
+	}
+	if answer.RequestID != request.RequestID {
+		return CatchupTextsAnswer{}, catchupFail(what, "request_id is not the request's id %s", request.RequestID)
+	}
+	if answer.Result != nil {
+		if err := answersEachDigest(what, *answer.Result, request.Digests); err != nil {
+			return CatchupTextsAnswer{}, err
+		}
+	}
+	return answer, nil
+}
+
+// answersEachDigest refuses result unless it answers each of digests exactly once, each list in
+// their order.
+func answersEachDigest(what string, result CatchupTextsResult, digests []string) error {
+	answers := make(map[string]int, len(digests))
+	for _, digest := range digests {
+		answers[digest] = 0
+	}
+	gone := make(map[string]bool, len(result.Missing))
+	for i, digest := range result.Missing {
+		n, requested := answers[digest]
+		if !requested {
+			return catchupFail(what, "missing[%d] names a digest the request did not name", i)
+		}
+		answers[digest] = n + 1
+		gone[digest] = true
+	}
+	named := make([]string, len(result.Texts))
+	for i, text := range result.Texts {
+		digest, err := native.TopicDigest(text)
+		if err != nil {
+			return catchupFail(what, "texts[%d]: %v", i, err)
+		}
+		named[i] = digest
+		if n, requested := answers[digest]; requested {
+			answers[digest] = n + 1
+		}
+	}
+	for _, n := range answers {
+		if n != 1 {
+			return catchupFail(what, "the result does not answer each requested digest exactly once")
+		}
+	}
+	t, m := 0, 0
+	for _, digest := range digests {
+		if gone[digest] {
+			if m == len(result.Missing) || result.Missing[m] != digest {
+				return catchupFail(what, "missing[%d] is not the requested digest at its place", m)
+			}
+			m++
+			continue
+		}
+		if t == len(named) || named[t] != digest {
+			return catchupFail(what, "texts[%d] is not the text of the requested digest at its place", t)
+		}
+		t++
+	}
+	if t < len(named) {
+		return catchupFail(what, "texts[%d] is not the text of the requested digest at its place", t)
+	}
+	return nil
 }
 
 // CatchupChainedRecord is a record fan-out's owner of partition 0 chains on its subject, each
@@ -630,6 +711,21 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 	if err != nil {
 		return err
 	}
+	if shape.base == "context_challenge" {
+		if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
+			return catchupFail(what, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
+		}
+		_, flagged := fields["registration_set"]
+		body, err := catchupChallengeBase(raw, flagged)
+		if err != nil {
+			return catchupFail(what, "%v", err)
+		}
+		challenge, err := native.DecodeContextChallenge(body)
+		if err != nil {
+			return catchupFail(what, "%v", err)
+		}
+		v.FieldByName("ContextChallenge").Set(reflect.ValueOf(challenge))
+	}
 	if err := refuseOtherVersion(what, shape, fields); err != nil {
 		return err
 	}
@@ -682,6 +778,39 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 		}
 	}
 	return catchupRule(what, v.Addr().Interface())
+}
+
+func catchupChallengeBase(raw json.RawMessage, flagged bool) ([]byte, error) {
+	if !flagged {
+		return raw, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	body := []byte{'{'}
+	first := true
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key := token.(string)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		switch key {
+		case "v", "change", "challenge", "generation_seen":
+			if !first {
+				body = append(body, ',')
+			}
+			first = false
+			body = native.AppendJSONString(body, key)
+			body = append(append(body, ':'), value...)
+		}
+	}
+	return append(body, '}'), nil
 }
 
 // decodeCatchupNative reads raw with the own decoder of the native piece that shape is, into v, a
@@ -739,6 +868,12 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		number, ok := catchupNumber(raw, field.min, field.max)
 		if !ok {
 			return catchupFail(what, "not a whole number from %d to %d", field.min, field.max)
+		}
+		setOptional(out, reflect.ValueOf(number))
+	case catchupInteger:
+		number, err := strconv.ParseInt(string(bytes.TrimSpace(raw)), 10, 64)
+		if err != nil || number < field.signedMin || number > field.signedMax || !bytes.Equal(bytes.TrimSpace(raw), strconv.AppendInt(nil, number, 10)) {
+			return catchupFail(what, "not an integer from %d to %d", field.signedMin, field.signedMax)
 		}
 		setOptional(out, reflect.ValueOf(number))
 	case catchupBool:
@@ -815,7 +950,13 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		if rule, valid := validCatchupText(field, text); !valid {
 			return catchupFail(what, "not %s", rule)
 		}
-		out.SetString(text)
+		if out.Kind() == reflect.Pointer {
+			p := reflect.New(out.Type().Elem())
+			p.Elem().SetString(text)
+			out.Set(p)
+		} else {
+			out.SetString(text)
+		}
 	}
 	return nil
 }
@@ -824,7 +965,9 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 func validCatchupText(field catchupField, text string) (string, bool) {
 	switch field.kind {
 	case catchupRandomID:
-		return "128 random bits as 32 lowercase hexadecimal characters", native.IsLowerHex(text, 32)
+		return "128 random bits as 32 lowercase hexadecimal characters, or empty where allowed", field.allowEmpty && text == "" || native.IsLowerHex(text, 32)
+	case catchupNonce64:
+		return "64 random bits as 16 lowercase hexadecimal characters", native.IsLowerHex(text, 16)
 	case catchupDigest:
 		return "a digest of 64 lowercase hexadecimal characters", native.IsLowerHex(text, 64)
 	case catchupSession:
@@ -1024,13 +1167,53 @@ func catchupRule(what string, v any) error {
 		if _, err := native.RoleMailboxSubject(v.Project, v.Role); err != nil {
 			return catchupFail(what, "%v", err)
 		}
+	case *CatchupTextsResult:
+		if v.Texts == nil && v.Missing == nil {
+			return catchupFail(what, "a result with neither texts nor missing")
+		}
 	case *CatchupRegisterResult:
 		if v.Commit.Seq != v.Commit.RegistrationSeq {
 			return catchupFail(what, "the commit answer's seq is not its registration_seq")
 		}
+		if (v.Transfer != nil) != (v.Accepted != nil) {
+			return catchupFail(what, "transfer and accepted come together")
+		}
 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
 	case *CatchupTailRegistration:
+		if v.RegistrationSet != nil && !*v.RegistrationSet {
+			return catchupFail(what, "registration_set is not true")
+		}
+		if (v.Transfer != nil) != (v.Accepted != nil) {
+			return catchupFail(what, "transfer and accepted come together")
+		}
+		if (v.Transfer != nil || v.Accepted != nil || v.SessionTransfer != "") && v.RegistrationSet == nil {
+			return catchupFail(what, "an activation set requires registration_set:true")
+		}
+		flagged := v.RegistrationSet != nil && *v.RegistrationSet
+		transferred := v.Transfer != nil || v.SessionTransfer != ""
+		if err := onlyWhen(what, "newest_change", v.NewestChange != "", flagged, flagged); err != nil {
+			return err
+		}
+		if err := onlyWhen(what, "follows", v.Follows != nil, transferred, transferred); err != nil {
+			return err
+		}
 		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
+	case *CatchupTailChallenge:
+		if v.RegistrationSet != nil && !*v.RegistrationSet {
+			return catchupFail(what, "registration_set is not true")
+		}
+		if (v.Transfer != nil) != (v.Accepted != nil) {
+			return catchupFail(what, "transfer and accepted come together")
+		}
+		if (v.Transfer != nil || v.Accepted != nil || v.SessionTransfer != "" || v.TransferTopics != nil) && v.RegistrationSet == nil {
+			return catchupFail(what, "challenge transfer metadata requires registration_set:true")
+		}
+		if v.TransferTopics != nil && v.Transfer != nil {
+			return catchupFail(what, "transfer_topics and transfer cannot come together")
+		}
+		if v.TransferTopics != nil && v.SessionTransfer == "" {
+			return catchupFail(what, "transfer_topics requires session_transfer")
+		}
 	case *CatchupResolutionResult:
 		pair := v.Outcome == CatchupResolutionPair
 		return onlyWhen(what, "pair", v.Pair != nil, pair, pair)
@@ -1158,6 +1341,14 @@ func appendCatchupShape(dst []byte, name string, v reflect.Value) ([]byte, error
 		dst = strconv.AppendUint(append(dst, ':'), version, 10)
 		first = false
 	}
+	if shape.base == "context_challenge" {
+		encoded, err := native.EncodeContextChallenge(v.FieldByName("ContextChallenge").Interface().(native.ContextChallenge))
+		if err != nil {
+			return nil, err
+		}
+		dst = append(dst, encoded[1:len(encoded)-1]...)
+		first = false
+	}
 	for _, field := range shape.fields {
 		value, held := catchupFieldIn(v, field)
 		absent := !held || field.embedded == "" && catchupAbsent(value)
@@ -1197,6 +1388,12 @@ func appendCatchupValue(dst []byte, field catchupField, v reflect.Value) ([]byte
 			return nil, fmt.Errorf("%d is above %d", v.Uint(), uint64(native.JSONSequenceMax))
 		}
 		return strconv.AppendUint(dst, v.Uint(), 10), nil
+	case catchupInteger:
+		number := v.Int()
+		if number < field.signedMin || number > field.signedMax {
+			return nil, fmt.Errorf("%d is outside %d to %d", number, field.signedMin, field.signedMax)
+		}
+		return strconv.AppendInt(dst, number, 10), nil
 	case catchupBool:
 		return strconv.AppendBool(dst, v.Bool()), nil
 	case catchupTime:

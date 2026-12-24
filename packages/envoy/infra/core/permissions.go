@@ -1,6 +1,10 @@
 package core
 
-import "github.com/sjawhar/envoy/natsgrant"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/natsgrant"
+)
 
 type Permissions struct {
 	Publish, Subscribe Rules
@@ -55,6 +59,50 @@ func DaemonPermissions() Permissions {
 
 func HostPermissions(machineID string) Permissions {
 	return rules(natsgrant.Host(machineID))
+}
+
+func overlapsJetStream(entry string) bool {
+	return natsgrant.SubjectsOverlap(entry, jsAPIPrefix+">") || natsgrant.SubjectsOverlap(entry, "$JS.ACK.>")
+}
+
+func (u User) heldGrant() (Permissions, bool) {
+	kept := Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}
+	switch u.Kind {
+	case KindSession:
+		return rules(natsgrant.HeldSession()), true
+	case KindDaemon:
+		return rules(natsgrant.HeldDaemon()), true
+	case KindPermissions:
+		if !slices.ContainsFunc(u.Publish.Allow, overlapsJetStream) {
+			return kept, true
+		}
+		return rules(natsgrant.HeldAPI(natsgrant.Permissions{
+			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
+			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
+		})), true
+	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
+		return kept, true
+	}
+	return Permissions{}, false
+}
+
+func (a Authorization) withHeldGrants() (Authorization, error) {
+	if !a.Held {
+		return a, nil
+	}
+	users := slices.Clone(a.Users)
+	for i, u := range users {
+		if u.NKey == "" {
+			continue
+		}
+		grant, ok := u.heldGrant()
+		if !ok {
+			return Authorization{}, InputErrorf("heldRender", "heldRender: %s %q has kind %q, which the held render does not know, so it cannot tell whether the user has a stop path", u.label(i), u.Name, u.Kind)
+		}
+		users[i].Publish, users[i].Subscribe = &grant.Publish, &grant.Subscribe
+	}
+	a.Users = users
+	return a, nil
 }
 
 func IntakeReceiverPermissions() Permissions {

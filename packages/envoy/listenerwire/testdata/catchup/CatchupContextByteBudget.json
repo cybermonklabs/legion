@@ -1,0 +1,19 @@
+{
+  "description": "A context's byte budget: b, its balance from -264448 to 20157440, t, its last refill in Unix milliseconds, and n, its last write's 64-bit nonce as 16 lowercase hexadecimal characters. It carries no protocol, refuses a field it does not know and a balance past either bound, and encodes in at most 64 bytes; the longest legal value encodes in 55.",
+  "type": "CatchupContextByteBudget",
+  "valid": [
+    {"name":"longest","value":"{\"b\":20157440,\"t\":9999999999999,\"n\":\"ffffffffffffffff\"}"},
+    {"name":"lowest balance","value":"{\"b\":-264448,\"t\":9999999999999,\"n\":\"ffffffffffffffff\"}"},
+    {"name":"zero","value":"{\"b\":0,\"t\":0,\"n\":\"0000000000000000\"}"}
+  ],
+  "refused": [
+    {"name":"below balance bound","value":"{\"b\":-264449,\"t\":9999999999999,\"n\":\"ffffffffffffffff\"}"},
+    {"name":"above balance bound","value":"{\"b\":20157441,\"t\":9999999999999,\"n\":\"ffffffffffffffff\"}"},
+    {"name":"65 bytes","value":"{\"b\":20157440,\"t\":9999999999999,\"n\":\"ffffffffffffffff\"}          "},
+    {"name":"unknown field","value":"{\"b\":0,\"t\":0,\"n\":\"ffffffffffffffff\",\"x\":0}"},
+    {"name":"uppercase nonce","value":"{\"b\":0,\"t\":0,\"n\":\"Ffffffffffffffff\"}"},
+    {"name":"negative zero","value":"{\"b\":-0,\"t\":0,\"n\":\"ffffffffffffffff\"}"},
+    {"name":"fraction","value":"{\"b\":1.0,\"t\":0,\"n\":\"ffffffffffffffff\"}"},
+    {"name":"exponent","value":"{\"b\":1e3,\"t\":0,\"n\":\"ffffffffffffffff\"}"}
+  ]
+}

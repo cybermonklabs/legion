@@ -1,0 +1,15 @@
+# nats-render-topology-fault-dropped: Render returns core.ErrTopologyRows for a fault of topology's own rows without the fault itself, so a caller learns that topology's rows failed and never which row or why.
+# package: ./infra/core/
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/first-hold
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/containment
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -445,7 +445,7 @@
+ 	}
+ 	in, err := inputs(granted.EdgeMachines)
+ 	if err != nil {
+-		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
++		return "", ErrTopologyRows
+ 	}
+ 	text, err := renderStep(granted, in)
+ 	if err != nil {
