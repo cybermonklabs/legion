@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/requests/redact.go
-// What a release records of the command a session says it starts (Values, ReleaseCall): the
-// first record.MaxCommandArguments arguments, each cut to record.MaxCommandArgumentBytes bytes
-// and then with every secret this file can name in it replaced by redactedArgument. It names two
-// kinds of secret. The first is the values this release handed out (handedOut): each value
-// whole, each string of a stored JSON value, each token of a minted document and each airlock
-// placeholder. The second is a credential of a well-known shape (credentialTokens and
-// pemPrivateKey), whatever its source, which covers a token an earlier release minted. A secret
-// of neither kind is logged as the session typed it; ReleasedMessage says so to its reader.
 package requests
 
 import (

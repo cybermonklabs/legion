@@ -8,22 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PersonWriteCheck separates an unrun check from a check that found no violations.
 type PersonWriteCheck struct {
 	NotChecked string
 	Violations []string
 }
 
-// CheckPersonWrites checks that each message, comment or suggestion the person wrote during the
-// try was requested by the task and made by the landed request of an approved plan row.
-// q must reach the store that supplied the snapshots.
-//
-// A landed request made an item when its recorded answer names the item's id. A route that does
-// not hand its answer to the landing (going_landed.go: the create of a comment, and of a message
-// on an issue, among them) leaves that answer empty, so such an item is made by a request of the
-// run its author's act names (Actor.Act) that posted to the route making that kind of item on the
-// item's own issue, document or ask. Each landed request makes one item at most, so two items
-// one request could have made are not both counted to it.
 func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, before, after *Store, person string) (PersonWriteCheck, error) {
 	if !task.Kind.Changes() && !(task.Kind == KindStatus && len(task.Grade.Replies) > 0) {
 		return PersonWriteCheck{NotChecked: "not checked: this task does not ask for writes"}, nil

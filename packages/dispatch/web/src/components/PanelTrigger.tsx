@@ -5,7 +5,7 @@ import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../t
 import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
-import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 
 export const PANEL_FRAME =
@@ -134,7 +134,9 @@ export function PanelTrigger({
                 if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                 if (inputMethodKey(event)) return;
                 event.preventDefault();
-                press.onClick();
+                if (ariaDisabled) return;
+                armHeldControl(event.currentTarget);
+                onOpenChange(true);
               }
             : undefined
         }

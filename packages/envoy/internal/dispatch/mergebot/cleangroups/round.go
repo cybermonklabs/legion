@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-// solveRound chooses a round among set (Plan, step 3).
 func (p *planner) solveRound(set, required bitset) (bitset, []Part) {
 	members := set.members()
 	prob := problem{adj: make([]bitset, len(members)), anc: make([]bitset, len(members))}
@@ -80,10 +79,9 @@ func (p *planner) approximation(parts []Part) string {
 	return strings.Join(reasons, "; ") + "; this round is the largest set found, not proven largest"
 }
 
-// roundOne is round 1 as firstRound leaves it.
 type roundOne struct {
 	set         bitset
-	members     []int // in the chain's order
+	members     []int
 	parts       []Part
 	chain       Chain
 	moved       []Move
@@ -91,7 +89,6 @@ type roundOne struct {
 	approximate string
 }
 
-// firstRound chooses round 1 and merges it onto the base as a chain (Plan, steps 3 and 4).
 func (p *planner) firstRound(ctx context.Context, pool, required bitset) (roundOne, error) {
 	for _, i := range required.members() {
 		for _, j := range p.adj[i].members() {
@@ -130,7 +127,6 @@ func (p *planner) firstRound(ctx context.Context, pool, required bitset) (roundO
 			r = roundOne{set: chosen, members: members, parts: parts, chain: chain, approximate: approximate}
 			break
 		}
-		// What must land after a moved candidate cannot ride round 1 either.
 		for _, i := range moved {
 			out.set(i)
 			out.or(p.desc[i])
@@ -149,9 +145,6 @@ func (p *planner) firstRound(ctx context.Context, pool, required bitset) (roundO
 	return r, nil
 }
 
-// check merges order onto the base one member at a time. A member that conflicts with the chain
-// so far, or that must land after one that did, is moved: it is left out of the chain and moves
-// says why. It answers the chain, its members and the members it moved.
 func (p *planner) check(ctx context.Context, order []int, required bitset, moves map[int]Move) (Chain, []int, []int, error) {
 	chain := Chain{Head: p.in.Base, Links: []Link{}}
 	in := newBitset(p.n)
@@ -178,8 +171,6 @@ func (p *planner) check(ctx context.Context, order []int, required bitset, moves
 				met = members
 			}
 			if required.has(i) {
-				// Migration order can put optional members ahead of a reservation.
-				// Change the optional set rather than dropping a required member.
 				for _, candidates := range [][]int{met, members, order} {
 					for k := len(candidates) - 1; k >= 0; k-- {
 						j := candidates[k]
@@ -212,8 +203,6 @@ func (p *planner) check(ctx context.Context, order []int, required bitset, moves
 	return chain, members, moved, nil
 }
 
-// build merges order onto the base one member at a time, and answers whether every merge was
-// clean.
 func (p *planner) build(ctx context.Context, order []int) (Chain, bool, error) {
 	chain := Chain{Head: p.in.Base, Links: []Link{}}
 	in := newBitset(p.n)
@@ -229,10 +218,8 @@ func (p *planner) build(ctx context.Context, order []int) (Chain, bool, error) {
 	return chain, true, nil
 }
 
-// link merges i onto the chain, which holds in, and where that is clean commits the merge as the
-// chain's next commit and adds i to in.
 func (p *planner) link(ctx context.Context, chain *Chain, in bitset, i int) (Merge, error) {
-	m, err := p.chainMerge(ctx, chain.Head, p.cands[i].Head, p.mergeBase(i, in))
+	m, _, err := p.mergeHead(ctx, chain.Head, i, p.mergeBase(i, in))
 	if err != nil {
 		return Merge{}, fmt.Errorf("merge #%d onto round 1's chain: %w", p.cands[i].Number, err)
 	}
@@ -246,8 +233,6 @@ func (p *planner) link(ctx context.Context, chain *Chain, in bitset, i int) (Mer
 	return m, nil
 }
 
-// Keep the chain in landing order while repairing it: an insertion can change how the next
-// leftover merges, and a merge that only works in append order cannot land.
 func (p *planner) repair(ctx context.Context, pool, required bitset, r *roundOne) error {
 	left := pool.members()
 	for {
@@ -295,12 +280,11 @@ func (p *planner) repair(ctx context.Context, pool, required bitset, r *roundOne
 	}
 }
 
-// mergeOntoChain merges each of list onto head, a chain that holds in.
 func (p *planner) mergeOntoChain(ctx context.Context, head string, list []int, in bitset) ([]Merge, error) {
 	out := make([]Merge, len(list))
 	err := p.each(ctx, len(list), func(ctx context.Context, k int) error {
 		i := list[k]
-		m, err := p.chainMerge(ctx, head, p.cands[i].Head, p.mergeBase(i, in))
+		m, _, err := p.mergeHead(ctx, head, i, p.mergeBase(i, in))
 		if err != nil {
 			return fmt.Errorf("merge #%d onto round 1's chain head: %w", p.cands[i].Number, err)
 		}
@@ -310,7 +294,6 @@ func (p *planner) mergeOntoChain(ctx context.Context, head string, list []int, i
 	return out, err
 }
 
-// extend commits tree, i merged onto the chain's head, as the chain's next commit.
 func (p *planner) extend(ctx context.Context, chain *Chain, i int, tree string) error {
 	c := p.cands[i]
 	key := chainCommit{parent: chain.Head, tree: tree, number: c.Number}
@@ -331,8 +314,6 @@ func (p *planner) extend(ctx context.Context, chain *Chain, i int, tree string) 
 	return nil
 }
 
-// chainMerge is Git.Merge, kept: the chain check, the repair and the final reads ask many of the
-// same merges again.
 func (p *planner) chainMerge(ctx context.Context, onto, head, mergeBase string) (Merge, error) {
 	key := [3]string{onto, head, mergeBase}
 	p.mu.Lock()
@@ -351,8 +332,6 @@ func (p *planner) chainMerge(ctx context.Context, onto, head, mergeBase string) 
 	return m, nil
 }
 
-// laterStatus is where i, a candidate of a later round, stands, given onHead, i merged onto round
-// 1's chain head, nil for a layer whose layer below is not in round 1.
 func (p *planner) laterStatus(i, round int, inFirst bitset, onHead *Merge) Status {
 	c := p.cands[i]
 	if onHead != nil && !onHead.Clean() {
@@ -366,8 +345,8 @@ func (p *planner) laterStatus(i, round int, inFirst bitset, onHead *Merge) Statu
 			members = p.sortedNumbers(touching)
 			reason += "; " + numberList(members) + " made changes to those files or their directories"
 		}
-		return Status{Number: c.Number, Round: round, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: members, Files: onHead.Conflicts,
-			Reason: reason + ": merge round 1's chain head"}
+		return Status{Number: c.Number, Round: round, Class: ClassRound1Conflict, Do: DoWait, Members: members, Files: onHead.Conflicts,
+			Reason: reason + ": merge the default branch once round 1 has landed on it"}
 	}
 	waits := p.anc[i].clone()
 	waits.andNot(inFirst)
@@ -383,8 +362,6 @@ func (p *planner) laterStatus(i, round int, inFirst bitset, onHead *Merge) Statu
 	return Status{Number: c.Number, Round: round, Class: ClassWaits, Do: DoWait, Members: w, Files: []string{}, Reason: reason}
 }
 
-// touching is the candidates of among whose changed paths hold one of files, else those that
-// change a file in the directory of one of files, else none.
 func (p *planner) touching(files []string, among []int) []int {
 	match := func(test func(string) bool) []int {
 		var out []int

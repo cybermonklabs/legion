@@ -94,7 +94,6 @@ func (s modelCmds) all() iter.Seq[modelCmd] {
 	}
 }
 
-// String is the set's names in order, joined by "|".
 func (s modelCmds) String() string {
 	var names []string
 	for c := range s.all() {

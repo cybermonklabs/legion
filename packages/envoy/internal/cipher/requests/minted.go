@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/requests/minted.go
-// minted.go is the airlock's side of a capability the broker mints and holds: a grant the token
-// exchange writes in place of an access token, which the caller holds only as a placeholder, and
-// which the broker's proxy turns into a token of its own pod's key for each request the kind's dpop
-// entry allows (internal/cipher/proxy's mintedTransport). Each kind keeps its grants in a table of
-// its own (MintedGrants); what is here is how a proxy connection's placeholder and the proxy's read
-// of a grant's values reach that table, and the guards every kind's grant is held to before any
-// token is minted for it.
 package requests
 
 import (
@@ -14,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
@@ -154,16 +145,15 @@ func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presen
 	}, nil
 }
 
-// checkRunOf is the check run of the CI job a minted grant was made for, read from the run the
-// grant carries under oauthwire.ClaimCI by the one decoder introspection reads a token's run with
-// (oauthwire.CIRunOf), and "" for a grant whose run does not read as one, or that carries none: the
+// checkRunOf is the check run of the CI job a minted grant was made for, read from the run its
+// claims carry (oauthwire.Claims.CI), which the store read through the one reader introspection
+// reads a token's run with (oauthwire.ReadClaims), and "" for a grant that carries none: the
 // connection's lines then name no check run, and nothing else of the grant changes.
 func checkRunOf(grant oauthstore.MintedGrant) string {
-	run, err := oauthwire.CIRunOf(grant.Extra[oauthwire.ClaimCI])
-	if err != nil || run == nil {
+	if grant.Claims.CI == nil {
 		return ""
 	}
-	return run.CheckRunID
+	return grant.Claims.CI.CheckRunID
 }
 
 // mintedValues is AirlockValues for a minted grant, id its uuid: the grant's token, which this pod

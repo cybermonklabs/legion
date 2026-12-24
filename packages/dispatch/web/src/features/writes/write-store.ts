@@ -12,6 +12,14 @@ import {
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
+import {
+  ACTION_BOUND_MS,
+  holdHandOff,
+  pressLive,
+  pressOfWrite,
+  pressWriteOut,
+  type WritePress,
+} from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { watchClarificationLandings } from "../inbox/clarification-write";
@@ -147,6 +155,7 @@ export interface WriteKind<D, K = D> {
     settled: Promise<unknown>,
     late: boolean
   ) => void;
+  readonly mayHaveLanded?: (refusal: Error) => boolean;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
@@ -216,6 +225,7 @@ interface WriteSpecBase<D, K> {
   readonly endsWithSession?: boolean;
   readonly keyed?: false;
   readonly takesPlaceOf?: number;
+  readonly press?: WritePress;
 }
 
 export interface UnsentClaimSpec<D, K>
@@ -242,6 +252,64 @@ export type IssueWriteListener = (
   write: Write,
   refreshedAll: boolean
 ) => void;
+
+export type WriteEnd =
+  | { readonly answer: unknown }
+  | { readonly refusal: unknown }
+  | { readonly letGo: true };
+
+export function openEndingBound(endedAt: number = Date.now()): number {
+  return endedAt + ACTION_BOUND_MS;
+}
+
+export function endingLeftOpen(
+  end: WriteEnd,
+  mayHaveLanded?: (refusal: Error) => boolean
+): boolean {
+  if ("answer" in end) return end.answer === null;
+  if (!("refusal" in end)) return false;
+  const { refusal } = end;
+  return (
+    endedWithoutVerdict(refusal) || (refusal instanceof Error && mayHaveLanded?.(refusal) === true)
+  );
+}
+
+const writesOfPresses = new WeakMap<
+  NonNullable<WritePress>,
+  { out: number; mayHaveMade: boolean }
+>();
+
+export function pressFollowsWrite(
+  press: WritePress,
+  mayHaveLanded?: (refusal: Error) => boolean
+): (end: WriteEnd) => void {
+  const out = pressWriteOut(press);
+  let seen: { out: number; mayHaveMade: boolean } | undefined;
+  if (press !== null) {
+    seen = writesOfPresses.get(press) ?? { mayHaveMade: false, out: 0 };
+    writesOfPresses.set(press, seen);
+    seen.out += 1;
+  }
+  return (end) => {
+    const leftOpen = endingLeftOpen(end, mayHaveLanded);
+    if (seen !== undefined) {
+      seen.out -= 1;
+      if ("answer" in end || leftOpen) seen.mayHaveMade = true;
+    }
+    if (leftOpen) holdHandOff(press);
+    out();
+  };
+}
+
+function pressAtStart(given: WritePress | undefined): WritePress {
+  return given === undefined ? pressOfWrite() : given;
+}
+
+export function pressStillReaders(press: WritePress): boolean {
+  if (press === null || !pressLive(press)) return false;
+  const seen = writesOfPresses.get(press);
+  return seen !== undefined && (seen.out > 0 || seen.mayHaveMade);
+}
 
 function issueOfPath(path: string | undefined): string | undefined {
   const match = path === undefined ? null : /^\/api\/v1\/issues\/([^/?]+)/u.exec(path);
@@ -273,6 +341,7 @@ interface Entry {
   stop: AbortController;
   readonly file: File | undefined;
   press: Settlement | undefined;
+  follows: ((end: WriteEnd) => void) | undefined;
   readonly refreshesUnanswered?: boolean;
   turn: Turn | undefined;
   expiry: ReturnType<typeof setTimeout> | undefined;
@@ -420,6 +489,7 @@ export class Writes {
       endsWithSession: spec.endsWithSession ?? false,
       expiry: undefined,
       file: spec.file,
+      follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
       held: false,
       inline: spec.inline ?? false,
       keeping: undefined,
@@ -472,7 +542,8 @@ export class Writes {
     return true;
   }
 
-  retry(id: number): void {
+  retry(id: number, press?: WritePress): void {
+    const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
@@ -482,7 +553,7 @@ export class Writes {
     }
     const old = entry.write.key;
     if (retriesUnderItsKey(entry.write.refusal)) {
-      this.#retryUnder(entry, old, entry.write.sent);
+      this.#retryUnder(entry, old, entry.write.sent, pressed);
       return;
     }
     const key = newSendKey();
@@ -492,16 +563,17 @@ export class Writes {
       this.#keepFile(entry, key, login, file, () => {
         this.#kept.forget(old);
         void this.#files.delete(old);
-        this.#retryUnder(entry, key, false);
+        this.#retryUnder(entry, key, false, pressed);
       });
       return;
     }
     this.#kept.forget(old);
-    this.#retryUnder(entry, key, false);
+    this.#retryUnder(entry, key, false, pressed);
   }
 
-  #retryUnder(entry: Entry, key: string, sent: boolean): void {
+  #retryUnder(entry: Entry, key: string, sent: boolean, press: WritePress): void {
     entry.stop = new AbortController();
+    entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
       joined: this.#nextJoin(),
@@ -536,6 +608,7 @@ export class Writes {
     const waiting = entry.write.status === "queued" && !entry.write.sent;
     if (entry.write.status !== "refused" && !waiting) return false;
     const discarded = new WriteDiscardedError();
+    this.#ended(entry, { refusal: discarded });
     entry.press?.reject(discarded);
     entry.press = undefined;
     entry.turn?.settled.reject(discarded);
@@ -589,6 +662,7 @@ export class Writes {
       endsWithSession: false,
       expiry: undefined,
       file: undefined,
+      follows: undefined,
       held: false,
       inline: false,
       keeping: undefined,
@@ -819,6 +893,7 @@ export class Writes {
       endsWithSession: false,
       expiry: undefined,
       file,
+      follows: undefined,
       held: false,
       inline: false,
       keeping: undefined,
@@ -1046,6 +1121,7 @@ export class Writes {
       entry.press = undefined;
       entry.turn = undefined;
       this.#remove(entry);
+      this.#ended(entry, { answer: null });
       press?.resolve(null);
       turn?.settled.resolve(null);
       this.#emit({ answer: null, kind: "landed", write: entry.write });
@@ -1067,6 +1143,7 @@ export class Writes {
   }
 
   #landed(entry: Entry, answer: unknown): void {
+    this.#ended(entry, { answer });
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
     entry.press?.resolve(answer);
@@ -1093,6 +1170,7 @@ export class Writes {
   }
 
   #refused(entry: Entry, refusal: Error): void {
+    this.#ended(entry, { refusal });
     const press = entry.press;
     press?.reject(refusal);
     entry.press = undefined;
@@ -1179,6 +1257,7 @@ export class Writes {
     for (const entry of taken) {
       clearTimeout(entry.expiry);
       entry.stop.abort();
+      this.#ended(entry, { letGo: true });
       entry.press?.reject(ended ?? new SendStoppedError());
       entry.press = undefined;
       entry.turn?.settled.reject(ended ?? new SendStoppedError());
@@ -1269,6 +1348,12 @@ export class Writes {
         this.#entries.get(entry.write.id) === entry ? entry.write : undefined,
       ])
     );
+  }
+
+  #ended(entry: Entry, end: WriteEnd): void {
+    const { follows } = entry;
+    entry.follows = undefined;
+    follows?.(end);
   }
 
   #emit(outcome: WriteOutcome): void {

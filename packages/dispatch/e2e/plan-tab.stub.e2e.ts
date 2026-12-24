@@ -3,13 +3,11 @@
  *  answer, so it runs against a recording (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer").
  */
-import { expect } from "@playwright/test";
+import { expect, type Response } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
 import { stubbed } from "./stub/stub-test";
 
-/** The spec the plan's tasks serve. A `serves` pointer is refused unless it names a block that
- *  exists, so the requirements are written with the issue, before the plan points at one. */
 const spec = `:::requirement{#r1}
 Every issue page shows a Plan tab.
 :::
@@ -23,8 +21,6 @@ const test = stubbed(async () => {
   await createProject({ key: "PLN", name: "Planning" });
   const issue = await createIssue({ project: "PLN", spec, title: "Plan tab" });
   const plan = await createIssueArtifact(issue.key, {
-    // A `needs` pointer names a task of the plan's own document, so both tasks are written in
-    // the one upload that makes the plan.
     content: `How ${issue.key} is built.
 
 :::plan_task{#t0 serves="dispatch://${issue.key}/spec#b-r1"}
@@ -42,47 +38,58 @@ Draw the panel.
   return { issue: issue.key };
 });
 
-// The row reads what the Plan tab draws from the plan the server already stored, so it runs
-// against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md,
-// "The stubbed layer").
 // SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
-// room and resolves the four references the two tasks draw (each task's own block title, both
-// `serves` pointers and the one `needs` pointer) before the first assertion can read.
 test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({
   page,
   scene,
 }, testInfo) => {
+  const pointerReads: Response[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (
+      (url.pathname === "/api/v1/references" &&
+        url.searchParams.get("to")?.startsWith(`dispatch://${scene.issue}/`)) ||
+      (url.pathname === "/api/v1/reference-targets" &&
+        url.searchParams.getAll("ref").some((ref) => ref.startsWith(`dispatch://${scene.issue}/`)))
+    ) {
+      pointerReads.push(response);
+    }
+  });
   await page.goto(`/issues/${scene.issue}/plan`);
   await expect(page.getByTestId("plan-tab")).toBeVisible();
 
-  // A plan is approved by its plan review, never by a person, and the chip beside it says so.
   await expect(page.getByTestId("plan-approval")).toContainText("Approved by plan review v1");
 
-  // Only the `plan_task` blocks are tasks; the plan's prose is the document's to draw.
   const tasks = page.getByTestId("plan-task");
   await expect(tasks).toHaveCount(2);
 
-  // The tasks are listed in document order; a task is not picked out by its words, since the
-  // task after it draws those same words in its `needs` row.
   const routes = tasks.nth(0);
-  await expect(routes).toContainText("Add the routes.");
+  await expect(routes.getByRole("link", { name: "Add the routes.", exact: true })).toBeVisible();
   await expect(
     routes.getByTestId("plan-task-serves").getByRole("link", {
       name: "Every issue page shows a Plan tab.",
+      exact: true,
     })
   ).toHaveAttribute("href", `/issues/${scene.issue}/spec#b-r1`);
-  // A task nothing comes before says so rather than showing an empty row.
   await expect(routes.getByTestId("plan-task-needs")).toHaveText("Needsnone");
 
   const panel = tasks.nth(1);
-  await expect(panel).toContainText("Draw the panel.");
+  await expect(panel.getByRole("link", { name: "Draw the panel.", exact: true })).toBeVisible();
   await expect(
     panel.getByTestId("plan-task-serves").getByRole("link", {
       name: "The Plan tab shows the plan review's approval.",
+      exact: true,
     })
   ).toHaveAttribute("href", `/issues/${scene.issue}/spec#b-r2`);
   await expect(
-    panel.getByTestId("plan-task-needs").getByRole("link", { name: "Add the routes." })
+    panel.getByTestId("plan-task-needs").getByRole("link", { name: "Add the routes.", exact: true })
   ).toHaveAttribute("href", `/issues/${scene.issue}/artifacts/plan-md#b-t0`);
+  const readBytes = (
+    await Promise.all(pointerReads.map(async (r) => (await r.body()).length))
+  ).reduce((sum, bytes) => sum + bytes, 0);
+  console.log(`Plan names: ${pointerReads.length} requests, ${readBytes} decoded body bytes`);
+  expect(pointerReads.map((response) => new URL(response.url()).pathname)).toEqual([
+    "/api/v1/reference-targets",
+  ]);
   await page.screenshot({ path: testInfo.outputPath("plan-tasks.png") });
 });

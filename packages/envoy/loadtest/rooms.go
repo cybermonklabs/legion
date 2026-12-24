@@ -62,10 +62,11 @@ func connectAs(ctx context.Context, url, name string) (*pgx.Conn, error) {
 }
 
 type dispatchRooms struct {
-	AppendBatches    uint64            `json:"append_batches"`
-	AppendedUpdates  uint64            `json:"appended_updates"`
-	AppendRoundTrips uint64            `json:"append_round_trips"`
-	BatchSizes       map[string]uint64 `json:"batch_sizes"`
+	AppendBatches    uint64                       `json:"append_batches"`
+	AppendedUpdates  uint64                       `json:"appended_updates"`
+	AppendRoundTrips uint64                       `json:"append_round_trips"`
+	BatchSizes       map[string]uint64            `json:"batch_sizes"`
+	HoldMs           map[string]map[string]uint64 `json:"hold_ms,omitempty"`
 }
 
 type windowReading struct {
@@ -226,6 +227,15 @@ func summarizeRooms(start, end windowReading, sampler *roomSampler, sent int) *r
 			AppendRoundTrips: b.AppendRoundTrips - a.AppendRoundTrips, BatchSizes: map[string]uint64{}}
 		for k, v := range b.BatchSizes {
 			rb.BatchSizes[k] = v - a.BatchSizes[k]
+		}
+		if b.HoldMs != nil {
+			rb.HoldMs = map[string]map[string]uint64{}
+			for part, buckets := range b.HoldMs {
+				rb.HoldMs[part] = map[string]uint64{}
+				for k, v := range buckets {
+					rb.HoldMs[part][k] = v - a.HoldMs[part][k]
+				}
+			}
 		}
 		out.Batches = rb
 	}

@@ -411,16 +411,13 @@ export function ReferencedBy({
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };
-  const retry =
-    retried === undefined
-      ? () => void query.refetch()
-      : () => {
-          retried.current = true;
-          void query.refetch({ cancelRefetch: false }).then((answer) => {
-            if (answer.isError) retried.current = false;
-          });
-        };
-  const failed = retried === undefined ? query.isError : standsFailed(query);
+  const retry = () => {
+    if (retried !== undefined) retried.current = true;
+    void query.refetch({ cancelRefetch: false }).then((answer) => {
+      if (retried !== undefined && answer.isError) retried.current = false;
+    });
+  };
+  const failed = standsFailed(query) || (retried === undefined && query.isError);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -442,7 +439,7 @@ export function ReferencedBy({
             ref={retryRef}
             type="button"
           >
-            Retry
+            {query.isFetching ? "Retrying…" : "Retry"}
           </button>
         </p>
       ) : null}

@@ -86,16 +86,6 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 	return written, epoch, err
 }
 
-// ChunkedRecordView is the view of a record of topics that a manifest carries for a listener of an
-// earlier build (kvchunk.Write), encoded by encode with the topics it keeps, in at most room bytes.
-// Such a listener reads a manifest as a record of its own type and does not join its chunks, so
-// the view is the record with a topic list that matches every subject topics match and fits: the
-// covering topics first (CoveringTopics), the same subjects in fewer topics. When those do not
-// fit, the topics a session consumer's filter carries (consumerCarries) are reduced as that filter
-// is (bus.ReduceFilterSubjects), inside the literal families they name, which may match more of
-// those families' subjects; the role lanes and every topic the filter does not carry stay as they
-// are, so no reduction widens to a wildcard over every subject. A record whose topics fit neither
-// is bus.ErrTooLarge.
 func ChunkedRecordView(room int, topics []string, encode func(topics []string) ([]byte, error)) ([]byte, error) {
 	covering := CoveringTopics(topics)
 	view, err := encode(covering)
@@ -129,17 +119,6 @@ func consumerCarries(topic string) bool {
 	return bus.StreamCaptures(topic) && bus.CheckFilterSubject(topic) == nil
 }
 
-// CoveringTopics is topics without each topic another of them covers, sorted and each once: a list
-// that matches every subject topics match, and no other, in fewer topics. A topic is covered when
-// every name form of it (contracts.TopicForms, which the subject index matches) is contained by a
-// form of the other (bus.SubjectContains); of two that cover each other the first in order stays.
-// Only a topic every form of which a session consumer's filter carries (consumerCarries) covers
-// another: an earlier build filters a session's consumer on the carried topics of its row alone, so
-// a wildcard that filter leaves out - one the stream does not store, or one with a `>` before its
-// last token - covering the topics under it would leave the consumer filtering on none of them.
-// That rule also keeps every role lane (contracts.RoleTopicPrefix), which a reader of the row
-// weighs by its name as well as by what it matches: no subject the stream stores contains a role
-// lane, so no carried topic covers one (TestNoStreamSubjectContainsARoleLane).
 func CoveringTopics(topics []string) []string {
 	unique := slices.Compact(slices.Sorted(slices.Values(topics)))
 	forms := make([][]string, len(unique))

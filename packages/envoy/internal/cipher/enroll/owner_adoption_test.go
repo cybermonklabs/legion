@@ -1,7 +1,3 @@
-// owner_adoption_test.go drives the principal an enrollment's requests belong to (ownerKey) and
-// the one move it adds to the carry: the next enrollment of a Legion claim takes what a dormant
-// enrollment of that claim still holds, after the session carry, and nothing else moves by owner
-// beyond that. The session carry itself is session_adoption_test.go's.
 package enroll
 
 import (
@@ -20,16 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// plannerClaim and implementerClaim are two role claims of one issue, as the Legion daemon's
-// claim tokens spell them (packages/daemon/internal/claim/token.go): the same service launches
-// both, so only the claim tells their requests apart.
 const (
 	plannerClaim     = "legion-acme-acme-12-planner"
 	implementerClaim = "legion-acme-acme-12-implementer"
 )
 
-// claimPod enrols one role process as the Legion daemon does: under the launcher's own token
-// login, a pod uid of its own, a session of its own and the role's claim.
 func claimPod(t *testing.T, r podRig, launcher Credential, claim, session, podUID string) Enrollment {
 	t.Helper()
 	in := r.podEnrollment(t, launcher, workerPodAccount, podUID)
@@ -44,7 +35,6 @@ func claimPod(t *testing.T, r podRig, launcher Credential, claim, session, podUI
 	return enr
 }
 
-// ownerAndClaimOf are the owner and the claim an enrollment records, "" for a null.
 func ownerAndClaimOf(t *testing.T, svc *Service, id uuid.UUID) (owner, claim string) {
 	t.Helper()
 	if err := svc.Store.Pool.QueryRow(context.Background(), `select coalesce(owner,''), coalesce(claim,'') from enrollments where id=$1`, id).
@@ -54,7 +44,6 @@ func ownerAndClaimOf(t *testing.T, svc *Service, id uuid.UUID) (owner, claim str
 	return owner, claim
 }
 
-// requestHolder is the enrollment a request hangs off now.
 func requestHolder(t *testing.T, svc *Service, request string) uuid.UUID {
 	t.Helper()
 	var holder uuid.UUID
@@ -64,10 +53,6 @@ func requestHolder(t *testing.T, svc *Service, request string) uuid.UUID {
 	return holder
 }
 
-// approveOnTheDormantRow is what an approval given while no process of the session is up leaves:
-// the request granted and its grant hung off the row the carry keeps for the session
-// (requests.Machine.ApplyDecision, requests/dormant_approval_test.go). requests imports this
-// package, so this test writes the two rows that decision writes rather than calling it.
 func approveOnTheDormantRow(t *testing.T, svc *Service, enrollmentID uuid.UUID, request string) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
@@ -82,12 +67,6 @@ func approveOnTheDormantRow(t *testing.T, svc *Service, enrollmentID uuid.UUID, 
 	return grant
 }
 
-// TestAnEnrollmentRecordsTheOwnerItsCallerProved: the owner is read from what the caller proved
-// and from the claim a pod's launcher stated, and from nothing else the caller says. A person's
-// sessions are the person's whether or not they name a session; a pod a launcher enrols under a
-// claim is that claim's under the account the launcher's login proved; a pod that states none is
-// its own pod's, and each slot of it its own slot's; and a machine's own session is that
-// machine's, by the subject its credential proved.
 func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -164,12 +143,6 @@ func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	}
 }
 
-// TestTheNextPodOfAClaimTakesWhatTheLastOneLeft is the case this change exists for: a role's pod asks for a
-// secret and its box ends before a person answers; the person approves it while no pod of the
-// role is up; the role's next pod comes up under a session of its own, which the session carry
-// cannot follow. It takes the grant and the request off the dormant pod because it states the
-// same claim, and another role of the same service, which enrols first, takes nothing. The value
-// reaching that next pod over HTTP is api's TestTheNextPodOfAClaimReceivesTheValueAPersonApprovedForTheLastOne.
 func TestTheNextPodOfAClaimTakesWhatTheLastOneLeft(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -211,10 +184,6 @@ func TestTheNextPodOfAClaimTakesWhatTheLastOneLeft(t *testing.T) {
 	}
 }
 
-// TestAResumedSessionGetsItsOwnGrantBackAfterAnotherSessionOfThePersonEnrolled: a person's
-// grants follow the session that asked for them and never the person, so a second session of
-// the same person enrolling on another box first takes nothing, and the first session, resumed on
-// a third box, gets its grant back by the session carry.
 func TestAResumedSessionGetsItsOwnGrantBackAfterAnotherSessionOfThePersonEnrolled(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -239,11 +208,6 @@ func TestAResumedSessionGetsItsOwnGrantBackAfterAnotherSessionOfThePersonEnrolle
 	}
 }
 
-// TestALiveEnrollmentOfTheSameOwnerKeepsItsGrants: the claim rule takes only from a dormant
-// enrollment, whose box has ended, and the person's and the machine's rows move by the session
-// carry alone. A live enrollment of the same owner keeps what it holds when another enrollment of
-// that owner comes up: a person signing in on a second box, and a second pod of one claim beside a
-// first that is still running.
 // If this test fails because it is brittle, delete it.
 func TestALiveEnrollmentOfTheSameOwnerKeepsItsGrants(t *testing.T) {
 	ctx := context.Background()
@@ -279,10 +243,6 @@ func TestALiveEnrollmentOfTheSameOwnerKeepsItsGrants(t *testing.T) {
 	})
 }
 
-// TestAnEnrollmentWithNoOwnerKeepsTodaysRule: every enrollment live when migration 0035 applies
-// records no owner, and a null owner is owned by its own enrollment alone. A dormant pod of a claim
-// whose row records none is taken by no later pod of the claim: its grant waits for its own
-// session's next enrollment, or for the carry sweep, as before.
 func TestAnEnrollmentWithNoOwnerKeepsTodaysRule(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -309,10 +269,6 @@ func TestAnEnrollmentWithNoOwnerKeepsTodaysRule(t *testing.T) {
 	}
 }
 
-// TestAClaimIsRefusedOffAPodAndWhenMalformed: a claim is the launcher's word for what a pod runs
-// for, so it is refused on a session, on a pod enrolling itself (which no more names whose it is
-// than it names a session), and in any shape a claim token cannot take. Each refusal writes no
-// row; a claim of the longest shape is accepted.
 func TestAClaimIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -381,7 +337,6 @@ func TestAClaimIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 	})
 }
 
-// requestSessionOf is the session a request names for its wake (requests.session_id), "" for none.
 func requestSessionOf(t *testing.T, svc *Service, request string) string {
 	t.Helper()
 	var session string
@@ -391,7 +346,6 @@ func requestSessionOf(t *testing.T, svc *Service, request string) string {
 	return session
 }
 
-// adoptedFrom is the predecessor and the rule of the one enrollment.adopted row on enrollment to.
 func adoptedFrom(t *testing.T, svc *Service, to uuid.UUID) (from uuid.UUID, rule string, dormant bool) {
 	t.Helper()
 	if err := svc.Store.Pool.QueryRow(context.Background(), `select (detail->>'from')::uuid, coalesce(detail->>'rule',''), (detail->>'dormant')::boolean
@@ -401,12 +355,6 @@ func adoptedFrom(t *testing.T, svc *Service, to uuid.UUID) (from uuid.UUID, rule
 	return from, rule, dormant
 }
 
-// TestTheNextPodOfAClaimIsWokenForTheRequestItTook: a request names the session its expiry wakes
-// (requests.session_id, which agent-secrets fills with the asking process's session). The claim
-// rule moves a pending request to the next pod of the claim, which runs under a session of its
-// own, so the request then names that pod's session: the expiry wakes the pod that is waiting on
-// it, not the session of the pod whose box ended. A request that named no session still names
-// none, and its wake falls back to the session of the enrollment it hangs off, the next pod's.
 // If this test fails because it is brittle, delete it.
 func TestTheNextPodOfAClaimIsWokenForTheRequestItTook(t *testing.T) {
 	ctx := context.Background()
@@ -434,13 +382,6 @@ func TestTheNextPodOfAClaimIsWokenForTheRequestItTook(t *testing.T) {
 	}
 }
 
-// TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft: the next pod of a claim can enrol
-// before the broker hears that the pod before it is gone — the daemon's revoke lands late, or
-// never, and the old row only lapses. The claim rule at enrolment then finds no dormant row to
-// take from, so the end of the old row, when it comes, hands what it holds to the live pod of the
-// claim instead of leaving it dormant for a pod that may never come. An approval given in between
-// lands on the old row and moves with it. A live pod of another claim takes nothing, and with no
-// live pod of the claim the end leaves the row dormant, as before.
 func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 	ctx := context.Background()
 	t.Run("the daemon's revoke lands after the next pod enrolled", func(t *testing.T) {
@@ -448,6 +389,9 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 		launcher := r.login(t, launcherAccount, "pod-uid-daemon")
 		first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
 		request := insertPendingRequest(t, r.svc, first.ID)
+		if _, err := r.svc.Store.Pool.Exec(ctx, `update requests set session_id='planner-session-1' where id=$1`, request); err != nil {
+			t.Fatal(err)
+		}
 		grant := insertLiveGrant(t, r.svc, first.ID)
 		other := claimPod(t, r, launcher, implementerClaim, "implementer-session-1", "pod-uid-c")
 		next := claimPod(t, r, launcher, plannerClaim, "planner-session-2", "pod-uid-b")
@@ -460,6 +404,9 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 		}
 		if holder := requestHolder(t, r.svc, request); holder != next.ID {
 			t.Fatalf("request %s hangs off %s after pod A ended, want pod B's %s", request, holder, next.ID)
+		}
+		if session := requestSessionOf(t, r.svc, request); session != "planner-session-2" {
+			t.Fatalf("request %s names session %q after handover, want the successor's valid session", request, session)
 		}
 		if holder := grantHolder(t, r.svc, grant); holder != next.ID {
 			t.Fatalf("grant %s hangs off %s after pod A ended, want pod B's %s", grant, holder, next.ID)
@@ -476,6 +423,28 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 		var handedTo string
 		if err := r.svc.Store.Pool.QueryRow(ctx, `select coalesce(detail->>'handed_to','') from audit where kind='enrollment.revoked' and enrollment_id=$1`, first.ID).Scan(&handedTo); err != nil || handedTo != next.ID.String() {
 			t.Fatalf("pod A's enrollment.revoked row hands to %q (%v), want pod B's %s", handedTo, err, next.ID)
+		}
+	})
+	t.Run("a live successor with an unusable legacy name", func(t *testing.T) {
+		r := newPodRig(t)
+		launcher := r.login(t, launcherAccount, "pod-uid-daemon")
+		first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
+		next := claimPod(t, r, launcher, plannerClaim, "planner-session-2", "pod-uid-b")
+		request := insertPendingRequest(t, r.svc, first.ID)
+		if _, err := r.svc.Store.Pool.Exec(ctx, `update requests set session_id='planner-session-1' where id=$1`, request); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.svc.Store.Pool.Exec(ctx, `update enrollments set session_id=$1 where id=$2`, "planner\u202e-session-2", next.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+			t.Fatal(err)
+		}
+		if holder := requestHolder(t, r.svc, request); holder != next.ID {
+			t.Fatalf("request %s did not move to pod %s; holder is %s", request, next.ID, holder)
+		}
+		if session := requestSessionOf(t, r.svc, request); session != "" {
+			t.Fatalf("handover copied an unusable session name %q", session)
 		}
 	})
 	t.Run("the revoke never lands, an approval grants onto the lapsed row and the sweep ends it", func(t *testing.T) {
@@ -518,10 +487,6 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 	})
 }
 
-// TestTheSameClaimUnderAnotherServiceTakesNothing: a claim is an owner under the login whose
-// launcher stated it, claim:<login subject>/<claim>, so a pod another service's launcher enrols
-// under the same claim token is another owner: it takes nothing a dormant pod of the first
-// service's claim left, at its enrolment or at that pod's end.
 // If this test fails because it is brittle, delete it.
 func TestTheSameClaimUnderAnotherServiceTakesNothing(t *testing.T) {
 	ctx := context.Background()
@@ -562,13 +527,6 @@ func TestTheSameClaimUnderAnotherServiceTakesNothing(t *testing.T) {
 	}
 }
 
-// TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing: every project's Legion daemon logs in
-// as the one service legion-daemon, each under an account of its own, and their pods may run as
-// one account. A claim is an owner under the login that stated it, so one project's daemon whose
-// pod states another project's claim token is another owner, recorded under its own login: its
-// pods take nothing a pod of the first daemon's claim left, neither when that pod's end looks for
-// a live pod of the claim to hand its grant to (handOver) nor when they enrol after it (adopt).
-// The first daemon's own next pod of the claim still takes it.
 func TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	const otherDaemonAccount = "system:serviceaccount:legion-other:legion-daemon"
@@ -634,10 +592,6 @@ func TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing(t *testing.T) {
 	})
 }
 
-// TestAMachinesGrantStaysWithItsSession: a machine's own requests are the machine's to read and
-// cancel, but its grants follow the session that asked, as a person's do. A second session of the
-// same machine, live when the first one's box ends, is handed nothing, a third enrolling after
-// takes nothing, and the first session, resumed, gets its grant back by the session carry.
 func TestAMachinesGrantStaysWithItsSession(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -675,14 +629,8 @@ func TestAMachinesGrantStaysWithItsSession(t *testing.T) {
 	}
 }
 
-// pairedWorkerPodAccount is the account a deployment's worker pods move to from workerPodAccount,
-// which BROKER_SESSION_ACCOUNT_PAIRS pairs with it in the tests that pair them (pairAccounts).
 const pairedWorkerPodAccount = "system:serviceaccount:legion-next:legion-worker"
 
-// holdEnrollment takes enrollment id's row for update in a transaction of its own, as a renewal
-// holds it while it runs, and answers the function that ends that transaction; t's cleanup ends
-// it too. An end that would hand what it holds to a live pod of its claim passes over a pod held
-// this way (handOver, skip locked) and leaves the row dormant.
 func holdEnrollment(t *testing.T, svc *Service, id uuid.UUID) (release func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -698,16 +646,6 @@ func holdEnrollment(t *testing.T, svc *Service, id uuid.UUID) (release func()) {
 	return release
 }
 
-// TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged: a paired account's pod takes
-// what the other account's enrollments of its session name hold by the session rule, and nothing
-// more than that rule gives; the claim rule beside it reads the owner alone and is as it was.
-// Three pods of one claim ran as the first account: one of the session name the next pod states,
-// one of another name, both ended dormant holding a grant, a pending request and a withheld
-// name, and one of a third name still up and holding a grant. The claim's next pod, running as
-// the paired account, takes all three things from the first by the session rule, although the
-// claim rule finds that row too; only the grant and the request from the second, by the claim
-// rule, which leaves a withheld name where it is because a withhold binds a session name; and
-// nothing from the live third.
 func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -778,16 +716,6 @@ func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testi
 	}
 }
 
-// TestAnEndOfAPodWaitsForAReleaseHoldingItsGrant: a release writes its grant.used row in a
-// transaction that holds the grant's row for share and then reads that the grant and its
-// enrollment are still live (requests.Machine's auditGrantUsed). It locks no enrollment row, so a
-// pod in the middle of a release is still one a claim's end can hand to (handOver). So an end of a
-// pod holding a grant takes that grant's row before it writes, and waits for a release in its last
-// check to commit: no value leaves after the end of its pod committed. The end that leaves the row
-// dormant, with no live pod of the claim, waits so; and the end that hands what the row holds to
-// the claim's live pod waits so before it moves it. A transaction holding the grant's row for
-// share, as the release's last check holds it, stands in for the release; each end is the
-// daemon's launcher revoke.
 func TestAnEndOfAPodWaitsForAReleaseHoldingItsGrant(t *testing.T) {
 	ctx := context.Background()
 	for _, handOver := range []bool{false, true} {

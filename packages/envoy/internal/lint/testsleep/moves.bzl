@@ -1,8 +1,9 @@
 """moves_since_base: the maps of tools/moves/registry since the change base, in the order they apply.
 
-A list of sleeps (sleeps.txt here, and the TypeScript tests' list) follows a file through each map
-a change adds, so the list's comparison with the base's joins a file's old and new names. Maps apply
-in the order main's first-parent history adds them, never by id (tools/moves/README.md, "The map"),
+A list of sleeps (each package's go_sleeps.txt, and the TypeScript tests' list) follows a file
+through each map a change adds, so the lists' comparison with the base's joins a file's old and new
+names. Maps apply in the order main's first-parent history adds them, never by id
+(tools/moves/README.md, "The map"),
 and a test in Bazel's sandbox reads no history, so this repository reads the order at fetch time:
 moves.json is a JSON array of the manifests of the maps the head's registry holds and the base's
 does not, each as the head holds it, in the order they apply, written by moves.sh; [] where no map

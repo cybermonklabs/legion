@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestACommentOwnedByALongRefKeyLeavesOutItsTuple is this change's R2 at the bound for a
-// comment's relations. An artifact's ref_key is bounded only by its own key's index, at
-// maxNewArtifactKeyBytes (2,692), which is wider than a tuple key holds beside the comment's own
-// address: a comment owned by such a document would key a graph_tuples entry past the roughly 2,704
-// bytes a btree entry holds. commentStored now leaves such a comment whole out of the store - no
-// node, no tuples, its row's node columns null - so the write goes on and the old comments arm of
-// graph_edges answers its owned_by edge, rather than the tuple arm answering it short that edge.
-// The write leaves no node and no tuple end past the bound anywhere in the store either.
 func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -28,8 +20,6 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('CB', 'CB project', 'alice')`); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
-	// ref_key is `CB/<slug>`; the slug fills it to the artifact key bound, past the store's address
-	// bound so the comment's owned_by far end cannot be keyed.
 	slug := randText(maxNewArtifactKeyBytes - len("CB/"))
 	var artifactID, refKey string
 	if err := database.Pool.QueryRow(ctx, `
@@ -70,8 +60,6 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 	`, commentID, artifactID, nodeKind, nodeAddress); err != nil {
 		t.Fatalf("insert the comment row: %v", err)
 	}
-	// On the old code the owned_by tuple went in here and failed with "index row size ... exceeds
-	// btree ... 2704"; now the comment is left whole out of the store and the write commits.
 	if err := graphstore.Caused(ctx, tx, stored.written, graphstore.NoEvent); err != nil {
 		t.Fatalf("state what the comment is: %v", err)
 	}
@@ -80,8 +68,6 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 	}
 	requireNoAddressPastTheBound(t, database)
 
-	// The comment has no node, and its row names none, so the old comments arm of graph_edges
-	// answers its owned_by edge once rather than the tuple arm answering it short the edge.
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, commentID); err != nil || held {
 		t.Fatalf("the store holds the comment's node %t (err %v), want none", held, err)
 	}
@@ -96,10 +82,6 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 	requireGraphEdge(t, database, graphstore.KindComment, commentID, graphstore.TupleOwnedBy, refKey)
 }
 
-// TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode is this change's R2 at
-// the bound for a comment's author. A session id carries no length bound, so a comment whose author
-// is a session past the store's address bound names an author the store cannot key: AuthorFacts
-// writes no session node, no authored_by tuple and no alias, and the comment keeps its own row.
 func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -107,7 +89,7 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	createReferenceAPIProject(t, handler, "CA")
 	issue := createSpecIssue(t, handler, "CA", "A paragraph of the spec.\n")
 
-	pastSession := randText(3000) // incompressible and past the bound: its node key and authored_by tuple exceed the btree on old code
+	pastSession := randText(3000)
 	author := model.Actor{Kind: "session", ID: pastSession}
 	commentID := "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f41"
 
@@ -135,8 +117,6 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	if err := graphstore.Caused(ctx, tx, stored.written, graphstore.NoEvent); err != nil {
 		t.Fatalf("state what the comment is: %v", err)
 	}
-	// On the old code the session node's primary key and the authored_by tuple failed with "index
-	// row size ... exceeds btree ... 2704"; now AuthorFacts leaves them out and the write commits.
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		return graphstore.QueueAuthored(b, graphstore.KindComment, commentID, author, time.Now().UTC(), graphstore.NoEvent)
 	}); err != nil {
@@ -146,7 +126,6 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 		t.Fatalf("commit: %v", err)
 	}
 
-	// The comment's node is written; the over-bound session is no node and no authored_by tuple.
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, commentID); err != nil || !held {
 		t.Fatalf("the store holds the comment's node %t (err %v), want it", held, err)
 	}
@@ -156,7 +135,6 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	requireNoFarEndTuple(t, database, graphstore.KindComment, commentID, graphstore.TupleAuthoredBy)
 }
 
-// requireNoFarEndTuple fails unless the store holds no tuple of kind out of the node.
 func requireNoFarEndTuple(t *testing.T, database *store.Store, fromKind, fromID, kind string) {
 	t.Helper()
 	var count int
@@ -170,9 +148,6 @@ func requireNoFarEndTuple(t *testing.T, database *store.Store, fromKind, fromID,
 	}
 }
 
-// requireGraphEdge fails unless graph_edges answers exactly one edge of kind out of the node to
-// toID: a comment left out of the store keeps its edges through the old comments arm, which reads
-// a row whose node columns are null.
 func requireGraphEdge(t *testing.T, database *store.Store, fromKind, fromID, kind, toID string) {
 	t.Helper()
 	var count int
@@ -186,11 +161,6 @@ func requireGraphEdge(t *testing.T, database *store.Store, fromKind, fromID, kin
 	}
 }
 
-// requireNoAddressPastTheBound reads graph_nodes and graph_tuples whole for an address past the
-// store's bound: a node whose id is, or a tuple with either end that is. The reads above ask
-// after the comment's own node and tuples by name, and a write that kept the comment out but
-// keyed something else by the long ref_key would pass every one of them. A value is no address,
-// so a value's to_id is not counted.
 func requireNoAddressPastTheBound(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -213,8 +183,6 @@ func requireNoAddressPastTheBound(t *testing.T, database *store.Store) {
 	}
 }
 
-// randText is an incompressible string of n lower-case alphanumeric bytes: a btree compresses a
-// run of one byte, so a control needs a key the index cannot shrink under its bound.
 func randText(n int) string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, n)

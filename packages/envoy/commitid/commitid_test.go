@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestValidTakesBothObjectFormsAndNothingElse: a SHA-1 repository's 40 digits and a SHA-256
-// repository's 64 are whole commit ids; every other length, an upper-case digit, a letter past f
-// and a trailing newline are not.
 func TestValidTakesBothObjectFormsAndNothingElse(t *testing.T) {
 	t.Parallel()
 	for id, want := range map[string]bool{
@@ -34,9 +31,6 @@ func TestValidTakesBothObjectFormsAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestZeroIsGitHubsZeroCommitOfEitherForm: the `before` of a push that created a branch and the
-// `after` of one that deleted it are all zeros, 40 of them in a SHA-1 repository and 64 in a
-// SHA-256 one; any other id is no zero commit.
 func TestZeroIsGitHubsZeroCommitOfEitherForm(t *testing.T) {
 	t.Parallel()
 	for id, want := range map[string]bool{

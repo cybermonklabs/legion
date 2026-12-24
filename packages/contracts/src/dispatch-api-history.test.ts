@@ -10,25 +10,14 @@ import {
   parseAsOfAbsent,
 } from "./dispatch-api";
 
-/**
- * The issue tree's answer at a stored version, read the way a client must read it: its body and
- * its `Dispatch-As-Of-Absent` pointers together (`HistoricalIssueTreeAnswerSchema`). The answers
- * are the Go types' own encoding, which `TestHistoricalTreeFieldInventory` in
- * `packages/envoy/internal/dispatch/api` writes into `fixtures/historical-tree/` with `-update`;
- * each row changes one member of one of them.
- */
-
 const FIXTURES = path.join(import.meta.dir, "../fixtures/historical-tree");
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
 type Answer = { body: JsonObject; absent: string[] };
 
-/** Each fixture's text by its name, read from its file the first time a row asks for it. */
 const fixtureTexts = new Map<string, string>();
 
-/** A fixture answer as a reader holds it: the body, and the pointers its header names. Each call
- *  parses the fixture's text again, so each row changes a copy of its own. */
 function answer(name: string): Answer {
   let text = fixtureTexts.get(name);
   if (text === undefined) {
@@ -46,7 +35,6 @@ function object(value: Json | undefined): JsonObject {
   return value;
 }
 
-/** The object at path below value, each step a member's name or an element's index. */
 function at(value: Json, ...steps: readonly (string | number)[]): JsonObject {
   let held: Json | undefined = value;
   for (const step of steps) {
@@ -55,7 +43,6 @@ function at(value: Json, ...steps: readonly (string | number)[]): JsonObject {
   return object(held);
 }
 
-/** What the schema of the whole answer says is wrong with candidate, nothing where it reads. */
 function problems(candidate: Answer): string[] {
   const parsed = HistoricalIssueTreeAnswerSchema.safeParse(candidate);
   return parsed.success ? [] : parsed.error.issues.map(({ message }) => message);
@@ -65,12 +52,10 @@ function without(absent: readonly string[], ...pointers: readonly string[]): str
   return absent.filter((pointer) => !pointers.includes(pointer));
 }
 
-/** absent with neither pointer nor any pointer below it. */
 function outside(absent: readonly string[], pointer: string): string[] {
   return absent.filter((held) => held !== pointer && !held.startsWith(`${pointer}/`));
 }
 
-/** The object that holds the member pointer names, below body, and the member's name. */
 function holder(body: JsonObject, pointer: string): [JsonObject, string] {
   const tokens = pointer.slice(1).split("/");
   const steps = tokens.map((token) => (/^[0-9]+$/.test(token) ? Number(token) : token));
@@ -78,7 +63,6 @@ function holder(body: JsonObject, pointer: string): [JsonObject, string] {
   return [at(body, ...steps), member];
 }
 
-/** The value of the member pointer names, below body. */
 function valueAt(body: JsonObject, pointer: string): Json {
   const [object, member] = holder(body, pointer);
   const value = object[member];
@@ -86,22 +70,17 @@ function valueAt(body: JsonObject, pointer: string): Json {
   return value;
 }
 
-/** Leaves out of body the member pointer names, where body holds it. */
 function leaveOut(body: JsonObject, pointer: string): void {
   const [object, member] = holder(body, pointer);
   delete object[member];
 }
 
-/** One member of a fixture answer, by its pointer, and the change a row makes to the answer
- *  first. */
 type MemberRow = {
   readonly name: string;
   readonly pointer: string;
   readonly change?: (candidate: Answer) => void;
 };
 
-/** A member of a fixture answer where it does not apply, and a value the answer may not hold
- *  there: the one another member holds (`from`, its pointer), or a value of its own. */
 type InapplicableRow = MemberRow & {
   readonly held: { readonly from: string } | { readonly value: Json };
 };
@@ -288,7 +267,6 @@ describe("HistoricalTreeAbsentMembers", () => {
       at(candidate.body, "nodes", 0, "decision", "links", 0, "to", "pin").state = "changed";
       candidate.absent = without(candidate.absent, `${pin}/state`);
     };
-    // The decision's link names its issue, a target that is no block, in place of the block.
     const issueTarget = (candidate: Answer) => {
       const to = at(candidate.body, "nodes", 0, "decision", "links", 0, "to");
       Object.assign(to, { kind: "issue", id: "HIST-1", ref: "dispatch://HIST-1" });

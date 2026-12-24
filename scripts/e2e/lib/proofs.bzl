@@ -28,14 +28,12 @@ _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
 _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
 
-# testbuild's variable for each Envoy command a driver starts (packages/daemon/internal/testbuild).
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
 }
 
-# The Envoy commands each proof's driver starts (keys of _ENVOY_COMMANDS); a proof not listed starts none.
 _DAEMON_PROOF_ENVOY = {
     "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
     "retro-after-close.sh": ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
@@ -45,7 +43,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, part = None, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -59,6 +57,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
       driver: the Go test binary that drives the proof.
+      part: one part of a script that can run directly from the read-only runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -76,10 +75,14 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         "//:go.work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
+    name = script[:-len(".sh")] + ("_" + part if part else "")
+    name = name.replace("-", "_") + "_test"
     if cli:
+        if part:
+            fail("%s: a proof that uses the checkout's CLI cannot run a part from runfiles" % name)
         script_path = "e2e/" + script
         with_tools_test(
-            name = script[:-len(".sh")].replace("-", "_") + "_test",
+            name = name,
             test = "//bazel/sh:checkout.sh",
             args = ["scripts/" + script_path],
             size = size,
@@ -97,8 +100,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         )
         return
     tool_harness_test(
-        name = script[:-len(".sh")].replace("-", "_") + "_test",
-        src = "e2e/" + script,
+        name = name,
+        args = [part] if part else [],
+        src = "//scripts:e2e/" + script if part else "e2e/" + script,
         size = size,
         deadline = deadline,
         data = declared,
@@ -108,31 +112,37 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         **kwargs
     )
 
-# The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
-# fake runtime, with GitHub and every agent the driver's own stand-ins. Each is medium, under a
-# 280 s deadline, but for the four whose uncached runs on the build cluster's 7-CPU pod took over
-# 120 s (retro-after-close 124 s, parent-waits 181 to 207 s, left-issue-reads 213 s,
-# production-check-look-id 257 to 310 s), which are large, under an 840 s deadline.
 DAEMON_PROOFS = {
-    "behind-entry-fence.sh": "medium",
+    "behind-entry-fence.sh": "small",
     "child-adoption.sh": "medium",
-    "conflict-accepting.sh": "medium",
     "conflict-merger.sh": "medium",
     "conflict-no-takeover.sh": "medium",
-    "conflict-retro.sh": "medium",
-    "held-merge-close.sh": "medium",
+    "held-merge-close.sh": "small",
     "left-issue-reads.sh": "large",
     "merge-wait-readable.sh": "medium",
-    "parent-waits.sh": "large",
     "phase-entry-converge.sh": "medium",
     "production-check-look-id.sh": "large",
     "retro-after-close.sh": "large",
-    "sub-architect.sh": "medium",
+    "sub-architect.sh": "small",
     "task-copies.sh": "medium",
 }
 
-# The hard deadline of each size a proof takes, within its Bazel timeout.
-_DEADLINES = {"large": 840, "medium": 280}
+_DEADLINES = {"large": 840, "medium": 280, "small": 60}
+
+PARENT_WAITS_PARTS = [
+    "released-and-closed",
+    "testing-echoes",
+    "reopen-before-close-echo",
+    "restart-late-testing-echo",
+    "restart-histories",
+    "restart-caught-up-listing",
+    "held-boot",
+    "held-boot-listing",
+    "held-retry",
+    "retry-person",
+    "retry-echo",
+    "mirror-reads",
+]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
@@ -163,6 +173,15 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    for part in PARENT_WAITS_PARTS:
+        daemon_proof_test(
+            script = "parent-waits.sh",
+            size = "small",
+            deadline = 60,
+            env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
+            part = part,
+            tools = ["gh", "git", "tmux"],
+        )
     composed_readers()
     daemon_proof_test(
         script = "composed-workflows.sh",
@@ -187,4 +206,28 @@ def live_proofs():
         fixtures = "trees-in-flight",
         size = "small",
         deadline = 60,
+    )
+    owner_archive = "@dispatch_owner_source//:source.tar"
+    owner_install = "@dispatch_owner_source//:node_modules.tar"
+    daemon_proof_test(
+        script = "owner-steps-client.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        driver = "//packages/daemon/internal/daemon:owner_client_binary",
+        tools = ["gh", "git", "jq", "tmux"],
+        data = [
+            owner_archive,
+            owner_install,
+            "e2e/owner-steps-client.ts",
+            "//packages/claude-envoy:owner_client",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-legion:owner_client",
+            "//packages/pi-shared:srcs",
+        ],
+        env = {
+            "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+            "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+        },
+        cli = True,
     )

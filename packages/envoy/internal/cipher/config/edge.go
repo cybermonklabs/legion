@@ -14,19 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// EdgeSettings are the broker's edge's three settings, set together or not at all. Every message
-// that names them names them in this order.
 var EdgeSettings = []string{"BROKER_EDGE_LISTEN_ADDR", "BROKER_EDGE_URL", "BROKER_EDGE_MACHINE_LOGIN_URL"}
 
-// workspaceDomainsSetting is the setting that names the Workspace's other domains.
 const workspaceDomainsSetting = "BROKER_SIGNIN_WORKSPACE_DOMAINS"
 
-// loadEdge holds cfg's edge settings, which Load has read into it, to what the edge needs:
-// all three or none; a listen address of host:port whose port is a number and not the port of
-// the broker's other three listeners; an edge URL of BROKER_PUBLIC_URL's form whose origin is not
-// BROKER_PUBLIC_URL's; a page that is an absolute http(s) URL; and the two settings the edge's
-// routes stand on, the device grant's page and the sign-in domain. With none of the three set it
-// holds nothing, and the broker has no edge.
 func loadEdge(cfg *Config) error {
 	values := []string{cfg.EdgeListenAddr, cfg.EdgeURL, cfg.EdgeMachineLoginURL}
 	var missing []string
@@ -81,10 +72,6 @@ func loadEdge(cfg *Config) error {
 	return nil
 }
 
-// listenPort is the port addr, a listener's host:port, binds, read as net.Listen reads it
-// (net.LookupPort): a decimal number, written with leading zeros or a sign or not, or a service
-// name. It answers false for an address that does not split into a host and a port, and for a
-// port the lookup does not take, which the listener's own bind refuses.
 func listenPort(addr string) (int, bool) {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -94,11 +81,6 @@ func listenPort(addr string) (int, bool) {
 	return n, err == nil
 }
 
-// parseWorkspaceDomains reads BROKER_SIGNIN_WORKSPACE_DOMAINS, raw: a list separated by commas,
-// each entry trimmed, and each as oidc.WorkspaceDomainALabel writes it, the A-label form the edge
-// compares an address's domain in. A value blank once trimmed lists none. An entry that is empty,
-// or one oidc.WorkspaceDomainALabel does not take, refuses, named by its position and never
-// quoted (oidc.DomainNameRefusal).
 func parseWorkspaceDomains(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -120,10 +102,6 @@ func parseWorkspaceDomains(raw string) ([]string, error) {
 	return domains, nil
 }
 
-// WorkspaceDomains are the domains the Google Workspace owns, as the edge compares an address's
-// domain with them: BROKER_SIGNIN_DOMAIN, lowered and as IDNA lookup writes it, then each
-// BROKER_SIGNIN_WORKSPACE_DOMAINS entry, which Load already holds in that form. A broker with
-// BROKER_SIGNIN=off names no Workspace and answers none; Load refuses an edge there.
 func (c *Config) WorkspaceDomains() []string {
 	if c.SignIn.Domain == "" {
 		return nil

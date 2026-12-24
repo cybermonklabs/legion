@@ -9,6 +9,7 @@ import {
   ASK_MENU_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
+  REWRITE_INSTRUCTIONS_WORDS,
 } from "../ask-body/ask-body-words";
 import {
   DECISION_ACT_WORDS,
@@ -90,7 +91,7 @@ const {
   ...declineWords
 } = ASK_DECLINE_WORDS;
 const { hand_on_refused, rewrite_refused, ...menuWords } = ASK_MENU_WORDS;
-const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
+const { keeping, sending_change, stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 
 const ASK_BODY_WORDS = freeze({
   approval: approvalWords,
@@ -119,6 +120,7 @@ const ASK_BODY_ANSWERS = freeze({
     stopped: answerStopped,
   },
   hand_on: { failed: handOnFailed, handing_on },
+  instructions: REWRITE_INSTRUCTIONS_WORDS,
   menu: { hand_on_refused, rewrite_refused },
 } as const);
 
@@ -130,7 +132,11 @@ const DECISION_CARD_WORDS = freeze({
   state: DECISION_STATE_WORDS,
 } as const);
 
-const DECISION_CARD_ANSWERS = freeze({ stopped: decisionStopped } as const);
+const DECISION_CARD_ANSWERS = freeze({
+  keeping,
+  sending_change,
+  stopped: decisionStopped,
+} as const);
 
 export default {
   add: {

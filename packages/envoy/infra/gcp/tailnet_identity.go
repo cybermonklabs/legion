@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// TailnetIdentityArgs names the Tailscale federated identity and the Google service account
-// whose identity token the pod exchanges to join the tailnet. These fields are plain strings:
-// none admits a node by itself. Only a workload the Google account trusts can get its token.
-// Plain inputs let the component refuse bad values at preview, before registering anything.
 type TailnetIdentityArgs struct {
 	ClientID             string `pulumi:"clientId"`
 	Audience             string `pulumi:"audience"`

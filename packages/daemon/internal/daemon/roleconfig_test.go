@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// The tmux boot gate reads each named role's PI_CONFIG_FILES as its pane will start Oh My Pi on it
-// (runtime.tmux.pi_config_files, then the role's own): a role file Oh My Pi cannot parse refuses
-// the boot, naming the role, the file and Oh My Pi's error line, rather than failing each launch of
-// that role; a role file Oh My Pi starts on, or no key at all, passes.
 func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -59,10 +55,7 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The gate boot builds for a tmux daemon (prepare) refuses a role file Oh My Pi cannot parse,
-// before the plugin gate's load probes run, naming the role and the file.
 func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
@@ -97,14 +90,6 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 }
 
-// The tmux boot gate reads, from one help of the configured Oh My Pi as a pane runs it, whether it
-// takes the --resume-in-cwd every pane's resume carries (checkPaneResumeInCWD). Help that lists
-// the flag passes. Help that lists no such flag, and help that could not be read, refuse the boot,
-// naming the Oh My Pi's version or that it could not be read, and naming the invocation without
-// the launch prefix's argument, which can carry a credential. A deployment that puts every phase
-// worker on Claude Code still reads it, since its architect runs on Oh My Pi alone: no
-// configuration has no Oh My Pi role. A regression that passed such an Oh My Pi would leave every
-// resumed pane stopping at an unknown flag; one that quoted the prefix would print its secret.
 func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpPrefixToken0123456789"
@@ -158,6 +143,42 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 			}
 			if strings.Contains(err.Error(), token[:10]) {
 				t.Errorf("checkPaneResumeInCWD = %q, which quotes the launch prefix's argument", err)
+			}
+		})
+	}
+}
+
+func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
+	t.Parallel()
+	const resumeOnly = "printf '      --resume-in-cwd  Resume in the current working directory\\n'"
+	const neither = "printf '      --resume=<value>  Resume a session\\n'"
+	broker := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	for _, tc := range []struct {
+		name, help, want string
+	}{
+		{"no --session-id under the broker", resumeOnly, ""},
+		{"neither flag under the broker", neither, ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			omp := filepath.Join(dir, "omp")
+			script := "#!/bin/sh\ncase \"$*\" in\n--help) " + tc.help + " ;;\n--version) echo omp/18.18.6 ;;\n*) exit 64 ;;\nesac\n"
+			if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+
+			err := checkPaneResumeInCWD(context.Background(), broker, image)
+
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("the boot gate under dispatch_token_broker = %v, want a pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the boot gate under dispatch_token_broker = %v, want a refusal holding %q", err, tc.want)
 			}
 		})
 	}

@@ -141,16 +141,6 @@ func headersOf(pairs [][2]string) native.Headers {
 	return headers
 }
 
-// TestCopyHeaderBound holds the rebuilt copy header to its stated bound: the largest fan-out copy
-// header block at context caps of 1, 8 and 64, Nats-TTL: 72h included, is exactly
-// FanoutCopyHeaderMaxBytes of its cap, the formula FanoutCopyHeaderBaseBytes + 26 + 65·cap − 1,
-// whatever the source's own header block held; the largest role copy header is exactly
-// RoleCopyHeaderMaxBytes; a block one byte over, one that copies the source's block and one of a
-// larger cap each fail the size case; every stage budget and stored-read page holds the
-// committed values, every header block under JetStream's header limit; the largest role service
-// frame is the committed sum of its derivation's terms; and each budget takes the largest source
-// limit whose budget stays at JSONSequenceMax or below, to its exact budget, and refuses that
-// limit plus one.
 func TestCopyHeaderBound(t *testing.T) {
 	var digests digestVectors
 	readVectors(t, "digest", &digests)

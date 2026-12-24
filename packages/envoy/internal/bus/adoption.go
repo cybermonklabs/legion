@@ -116,16 +116,6 @@ func (c *Client) replyInboxPrefix() string {
 	return nats.InboxPrefix
 }
 
-// ConsumerAdoptable reads consumer name of the stream on c, as every consumer API request of this
-// package is sent (consumerRequest: gated, and a grant's refusal is ErrConsumerNotGranted), and
-// compares its configuration, as the server answers it, with create, the configuration its
-// family's create sends: a candidate that differs in a setting no update changes, or that holds a
-// setting this build does not know (consumerSettings), is refused as
-// consumernames.ErrUnexpectedConsumer, naming it and each such setting (adoptionRefusals). A push
-// candidate must deliver to a reply inbox of c's own connections (replyInboxPrefix), as the
-// family's create on c names it. A read that fails is its own error, never a refusal. A family's
-// consumernames.Config.Adopt asks here; every setting an update changes is the correction's to
-// write after it (CorrectedConfig).
 func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jetstream.ConsumerConfig) error {
 	var response struct {
 		Config map[string]json.RawMessage `json:"config"`
@@ -234,15 +224,6 @@ func shown(raw json.RawMessage) string {
 	return string(raw)
 }
 
-// CorrectedConfig is the update that brings current, a consumer's configuration as the server
-// answers it, to create, the configuration its family's create sends, as the server stores it
-// (serverDefaulted), in every setting an update changes (settingCorrected), and whether it changes
-// anything: create's whole configuration, with current's name, start and every setting no update
-// changes (which the server would refuse to change, and which the adoption check found as create
-// gives them), and with the metadata the server sets itself (serverMetadataPrefix) kept. So a
-// candidate's max batch, headers only, filters and every other setting an update changes go back to
-// its family's value, a setting the create leaves to the server's default reads as the server
-// stores it, and a consumer already as its family creates it is unchanged.
 func CorrectedConfig(current, create jetstream.ConsumerConfig) (jetstream.ConsumerConfig, bool) {
 	next := serverDefaulted(create)
 	next.Name, next.Durable = current.Name, current.Durable
@@ -263,11 +244,6 @@ func CorrectedConfig(current, create jetstream.ConsumerConfig) (jetstream.Consum
 	return next, !reflect.DeepEqual(next, current)
 }
 
-// ConsumerInfo reads consumer name of the stream on c, as every consumer API request of this
-// package is sent (consumerRequest), with every setting nats.go's jetstream package reads (push
-// settings and the pause among them). The server's refusal, no such consumer among them, is its
-// error, naming the consumer. A family that corrects a consumer it adopted reads it here
-// (CorrectedConfig, UpdateConsumer).
 func (c *Client) ConsumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	info, err := c.consumerInfo(ctx, name)
 	var refused *jetstream.APIError
@@ -277,9 +253,6 @@ func (c *Client) ConsumerInfo(ctx context.Context, name string) (*jetstream.Cons
 	return info, err
 }
 
-// UpdateConsumer sends config as the update of its consumer (config.Durable) of the stream on c, as
-// every consumer API request of this package is sent (consumerRequest). The server's refusal is
-// its error, naming the consumer.
 func (c *Client) UpdateConsumer(ctx context.Context, config jetstream.ConsumerConfig) error {
 	_, err := c.upsertConsumer(ctx, config.Durable, config, "update")
 	var refused *jetstream.APIError

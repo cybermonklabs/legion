@@ -12,6 +12,7 @@ import {
   secondaryButtonText,
   textMutedHoverToSecondary,
 } from "../theme/shell-classes";
+import { heldPress } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
@@ -29,16 +30,16 @@ function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
 }
 
 export function PinButton({
+  busy,
   className,
-  disabled = false,
   label,
   onClick,
   pinned,
   quiet = false,
   title,
 }: {
+  busy?: string;
   className?: string;
-  disabled?: boolean;
   label: string;
   onClick: () => void;
   pinned: boolean;
@@ -60,14 +61,14 @@ export function PinButton({
         : `${pageLineBorder} ${pageMutedText}`;
   return (
     <button
+      aria-description={busy}
       aria-label={label}
       aria-pressed={pinned}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
         quiet ? "" : "md:min-h-8 md:min-w-8"
       } ${look} ${className ?? ""}`}
-      disabled={disabled}
-      onClick={onClick}
-      title={tooltips ? (title ?? label) : undefined}
+      {...heldPress(busy !== undefined, onClick)}
+      title={tooltips ? (busy ?? title ?? label) : undefined}
       type="button"
     >
       <PinIcon pinned={pinned} />

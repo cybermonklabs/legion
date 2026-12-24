@@ -151,8 +151,6 @@ func newRecordRig(t *testing.T, curl string) *recordRig {
 	return rig
 }
 
-// A record includes the fields and units from both probes and runs curl without
-// credentials or local curl configuration.
 func TestARecordIsOneLineOfEveryField(t *testing.T) {
 	t.Parallel()
 	rig := newRecordRig(t, curlTimesOut)
@@ -222,10 +220,6 @@ func TestARecordIsOneLineOfEveryField(t *testing.T) {
 	}
 }
 
-// Each figure a record cannot read is `-`, and the line keeps its key: a cgroup tree with no file
-// of its own, a curl that is not there, a curl that printed no timings, and a child whose CPU
-// cannot be read. cgroup v2's files are read as v1's are, and either form's no-quota is `max`. A
-// record with no ChildCPU writes no child keys. A host the Go probe is refused at ends at once.
 func TestARecordWritesADashForEachFigureItCouldNotRead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -305,10 +299,6 @@ func TestARecordWritesADashForEachFigureItCouldNotRead(t *testing.T) {
 	}
 }
 
-// A record starts its curl through Start, and calls the done Start answered once curl's wait has
-// read its exit, which is how a process that reaps children it does not hold (the pod's launcher)
-// keeps curl's exit for that wait. A Recorder with no Start starts no curl, and the line's curl
-// figures are `-`.
 func TestARecordStartsItsCurlThroughItsStart(t *testing.T) {
 	t.Run("a start", func(t *testing.T) {
 		rig := newRecordRig(t, curlTimesOut)
@@ -344,13 +334,6 @@ func TestARecordStartsItsCurlThroughItsStart(t *testing.T) {
 	})
 }
 
-// A record carries nothing of the call it records but its host. A call through Transport whose
-// URL holds a path and a query of tokens, and whose headers carry an Authorization and a cookie,
-// records a line that holds none of them, and runs curl with none of them in its argv or its
-// environment. curl's environment is PATH, HOME, TMPDIR and the proxy variables that carry no
-// credential alone: no token variable, no proxy with a password, no trust store, no TLS key log
-// and no curl configuration home, whatever the process holds.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (t.Setenv).
 func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 	secrets := []string{
@@ -571,8 +554,6 @@ func TestARecordEndsWithItsContextAndStillWritesItsLine(t *testing.T) {
 	}
 }
 
-// A burst of timeouts writes one line: records made at once, which take the same stamp, write
-// one line between them and run one curl.
 func TestABurstOfTimeoutsWritesOneLine(t *testing.T) {
 	rig := newRecordRig(t, curlTimesOut)
 	rig.r.Now = time.Now
@@ -587,11 +568,6 @@ func TestABurstOfTimeoutsWritesOneLine(t *testing.T) {
 	}
 }
 
-// A record is made for two events, and the line names which, in the key after the host: Record,
-// which the HTTP transports call for net/http's own TLS handshake timeout, and RecordContext for
-// that timeout write event=handshake_timeout, and RecordContext for the leak guard's own bound
-// stopping its gh read before GitHub sent any answer writes event=guard_bound. Every other key of
-// the line is the same for both.
 // If this test fails because it is brittle, delete it.
 func TestARecordNamesItsEvent(t *testing.T) {
 	t.Parallel()
@@ -619,10 +595,6 @@ func TestARecordNamesItsEvent(t *testing.T) {
 	}
 }
 
-// A record keeps its stamp in a directory of mode 0700 that the user owns, as a file of mode 0600
-// named for its client, and refuses a stamp it cannot keep so: a directory that is a link and a
-// stamp that is a link each write nothing, run no curl and leave the file the link names as it
-// was.
 func TestARecordKeepsItsStampPrivateAndRefusesALink(t *testing.T) {
 	t.Run("a stamp made", func(t *testing.T) {
 		rig := newRecordRig(t, curlTimesOut)
@@ -694,8 +666,6 @@ func TestARecordKeepsItsStampPrivateAndRefusesALink(t *testing.T) {
 	}
 }
 
-// The line is at most 2048 bytes: an error long enough to pass it is cut, its quote kept whole,
-// and every key is still there.
 func TestARecordLineIsAtMost2048Bytes(t *testing.T) {
 	t.Parallel()
 	said := strings.Repeat("é\"", 2000)
@@ -712,9 +682,6 @@ func TestARecordLineIsAtMost2048Bytes(t *testing.T) {
 	}
 }
 
-// The Go probe keeps the phases of the moment its request ended: a handshake that ended keeps its
-// version and curve, one that failed keeps its end and neither, and a callback after the request
-// ended, the handshake a canceled request left running, changes nothing.
 func TestTheGoProbeKeepsTheHandshakeItSaw(t *testing.T) {
 	t.Parallel()
 	probe := newGoProbe(time.Now())

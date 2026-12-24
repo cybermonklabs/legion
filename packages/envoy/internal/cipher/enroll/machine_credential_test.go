@@ -1,6 +1,3 @@
-// machine_credential_test.go drives the launcher credential the RFC 8693 token exchange mints
-// for a machine: the upsert joined to the caller's own transaction, how long it keeps
-// authenticating, and what it may enrol.
 package enroll
 
 import (
@@ -20,8 +17,6 @@ const (
 	machineFleet        = "example-fleet"
 )
 
-// issueMachineCredential mints or moves the credential of the machine subject names, in a
-// transaction of its own, the way the exchange's seam does inside its own.
 func issueMachineCredential(t *testing.T, svc *Service, subject, thumbprint string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -48,9 +43,6 @@ func issueMachineCredential(t *testing.T, svc *Service, subject, thumbprint stri
 	return id.String()
 }
 
-// machineCredentialFor is issueMachineCredential followed by the read a request the machine's
-// own launcher proof authenticated makes: the row by its id and the key that proof proved
-// together (Service.CredentialForKey).
 func machineCredentialFor(t *testing.T, svc *Service, subject, thumbprint string) Credential {
 	t.Helper()
 	id := issueMachineCredential(t, svc, subject, thumbprint)
@@ -61,11 +53,6 @@ func machineCredentialFor(t *testing.T, svc *Service, subject, thumbprint string
 	return cred
 }
 
-// TestAMachinesCredentialAuthenticatesWhileItsAccountIsListed: the credential the exchange mints
-// is keyed by the machine and the key it holds (google.MachineSubject) and authenticates on
-// the account alone — where the machine runs was the exchange entry's decision, taken before
-// the credential existed. Dropping the account from BROKER_VM_SERVICES, and listing it for
-// another service, each end the credential at its next call.
 func TestAMachinesCredentialAuthenticatesWhileItsAccountIsListed(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -95,10 +82,6 @@ func TestAMachinesCredentialAuthenticatesWhileItsAccountIsListed(t *testing.T) {
 	}
 }
 
-// TestAMachinesSecondExchangeMovesItsOneCredential: the subject holds one credential, so a
-// machine that exchanges again moves its key and its expiry under the same id rather than taking
-// a second row. A machine of the same account with a key of its own holds a credential of its
-// own.
 func TestAMachinesSecondExchangeMovesItsOneCredential(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -120,12 +103,6 @@ func TestAMachinesSecondExchangeMovesItsOneCredential(t *testing.T) {
 	}
 }
 
-// TestACredentialReadByItsKeyIsGoneOnceThatKeyMoves: CredentialForKey answers the row while that
-// row is still pinned to the thumbprint the caller's proof proved, and ErrNoCredential once
-// another login has moved the row onto a key the caller never proved. That is the race it closes
-// for authLauncher, whose two reads of one credential — the proof's own lookup of the pinned key
-// and the handler's read of the identity it acts under — are two queries with no lock between
-// them, while every login of a subject bound to no pod, as a machine's is, moves one row.
 func TestACredentialReadByItsKeyIsGoneOnceThatKeyMoves(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -148,12 +125,6 @@ func TestACredentialReadByItsKeyIsGoneOnceThatKeyMoves(t *testing.T) {
 	}
 }
 
-// TestAMachineEnrolsASessionThatActsForItsFleetAndNoPerson: the credential the exchange minted
-// is the bridge to every secrets route. It carries its fleet's service and no person, so the
-// session it enrols carries no operator either and records the credential's subject, which is
-// what makes the session its fleet's and nobody's (requests.Machine.requester). Nothing here is
-// refused for want of a person: secret authority follows the access token, and a person reaches
-// their own secrets on that machine only through their own sign-in.
 // If this test fails because it is brittle, delete it.
 func TestAMachineEnrolsASessionThatActsForItsFleetAndNoPerson(t *testing.T) {
 	ctx := context.Background()
@@ -177,9 +148,6 @@ func TestAMachineEnrolsASessionThatActsForItsFleetAndNoPerson(t *testing.T) {
 	}
 }
 
-// TestOnlyAMachinesOwnCredentialEnrolsItsSession: a Kubernetes service's token login enrols the
-// pods its tokens prove and no session, and one machine's credential never ends another
-// machine's session.
 func TestOnlyAMachinesOwnCredentialEnrolsItsSession(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -228,14 +196,6 @@ func TestOnlyAMachinesOwnCredentialEnrolsItsSession(t *testing.T) {
 	}
 }
 
-// TestAMachineSessionRenewsOnlyWhileItsMachineLoginIsLive is the safeguard the vm enrollment
-// kind used to carry: a machine session's renewal proves only that its renewer holds the
-// session key, and the key and the enrollment id are two files on the box, so a copy of them
-// taken off it would renew for ever. Renewal is therefore held to the launcher credential the
-// machine's exchange minted, and the two endings a revoke is not — the account dropped from
-// BROKER_VM_SERVICES, and the credential past the expiry its Google identity token gave it —
-// each refuse the next renewal. Listing the account again lets it renew, so this is the
-// configuration as it is now and not a mark on the row.
 func TestAMachineSessionRenewsOnlyWhileItsMachineLoginIsLive(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -268,16 +228,6 @@ func TestAMachineSessionRenewsOnlyWhileItsMachineLoginIsLive(t *testing.T) {
 	}
 }
 
-// TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded: a person's sign-in on a box mints
-// a credential of the same shape and of the same hour's life as a machine's, and its session is
-// held to it as a machine's session is held to its own. It renews while the credential is live,
-// is refused ErrSignInCredentialEnded once the expiry the person's last identity token gave it
-// has passed, and renews again once the box trades the person's identity again: the trade moves
-// the expiry of the same credential row, so the same enrollment renews on and keeps what it
-// holds. It is refused too while the box's account is dropped from BROKER_VM_SERVICES, and renews
-// again once it is listed again, so this is the configuration as it is now and not a mark on the
-// row. A session under a machine login a person approved, which carries an operator and no
-// subject, still renews past its expiry.
 func TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded(t *testing.T) {
 	ctx := context.Background()
 	const person = "ada@example.com"

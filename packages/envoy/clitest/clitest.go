@@ -1,137 +1,3 @@
-// Package clitest checks a command line's built binary against the rules each command line with
-// commands keeps once it is on cobra: help on every command, a usage error that exits 2 and asks
-// no server anything, flags read after a positional, and completion scripts each shell reads. It
-// drives the binary only through its command line, so it checks any build, of any framework, in
-// any module: a conversion runs it against the build before the conversion, where it must fail,
-// and against its own, where it must pass.
-//
-// It uses only this module and the standard library, so importing it adds no module
-// dependency.
-// It is public, rather than under internal/, so another module of this repository (the daemon's,
-// through its replace of this one) can import it.
-//
-// # The runs
-//
-// Conformance runs the binary, which bin names by a path (made absolute before the first run) or
-// by a name on PATH, many times, one run after another and never two at once. Each run:
-//
-//   - has an environment of PATH (the test process's), HOME and TMPDIR (two directories of the
-//     test's own), then Case.Env, a later entry winning over an earlier one of the same name.
-//     Nothing else of the test process's environment reaches the binary, so a setting in the
-//     shell that runs the tests cannot point the binary at a server the recorder does not see;
-//   - runs in HOME and reads an empty standard input;
-//   - is, on a Unix system, a process group of its own, which ends when every process of the
-//     group has exited, the processes the binary leaves behind included. Elsewhere it ends when
-//     the binary's own process exits, and a process it leaves behind is not waited for;
-//   - writes its standard output and standard error to files in a third directory of the test's
-//     own, which are read once the run has ended, so a process of its group that holds them past
-//     the binary's exit delays the read and fails nothing. Elsewhere than on a Unix system, what a
-//     process the binary leaves behind writes after the binary's exit is not read;
-//   - is killed and reported when it has not ended within a minute, with every process of its
-//     group;
-//   - counts its output as standard output and standard error together, except where a check
-//     below names standard output alone;
-//   - is the only run a contact with the recorder is counted against when the contact came while
-//     it ran. A contact is a request the server read, or a connection made to the recorder, which
-//     is counted when the server takes it, so a TLS client counts though it sends no request the
-//     server reads. Once the run has ended, the harness connects to the recorder itself and waits
-//     until the server takes that connection: the server takes connections in the order they
-//     came, so every one made during the run has been counted by then. A request the server reads
-//     only after that, on a connection the run made, is listed against a later run.
-//
-// Where a check names a command, it is its words after the binary's name, as Case lists it:
-// "config check" is the words {"config", "check"}.
-//
-// # The checks
-//
-// Each kind of check is a subtest of the test Conformance is given, named as below, and each
-// failure names the run (the binary's name and its arguments) and what it printed.
-//
-// A usage error, as the checks below use the words, refuses one word: it exits 2; its output
-// names that word; its output holds no line that starts "panic: " or "fatal error: ", with which
-// the Go runtime starts its report when it ends a program, also with exit 2; and it makes no
-// contact with Case.Server.
-//
-// help: `bin -h`, `bin --help` and `bin help` exit 0 and print something. For each command of
-// Case.Commands, `bin <command> -h`, `bin <command> --help` and `bin help <command>` exit 0 and
-// print the command's words, as a usage line does ("Usage: bin config check [flags]"), and print
-// other than `bin help` does: a command's help that is the root's help, which names every
-// command, fails. For each command of Case.Hidden, `bin help <command>` does the same. A hidden
-// command gets no -h or --help run, since a command that hands its words to another program, such
-// as a wrapper of git, hands those flags on too.
-//
-// flag-after-positional: for each command of Case.Commands, `bin <command> clitest-positional
-// --help` exits 0 and prints exactly what `bin <command> --help` prints, standard output and
-// standard error alike. A command that stops reading flags at its first positional, as Go's flag
-// package does, runs with --help as an argument instead.
-//
-// unknown-flag: `bin --clitest-unknown-flag`, and for each command of Case.Commands `bin <command>
-// --clitest-unknown-flag`, is a usage error that refuses the flag.
-//
-// usage-error: `bin completion clitest-unknown-shell` and `bin help clitest-unknown-topic` are
-// each a usage error that refuses the shell or the topic. cobra's own commands answer both with
-// help and exit 0: completion has no Run, so Command.execute returns flag.ErrHelp, and help prints
-// the root's help when Find resolves no topic, which a root with an Args of its own makes it do
-// without an error.
-//
-// typo: each command of either list, with one letter of its last word changed, is a usage error
-// that refuses the typed word. For a command of Case.Commands, a line of the output is also that
-// last word alone or the command's words alone, white space around it aside: cobra's suggestion
-// ("Did you mean this?" and then one name a line). A hidden command is not checked for that line,
-// since cobra suggests no hidden command. The changed letter is the last ASCII letter of the word
-// that can become x, q or z, tried in that order, without naming another listed command of the
-// same group, or at the top cobra's own help, completion, __complete and __completeNoDesc: "alpha"
-// is typed "alphx", and "config check" is typed "config checx". A command whose last word holds
-// no such letter fails.
-//
-// completion: one subtest for each of bash, zsh, fish and powershell, named for the shell.
-// `bin completion <shell>` exits 0 and prints more than nothing on standard output, and the shell
-// reads that output without running it: `bash -n`, `zsh -n` and `fish --no-execute` on a file
-// holding it. The reader gets the environment and the directory a run gets and, on a Unix system,
-// a process group of its own, as a run does: what it printed is read once that group has ended,
-// and a process of the group still running at the bound fails the check. bash must be on PATH,
-// and its absence fails the check. zsh and fish are read only where they are on PATH, and their
-// absence is logged; no reader is run for powershell. Each check is needed: `bash -n` reads an
-// empty script as a valid one.
-//
-// complete: `bin __complete` with one empty argument lists on standard output, one name a line
-// before its tab, every top-level command of Case.Commands and none of Case.Hidden, and `bin
-// __complete <group>` with an empty argument after the group does the same for each group of
-// Case.Commands. For each command of Case.Commands, `bin __complete <its group> <the first three
-// letters of its last word>` lists that word (the whole word where it is shorter). Each exits 0.
-// A command hidden under a hidden group is not read here, since nothing lists its group.
-//
-// # The Case
-//
-// Conformance refuses a Case it cannot check whole before it runs anything, and says why: one
-// that lists no command (there is nothing to check, which is UNKNOWN and no pass), one with no
-// Server or with no value of Env that holds Server's host and port (no contact could be counted,
-// also UNKNOWN), a command of Case.Commands whose group is not in Case.Commands, a hidden command
-// whose group is in neither list, a command listed twice, a command with no words, and a word
-// that is empty, starts with "-" or holds white space.
-//
-// # What it does not check
-//
-// Whether the program imports cobra, what its commands do with their arguments and their exit
-// codes, the shape of its command tree, and every call of it that its callers make: each
-// conversion's own tests hold those.
-//
-// # A cobra root that passes
-//
-// The root sets SilenceUsage and SilenceErrors, prints the error Execute returns, and exits 2 on
-// a usage error and on a flag error (SetFlagErrorFunc wraps it in the program's own usage error).
-// cobra answers an unknown word under a command with no Run of its own with that command's help
-// and exit 0 (Command.execute returns flag.ErrHelp for a command that is not Runnable), and its
-// root suggests a command only when the root has no Args of its own. So the root and each group
-// take an Args that refuses a word naming none of their commands with a usage error naming the
-// word and adding cmd.SuggestionsFor's names in cobra's format, and a Run that prints their help.
-// They also set SuggestionsMinimumDistance to 2: cobra's default of 2 is applied only by its own
-// unexported findSuggestions, so SuggestionsFor on a command that leaves the field 0 suggests only
-// the names that begin with the typed word. A command only a program runs sets Hidden. After
-// root.InitDefaultCompletionCmd(), cobra's completion command takes the same Args and Run as a
-// group, so a shell it does not know is a usage error; and help takes an Args that refuses a topic
-// Find does not resolve to a command (the help command root.InitDefaultHelpCmd() makes, or one
-// root.SetHelpCommand sets). fakeRoot in this package's tests is such a root.
 package clitest
 
 import (
@@ -152,13 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Case is a command line's commands and how its binary reaches a server, as Conformance checks
-// them.
 type Case struct {
 	Commands [][]string
 	Hidden   [][]string
@@ -167,10 +30,6 @@ type Case struct {
 }
 
 const runTimeout = time.Minute
-
-var runClock clock.Timeouts = clock.Real()
-
-var groupWaitBegins func(cmd *exec.Cmd)
 
 const (
 	positional   = "clitest-positional"
@@ -181,8 +40,6 @@ const (
 
 var syntaxCheck = map[string]string{"bash": "-n", "zsh": "-n", "fish": "--no-execute"}
 
-// Conformance checks the binary bin, a path or a name on PATH, against c, as the package
-// documentation says.
 func Conformance(t *testing.T, bin string, c Case) {
 	t.Helper()
 	if err := c.validate(); err != nil {
@@ -384,7 +241,7 @@ func (h *harness) readScript(t *testing.T, shell string, r result) {
 	if err != nil {
 		t.Fatalf("no file for the output of %s %s could be made: %v", shell, flag, err)
 	}
-	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := h.command(ctx, reader, flag, script)
 	inOwnGroup(cmd)
@@ -505,7 +362,7 @@ func (h *harness) run(args ...string) result {
 		r.failed = fmt.Sprintf("no file for its output could be made: %v: UNKNOWN", err)
 		return r
 	}
-	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	requests, connections := h.server.marks()
 	cmd := h.command(ctx, h.bin, args...)
@@ -513,9 +370,6 @@ func (h *harness) run(args ...string) result {
 	cmd.Stdout, cmd.Stderr = stdout.file, stderr.file
 	err := cmd.Run()
 	exited := ctx.Err() == nil
-	if cmd.Process != nil && groupWaitBegins != nil {
-		groupWaitBegins(cmd)
-	}
 	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
 	r.stdout, errStdout = stdout.read()
 	r.stderr, errStderr = stderr.read()
@@ -666,21 +520,14 @@ func with(command []string, more ...string) []string {
 	return slices.Concat(command, more)
 }
 
-// Recorder is an HTTP server that answers every request 404 and records it, and counts every
-// connection made to it, for a binary's Case.Env to point each address it calls at, so
-// Conformance counts what a run asked.
 type Recorder struct {
-	server                    *httptest.Server
-	mu                        sync.Mutex
-	requests                  []string
-	connections               []string
-	taken                     chan struct{}
-	beforeTake                func()
-	beforeRecord, afterRecord func(request string)
-	waiting                   func()
+	server      *httptest.Server
+	mu          sync.Mutex
+	requests    []string
+	connections []string
+	taken       chan struct{}
 }
 
-// NewRecorder starts a Recorder on a port the kernel chooses, at the loopback address testport.ListenLoopback picks (one of 127.0.0.0/8 other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), closed when the test ends.
 func NewRecorder(t testing.TB) *Recorder {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -700,29 +547,14 @@ func NewRecorder(t testing.TB) *Recorder {
 func (r *Recorder) record(w http.ResponseWriter, req *http.Request) {
 	request := req.Method + " " + req.URL.RequestURI()
 	r.mu.Lock()
-	if before := r.beforeRecord; before != nil {
-		r.mu.Unlock()
-		before(request)
-		r.mu.Lock()
-	}
 	r.requests = append(r.requests, request)
-	after := r.afterRecord
 	r.mu.Unlock()
-	if after != nil {
-		after(request)
-	}
 	http.Error(w, "clitest: the recorder serves nothing", http.StatusNotFound)
 }
 
 func (r *Recorder) connState(c net.Conn, state http.ConnState) {
 	if state != http.StateNew {
 		return
-	}
-	r.mu.Lock()
-	hold := r.beforeTake
-	r.mu.Unlock()
-	if hold != nil {
-		hold()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -752,11 +584,8 @@ func (r *Recorder) contactsSince(ctx context.Context, requests, connections int)
 			r.connections = slices.Delete(r.connections, connections+i, connections+i+1)
 			return slices.Clone(r.requests[requests:]), len(r.connections) - connections, nil
 		}
-		taken, waiting := r.taken, r.waiting
+		taken := r.taken
 		r.mu.Unlock()
-		if waiting != nil {
-			waiting()
-		}
 		select {
 		case <-taken:
 			r.mu.Lock()
@@ -769,11 +598,8 @@ func (r *Recorder) contactsSince(ctx context.Context, requests, connections int)
 
 func (r *Recorder) address() string { return r.server.Listener.Addr().String() }
 
-// URL is the recorder's base URL, http://<its loopback address>:<port>.
 func (r *Recorder) URL() string { return r.server.URL }
 
-// Requests is each request the recorder has answered, in the order they came, as their method and
-// path with its query: "GET /v1/settings".
 func (r *Recorder) Requests() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

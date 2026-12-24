@@ -13,9 +13,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -138,7 +138,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	consumers := observeConsumers(t, listenerURI)
 	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
-	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{relayReplyReceived} })
+	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
 
@@ -164,7 +164,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	forged := inbox + "." + s1.id + "." + token
 	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s; s1 forges %s", ownFrame.msg.Reply, heldFrame.msg.Reply, forged)
 
-	one.reply(heldFrame, relayReplyDone)
+	one.reply(heldFrame, bus.RelayReplyDone)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the server to refuse s1's done on "+heldFrame.msg.Reply, func() ([]string, bool) {
 		refusals := s1.refusals()
@@ -181,7 +181,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		}
 		return refusals, false
 	})
-	one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, relayReplyDone)
+	one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, bus.RelayReplyDone)
 	refusedLine := []string{`"msg":"` + relayRefusedReplyLine + `"`, `"session_id":"` + s2.id + `"`, `"reply_session_id":"` + s1.id + `"`}
 	testwait.Until(t, "the listener to log that it refused s1's done on "+forged, func() (string, bool) {
 		output := listener.Output.String()
@@ -206,7 +206,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
 	again := two.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{again}, held)
-	two.reply(again, relayReplyDone)
+	two.reply(again, bus.RelayReplyDone)
 	awaitAcked(t, consumers, s2.id, heldFrame.seq)
 
 	if got := s1.refusals(); !slices.Equal(got, []string{heldFrame.msg.Reply}) {
@@ -288,7 +288,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_one." + token, Data: []byte(word)})
 	}
 
-	words := []string{relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak}
+	words := []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak}
 	for _, word := range words {
 		forge(word)
 	}
@@ -319,7 +319,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	}
 
 	fake.Advance(relayRefusedReplyLogEvery + time.Second)
-	forge(relayReplyDone)
+	forge(bus.RelayReplyDone)
 	lines := refusals()
 	if len(lines) != 2 {
 		t.Fatalf("the relay logged %d refusals once a minute had passed, want 2:\n%s", len(lines), logs.String())
@@ -333,7 +333,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 		t.Fatal("the logged refusal moved the frame")
 	}
 
-	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two." + token, Data: []byte(relayReplyDone)})
+	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two." + token, Data: []byte(bus.RelayReplyDone)})
 	if acker.acks.Load() != 1 || relays.frames[token] != nil || run.outstanding[token] != nil || !run.answered.Load() {
 		t.Fatalf("the frame's own session's done: %d acks, frame still awaited %t, run answered %t; want one ack and the frame ended",
 			acker.acks.Load(), relays.frames[token] != nil, run.answered.Load())
@@ -351,7 +351,7 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 
-	for _, word := range []string{relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak} {
+	for _, word := range []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak} {
 		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two.x." + token, Data: []byte(word)})
 	}
 	if acker.acks.Load()+acker.inProgress.Load()+acker.naks.Load() != 0 {
@@ -365,7 +365,7 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 		t.Fatalf("replies on ses_two.x.<token> took the refusal line:\n%s", logs.String())
 	}
 
-	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_three." + token, Data: []byte(relayReplyDone)})
+	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_three." + token, Data: []byte(bus.RelayReplyDone)})
 	var refusals []string
 	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
 		if strings.Contains(line, relayRefusedReplyLine) {
@@ -398,7 +398,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		return acker
 	}
 	nak := func(relays *sessionRelays, sessionID, token string) {
-		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(relayReplyNak)})
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(bus.RelayReplyNak)})
 	}
 
 	t.Run("a slow re-mark does not block another session's receipt", func(t *testing.T) {
@@ -421,7 +421,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		testwait.Receive(t, "the gap re-mark to start", started)
 		done := make(chan struct{})
 		go func() {
-			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(relayReplyDone)})
+			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(bus.RelayReplyDone)})
 			close(done)
 		}()
 		testwait.Receive(t, "the other session's receipt to finish while the re-mark is held", done)
@@ -531,7 +531,7 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 		relays.framesMu.Unlock()
 	}
 	nak := func(token string) {
-		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(relayReplyNak)})
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(bus.RelayReplyNak)})
 	}
 	frameFor("TOKENOFTHEFIRSTREMARKFRAME01")
 	frameFor("TOKENOFTHESECONDREMARKFRAME1")

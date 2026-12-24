@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/give_back_panic_test.go
-// A give-back runs on a goroutine of its own, where net/http recovers no panic: one that panics
-// leaves its value to lapse, logged, and the give-back goes on.
 package requests
 
 import (

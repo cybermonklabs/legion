@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// TestPodAudiencesIsEachAudienceOnce: PodAudiences answers BROKER_K8S_OIDC_AUDIENCE's audiences,
-// then BROKER_EXCHANGE_K8S_AUDIENCE's where it is set and not among them, so a TokenReview of a
-// pod's token names each audience the broker takes it for, once.
 func TestPodAudiencesIsEachAudienceOnce(t *testing.T) {
 	for _, row := range []struct {
 		name   string

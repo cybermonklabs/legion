@@ -71,6 +71,11 @@ function fetchOut(query: Query): Promise<unknown> | undefined {
   return query.state.fetchStatus === "idle" ? undefined : query.promise;
 }
 
+export function readOut(client: QueryClient, queryKey: QueryKey): Promise<unknown> | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  return query === undefined ? undefined : fetchOut(query);
+}
+
 function answersAFetch(event: QueryCacheNotifyEvent): boolean {
   if (event.type === "removed") return true;
   if (event.type !== "updated") return false;

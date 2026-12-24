@@ -1,24 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/enroll.go
-// The `enroll-pod` subcommand: enrol one pod session at a local broker exactly as the Legion
-// daemon enrols a worker pod, so the airlock's local stack has a session to ask for secrets
-// with.
-//
-// Two calls. A service login, POST /v1/launcher-credentials/token, carrying the registrar
-// account's projected ServiceAccount token (the stack's dev-oidc-issuer writes one) and a
-// request object signed by a key this process makes, which wins a launcher credential no person
-// approves. Then POST /v1/enrollments of kind "pod", authenticated with a launcher proof signed
-// by that same key, carrying the pod's own UID, its projected token and the thumbprint of the
-// key the session will sign with.
-//
-// Why here rather than in a command of its own: both calls are three lines each over
-// internal/cipher/record and internal/cipher/proof, which this module already holds, and this
-// command is already the local stack's one Go helper - the stands, the front and the enrolment
-// are one binary the stack builds once. packages/daemon makes the same two calls in its
-// cipher client, but that is another Go module and this one cannot import it.
-//
-// It makes no key for the session: `agent-secrets keygen` does that, and this takes the
-// thumbprint it printed, so the private key stays in the key directory agent-secrets reads and
-// never passes through this process.
 package main
 
 import (

@@ -18,7 +18,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check and Biome over the whole tree), `build` of the targets the change reaches, and the reached fast tests, lint targets among them (ShellCheck over every shell file, `//.github/scripts:shellcheck_tree`), in the `test-arm64`, `test-x86_64` and `test-browser` legs.
   `ci-ok` passes only where each of them passed, and `.github/workflows/private-names.yaml` scans the head apart.
   The slow and external tests your change reaches run in the merge group or the train, so a failure of one shows there: run them yourself before you push, with the commands of the jobs that run them; `pr-left-out.json` in a run's `ci-targets` artifact lists them.
-  [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
+  The gate's decisions are in `.github/scripts/ci-targets/gate.py`.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
@@ -33,9 +33,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_tree` refuses a ShellCheck error in any shell file; ShellCheck runs once for each file, so a change runs it again only on the shell files it adds or edits.
   The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request's run that checks its head runs it, and every merge group and train.
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `build` on a pull request whose gate decided `check`, in the first leg of `test-arm64` on a merge group, train or daily run and a dispatch naming that job, and in the `targets` job on a release or other named dispatch.
+  New runnable Bazel tests must be `small` with effective timeout `short`, no deadline above 60 seconds, and at most one shard.
+  A test that runs a fast check from `tests/models/manifest.json` may use `moderate` with a deadline at or below 300 seconds when the manifest gives that check no more than five minutes.
+  The graph check compares `bazel/test-size-exceptions.tsv` with the Bazel declarations and the change base.
+  Remove or lower exceptions when tests get smaller.
+  To move or split an exception, name the removed base row in the fifth column, `from`.
+  Each replacement must stay within that row's limits.
+  The graph check also refuses increases in the four CI timeout values in `.bazelrc`.
+  To check locally, run `LEGION_BASE_SHA=<commit> bazel/test-inventory.sh`.
+  Without a base the check still verifies the head, but cannot tell whether an exception grew.
   `pr-title` runs the quality report on a pull request, a draft too, unless the repository variable `QUALITY_REPORT` is `off`, as it is; the report never fails the job, and after the run `.github/workflows/quality-report-post.yaml` posts it as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
-  [The lint notes](.github/ci-notes/ci-job-lint.md#lint-that-decides) say which lint decides a pull request.
 
 - While `main`'s rules hold a `merge_queue` rule, an approved pull request is enqueued at the back of the merge queue once each required check of its head has passed, whatever its labels, and never with GitHub's jump option (`jump: true` on `enqueuePullRequest`).
   GitHub refuses to enqueue a head whose required check has not passed.

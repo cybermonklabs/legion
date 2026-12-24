@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -52,15 +52,6 @@ func answerWithAct(login string, selected []string, act *model.ActorAct) model.A
 	return model.AskAnswer{User: login, Selected: selected, At: time.Now().UTC(), Act: act}
 }
 
-// An answer an agent made for its person to a block the approved version held carries the approval
-// as any answer does, whatever its act holds: the answers write one version, which changes only
-// the server-owned attributes of the ask blocks a version keeps (keptAskState), never the answers'
-// words, and R10's case carries the approval the person gave to it, naming that change alone. That
-// holds for an act holding the person scope alone, for one holding approve, and for a narrow
-// agent's answer beside the person's own, so no act's scopes decide anything here
-// (TestCarryVerdictOverTheApprovedAndTheNewVersion, api's
-// TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent); they decide the carry of an answer to a
-// block added since the approval (TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt).
 // If this test fails because it is brittle, delete it.
 func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 	t.Parallel()
@@ -138,14 +129,6 @@ func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, an
 
 const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 
-// An agent adds an ask block to a document after the person approved it, and the person answers
-// it: that answer is the whole change since the version they approved, so the version it settles
-// into carries their approval (answerCase, LEGION-573), naming the answer as that change, and they
-// are not asked to approve again what they just decided. The version the agent's addition wrote
-// carries nothing, since nobody had answered the block. The answer carries the approval only where
-// the person could have approved with it: at a browser, or by an agent under an act holding the
-// approve scope. An agent's answer under the person scope alone, and another person's answer,
-// carry nothing.
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 	t.Parallel()

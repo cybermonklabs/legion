@@ -53,63 +53,80 @@ var wantFaults = map[string]string{
 	"restore-without-raise":         "epochNeverRepeatsOrFalls",
 }
 
-// Not parallel: each fault's subtest moves the working directory into the fault's copy
-// (t.Chdir), since modelreplay.Quint takes its repository root from the working directory, and
-// a test that changes it cannot run beside another test.
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
+	t.Parallel()
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
+	quint := modelreplay.Quint(t)
 	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelSeeds, modelTraces, modelSteps)
 
 	if !t.Run("the model as it stands", func(t *testing.T) {
-		checkTheModel(t, modelreplay.Quint(t), entry.Main)
+		checkTheModel(t, quint, entry.Main)
 	}) {
 		return
 	}
 
 	for _, fault := range entry.Faults {
 		t.Run(fault.Name, func(t *testing.T) {
+			t.Parallel()
 			copied := copyModel(t, root, entry)
 			apply := exec.CommandContext(t.Context(), "git", "apply", "-p1", filepath.FromSlash(fault.Patch))
 			apply.Dir = copied
 			if out, err := apply.CombinedOutput(); err != nil {
 				t.Fatalf("git apply -p1 %s: %v\n%s", fault.Patch, err, out)
 			}
-			t.Chdir(copied)
-			breaks(t, modelreplay.Quint(t), entry.Main, fault.Violates)
+			breaks(t, quint.WithModelRoot(copied), entry.Main, fault.Violates)
 		})
 	}
 }
 
 func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
+	type seedCoverage struct {
+		reached        map[string]int
+		traces, states int
+	}
+	results := make([]seedCoverage, len(modelSeeds))
+	if !t.Run("seeds", func(t *testing.T) {
+		for i, seed := range modelSeeds {
+			t.Run(seed, func(t *testing.T) {
+				t.Parallel()
+				r := &results[i]
+				r.reached = make(map[string]int)
+				for _, trace := range quint.Run(t, runOptions(main, seed)) {
+					r.traces++
+					decoded := decodeTrace(t, trace)
+					for i, state := range decoded {
+						r.states++
+						for _, property := range modelProperties {
+							if broken := property.check(state.modelState); broken != "" {
+								t.Errorf("%s, state %d (%s): %s breaks: %s", trace.Name, state.index, state.action, property.name, broken)
+							}
+						}
+						for _, witness := range modelWitnesses {
+							if witness.reached(state.modelState) {
+								r.reached[witness.name]++
+							}
+						}
+						if i > 0 {
+							if err := checkStep(decoded[i-1], state, r.reached); err != nil {
+								t.Errorf("%s, state %d (%s): %v", trace.Name, state.index, state.action, err)
+							}
+						}
+					}
+				}
+			})
+		}
+	}) {
+		return
+	}
 	reached := map[string]int{}
 	var traces, states int
-	for _, seed := range modelSeeds {
-		for _, trace := range quint.Run(t, runOptions(main, seed)) {
-			traces++
-			decoded := decodeTrace(t, trace)
-			for i, state := range decoded {
-				states++
-				for _, property := range modelProperties {
-					if broken := property.check(state.modelState); broken != "" {
-						t.Errorf("seed %s, %s, state %d (%s): %s breaks: %s", seed, trace.Name, state.index, state.action, property.name, broken)
-					}
-				}
-				for _, witness := range modelWitnesses {
-					if witness.reached(state.modelState) {
-						reached[witness.name]++
-					}
-				}
-				if i > 0 {
-					if err := checkStep(decoded[i-1], state, reached); err != nil {
-						t.Errorf("seed %s, %s, state %d (%s): %v", seed, trace.Name, state.index, state.action, err)
-					}
-				}
-			}
+	for _, r := range results {
+		traces += r.traces
+		states += r.states
+		for k, n := range r.reached {
+			reached[k] += n
 		}
-	}
-	if t.Failed() {
-		return
 	}
 	names := make([]string, 0, len(modelProperties))
 	for _, property := range modelProperties {
@@ -570,36 +587,27 @@ func repositoryRoot(t *testing.T) string {
 func copyModel(t *testing.T, root string, entry modelEntry) string {
 	t.Helper()
 	copied := t.TempDir()
-	paths := []string{".bazelversion", entry.Dir}
-	if os.Getenv("QUINT_ROW") == "" && os.Getenv("QUINT_EVALUATOR_ROW") == "" {
-		paths = append(paths, ".github/ci-tools.yaml")
-	}
-	for _, path := range paths {
-		from := filepath.Join(root, filepath.FromSlash(path))
-		err := filepath.WalkDir(from, func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(root, name)
-			if err != nil {
-				return err
-			}
-			to := filepath.Join(copied, rel)
-			if d.IsDir() {
-				return os.MkdirAll(to, 0o755)
-			}
-			data, err := os.ReadFile(name)
-			if err != nil {
-				return err
-			}
-			if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-				return err
-			}
-			return os.WriteFile(to, data, 0o644)
-		})
+	from := filepath.Join(root, filepath.FromSlash(entry.Dir))
+	err := filepath.WalkDir(from, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatalf("copy %s: %v", path, err)
+			return err
 		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(copied, rel)
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(to, data, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("copy %s: %v", entry.Dir, err)
 	}
 	return copied
 }

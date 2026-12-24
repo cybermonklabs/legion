@@ -1,7 +1,3 @@
-// groups_test.go holds every decision site of the request machine for a secret a Google group
-// owns: a member decides, lists and revokes, a non-member and an outsider do none of them, and a
-// grant of the group's secret is re-checked at each release and reuse, so a stale group ends it
-// and a decider the group no longer lists is refused with one log line.
 package requests
 
 import (
@@ -101,7 +97,7 @@ func newGroupFixture(t *testing.T) *groupFixture {
 // ask is Create of names on enr, signed with key.
 func (f *groupFixture) ask(t *testing.T, enr string, key *ecdsa.PrivateKey, names ...string) Request {
 	t.Helper()
-	req, err := f.m.Create(context.Background(), enr, signRequest(t, f.m, key, "team work", names...), "")
+	req, err := f.m.Create(context.Background(), fixturePrincipal(t, f.m, enr), signRequest(t, f.m, key, "team work", names...), "")
 	if err != nil {
 		t.Fatalf("Create(%v): %v", names, err)
 	}

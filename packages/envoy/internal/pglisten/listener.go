@@ -1,5 +1,3 @@
-// Package pglisten receives PostgreSQL notifications. A [Listener] holds one LISTEN connection
-// and redials after failures. A [Hub] shares one Listener across subscribers.
 package pglisten
 
 import (
@@ -13,31 +11,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const (
-	// DefaultListenIdle is how long a listener goes without a proven round trip - the LISTEN that
-	// opened its connection, a notification, a ping - before it pings that connection. A
-	// connection that went half-open (a dropped NAT entry, a failover that left the socket up)
-	// delivers nothing and reports no error; only a round trip finds it.
-	DefaultListenIdle = 30 * time.Second
-	// DefaultPingTimeout bounds that ping, the LISTEN statement on a new connection, and the
-	// close of a connection the listener gives up.
+	DefaultListenIdle  = 30 * time.Second
 	DefaultPingTimeout = 5 * time.Second
-	// DefaultDialTimeout bounds each dial, Dial's own statements on the new connection included,
-	// such as the shared hub's naming of its connection (store.Pool.Dedicated). pgx bounds a
-	// connect alone, at two minutes (pgxpool's ConnectTimeout); a statement on a connection that
-	// went half-open after its connect waits until the operating system gives the socket up. A
-	// minute leaves a slow connect to a loaded database room to finish.
 	DefaultDialTimeout = time.Minute
 	backoffFirst       = time.Second
 	backoffMax         = 30 * time.Second
 )
 
-// Listener holds one LISTEN connection of its own (LEGION-690): it dials, listens on Channels,
-// reports each notification, pings the connection when it is idle, and redials on any error. Run
-// is the whole of it, and nothing is opened until it is called.
 type Listener struct {
 	Owner       string
 	Dial        func(ctx context.Context) (*pgx.Conn, error)
@@ -51,12 +35,6 @@ type Listener struct {
 	Clock       clock.Clock
 }
 
-// Run blocks until ctx ends, then closes its connection and returns. Each time a connection
-// fails, or a dial or its LISTEN does, it closes that connection, logs why, waits the backoff for
-// the number of failures in a row (a connection that got as far as its LISTEN starts the count
-// again), and dials again. A notification sent while it had no connection is not reported: a
-// caller that cannot afford that window catches up in OnConnected, which runs after every
-// successful LISTEN, the first one included.
 func (l *Listener) Run(ctx context.Context) {
 	failures := 0
 	for {
@@ -188,10 +166,6 @@ func (l *Listener) backoffFor(attempt int) time.Duration {
 	return l.Backoff(attempt)
 }
 
-// RedialBackoff is the default wait before the attempt-th redial in a row (from 1): a second,
-// doubling to thirty, plus up to half of that again, so the tasks of a rolling deploy that lost
-// one database together do not redial it in step. A caller that retries a read of its own on the
-// same terms uses it too (the delivery hub's catch-up).
 func RedialBackoff(attempt int) time.Duration {
 	wait := backoffFirst
 	for n := 1; n < attempt && wait < backoffMax; n++ {

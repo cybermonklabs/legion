@@ -14,11 +14,6 @@ import (
 
 const spanGrace = time.Second
 
-// Bound is one bound an internal testwait package handed to a wait. End is the moment it ends, and
-// its caller supplies it. With Span true, a caller's own span (Bounded), the watch's cleanup
-// diagnoses a failed test under the bound only where the test had not failed before the span was
-// taken and the cleanup runs within spanGrace of End. With Span false (a deadline bound), neither
-// check applies.
 type Bound struct {
 	Function       string
 	EndDescription string
@@ -58,29 +53,6 @@ type watcher struct {
 
 var watchers sync.Map
 
-// Watch records a bound handed to a wait, and skips a deadline bound with the end of one it holds
-// (deadlineEnds). A passing test has no stack read: only its cleanup, when failed, selects the
-// latest bound that ended. A span taken after t.Error is skipped, so an earlier assertion cannot
-// label a later held negative check as the cause. Watch asks Failed only for a span whose lifetime
-// is not explicit. A watcher marked afterBody keeps no span and arms no deadline timer.
-// A deadline bound counts as completed for another test once its timer, armed here on the bound's
-// own clock, has run. The test's own cleanup compares its dates and records it whether it failed
-// or not. A deadline bound that began on a synctest bubble's clock is neither counted nor recorded
-// (inBubble). A bound handed to a watcher whose cleanup has run is dropped (finish).
-//
-// The watch's cleanup is one of the test's cleanups, which run last in, first out: one registered
-// before the test's first bound runs after it. A failure such a cleanup makes is outside the
-// watch, which prints no dump of the bounds taken before it, since Go's testing has no hook that
-// runs after every cleanup. A deadline bound such a cleanup takes, where the lifetime has printed
-// nothing, makes a watcher of its own, which watches it.
-//
-// A testing.TB whose Cleanup runs its function inside the call is not supported: Watch holds the
-// watcher's lock while registering its cleanup. A testing.TB whose cleanups run after its test has
-// ended, such as roomLoadFixtureTB or sharedTB, has its finish run when its own cleanups run.
-//
-// A timer armed in a bubble is stopped only by a finish that runs in that bubble, as the cleanups
-// of Envoy's Bubble and every synctest.Test inner test do. A lifetime's bounds must not be taken
-// inside a bubble it does not run in: stopping a bubble's timer from outside it is fatal.
 func Watch(t testing.TB, bound Bound) {
 	w := watcherOf(t)
 	defer w.mu.Unlock()

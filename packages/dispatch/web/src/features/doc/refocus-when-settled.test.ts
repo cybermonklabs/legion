@@ -410,6 +410,49 @@ test("a press held across a scroll answering a growth above the document leaves 
   }
 });
 
+test("a press that drags the page back to where the page's own place-keeping left it before the press ends the landing", async () => {
+  const page = pageScroll();
+  const drawn = drawnRoot();
+  moveTheScroll(drawn.element, 900);
+  await turn();
+  const landing = page.to(1_000);
+  let focused = 0;
+  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
+  try {
+    await landing;
+    await finishCorrectionScroll();
+    document.body.dispatchEvent(eventOf({ pointerType: "mouse", type: "pointerdown" }));
+    await page.to(900);
+    drawn.grow(300);
+    await nextFrame();
+
+    expect(focused).toBe(0);
+  } finally {
+    document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    stop();
+  }
+});
+
+test("a press that drags the reading column sideways ends the landing", async () => {
+  const { column, drawn } = readingColumn();
+  let focused = 0;
+  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
+  try {
+    await finishCorrectionScroll();
+    document.body.dispatchEvent(eventOf({ pointerType: "mouse", type: "pointerdown" }));
+    column.scrollLeft = 40;
+    await toldTheListeners();
+    drawn.grow(300);
+    await nextFrame();
+
+    expect(focused).toBe(0);
+  } finally {
+    document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    stop();
+    column.remove();
+  }
+});
+
 test("the reading column's own placement leaves the watch watching", async () => {
   const { column, drawn, heading } = readingColumn();
   let focused = 0;

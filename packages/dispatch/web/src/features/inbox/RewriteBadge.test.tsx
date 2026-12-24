@@ -1,7 +1,12 @@
 import { expect, mock, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 
+import { disarm } from "../../__tests__/armed-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { RewriteBadge, RewriteBadgeSizes } from "./RewriteBadge";
 
 test("a rewrite that runs reads Rewriting…, which is no control", () => {
@@ -80,6 +85,54 @@ test("a surface with no key for the original names none in the tooltip", () => {
   }
 });
 
+test("a rewrite that kept what its instructions asked to change names the rule in its tooltip", () => {
+  const reason = "A rewrite keeps each option's label.";
+  const view = render(
+    <RewriteBadge
+      onToggle={() => {}}
+      rewrite={{ reason, state: "rewritten" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge.textContent).toBe("Rewritten");
+    expect(badge).toHaveAttribute("title", `${reason} Show the original wording (w)`);
+    view.rerender(
+      <RewriteBadge
+        onToggle={() => {}}
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal
+        toggleKey="w"
+      />
+    );
+    expect(screen.getByRole("button", { name: "Original" })).toHaveAttribute(
+      "title",
+      `${reason} Show the rewrite (w)`
+    );
+  } finally {
+    view.unmount();
+  }
+  const page = render(
+    <NoTooltips>
+      <RewriteBadge
+        onToggle={() => {}}
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal={false}
+        toggleKey="w"
+      />
+    </NoTooltips>
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge).not.toHaveAttribute("title");
+    expect(badge).toHaveAccessibleDescription(`${reason} Show the original wording (w)`);
+  } finally {
+    page.unmount();
+  }
+});
+
 test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and tries again", async () => {
   const user = userEvent.setup();
   const onRetry = mock(() => {});
@@ -102,6 +155,64 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
     expect(onRetry).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
+  }
+});
+
+test("a failed rewrite of the person's instructions offers them again to change in place of Try again", async () => {
+  const user = userEvent.setup();
+  const onRetry = mock(() => {});
+  const reason = "A rewrite keeps each option's label. Option 1 has the label “Go” in the rewrite.";
+  const view = render(
+    <RewriteBadge
+      onRetry={onRetry}
+      onToggle={() => {}}
+      rewrite={{ instructions: "Rename the option Go to Ship.", reason, state: "failed" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewrite failed" });
+    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
+    await user.click(badge);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Rewrite failed hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  function Header() {
+    const [running, setRunning] = useState(false);
+    return (
+      <main>
+        <a href="#asker">Implementer</a>
+        <RewriteBadge
+          onRetry={() => setRunning(true)}
+          onToggle={() => {}}
+          rewrite={{ reason: "The rewrite changed an option's label.", state: "failed" }}
+          running={running}
+          showingOriginal={false}
+          toggleKey="w"
+        />
+      </main>
+    );
+  }
+  const view = render(<Header />);
+  try {
+    const retry = screen.getByRole("button", { name: "Rewrite failed" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(retry).not.toBeInTheDocument();
+    expect(screen.getByRole("status").textContent).toBe("Rewriting…");
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Implementer" }));
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
   }
 });
 

@@ -1,13 +1,3 @@
-// packages/envoy/internal/cipher/proxy/dial_log_test.go
-//
-// What the proxy writes down about where it went. Until these rows the proxy logged one line for
-// each call to a bound host and one for each refusal, and nothing at all for a tunnel it opened or
-// a dial that failed: a command could hold a tunnel to any address the rules say nothing about and
-// leave no trace of it, so an operator asking afterwards "did any session reach that address"
-// could not answer from the log.
-//
-// Each row drives the real proxy through the rig of proxy_test.go and reads the records the
-// proxy's own logger wrote, as the call and refusal rows do.
 package proxy
 
 import (

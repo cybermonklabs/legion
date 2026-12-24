@@ -11,8 +11,6 @@ import (
 
 const frameHeader = 4
 
-// FrameTooLargeError is a frame whose header names more bytes than its reader's or writer's limit.
-// Its payload was not read.
 type FrameTooLargeError struct {
 	Size  int
 	Limit int
@@ -22,8 +20,6 @@ func (e FrameTooLargeError) Error() string {
 	return fmt.Sprintf("a frame of %d bytes is past its limit of %d", e.Size, e.Limit)
 }
 
-// WriteFrame writes payload as one frame, refusing a payload past limit before it writes any of
-// it.
 func WriteFrame(w io.Writer, payload []byte, limit int) error {
 	if len(payload) > limit {
 		return FrameTooLargeError{Size: len(payload), Limit: limit}
@@ -41,9 +37,6 @@ func WriteFrame(w io.Writer, payload []byte, limit int) error {
 	return err
 }
 
-// ReadFrame reads one frame of at most limit bytes. A frame whose header names more is a
-// FrameTooLargeError, and nothing past its header is read. A stream that ends inside a frame is
-// io.ErrUnexpectedEOF, and one that ends before it is io.EOF.
 func ReadFrame(r io.Reader, limit int) ([]byte, error) {
 	var header [frameHeader]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {

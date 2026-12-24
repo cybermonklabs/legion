@@ -5,6 +5,7 @@ import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
 import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
 import {
   type ListedReplies,
@@ -198,7 +199,7 @@ export function IssueComposer({
     const watched = sentHere.held();
     return () => watched !== undefined && sentHere.held() === watched;
   };
-  const cameFrom = useRef<HTMLElement | null>(null);
+  const cameFrom = useFocusOrigin("latest");
   const [givenBack, setGivenBack] = useState<{ mayFocus?: () => boolean }>();
   useLayoutEffect(() => {
     const element = section.current;
@@ -218,8 +219,8 @@ export function IssueComposer({
   }, [shown]);
   useEffect(() => {
     if (givenBack === undefined) return;
-    const from = cameFrom.current;
-    cameFrom.current = null;
+    const from = cameFrom.from.current;
+    cameFrom.from.current = null;
     if (givenBack.mayFocus?.() === false) return;
     const back =
       from?.isConnected === true && from.closest("[hidden]") === null
@@ -228,7 +229,7 @@ export function IssueComposer({
             (row) => row.closest(`aside[${DETAILS_ATTRIBUTE}]`) === null
           );
     back?.focus({ preventScroll: true });
-  }, [givenBack]);
+  }, [cameFrom, givenBack]);
   if (writer === undefined) return null;
   const place: LinePlace = {
     atRest: !viewOn && !documentOpen,
@@ -246,11 +247,7 @@ export function IssueComposer({
       {...{ [FOOT_BOX_ATTRIBUTE]: "" }}
       hidden={!shown}
       onClickCapture={watchFromAct}
-      onFocus={(event) => {
-        const from = event.relatedTarget;
-        if (!(from instanceof HTMLElement) || event.currentTarget.contains(from)) return;
-        cameFrom.current = from;
-      }}
+      onFocus={cameFrom.onFocus}
       onKeyDownCapture={watchFromAct}
       ref={section}
       {...authorText}
@@ -403,7 +400,7 @@ function WriteLine({
       kind={writesKinds ? writer.kind : "comment"}
       listed={targets?.entries}
       mutationKey={writer.sendKey}
-      onClose={place.giveBack}
+      onClose={() => place.giveBack()}
       onKindChange={(next) => {
         if (next === "ask" || next === "comment") writer.setKind(next);
         return undefined;

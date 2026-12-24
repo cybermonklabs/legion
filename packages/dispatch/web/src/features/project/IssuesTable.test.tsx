@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -7,27 +8,43 @@ import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
+import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  ApiError,
+  api,
+  issuePatchRequest,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+} from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
-import { pressMadeIn } from "../../components/focus-place";
+import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { useTableLayout } from "../../components/table-layout";
+import { newSendKey } from "../../lib/send-key";
+import { runningAgent } from "../credentials/agent-fixture";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import {
+  SEND_DEADLINE_MS,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
@@ -1291,6 +1308,88 @@ test("leaving the table clears what the bar says it will act on", async () => {
   expect(readSelectedIssues()).toEqual([]);
 });
 
+test("Rename epic hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const saved = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => saved.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  restores.push(() => patch.mockRestore(), stopFixup);
+  const rows = [
+    issue("CORE-1", { labels: ["epic"], title: "Platform" }),
+    issue("CORE-2", { parent: "CORE-1" }),
+  ];
+  table(rows, "?group=epic", { inMain: true });
+  const actions = await screen.findByRole("button", { name: "Epic actions ▾" });
+  await user.click(actions);
+  await user.click(screen.getByRole("button", { name: "Rename" }));
+  const dialog = await screen.findByRole("dialog", { name: "Rename the epic" });
+  const name = within(dialog).getByRole("textbox", { name: "Name" });
+  await user.clear(name);
+  await user.type(name, "Payments");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(patch).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(actions);
+
+  const notifications = holdNotifications();
+  try {
+    rows[0] = issue("CORE-1", { labels: ["epic"], title: "Payments" });
+    await act(async () => saved.resolve({ ...savedIssue("CORE-1"), ...rows[0] }));
+    await afterFrameAndTasks();
+    notifications.tell();
+    await screen.findByRole("link", { name: "CORE-1 · Payments" });
+  } finally {
+    notifications.tell();
+  }
+  await afterFrameAndTasks();
+  expect(actions).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Epic actions ▾" }));
+});
+
+test("Rename epic submitted in its dialog hands the focus on when its write lands past the press's bound", async () => {
+  jest.useFakeTimers();
+  try {
+    const saved = Promise.withResolvers<Issue>();
+    const patch = answerIssuePatches().mockImplementation(() => saved.promise);
+    const stopFixup = emulateChromiumFocusFixup();
+    restores.push(() => patch.mockRestore(), stopFixup);
+    const rows = [
+      issue("CORE-1", { labels: ["epic"], title: "Platform" }),
+      issue("CORE-2", { parent: "CORE-1" }),
+    ];
+    table(rows, "?group=epic", { inMain: true });
+    const user = userOnFakeClock();
+    await tick(100);
+    const actions = screen.getByRole("button", { name: "Epic actions ▾" });
+    act(() => actions.focus());
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("button", { name: "Rename" }).focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Rename the epic" });
+    const name = within(dialog).getByRole("textbox", { name: "Name" });
+    act(() => name.focus());
+    await user.clear(name);
+    await user.type(name, "Payments");
+    await user.keyboard("{Enter}");
+    expect(patch).toHaveBeenCalledWith("CORE-1", { title: "Payments" }, expect.anything());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(actions);
+    await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS + 10_000, 5_000);
+    rows[0] = issue("CORE-1", { labels: ["epic"], title: "Payments" });
+    await act(async () => saved.resolve({ ...savedIssue("CORE-1"), ...rows[0] }));
+    await tick(2_000);
+    expect(screen.getByRole("link", { name: "CORE-1 · Payments" })).toBeInTheDocument();
+    expect(actions).not.toBeInTheDocument();
+    expect(
+      document.activeElement === screen.getByRole("button", { name: "Epic actions ▾" }),
+      `Focus was ${focusedName()}`
+    ).toBe(true);
+  } finally {
+    realClock();
+  }
+});
+
 test("the status bar has no Done cell while closed issues are unloaded", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1")]);
@@ -1481,21 +1580,61 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
+test("an open Unclaimed filter follows claim and registry heartbeats in either order", async () => {
+  const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000;
+  const live = runningAgent({ session_id: "session-one", last_seen: lastSeen });
+  const claimed = issue("CORE-1", {
+    claim: { actor: { kind: "session", id: live.session_id }, at: "2026-09-24T06:00:00Z" },
+    claim_liveness: {
+      holder_state: "live",
+      last_seen: new Date(lastSeen).toISOString(),
+      takeable_at: null,
+    },
+  });
+  const unclaimed = issue("CORE-2");
+  const { client, registry } = table([claimed, unclaimed], "?unclaimed=1", {
+    agents: Promise.resolve([live]),
+  });
+  const claimedRow = () => screen.queryByRole("row", { name: "CORE-1 Work CORE-1" });
+  await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  await waitFor(() => expect(registry).toHaveBeenCalled());
+  expect(claimedRow()).toBeNull();
+
+  registry.mockImplementation(statesOf([{ ...live, state: "unresponsive" }]));
+  await act(() => client.refetchQueries({ queryKey: ["agent-states"] }));
+  await waitFor(() => expect(claimedRow()).not.toBeNull());
+
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      {
+        ...claimed,
+        claim_liveness: {
+          holder_state: "live",
+          last_seen: new Date().toISOString(),
+          takeable_at: null,
+        },
+      },
+      unclaimed,
+    ]);
+  });
+  await waitFor(() => expect(claimedRow()).toBeNull());
+});
+
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const hidden: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-hidden", origin: { session_title: "Hidden holder" } },
     at: "2026-09-10T00:00:00Z",
   };
-  table([issue("CORE-1"), issue("CORE-2", { claim: gone })], "", { agents: registry.promise });
+  table([issue("CORE-1"), issue("CORE-2", { claim: hidden })], "", { agents: registry.promise });
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
   const claims = () => optionNames(screen.getByRole("listbox", { name: "Claimed by options" }));
   expect(claims()).toHaveLength(3);
   expect(claims().filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 1 issue"]);
   registry.resolve([]);
-  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 2 issues"));
+  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 1 issue"));
 });
 
 async function headerOptions(user: UserEvent, header: string): Promise<string[]> {
@@ -1574,14 +1713,14 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
-  const gone: IssueSummary["claim"] = {
-    actor: { kind: "session", id: "session-gone", origin: { session_title: "Gone holder" } },
+  const quiet: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-quiet", origin: { session_title: "Quiet holder" } },
     at: "2026-09-10T00:00:00Z",
   };
   table(
     [
       issue("CORE-1", { assignee: "alice", priority: 1 }),
-      issue("CORE-2", { assignee: "bob", claim: gone, priority: 2 }),
+      issue("CORE-2", { assignee: "bob", claim: quiet, priority: 2 }),
     ],
     "?unclaimed=1",
     { agents: registry.promise }
@@ -1592,7 +1731,7 @@ test("with Nobody or lapsed picked, no header filter draws a count while the age
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name).not.toMatch(/, \d+ issues?$/);
   }
-  registry.resolve([]);
+  registry.resolve([runningAgent({ session_id: "session-quiet", state: "unresponsive" })]);
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
@@ -2537,6 +2676,102 @@ test("a row's Start next stays held until the list read again takes it away, and
   expect(screen.getByTestId("issues-table-scroll")).not.toHaveFocus();
 });
 
+test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
+  const send = spyOn(api, "send")
+    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
+    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+  restores.push(() => send.mockRestore());
+  const { listing } = table(
+    [
+      issue("CORE-1", { labels: ["legion"], rank: "B" }),
+      issue("CORE-2", { labels: ["legion"], rank: "C" }),
+    ],
+    "",
+    { inMain: true }
+  );
+  const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  const startNext = within(row).getByRole("button", { name: "Start next" });
+  const reread = Promise.withResolvers<IssueSummary[]>();
+  const reads = listing.mock.calls.length;
+  listing.mockImplementation(() => reread.promise);
+  jest.useFakeTimers();
+  try {
+    const user = userOnFakeClock();
+    act(() => startNext.focus());
+    await user.keyboard("{Enter}");
+    await tick(1_000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(listing.mock.calls.length).toBeGreaterThan(reads);
+    expect(startNext).toHaveFocus();
+
+    await tick(REQUEST_DEADLINE_MS);
+    expect(startNext, "Start next is still held past the request deadline").not.toHaveAttribute(
+      "aria-disabled"
+    );
+    expect(startNext).toHaveFocus();
+
+    await tick(10_000);
+    await act(async () =>
+      reread.resolve([
+        issue("CORE-1", { labels: ["legion"], rank: "B" }),
+        issue("CORE-2", { labels: ["legion"], rank: "A" }),
+      ])
+    );
+    await tick(100);
+    const moved = screen.getByRole("row", { name: "CORE-2 Work CORE-2" });
+    expect(within(moved).queryByRole("button", { name: "Start next" })).toBeNull();
+    expect(
+      document.activeElement ===
+        within(moved).getByRole("button", { name: pickNamed("Priority of CORE-2") }),
+      `Focus was ${focusedName()}`
+    ).toBe(true);
+  } finally {
+    realClock();
+  }
+});
+
+test("a row's Start next refused after an unanswered attempt stays held while the list read again is out, and is free once it answers", async () => {
+  const user = userEvent.setup();
+  const send = spyOn(api, "send")
+    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
+    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+  restores.push(() => send.mockRestore());
+  const { listing } = table([
+    issue("CORE-1", { labels: ["legion"], rank: "B" }),
+    issue("CORE-2", { labels: ["legion"], rank: "C" }),
+  ]);
+  const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  const startNext = within(row).getByRole("button", { name: "Start next" });
+  const reread = Promise.withResolvers<IssueSummary[]>();
+  const reads = listing.mock.calls.length;
+  listing.mockImplementation(() => reread.promise);
+  act(() => startNext.focus());
+  await user.keyboard("{Enter}");
+  expect((await screen.findByRole("alert", {}, { timeout: 5_000 })).textContent).toContain(
+    "Rank refused"
+  );
+  await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(startNext, "Start next was let go while the list read again is out").toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+
+  await act(async () =>
+    reread.resolve([
+      issue("CORE-1", { labels: ["legion"], rank: "B" }),
+      issue("CORE-2", { labels: ["legion"], rank: "C" }),
+    ])
+  );
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).getByRole("button", {
+        name: "Start next",
+      })
+    ).not.toHaveAttribute("aria-disabled")
+  );
+});
+
 test("a row's Start next that Dispatch refuses is free again before the list read again answers", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(
@@ -2835,6 +3070,104 @@ test("the List sorts an inherited P0 with its own P0s, above P2", async () => {
   await screen.findByRole("row", { name: "ACME-2 Work ACME-2" });
   expect(listedKeys(), "List sorted by Priority").toEqual(["ACME-1", "ACME-2", "ACME-3"]);
 });
+
+function sizeVirtualRows(linePx = 64): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() {
+      return this.dataset.index === undefined ? (descriptor?.get?.call(this) ?? 0) : linePx;
+    },
+  });
+  restores.push(() => {
+    if (descriptor) Object.defineProperty(HTMLElement.prototype, "offsetHeight", descriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+  });
+}
+
+function scrollListBoxTo(box: HTMLElement, top: number): void {
+  act(() => {
+    box.scrollTop = top;
+    box.dispatchEvent(new Event("scroll"));
+  });
+}
+
+const sortedPicks = (["Unset", "P3"] as const).flatMap((picked) =>
+  (
+    [
+      ["lands with Dispatch's answer", "answer"],
+      ["lands with no answer, drawn by the read the landing starts", "unanswered"],
+      ["may have been made, drawn by the read after it", "stopped"],
+    ] as const
+  ).map(([words, ending]) => [picked, words, ending] as const)
+);
+
+test.each(sortedPicks)(
+  "in the List sorted by priority, a pick of %s on the first row that %s hands the focus to that row's own Priority trigger past the drawn window",
+  async (picked, _ending, ending) => {
+    sizeVirtualRows();
+    jest.useFakeTimers();
+    try {
+      const save = Promise.withResolvers<Issue>();
+      const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+      const patchIssue = answerIssuePatches().mockImplementation(() =>
+        ending === "stopped" ? Promise.reject(down) : save.promise
+      );
+      restores.push(() => patchIssue.mockRestore());
+      const rows = [
+        issue("CORE-1", { priority: 1 }),
+        ...Array.from({ length: 40 }, (_, index) => issue(`CORE-${index + 2}`, { priority: 2 })),
+      ];
+      const { client } = table(rows, "?sort=priority,key", { inMain: true });
+      const user = userOnFakeClock();
+      await tick(100);
+      const box = tableBox();
+      if (box === null) throw new Error("The List drew no box for its rows");
+      Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
+      const scrolledTo: number[] = [];
+      const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
+        (options?: ScrollToOptions | number, y?: number) => {
+          const top = typeof options === "number" ? y : options?.top;
+          if (top !== undefined) scrolledTo.push(top);
+        }
+      );
+      restores.push(() => scrollToSpy.mockRestore());
+      expect(listedKeys()[0]).toBe("CORE-1");
+      const priority = (key: string) =>
+        within(screen.getByRole("row", { name: `${key} Work ${key}` })).getByRole("button", {
+          name: pickNamed(`Priority of ${key}`),
+        });
+      act(() => priority("CORE-1").focus());
+      await user.keyboard("{Enter}");
+      await user.keyboard(picked);
+      await user.keyboard("{Enter}");
+      const level = picked === "Unset" ? null : 3;
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
+      rows[0] = issue("CORE-1", level === null ? {} : { priority: level });
+      if (ending === "stopped") {
+        await stopTheLateWrite(client);
+      } else {
+        await tick(2_000);
+        await act(async () => {
+          if (ending === "answer") {
+            save.resolve({ ...savedIssue("CORE-1"), priority: level, resolved_priority: level });
+          } else save.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }));
+        });
+        await tick(1_000);
+      }
+      expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
+      const end = rows.length * 64 - 600;
+      scrollListBoxTo(box, end);
+      await tick(100);
+      expect(document.activeElement === priority("CORE-1"), `Focus was ${focusedName()}`).toBe(
+        true
+      );
+      expect(scrolledTo.at(-1)).toBe(end);
+    } finally {
+      realClock();
+    }
+  }
+);
 
 // If this test fails because it is brittle, delete it.
 test("a scoped table lists the issues the server answers for the priority, over every project, its first page while its whole read is out", async () => {
@@ -4216,6 +4549,116 @@ async function startNextInSteps(count: number, stepMs: number): Promise<string> 
 
 test("the bar's Start next over three issues at 25 s a step lands on the mark of the row marked last", async () => {
   expect(await startNextInSteps(3, 25_000)).toBe("Select CORE-7");
+});
+
+async function startNextOfOneSlowWrite(
+  meanwhile: (client: QueryClient) => void = () => undefined
+): Promise<{ readonly after: boolean; readonly before: boolean; readonly landed: string }> {
+  const { answer, client } = await queuedWithBar(1);
+  jest.useFakeTimers();
+  try {
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(50_000);
+    meanwhile(client);
+    await tick(9_000);
+    const before = pressArmed();
+    await tick(2_000);
+    const after = pressArmed();
+    await tick(9_000);
+    await answer(0);
+    await tick(2_000);
+    expect(screen.queryByRole("toolbar", { name: "Selected issues" })).toBeNull();
+    return { after, before, landed: focusedName() };
+  } finally {
+    realClock();
+  }
+}
+
+test("the bar's Start next whose one write takes 70 s keeps its press until that write lands, and its landing hands the focus on", async () => {
+  expect(await startNextOfOneSlowWrite()).toEqual({
+    after: true,
+    before: true,
+    landed: "Select CORE-5",
+  });
+});
+
+test("another write of the page's while the bar's Start next is out does not move its press's life, so its landing still hands the focus on", async () => {
+  const otherWrite = (client: QueryClient) =>
+    void writesOf(client)
+      .run({
+        detail: null,
+        key: newSendKey(),
+        kind: plainWrite,
+        label: "Update CORE-1 from elsewhere",
+        presentation: "indicator",
+        request: issuePatchRequest("CORE-1", { title: "Elsewhere" }),
+        target: "issue:CORE-1",
+      })
+      .catch(() => undefined);
+  expect(await startNextOfOneSlowWrite(otherWrite)).toEqual({
+    after: true,
+    before: true,
+    landed: "Select CORE-5",
+  });
+});
+
+test("guard: a row's mark clicked as the bar's Start next's first step is answered is not kept live by its second step's write, so a live update that takes that row away leaves the focus on the body", async () => {
+  const answers: ((saved: Issue) => void)[] = [];
+  const send = spyOn(api, "send").mockImplementation(() => {
+    const answer = Promise.withResolvers<Issue>();
+    answers.push(answer.resolve);
+    return answer.promise as never;
+  });
+  restores.push(() => send.mockRestore());
+  const rows = ["CORE-1", "CORE-2", "CORE-3", "CORE-4"].map((key, index) =>
+    issue(key, { labels: ["legion"], rank: String(index).padStart(3, "0") })
+  );
+  const { client, listing } = table(rows, "", { inMain: true });
+  await screen.findByRole("row", { name: "CORE-4 Work CORE-4" });
+  const marking = userEvent.setup();
+  for (const key of ["CORE-3", "CORE-4"])
+    await marking.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
+  const mark = screen.getByRole("checkbox", { name: "Select CORE-1" });
+  act(() =>
+    within(screen.getByRole("toolbar", { name: "Selected issues" }))
+      .getByRole("button", { name: /^Start next$/ })
+      .focus()
+  );
+  jest.useFakeTimers();
+  try {
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(0);
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      mark.focus();
+      mark.click();
+      answers[0]?.(savedIssue("CORE-4"));
+    });
+    const clicked = causedByReader(mark);
+    const sent = send.mock.calls.length;
+    await tick(0);
+    await tick(0);
+    const after = { armed: pressArmed(), markLossIsTheReaders: causedByReader(mark) };
+    listing.mockImplementation(async () => rows.filter((row) => row.key !== "CORE-1"));
+    await act(async () => void client.invalidateQueries({ queryKey: ["issues"] }));
+    await tick(0);
+    await tick(0);
+    expect({
+      after,
+      clicked,
+      focus: focusedName(),
+      markDrawn: mark.isConnected,
+      sent,
+    }).toEqual({
+      after: { armed: false, markLossIsTheReaders: false },
+      clicked: true,
+      focus: "the body",
+      markDrawn: false,
+      sent: 2,
+    });
+  } finally {
+    realClock();
+  }
 });
 
 describe("selection bar line pointer focus and List keymap", () => {

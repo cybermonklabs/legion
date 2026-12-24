@@ -15,8 +15,8 @@ export function ownerReadKeys(ask: Ask): QueryKey[] {
   return [inboxQuery().queryKey, ...ownerListKeys(ask)];
 }
 
-export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): void {
-  for (const queryKey of ownerReadKeys(ask)) {
-    void queryClient.invalidateQueries({ queryKey });
-  }
+export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): Promise<unknown> {
+  return Promise.all(
+    ownerReadKeys(ask).map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+  );
 }

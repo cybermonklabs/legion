@@ -3,12 +3,10 @@ package session
 import (
 	"time"
 
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// SetupNATS is setupNATS for the package's external tests, so they connect to the package's shared
-// test NATS in an account of their own.
 var SetupNATS = setupNATS
 
 func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {

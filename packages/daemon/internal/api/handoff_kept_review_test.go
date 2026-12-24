@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// keptReviewHolds fails the opened of acme/widgets#42 as a review kept for it whose read failed
-// fails its recording (intake.KeptReviewHold), ahead of the workflow in the fact's transaction.
 type keptReviewHolds struct{}
 
 func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -27,13 +25,6 @@ func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (int
 	return intake.Result{}, nil
 }
 
-// An implementer's completion whose open pull request could not be recorded because a review kept
-// for it could not be read is refused with FACT_APPLY_FAILED, and the refusal names the kept review
-// and its read's error, so the implementer can tell it from a fault of the database. Nothing is
-// recorded.
-//
-// Control: answer the old sentence ("could not apply the open pull request read from GitHub") for
-// every failure, and the refusal names neither the review nor the error.
 func TestHandoffCompleteNamesAKeptReviewThatHeldBackItsPullRequest(t *testing.T) {
 	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{keptReviewHolds{}}, o.Handlers...) })

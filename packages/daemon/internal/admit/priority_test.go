@@ -16,16 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// priorityEngine is the real workflow engine these tests apply their facts through, which sees
-// every fact before admission, as the daemon's own chain does.
 func priorityEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
-// A root admission records and a child its tree records each take the issue's own Dispatch
-// priority from the event that first shows it, so the record carries the priority from its
-// first write.
 func TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -46,9 +41,6 @@ func TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent(t *testing.
 	}
 }
 
-// The boot listing carries each issue's priority too: an unrecorded root it admits is recorded
-// with its priority, and a recorded root whose priority changed while the daemon was away takes
-// the new one from a listing newer than its record.
 func TestTheBootListingRecordsTheIssuesPriority(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -69,8 +61,6 @@ func TestTheBootListingRecordsTheIssuesPriority(t *testing.T) {
 	}
 }
 
-// A lingering root a person sets back to todo is re-admitted as a new generation that takes the
-// priority its todo shows, as it takes the todo's rank.
 func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -80,8 +70,6 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
 		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
-	// The root closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the todo re-admits it as today.
 	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
@@ -92,12 +80,6 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	}
 }
 
-// A priority change in Dispatch moves the issue in the waiting line at the daemon's next read of
-// it, with no other action. Two roots wait under a full cap in board order; a P1 set on the one
-// ranked lower puts it first at the pass the event runs, and taking the priority off puts it back
-// behind its neighbour. Every entry here is a root that never ran, so the move is read inside one
-// part of the line. The priority is P1 and not P0, which starts outside the cap rather than
-// waiting first in the line (TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn).
 func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

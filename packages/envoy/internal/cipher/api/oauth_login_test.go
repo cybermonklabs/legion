@@ -1,7 +1,3 @@
-// oauth_login_test.go drives a person's machine login as an OAuth device grant against the real
-// broker (ciphertest.Rig): a golang.org/x/oauth2 client with a DPoP transport signed by the
-// machine's key asks for a device code, the person decides it through the routes Dispatch relays
-// to, and the machine's token poll and refreshes carry its launcher credential.
 package api_test
 
 import (
@@ -29,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deviceMachine is one machine logging in: its key, the OAuth client it logs in with, and the
-// context that client's requests carry the key's proofs in.
 type deviceMachine struct {
 	rig    *ciphertest.Rig
 	key    *ecdsa.PrivateKey
@@ -55,7 +49,6 @@ func newDeviceMachine(t *testing.T, rig *ciphertest.Rig) *deviceMachine {
 	}
 }
 
-// thumbprint is the machine key's RFC 7638 thumbprint: its request object's iss.
 func (m *deviceMachine) thumbprint(t *testing.T) string {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&m.key.PublicKey)
@@ -65,18 +58,15 @@ func (m *deviceMachine) thumbprint(t *testing.T) string {
 	return jkt
 }
 
-// request signs the machine's login request object naming loginHint and service.
 func (m *deviceMachine) request(t *testing.T, loginHint, service string) string {
 	t.Helper()
 	return signMachineLoginRequest(t, m.key, m.rig.URL, loginHint, "example-host-devbox", service)
 }
 
-// authorize asks for a device code with request and dpopJKT.
 func (m *deviceMachine) authorize(request, dpopJKT string) (*oauth2.DeviceAuthResponse, error) {
 	return m.config.DeviceAuth(m.ctx, oauth2.SetAuthURLParam("request", request), oauth2.SetAuthURLParam("dpop_jkt", dpopJKT))
 }
 
-// login asks for a device code for a person's machine as the rig's operator.
 func (m *deviceMachine) login(t *testing.T) *oauth2.DeviceAuthResponse {
 	t.Helper()
 	da, err := m.authorize(m.request(t, m.rig.Operator, ""), m.thumbprint(t))
@@ -86,19 +76,8 @@ func (m *deviceMachine) login(t *testing.T) *oauth2.DeviceAuthResponse {
 	return da
 }
 
-// firstPollWait is how long x/oauth2 waits before its first device-code poll at the shortest
-// interval it takes, one second (da.Interval = 1): DeviceAccessToken bounds its polls by the
-// code's advertised expiry and sends its first only on the first tick of the interval, so a code
-// advertised to live no longer than that tick failed every poll, as a real client's would. redeem
-// sends its one request without waiting the tick, and holds it to the same deadline
-// (da.Expiry.Add(-firstPollWait)), so such a code still fails.
 const firstPollWait = time.Second
 
-// redeem sends one device-code token request for da on the machine's own *http.Client (its DPoP
-// transport, and an edge machine's throughBalancer) to its config's token URL, a replica's or the
-// edge's where at or newEdgeMachine moved it, and answers what the broker said. It sends nothing
-// past the code's advertised expiry less firstPollWait, and answers an error naming that expiry
-// once it has passed.
 func (m *deviceMachine) redeem(t *testing.T, da *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
 	t.Helper()
 	ctx := context.WithValue(testwait.Context(t), oauth2.HTTPClient, m.ctx.Value(oauth2.HTTPClient))
@@ -115,9 +94,6 @@ func (m *deviceMachine) redeem(t *testing.T, da *oauth2.DeviceAuthResponse) (*oa
 	return ciphertest.RedeemDeviceCode(ctx, m.config, da)
 }
 
-// poll exchanges an approved device code for its tokens in one request (redeem): every caller
-// decides the code before it polls, so the broker's first answer is its last, and a poll that
-// waited for x/oauth2's ticker would only wait.
 func (m *deviceMachine) poll(t *testing.T, da *oauth2.DeviceAuthResponse) *oauth2.Token {
 	t.Helper()
 	tok, err := m.redeem(t, da)
@@ -127,14 +103,12 @@ func (m *deviceMachine) poll(t *testing.T, da *oauth2.DeviceAuthResponse) *oauth
 	return tok
 }
 
-// refresh refreshes tok, as the helper's token source does once its access token expires.
 func (m *deviceMachine) refresh(tok *oauth2.Token) (*oauth2.Token, error) {
 	stale := *tok
 	stale.Expiry = time.Now().Add(-time.Minute)
 	return m.config.TokenSource(m.ctx, &stale).Token()
 }
 
-// approvedLogin logs a machine in, has the rig's operator approve it, and polls its tokens.
 func approvedLogin(t *testing.T, rig *ciphertest.Rig) (*deviceMachine, *oauth2.Token, string) {
 	t.Helper()
 	m := newDeviceMachine(t, rig)
@@ -147,7 +121,6 @@ func approvedLogin(t *testing.T, rig *ciphertest.Rig) (*deviceMachine, *oauth2.T
 	return m, tok, credentialID
 }
 
-// enrollSession enrolls a session with a launcher proof of the machine's key naming credentialID.
 func enrollSession(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, credentialID string) (int, []byte) {
 	t.Helper()
 	sessionKey := newSigningKey(t)
@@ -164,7 +137,6 @@ func enrollSession(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, cre
 	})
 }
 
-// oauthErrorCode is the OAuth error code a refused x/oauth2 call carries.
 func oauthErrorCode(t *testing.T, err error) (string, string) {
 	t.Helper()
 	var re *oauth2.RetrieveError
@@ -174,14 +146,6 @@ func oauthErrorCode(t *testing.T, err error) (string, string) {
 	return re.ErrorCode, re.ErrorDescription
 }
 
-// TestADispatchSignInIsLookedUpApprovedAndListed: a Dispatch sign-in's lookup answers the scopes
-// it asks for; its person's approval of fewer, here none, mints a credential; the person's
-// machine-login list answers the scopes approved and the reason its request signed; and its lookup
-// once issued still answers the scopes it asked for, since the record keeps them. Its refusals,
-// its tokens, its trades, its refreshes and its revoke are dispatch_signin_test.go's.
-//
-// The named reverts: answer the credential's approved scopes on the issued lookup, and it answers
-// the empty list; store no dispatch_scopes with the record, and both lookups answer null.
 func TestADispatchSignInIsLookedUpApprovedAndListed(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -278,8 +242,6 @@ func TestADeviceLoginIsApprovedThroughDispatchsRoutesAndIssuesACredential(t *tes
 	}
 }
 
-// TestADeviceLoginsCodeIsTypedAsAPersonTypesIt: Dispatch's lookup and approval take the code as a
-// person types it, in lower case with a space for the dash, and find and approve the login.
 func TestADeviceLoginsCodeIsTypedAsAPersonTypesIt(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -405,10 +367,6 @@ func TestARevokedMachineRefusesItsNextCallAndItsRefresh(t *testing.T) {
 	}
 }
 
-// TestReusingARotatedRefreshTokenRevokesTheMachine: a rotated refresh token redeemed after its
-// grace is a copy someone else is using, so the broker revokes the launcher credential its family
-// names, as a revoke does: the key enrolls nothing more, the sessions it enrolled end, and the
-// audit row names the reuse.
 func TestReusingARotatedRefreshTokenRevokesTheMachine(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -443,8 +401,6 @@ func TestReusingARotatedRefreshTokenRevokesTheMachine(t *testing.T) {
 	}
 }
 
-// rewriteTo is a RoundTripper that sends each request to the broker at base, keeping the Host
-// header and the rest of the request, as a proxy in front of the broker forwards it.
 type rewriteTo struct{ base *url.URL }
 
 func (r rewriteTo) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -457,8 +413,6 @@ func (r rewriteTo) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(out)
 }
 
-// refreshAt refreshes tok with a proof of m's key naming target's URL, sent through a proxy to the
-// rig with host as the Host header and headers set.
 func (m *deviceMachine) refreshAt(t *testing.T, tok *oauth2.Token, target, host string, headers map[string]string) (int, string) {
 	t.Helper()
 	base, err := url.Parse(m.rig.URL)
@@ -487,9 +441,6 @@ func (m *deviceMachine) refreshAt(t *testing.T, tok *oauth2.Token, target, host 
 	return resp.StatusCode, body.Error
 }
 
-// TestTheTokenEndpointChecksDPoPAgainstThePublicURL: a token request's DPoP proof names the
-// broker's BROKER_PUBLIC_URL, as every other broker proof does, whatever Host and
-// X-Forwarded-Proto the hop in front of the broker sends.
 func TestTheTokenEndpointChecksDPoPAgainstThePublicURL(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -526,8 +477,6 @@ func TestAnUnrefreshedLoginLapses(t *testing.T) {
 	}
 }
 
-// TestARefreshOfALapsedCredentialIsRefused pins the refresh's liveness check on its own: a
-// credential past its expiry is not revived by a refresh token that has not itself expired.
 func TestARefreshOfALapsedCredentialIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -541,8 +490,6 @@ func TestARefreshOfALapsedCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestADeviceCodeOfARevokedLoginIsRefused pins the device code grant's liveness check: a login
-// revoked between its approval and its poll issues no tokens.
 func TestADeviceCodeOfARevokedLoginIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -576,8 +523,6 @@ func TestADeniedDeviceLoginIsAccessDenied(t *testing.T) {
 	}
 }
 
-// TestADeviceLoginSpendsItsPersonsBucket pins the per-login limit the old route spends: the rig's
-// limits allow five logins per person in a burst, so the sixth naming the same person is 429.
 // If this test fails because it is brittle, delete it.
 func TestADeviceLoginSpendsItsPersonsBucket(t *testing.T) {
 	t.Parallel()
@@ -598,11 +543,6 @@ func TestADeviceLoginSpendsItsPersonsBucket(t *testing.T) {
 	}
 }
 
-// TestDeviceLoginsNeedOnlyTheirTransactionsConnection pins that a device login holds one pooled
-// connection, its provider transaction's, and never waits for a second while it holds it: on a
-// two-connection pool, two logins each holding a transaction and a third waiting for a connection
-// all answer, and /healthz answers while they run. A lock on oauth_device_codes, which each
-// login's transaction writes first, holds both transactions open until both have begun.
 // If this test fails because it is brittle, delete it.
 func TestDeviceLoginsNeedOnlyTheirTransactionsConnection(t *testing.T) {
 	t.Parallel()
@@ -670,8 +610,6 @@ func TestDeviceLoginsNeedOnlyTheirTransactionsConnection(t *testing.T) {
 	}
 }
 
-// lockCredential opens a transaction on its own connection holding credentialID's row lock, as a
-// revoke or a refresh holds it.
 func lockCredential(t *testing.T, rig *ciphertest.Rig, credentialID string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -687,8 +625,6 @@ func lockCredential(t *testing.T, rig *ciphertest.Rig, credentialID string) pgx.
 	return tx
 }
 
-// revokeAsync revokes credentialID as the rig's operator through the route Dispatch relays to,
-// answering its status on the channel.
 func revokeAsync(rig *ciphertest.Rig, credentialID string) <-chan int {
 	done := make(chan int, 1)
 	go func() {
@@ -721,7 +657,6 @@ func refreshAsync(m *deviceMachine, tok *oauth2.Token) <-chan refreshResult {
 	return done
 }
 
-// activeTokens counts the access and refresh tokens still active for credentialID.
 func activeTokens(t *testing.T, rig *ciphertest.Rig, credentialID string) int {
 	t.Helper()
 	var n int
@@ -732,9 +667,6 @@ func activeTokens(t *testing.T, rig *ciphertest.Rig, credentialID string) int {
 	return n
 }
 
-// TestARevokeQueuedBehindARefreshEndsItsNewTokens pins that a refresh holds its credential's row
-// from its liveness check until its new tokens commit: a revoke that arrives in that window waits,
-// then ends the tokens the refresh just issued, so none stays active for the revoked login.
 func TestARevokeQueuedBehindARefreshEndsItsNewTokens(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -763,8 +695,6 @@ func TestARevokeQueuedBehindARefreshEndsItsNewTokens(t *testing.T) {
 	}
 }
 
-// TestARefreshQueuedBehindARevokeIsRefused pins the other order: a refresh that reaches the
-// credential's row after a revoke took it finds the login ended and issues nothing.
 func TestARefreshQueuedBehindARevokeIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -789,9 +719,6 @@ func TestARefreshQueuedBehindARevokeIsRefused(t *testing.T) {
 	}
 }
 
-// TestARetiredMachineLoginKeepsItsSessions: a machine that logs in again retires the login it
-// replaced with that login's own launcher proof. The retired login enrolls nothing more and its
-// refresh is refused, while the session it enrolled stays live and renews with its own key.
 func TestARetiredMachineLoginKeepsItsSessions(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -857,10 +784,6 @@ func TestARetiredMachineLoginKeepsItsSessions(t *testing.T) {
 	}
 }
 
-// TestARetiredLoginsRefreshTokensRevokeNothing: a retired login that has refreshed holds a token
-// family of several rows. Presenting its latest refresh token, or the one it rotated (still inside
-// its grace), after the retire is a plain invalid_grant: the retire deleted the family, so neither
-// presentation reaches the reuse path, the credential is not revoked, and its session stays live.
 func TestARetiredLoginsRefreshTokensRevokeNothing(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

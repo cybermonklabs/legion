@@ -49,26 +49,37 @@ function useFocusOnOpen() {
   return input;
 }
 
-function useSavedEditorHandOff(onEditingChange: (editing: boolean) => void): {
+function useEditorHandOff(
+  onEditingChange: (editing: boolean) => void,
+  onCancel: () => void
+): {
   formRef: Ref<HTMLFormElement>;
+  onCancel: () => void;
   onSaved: () => void;
   opener: Ref<HTMLButtonElement>;
 } {
   const opener = useRef<HTMLButtonElement>(null);
-  const saved = useRef(false);
-  const formLeft = useFormFocusHandOff(() => (saved.current ? opener.current : null));
+  const pressed = useRef(false);
+  const formLeft = useFormFocusHandOff(() => (pressed.current ? opener.current : null));
   const formRef = useCallback(
     (form: HTMLFormElement | null) => {
-      if (form !== null) saved.current = false;
+      if (form !== null) pressed.current = false;
       return formLeft(form);
     },
     [formLeft]
   );
-  const onSaved = () => {
-    saved.current = true;
-    onEditingChange(false);
+  return {
+    formRef,
+    onCancel: () => {
+      pressed.current = true;
+      onCancel();
+    },
+    onSaved: () => {
+      pressed.current = true;
+      onEditingChange(false);
+    },
+    opener,
   };
-  return { formRef, onSaved, opener };
 }
 
 export function IssueRouteForm({
@@ -184,7 +195,7 @@ export function IssueRouteDetails({
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
   const agentText = useAgentText(drafts.route);
-  const handOff = useSavedEditorHandOff(onEditingChange);
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
   const routeSession = sessionOfAddress(drafts.route);
   const routeLabel = `Messages default to ${
     drafts.route === ""
@@ -210,7 +221,12 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onSaved={handOff.onSaved} ref={handOff.formRef} />
+        <IssueRouteForm
+          {...form}
+          onCancel={handOff.onCancel}
+          onSaved={handOff.onSaved}
+          ref={handOff.formRef}
+        />
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
       ) : (
@@ -236,11 +252,12 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
-  const handOff = useSavedEditorHandOff(onEditingChange);
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
   if (editing) {
     return (
       <IssueParentForm
         {...form}
+        onCancel={handOff.onCancel}
         onSaved={handOff.onSaved}
         project={project}
         ref={handOff.formRef}

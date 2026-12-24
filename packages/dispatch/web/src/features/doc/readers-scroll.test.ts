@@ -15,7 +15,7 @@ import {
   THE_READERS_CASES,
 } from "../../__tests__/readers-place-harness";
 import { keepTheReadersPlace, moveTheBox } from "./readers-place";
-import { followThePress, movesTheReader, whatItDoes } from "./readers-scroll";
+import { followThePress, movesTheReader, type WhatItDoes, whatItDoes } from "./readers-scroll";
 
 holdThePagePortForEachRow();
 afterEach(restoreTheBrowser);
@@ -203,6 +203,106 @@ test("a scroll the page itself made while a press is held is not the press's mov
     releaseThePress();
     window.scrollBy = scrollBy;
     if (scrollY !== undefined) Object.defineProperty(window, "scrollY", scrollY);
+  }
+});
+
+interface BoxOnThePage {
+  box: HTMLElement;
+  follow: () => void;
+  read: WhatItDoes[];
+  release: () => void;
+  scrolled: () => void;
+}
+
+function aBoxOnThePage(): BoxOnThePage {
+  const box = document.createElement("div");
+  document.body.append(box);
+  const read: WhatItDoes[] = [];
+  box.addEventListener("scroll", (scroll) => read.push(whatItDoes(scroll)));
+  let stopFollowing: (() => void) | undefined;
+  return {
+    box,
+    follow: () => {
+      stopFollowing = followThePress();
+    },
+    read,
+    release: () => {
+      window.dispatchEvent(new Event("pointerup"));
+      stopFollowing?.();
+      box.remove();
+    },
+    scrolled: () => {
+      box.dispatchEvent(new Event("scroll"));
+    },
+  };
+}
+
+function aBoxThePressFollows(): BoxOnThePage {
+  const page = aBoxOnThePage();
+  page.follow();
+  return page;
+}
+
+test("a scroll the page recorded before a press, whose event comes after the press, is not the press's movement", () => {
+  const { box, read, release, scrolled } = aBoxThePressFollows();
+  try {
+    moveTheBox(box, 60);
+    window.dispatchEvent(pointerdown("mouse"));
+    scrolled();
+
+    expect(read).toEqual(["moves nothing"]);
+  } finally {
+    release();
+  }
+});
+
+test("a press that drags a box back to where the page left it before the press began moves the reader", () => {
+  const { box, read, release, scrolled } = aBoxThePressFollows();
+  try {
+    moveTheBox(box, 120);
+    scrolled();
+    window.dispatchEvent(pointerdown("mouse"));
+    box.scrollTop = 300;
+    scrolled();
+    box.scrollTop = 120;
+    scrolled();
+
+    expect(read).toEqual(["moves nothing", "moves the reader", "moves the reader"]);
+  } finally {
+    release();
+  }
+});
+
+test("a press that drags a box back to where the page left it while no watch stood moves the reader", () => {
+  const { box, follow, read, release, scrolled } = aBoxOnThePage();
+  try {
+    moveTheBox(box, 120);
+    scrolled();
+    box.scrollTop = 300;
+    scrolled();
+    follow();
+    window.dispatchEvent(pointerdown("mouse"));
+    box.scrollTop = 120;
+    scrolled();
+
+    expect(read).toEqual(["moves nothing", "moves nothing", "moves the reader"]);
+  } finally {
+    release();
+  }
+});
+
+test("a press that drags a box sideways on the line the page left it on moves the reader", () => {
+  const { box, read, release, scrolled } = aBoxThePressFollows();
+  try {
+    window.dispatchEvent(pointerdown("mouse"));
+    moveTheBox(box, 60);
+    scrolled();
+    box.scrollLeft = 40;
+    scrolled();
+
+    expect(read).toEqual(["moves nothing", "moves the reader"]);
+  } finally {
+    release();
   }
 });
 

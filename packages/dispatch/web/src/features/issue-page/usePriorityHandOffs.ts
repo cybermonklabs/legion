@@ -4,6 +4,7 @@ import { type RefCallback, type RefObject, useRef } from "react";
 import type { Issue, IssueDetails, UpdateIssueInput } from "../../api/types";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { priorityTriggerName } from "../priorities/IssuePriorityLine";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import type { KeyedPress } from "../writes/useKeyedWrite";
 import { firstUsable } from "./usable-control";
 
@@ -47,6 +48,7 @@ export function usePriorityHandOffs(
     const sameSet = sent !== undefined && sameMembers(sent, own, (x, y) => x === y);
     if (newest === undefined || !sameSet) return false;
     if (newest.state.status === "pending") return true;
+    if (newest.state.status === "error") return endedWithoutVerdict(newest.state.error);
     const answer = newest.state.data as
       | Pick<Issue, "advances" | "advances_revision" | "key">
       | null

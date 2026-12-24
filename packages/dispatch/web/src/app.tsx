@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
+  lazy,
   memo,
   type ReactNode,
   type RefObject,
@@ -24,7 +25,7 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -32,7 +33,8 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff } from "./components/focus-place";
+import { armHandOff, useFocusPlace } from "./components/focus-place";
+import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import {
   type AgentWorkspace,
@@ -102,6 +104,7 @@ import {
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -171,6 +174,39 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
+const noPushUI = () => ({ default: () => null });
+const PushBrowser = lazy(() =>
+  import("./features/push/PushBrowser").then(
+    ({ PushBrowser }) => ({ default: PushBrowser }),
+    noPushUI
+  )
+);
+const CloseFormerPush = lazy(() =>
+  import("./features/push/PushBrowser").then(
+    ({ CloseFormerPush }) => ({ default: CloseFormerPush }),
+    noPushUI
+  )
+);
+
+async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
+  if (!navigator.serviceWorker) return api.logout();
+  let revocation: Promise<{ ok: true }> | undefined;
+  const revoke = () => (revocation ??= api.logout());
+  const deadline = Promise.withResolvers<void>();
+  const timer = setTimeout(deadline.resolve, 5_000);
+  try {
+    return await Promise.race([
+      import("./features/push/browser-push").then(
+        ({ logoutWithPushCleanup }) => logoutWithPushCleanup(login, revoke),
+        revoke
+      ),
+      deadline.promise.then(revoke),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type ScreenHandle = { screen: BrowserScreen };
 
 export const DASHBOARD_ROUTES = createRoutesFromElements(
@@ -235,15 +271,6 @@ function IssuePageFallback(): ReactNode {
   );
 }
 
-/**
- * What the new issue page's frame holds while the page's code loads (R10):
- * the header's two lines, the view row's five controls and the first rows, as boxes with no word
- * in them, so no name of a control flashes on screen and none of today's nine tab names does.
- * It takes the inset the page's own column takes, since the frame gives `<main>` no padding.
- * `min-w-0` and `overflow-hidden`: the row of boxes neither wraps nor scrolls, so a chunk's load
- * never makes the page wider than a phone's window. Every other reader keeps
- * `IssuePageFallback`.
- */
 function IssueFrameFallback(): ReactNode {
   usePageReadsPending(true);
   return (
@@ -384,6 +411,12 @@ function NavigationContents({
   signOutPending: boolean;
   user: AuthenticatedUser;
 }): ReactNode {
+  const signOutFooter = useRef<HTMLDivElement>(null);
+  const signOutButton = useRef<HTMLButtonElement>(null);
+  const noteSignOutFocus = useFocusPlace(
+    () => signOutFooter.current,
+    () => signOutButton.current
+  );
   return (
     <>
       <div className="flex items-center justify-between">
@@ -431,7 +464,7 @@ function NavigationContents({
         user={user}
       />
       {}
-      <div className={`mt-auto border-t pt-4 ${railBorder}`}>
+      <div className={`mt-auto border-t pt-4 ${railBorder}`} ref={signOutFooter}>
         {}
         <p className={`px-2 text-sm ${railMutedText}`}>
           Signed in as{" "}
@@ -444,17 +477,22 @@ function NavigationContents({
           </Link>
         </p>
         <button
-          className={`mt-1 px-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          disabled={signOutPending}
-          onClick={onSignOut}
+          className={`mt-1 px-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${railAccentText} ${railAccentHoverText}`}
+          {...heldPress(signOutPending, onSignOut)}
+          ref={signOutButton}
           type="button"
         >
-          Sign out
+          {signOutPending ? "Signing out…" : "Sign out"}
         </button>
         {signOutError === undefined ? null : (
           <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
             {signOutError}{" "}
-            <button className="font-medium underline" onClick={onSignOut} type="button">
+            <button
+              className="font-medium underline"
+              {...heldPress(signOutPending, onSignOut)}
+              onFocus={noteSignOutFocus}
+              type="button"
+            >
               Retry
             </button>
           </p>
@@ -535,6 +573,22 @@ function ShellReads(): null {
   useInboxCountReads();
   useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
   return null;
+}
+
+function LiveUpdatesStopped(): ReactNode {
+  const reload = usePersonReload();
+  return (
+    <p
+      aria-live="polite"
+      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+      data-testid="connection-pill"
+    >
+      {reload.held ? UNSAVED_HOLD_WORDS : "Live updates are not reaching this page"}
+      <button className="underline" onClick={reload.press} type="button">
+        Reload
+      </button>
+    </p>
+  );
 }
 
 function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
@@ -807,12 +861,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       signIns.signedOut(signingOut);
     },
     method: "POST",
-    write: () =>
-      api
-        .logout()
-        .catch((error: unknown) =>
-          isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
-        ),
+    write: (signingOut) =>
+      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
+        isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
+      ),
   });
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
@@ -897,16 +949,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <PendingWritesIndicator />
           <DraftsNotKept />
           {connection === "stuck" ? (
-            <p
-              aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
-              data-testid="connection-pill"
-            >
-              Live updates are not reaching this page
-              <button className="underline" onClick={() => window.location.reload()} type="button">
-                Reload
-              </button>
-            </p>
+            <LiveUpdatesStopped />
           ) : connection === "reconnecting" ? (
             <p
               aria-live="polite"
@@ -1108,6 +1151,11 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   return (
     <KeymapProvider>
       <AgentRegistryPoller />
+      {navigator.serviceWorker ? (
+        <Suspense fallback={null}>
+          <PushBrowser login={login} />
+        </Suspense>
+      ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
         <AppShell user={user} />
       </TextAskCard.Provider>
@@ -1206,6 +1254,25 @@ export function AuthGate(): ReactNode {
 
   if (whoAmI.isPending) {
     return <ShellSkeleton />;
+  }
+  const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
+  const canonical =
+    identity?.former === true && Array.isArray(identity.origins) ? identity.origins[0] : undefined;
+  if (typeof canonical === "string" && /^https?:\/\//i.test(canonical)) {
+    return (
+      <ShellMessagePage title="Dispatch moved">
+        <Suspense fallback={null}>
+          <CloseFormerPush />
+        </Suspense>
+        <p className={`mt-3 ${textSecondaryOnSurface}`}>
+          Open Dispatch at{" "}
+          <a className={`underline ${linkText} ${linkHoverText}`} href={canonical}>
+            {canonical}
+          </a>
+          .
+        </p>
+      </ShellMessagePage>
+    );
   }
   if (signedOut) {
     return <SignInPage />;

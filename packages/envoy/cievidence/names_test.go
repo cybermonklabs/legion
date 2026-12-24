@@ -42,10 +42,6 @@ func requireLossless(t *testing.T, spell func(cievidence.Head) string, prefix st
 	}
 }
 
-// TestAHeadsSubjectIsLosslessForEachGitHubName holds each head's subject on the revisions stream
-// to one token for each of its owner, repository and SHA, read back whole, so two heads never
-// share a subject: a dot of a name is written '=', where GitHub's own subjects write it '_' and
-// would make foo.bar and foo_bar one subject.
 func TestAHeadsSubjectIsLosslessForEachGitHubName(t *testing.T) {
 	requireLossless(t, cievidence.HeadSubject, "envoy.ci.revisions.")
 	if got := cievidence.HeadSubject(cievidence.Head{Owner: "sjawhar", Repo: ".github", SHA: "abc"}); got != "envoy.ci.revisions.sjawhar.=github.abc" {
@@ -55,9 +51,6 @@ func TestAHeadsSubjectIsLosslessForEachGitHubName(t *testing.T) {
 
 var natsKey = regexp.MustCompile(`^[-/_=a-zA-Z0-9]+(\.[-/_=a-zA-Z0-9]+)*$`)
 
-// TestAnAskKeyIsLosslessForEachGitHubName holds each head's read request key to the same
-// spelling, a valid KV key apart from every key of a pull request's record, and the segment
-// spelling to the one the CI store's keys have always had, so no key the store holds moves.
 func TestAnAskKeyIsLosslessForEachGitHubName(t *testing.T) {
 	requireLossless(t, cievidence.AskKey, "ci.ask.")
 	if got := cievidence.AskKey(cievidence.Head{Owner: "sjawhar", Repo: ".github", SHA: "abc"}); got != "ci.ask.sjawhar.=github.abc" {

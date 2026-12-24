@@ -20,19 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// Admission reads the priority Dispatch resolves (C1 and C2 of dispatch://INFRA-5636 v13, J1 and J3
-// of dispatch://INFRA-5793): `resolved_priority`, the issue's own priority else the nearest
-// ancestor's that has one, beside `priority`, the issue's own, with `priority_from`, the issue it
-// comes from. A P0 issue for admission is one Dispatch resolves to P0, directly or by inheritance;
-// where Dispatch sends no `resolved_priority` only an issue's own P0 is, and no Legion tree fallback
-// makes one. Every resolved value is taken from p0Priorities, never a sample of it.
-
-// outside is the issue an inherited priority comes from in these cases: an ancestor in another
-// project, which the daemon records nothing of.
 const outside = "OTHER-5"
 
-// resolvedFrom is the resolved priority Dispatch sends for an issue whose own is none: priority,
-// coming from outside, or a present null.
 func resolvedFrom(priority record.Priority) record.Resolved {
 	if priority == record.NoPriority {
 		return record.Resolved{Known: true}
@@ -40,8 +29,6 @@ func resolvedFrom(priority record.Priority) record.Resolved {
 	return record.Resolved{Priority: priority, From: outside, Known: true}
 }
 
-// resolvedPayload is the `resolved_priority` and `priority_from` of an event's payload for
-// resolved: both absent where Dispatch resolves nothing, else the level, null for none.
 func resolvedPayload(resolved record.Resolved) string {
 	if !resolved.Known {
 		return ""
@@ -56,9 +43,6 @@ func resolvedPayload(resolved record.Resolved) string {
 	return fmt.Sprintf(`,"resolved_priority":%s,"priority_from":%s`, level, from)
 }
 
-// resolvedEvent is a Dispatch issue event of key with no priority of its own, decoded by the
-// daemon's own decoder (intake.DecodeDispatchEvent) from the bytes Dispatch writes: resolved is
-// its resolved priority as resolvedPayload writes it, and changed its `changed`.
 func resolvedEvent(t *testing.T, key, status, rank string, seq int64, resolved record.Resolved, changed ...string) intake.DispatchIssue {
 	t.Helper()
 	names, err := json.Marshal(changed)
@@ -76,21 +60,16 @@ func resolvedEvent(t *testing.T, key, status, rank string, seq int64, resolved r
 	return fact.(intake.DispatchIssue)
 }
 
-// inheritedQueued records key as a root handed to Legion that never ran, with no priority of its
-// own and the resolved priority resolved.
 func inheritedQueued(t *testing.T, pool *pgxpool.Pool, key, rank string, resolved record.Resolved) {
 	t.Helper()
 	p0Queued(t, pool, key, rank, record.NoPriority, func(issue *record.Issue) { issue.Resolved, issue.LastDispatchSeq = resolved, 1 })
 }
 
-// inheritedHolder records key as a started root holding a slot, with no priority of its own and the
-// resolved priority resolved.
 func inheritedHolder(t *testing.T, pool *pgxpool.Pool, key, rank string, resolved record.Resolved) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, key, rank, phase.Admitted, func(issue *record.Issue) { issue.Resolved, issue.LastDispatchSeq = resolved, 1 })
 }
 
-// stateBody is the state the projection gives now, as `legion state --json` writes it.
 func stateBody(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	t.Helper()
 	var body map[string]any
@@ -110,7 +89,6 @@ func stateBody(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	return body
 }
 
-// issueView is key's issue in body.
 func issueView(t *testing.T, body map[string]any, key string) map[string]any {
 	t.Helper()
 	view, ok := body["issues"].(map[string]any)[key].(map[string]any)
@@ -120,11 +98,6 @@ func issueView(t *testing.T, body map[string]any, key string) map[string]any {
 	return view
 }
 
-// Each path from Dispatch stores each resolved value it carries, with its source: an issue event, a
-// boot-listing row, a detail read and the issue an accepted status write answers. The record held
-// another resolved value from another issue before, so a path that kept it reads that one; a detail
-// read applies as a view only to an issue the workflow records nothing of (intake's
-// settleObserved), so its case records the issue from it.
 func TestEveryPathFromDispatchStoresEachResolvedPriority(t *testing.T) {
 	t.Parallel()
 	for _, priority := range p0Priorities {
@@ -178,9 +151,6 @@ func TestEveryPathFromDispatchStoresEachResolvedPriority(t *testing.T) {
 	}
 }
 
-// With a Dispatch release that resolves no priority, only an issue's own P0 makes it P0: a member
-// with none of its own under a P0 tree root waits at a full cap, its event carrying no
-// `resolved_priority`, while a root whose own priority is P0 starts outside the cap.
 func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -200,9 +170,6 @@ func TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt(t *testing.T) {
 	}
 }
 
-// A present null is no priority and replaces the inherited P0 before it, on an event and on the
-// boot listing: the holder that inherited P0 counts against the cap from then on, and the waiting
-// issue that inherited it no longer starts outside it.
 func TestAPresentNullReplacesAnInheritedP0(t *testing.T) {
 	t.Parallel()
 	t.Run("a holder's event", func(t *testing.T) {
@@ -239,13 +206,6 @@ func TestAPresentNullReplacesAnInheritedP0(t *testing.T) {
 	})
 }
 
-// An ancestor's change of priority or of parent reaches a member as an update of the member itself,
-// whose `changed` names the resolved priority alone (J3 of dispatch://INFRA-5793), from an ancestor
-// in another project. The pass that applies it reads the new value — a member moved into a P0 chain
-// starts at that pass at a full cap, one moved out keeps its slot and counts against the cap — and
-// the update is no work of the member's own, so the holder's movement mark stays where it was, read
-// with an engine whose clock stands an hour past that mark: the store moves a mark forward only
-// (record's MarkIssueMoved), so a clock behind it could not show a mark the update wrote.
 func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 	t.Parallel()
 	t.Run("into", func(t *testing.T) {
@@ -282,9 +242,6 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 	})
 }
 
-// `legion state --json` gives the issue's own priority and the resolved one apart: own null,
-// resolved 0 from the issue it comes from; an issue Dispatch resolved nothing for carries no
-// resolved key at all; and an inherited P0 holder is a P0 holder.
 func TestTheStateGivesTheOwnAndTheResolvedPriorityApart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

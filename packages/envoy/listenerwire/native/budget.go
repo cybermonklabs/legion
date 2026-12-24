@@ -24,10 +24,6 @@ func checkBudget(budget int64, input string, value int64) (int64, error) {
 	return budget, nil
 }
 
-// MailboxMaxMsgSize is ENVOY_MAILBOXES' max_msg_size for the source limit and the context cap: a
-// copy is its rebuilt header block, at most CopyHeaderMaxBytes(contextCap), and the source's body,
-// which the source limit bounds. A source limit whose budget passes JSONSequenceMax is refused
-// (checkBudget).
 func MailboxMaxMsgSize(sourceLimit int64, contextCap int) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
@@ -39,10 +35,6 @@ func MailboxMaxMsgSize(sourceLimit int64, contextCap int) (int64, error) {
 	return checkBudget(int64(header)+sourceLimit, "source limit", sourceLimit)
 }
 
-// RepublishedFrameMaxBytes is the largest message NATS republishes from ENVOY_MAILBOXES: a
-// session copy at the mailbox limit and the five headers NATS adds, at most
-// RepublishHeaderGrowthBytes. A source limit whose budget passes JSONSequenceMax is refused
-// (checkBudget).
 func RepublishedFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
 	size, err := MailboxMaxMsgSize(sourceLimit, contextCap)
 	if err != nil {
@@ -51,11 +43,6 @@ func RepublishedFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) 
 	return checkBudget(size+RepublishHeaderGrowthBytes, "source limit", sourceLimit)
 }
 
-// ServiceFrameHeaderMaxBytes is the exact encoded maximum of a service frame's header block under
-// a context cap: the larger of a service frame of a session copy, SessionServiceFrameHeaderBaseBytes
-// with the Envoy-Session-Contexts line of contextCap ids (65·contextCap − 1 bytes of value, 26 of
-// name, separator and end), and RoleServiceFrameHeaderMaxBytes. A cap outside 1 to
-// SessionContextsMaxIDs is refused.
 func ServiceFrameHeaderMaxBytes(contextCap int) (int, error) {
 	if err := checkContextCap(contextCap); err != nil {
 		return 0, err
@@ -63,10 +50,6 @@ func ServiceFrameHeaderMaxBytes(contextCap int) (int, error) {
 	return max(SessionServiceFrameHeaderBaseBytes+sessionContextsLineBytes(contextCap), RoleServiceFrameHeaderMaxBytes), nil
 }
 
-// ServiceFrameMaxBytes is the largest service frame under the source limit and the context cap:
-// its header block at ServiceFrameHeaderMaxBytes(contextCap) and the stored copy's body, which the
-// source limit bounds. A source limit whose budget passes JSONSequenceMax is refused
-// (checkBudget).
 func ServiceFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
@@ -78,7 +61,6 @@ func ServiceFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
 	return checkBudget(int64(header)+sourceLimit, "source limit", sourceLimit)
 }
 
-// StoredReadItem is one message of a stored-read page.
 type StoredReadItem struct {
 	Seq      uint64
 	Subject  string
@@ -86,7 +68,6 @@ type StoredReadItem struct {
 	Envelope []byte
 }
 
-// StoredReadPage is one stored-read answer.
 type StoredReadPage struct {
 	StreamID   string
 	Messages   []StoredReadItem
@@ -123,11 +104,6 @@ func appendStoredReadItem(out []byte, item StoredReadItem) ([]byte, error) {
 	return append(out, `"}`...), nil
 }
 
-// EncodeStoredReadPage is the JSON text of a stored-read page, fields in this order: stream_id,
-// messages (each with seq, subject, stored_at in Nats-Time-Stamp's form and envelope, the stored
-// envelope in standard base64), next_seq, gap (null or {kind, first_seq}), bound_ended and
-// max_wait_ms StoredReadMaxWaitMs. The answer is published with no header block, so NATS counts
-// this payload alone against its message limit.
 func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 	if !ValidStreamID(page.StreamID) {
 		return nil, errors.New("native: the page's stream id is no stream id")
@@ -172,9 +148,6 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 	return append(out, '}'), nil
 }
 
-// StoredReadItemBytes is the encoded bytes item takes in a page, before the comma between it and
-// the next: the item with no envelope, and the envelope's padded base64, so the envelope is never
-// encoded to be measured.
 func StoredReadItemBytes(item StoredReadItem) (int64, error) {
 	envelope := base64.StdEncoding.EncodedLen(len(item.Envelope))
 	item.Envelope = nil
@@ -185,10 +158,6 @@ func StoredReadItemBytes(item StoredReadItem) (int64, error) {
 	return int64(len(encoded) + envelope), nil
 }
 
-// StoredReadItemMaxBytes is the most bytes one item of a page takes for a stored envelope of
-// envelopeBytes bytes: StoredReadItemFixedMaxBytes and the envelope's base64, four characters for
-// every three bytes or part of three. An envelope size whose bound passes JSONSequenceMax is
-// refused (checkBudget).
 func StoredReadItemMaxBytes(envelopeBytes int64) (int64, error) {
 	if envelopeBytes < 0 || envelopeBytes > JSONSequenceMax {
 		return 0, fmt.Errorf("native: %d is not a byte count", envelopeBytes)
@@ -196,10 +165,6 @@ func StoredReadItemMaxBytes(envelopeBytes int64) (int64, error) {
 	return checkBudget(StoredReadItemFixedMaxBytes+4*((envelopeBytes+2)/3), "envelope size", envelopeBytes)
 }
 
-// StoredReadPageBudgetBytes is the page budget for the source limit: page metadata at
-// StoredReadPageMetadataMaxBytes and one item holding a source of the largest admitted size, so
-// every page the budget allows fits one such source. The deployed reply limit is at least this. A
-// source limit whose budget passes JSONSequenceMax is refused (checkBudget).
 func StoredReadPageBudgetBytes(sourceLimit int64) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
@@ -211,10 +176,6 @@ func StoredReadPageBudgetBytes(sourceLimit int64) (int64, error) {
 	return checkBudget(StoredReadPageMetadataMaxBytes+item, "source limit", sourceLimit)
 }
 
-// StoredReadPageTake is how many of the next items, whose encoded sizes are itemBytes in stored
-// order, a page of budgetBytes takes: it stops before the item that would carry the page past the
-// budget, with the metadata counted at its longest and a comma between items, and at maxItems (at
-// most StoredReadPageMaxItems). The service then answers next_seq at the first item it left.
 func StoredReadPageTake(itemBytes []int64, budgetBytes int64, maxItems int) (int, error) {
 	if maxItems < 1 || maxItems > StoredReadPageMaxItems {
 		return 0, fmt.Errorf("native: max %d is not from 1 to %d", maxItems, StoredReadPageMaxItems)

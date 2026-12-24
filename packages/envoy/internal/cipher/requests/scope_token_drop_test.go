@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/scope_token_drop_test.go
-// What ends a scope's token before its time, a reread of a name its value is minted from, and what
-// a release says of where its token came from: its mint line and the scope token counter.
 package requests_test
 
 import (

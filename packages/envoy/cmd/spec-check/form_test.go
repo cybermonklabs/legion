@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -85,24 +84,24 @@ func testForm(t *testing.T, binary string) {
 }
 
 func testFormFill(t *testing.T, binary string) {
-	approved := map[string]string{}
-	var ids []string
-	line := strings.TrimSpace(strings.Repeat("a term is a word of a node ", 4))[:99]
-	for i := range 40 {
-		id := fmt.Sprintf("large-term-%c%c", 'a'+i/26, 'a'+i%26)
-		var b strings.Builder
-		b.WriteString("---\ntype: term\nid: " + id + "\nname: large term " + id[len("large-term-"):] + "\ndefinition:\n")
-		for range 300 {
-			b.WriteString("  - " + line + "\n")
-		}
-		approved[id] = writeApproved(t, map[string]string{id: b.String()})
-		ids = append(ids, id)
+	const first, second, spill = "first-term", "second-term", "spill-term"
+	term := func(id, definition string) string {
+		return "---\ntype: term\nid: " + id + "\nname: " + strings.ReplaceAll(id, "-", " ") + "\ndefinition:\n  - " + definition + "\n"
 	}
-	r := rand.New(rand.NewPCG(1, 1))
-	r.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+	firstText := term(first, strings.Repeat("a", notes.MaxFileSize/2))
+	secondText := term(second, strings.Repeat("b", notes.MaxFileSize-len(firstText)-len(term(second, ""))))
 	dir := t.TempDir()
-	for _, id := range ids {
-		if got := runBinary(t, binary, "", "print", "--approved", approved[id], "--id", id, "--dir", dir); got.code != 0 {
+	for _, step := range []struct {
+		id, document string
+		baseSize     int64
+	}{
+		{first, firstText, int64(len(firstText))},
+		{second, secondText, notes.MaxFileSize},
+		{spill, term(spill, "A term that needs another file."), notes.MaxFileSize},
+	} {
+		id := step.id
+		approved := writeApproved(t, map[string]string{id: step.document})
+		if got := runBinary(t, binary, "", "print", "--approved", approved, "--id", id, "--dir", dir); got.code != 0 {
 			t.Fatalf("print %s: exit %d, stderr %q", id, got.code, got.stderr)
 		}
 		entries, err := os.ReadDir(dir)
@@ -117,6 +116,13 @@ func testFormFill(t *testing.T, binary string) {
 			if info.Size() > notes.MaxFileSize {
 				t.Fatalf("after print %s, %s is %d bytes (limit %d)", id, entry.Name(), info.Size(), notes.MaxFileSize)
 			}
+		}
+		info, err := os.Stat(filepath.Join(dir, "terms.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() != step.baseSize {
+			t.Fatalf("after print %s, terms.yaml is %d bytes; want %d", id, info.Size(), step.baseSize)
 		}
 		if got := runBinary(t, binary, "", "tree", "--dir", dir); got.code != 0 {
 			t.Fatalf("tree after print %s: exit %d, stderr %q", id, got.code, got.stderr)
@@ -145,12 +151,6 @@ func notPrinted(n int, got, want, difference string) string {
 	return fmt.Sprintf("not-printed: line %d is %q, and print writes %q there (%s); spec-check print writes each node in that form", n, got, want, difference)
 }
 
-// The tree checker refuses a file that an editor or a tool changed without a person's intent,
-// since one node has one form, and its line then says what to write: the text that print writes at
-// the line that it names, quoted as strconv.Quote quotes it with its line end, so that an invisible
-// change shows too. Each row edits one file of a printed tree one way: a space at the end of a
-// line, CR LF line ends, a byte order mark, other quotes, another order of keys, a comment, a tab,
-// and a final line with no line break.
 func TestNotPrintedSaysWhatToWrite(t *testing.T) {
 	approved := filepath.Join("..", "..", "internal", "dispatch", "specgraph", "testdata", "compare", "one-of-four", "approved.json")
 	content, err := os.ReadFile(approved)

@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check.go
-// profile_check.go is the check mint Machine.Create makes of each GitHub profile a request names
-// before it writes a row or asks anybody to approve the request, so a profile the broker cannot
-// mint costs nobody an approval. The same verdict is made again at release (Machine.Values,
-// machine_read.go), which is where it stays for a grant that is released a second time; this file
-// is only about reaching it earlier. It is a file of its own because machine_state.go, which holds
-// Create, is long already and nothing here is a state transition: the check reads, asks GitHub and
-// decides, and writes nothing at all.
 package requests
 
 import (
@@ -107,11 +99,10 @@ func gitHubProfile(served policy.Secret) bool {
 // refused before a person is asked as a repository the installation does not reach is. A request
 // that names none returns at once, reading nothing. The whole check runs only where the policy
 // would send this request to a person, which is the only case that spends an approval on a
-// profile the broker will not mint. To learn that, it reads the requester on the pool and
-// evaluates the policy once more for this one decision. That read races the transaction's own
-// read of the same rows — a name withheld, or an operator changed, in between — and the race is
-// harmless: it decides nothing but whether to check, and the transaction decides the request
-// itself. An error from either read, which includes policy.ErrUnknownSecret and
+// profile the broker cannot mint. It reads live withheld names on the pool and evaluates the
+// authenticated principal once more for this decision. A withhold can commit before the
+// transaction's own read, which is harmless: this check decides only whether to check the profile.
+// The transaction decides the request itself. An error from either read, including policy.ErrUnknownSecret and
 // ErrMixedApprovers, skips the check and changes no answer for the same reason: the transaction
 // answers those in a moment, in the order a caller reads them. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
@@ -125,7 +116,7 @@ func gitHubProfile(served policy.Secret) bool {
 // blocked; Create starts again with checkAlways where that request is gone once it holds its
 // locks. A read that fails runs the check. Only an ask that reached here reads: one a live grant
 // answered, one naming no GitHub profile and one the policy decides at once never do.
-func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, scope requestScope, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
+func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, scope requestScope, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -136,7 +127,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, scope re
 	if !profiled {
 		return false, nil
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
 		return false, nil
@@ -162,7 +153,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, scope re
 		if err != nil || !minted || !policy.ServesGitHubTokens(secretType) || !gitHubProfile(served) {
 			continue
 		}
-		mint := m.Minters[secretType]
+		mint := m.Minters[secretType].Mint
 		if mint == nil {
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
 			return false, nil

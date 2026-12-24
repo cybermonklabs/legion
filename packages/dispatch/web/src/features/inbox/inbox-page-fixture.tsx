@@ -232,6 +232,14 @@ export function address(): string {
   return screen.getByTestId("location").textContent ?? "";
 }
 
+export function onChangeAnswer(): boolean {
+  const focused = document.activeElement;
+  return (
+    focused?.matches("[data-ask-change-answer]") === true &&
+    screen.getByTestId("inbox-pane").contains(focused)
+  );
+}
+
 export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
 }
@@ -295,7 +303,6 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   };
 }
 
-/** The mark of the row `id` names, as the list draws it now. */
 export function markOf(id: string): HTMLElement {
   const mark = document.querySelector<HTMLElement>(
     `[data-inbox-row="${id}"] input[type="checkbox"]`
@@ -304,13 +311,10 @@ export function markOf(id: string): HTMLElement {
   return mark;
 }
 
-/** Who the filter's popover lists: `GET /users`, read on its first open. */
 export function mockPeople() {
   return spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]);
 }
 
-/** Hands the question of the card under `scope` to `login`, from the card's split-button menu
- *  and the people picker it opens (`PeoplePicker`). */
 export async function handOnFromMenu(
   user: UserEvent,
   scope: HTMLElement,

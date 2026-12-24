@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigured: a deployment
@@ -37,8 +35,6 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 	seedLegionObservation(t, database, "INFRA", key, legion.FieldSlot, `0`, hour(2))
 	seedLegionObservation(t, database, "INFRA", key, legion.ClaimFieldPrefix+"implementer", `"working"`, hour(2))
 	seedLegionObservation(t, database, "INFRA", legion.AdmissionKey, legion.FieldAdmission, `{"cap": 2, "active": ["INFRA-1"], "waiting": [], "blocked": []}`, hour(2))
-	// A row repeating the value, which the intake never writes but another writer may: it moves
-	// the row's observed_at and leaves the moment the phase began.
 	seedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, hour(3))
 	seedLegionRead(t, database, "INFRA", hour(3), "")
 	var observedAt, changedAt time.Time
@@ -179,8 +175,6 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
 	conn.snapshot(t, "vault")
-	// The listener's first connection and the relay's feed each mark the board; both recomputes
-	// run before the removal, so the board is marked below by the daemon's record alone.
 	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
 	rig.settlePastQuiet(t)
 
@@ -282,81 +276,4 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	held.delta(t, "a")
 	joined.refusal(t, "b", "PROJECT_NOT_FOUND")
 	joined.empty(t, "the refusal of a subscriber who lost VAULT while the board recomputed")
-}
-
-// TestALegionBoardRechecksASubscriberWhoJoinsWhileItRecomputes: the review's reproduction of the
-// late subscriber, kept as it was written: Bob subscribes to VAULT's board while its recompute is
-// paused at its begin, loses VAULT, and is refused once the recompute is released.
-//
-//nolint:paralleltest // it holds the hub's recompute through its observe hook, which a parallel test's hub reads would share.
-func TestALegionBoardRechecksASubscriberWhoJoinsWhileItRecomputes(t *testing.T) {
-	reading, release := make(chan struct{}), make(chan struct{})
-	releaseOnce := sync.OnceFunc(func() { close(release) })
-	var hold sync.Once
-	rig := newStillHubRig(t, func(hub *deliveryHub) {
-		observe := hub.observe
-		hub.observe = func(note deliveryHubNote) {
-			observe(note)
-			if note.what == "recompute begin" && strings.HasPrefix(note.view, legionBoardView+"|") {
-				hold.Do(func() {
-					close(reading)
-					select {
-					case <-release:
-					case <-hub.lifetime.Done():
-					}
-				})
-			}
-		}
-	})
-	testcleanup.Add(t, releaseOnce)
-	seedLegionProjects(t, rig.handler, "INFRA", "VAULT")
-	nameLegionDaemon(t, rig.handler, "VAULT", "http://legion.example.invalid:13370")
-	seedLegionBoard(t, rig.database, "VAULT", rig.clock.Now())
-	const bob = "bob@example.com"
-	seedMember(t, rig.database, rig.deps, bob, "restricted", "INFRA")
-	seedMember(t, rig.database, rig.deps, bob, "restricted", "VAULT")
-	by := model.Actor{Kind: "user", ID: "alice"}
-	accessWrite(t, rig.database, "make VAULT private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", by.ID, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by)
-		return err
-	})
-	alice, err := rig.hub.server.viewerOf(t.Context(), model.BrowserActor("alice"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	warm := newFakeLiveConn()
-	rig.hub.Subscribe(warm, deliverySubscription{Sub: "a", View: legionView("VAULT"), Visible: alice.Sees, Caller: model.BrowserActor("alice")})
-	select {
-	case <-reading:
-	case <-t.Context().Done():
-		t.Fatal("recompute never began")
-	}
-	caller := model.BrowserActor(bob)
-	viewer, err := rig.hub.server.viewerOf(t.Context(), caller)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(viewer.Sees, alice.Sees) {
-		t.Fatalf("viewer sets differ: bob %v alice %v", viewer.Sees, alice.Sees)
-	}
-	conn := newFakeLiveConn()
-	if !rig.hub.Subscribe(conn, deliverySubscription{Sub: "b", View: legionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
-		t.Fatal("initial subscription refused")
-	}
-	accessWrite(t, rig.database, "revoke bob before the board and access reads", func(tx pgx.Tx) error {
-		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "VAULT", access.PrincipalPerson, bob, by)
-		return err
-	})
-	viewer, err = rig.hub.server.viewerOf(t.Context(), caller)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.Contains(viewer.Sees, "VAULT") {
-		t.Fatal("VAULT still visible")
-	}
-	releaseOnce()
-	conn.refusal(t, "b", "PROJECT_NOT_FOUND")
 }
