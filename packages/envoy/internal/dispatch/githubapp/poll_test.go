@@ -123,8 +123,9 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 }
 
 func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", []map[string]any{
+		_, _ = fmt.Fprint(w, checkObjects("check_runs", []map[string]any{
 			{"id": 11, "name": "unit", "status": "completed", "conclusion": "success"},
 			{"id": 12, "name": "lint", "status": "completed", "conclusion": "failure"},
 		}))
@@ -143,8 +144,9 @@ func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
 }
 
 func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
+		_, _ = fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
 	})
 	runs, err := client.CommitCheckRuns(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
 	if err != nil {
@@ -158,8 +160,9 @@ func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
 }
 
 func TestCommitCheckSuitesReadsTheListingUnconditionally(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_suites", []map[string]any{
+		_, _ = fmt.Fprint(w, checkObjects("check_suites", []map[string]any{
 			{"id": 21, "status": "completed", "conclusion": "success", "app": map[string]any{"slug": "github-actions"}},
 		}))
 	})
@@ -177,8 +180,9 @@ func TestCommitCheckSuitesReadsTheListingUnconditionally(t *testing.T) {
 }
 
 func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
+	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[`+
+		_, _ = fmt.Fprint(w, `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[`+
 			`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},`+
 			`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`)
 	})
@@ -199,7 +203,7 @@ func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
 	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
 		refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
-			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+			_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 		})
 		if _, err := refusing.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 100, nil); !errors.Is(err, ErrRepositoryUnreadable) {
 			t.Fatalf("a status read GitHub answered %d: %v, want ErrRepositoryUnreadable", status, err)
