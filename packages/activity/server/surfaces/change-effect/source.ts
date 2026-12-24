@@ -1,10 +1,12 @@
 import { z } from "zod";
 import type { Params, StoreReader } from "../../sources/store";
+import type { Ancestry } from "./ancestry";
 import {
   type Destination,
   type EffectInput,
   type EffectMerge,
   httpsLink,
+  methodRules,
   parseDestination,
 } from "./contract";
 import type { EffectEvidence } from "./method";
@@ -19,6 +21,9 @@ SELECT number,
     argMaxIf(JSONExtractString(payload, 'merge_commit_sha'), (merged_at, written_at, fact_key), did_merge) AS revision,
     argMaxIf(JSONExtractString(payload, 'base_ref'), (merged_at, written_at, fact_key), did_merge) AS base,
     argMaxIf(action, (received_at, written_at, fact_key), action IN ('opened', 'reopened', 'closed')) AS latest_transition,
+    argMax(JSONExtractString(payload, 'title'), (received_at, written_at, fact_key)) AS title,
+    argMax(JSONExtractString(payload, 'body'), (received_at, written_at, fact_key)) AS body,
+    argMax(JSONExtractString(payload, 'head_ref'), (received_at, written_at, fact_key)) AS branch,
     toUnixTimestamp64Milli(max(written_at)) AS through_ms
 FROM events.github_deliveries_public
 WHERE repository = {repository:String} AND kind = 'pr' AND number IN {numbers:Array(UInt64)}
@@ -123,7 +128,7 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
     runs AS (
         SELECT run_id, run_attempt, workflow_id, action, action_rank, status, conclusion, run_started_at AS started,
             updated_at AS updated, if(run_attempt = 1, created_at, updated_at) AS request_clock,
-            received_at, written_at, delivery_id, 1 AS native
+            head_sha AS head, received_at, written_at, delivery_id, 1 AS native
         FROM events.ci_runs_public
         WHERE repository = {repository:String} AND path = {workflow:String}
             AND event = {workflowEvent:String}
@@ -139,7 +144,7 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
             parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'run_started_at'), 3, 'UTC') AS started,
             parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'updated_at'), 3, 'UTC') AS updated,
             if(action = 'requested', updated, NULL) AS request_clock,
-            received_at, written_at, delivery_id, 0 AS native
+            JSONExtractString(payload, 'head_sha') AS head, received_at, written_at, delivery_id, 0 AS native
         FROM events.github_deliveries_public
         WHERE repository = {repository:String} AND kind = 'workflow'
             AND JSONExtractString(payload, 'path') = {workflow:String}
@@ -153,7 +158,8 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
                 (action_rank, native, received_at, written_at, delivery_id)) AS observation,
             minOrNullIf(request_clock, request_clock <= received_at AND (run_attempt = 1 AND native = 1
                 OR action = 'requested')) AS requested,
-            min(received_at) AS first_received, max(written_at) AS observed
+            min(received_at) AS first_received, max(written_at) AS observed,
+            anyIf(head, head != '') AS head_revision
         FROM runs
         GROUP BY run_id, run_attempt
     ), clocks AS (
@@ -175,6 +181,8 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
 SELECT cohort, countIf(run_id > 0 AND run_attempt > 0 AND isNotNull(event_clock)) AS total,
     groupArrayIf(duration_ms, run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS samples,
     countIf(is_failed AND run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS failed,
+    groupArrayIf(tuple(head_revision, duration_ms, is_failed),
+        cohort = 'comparison' AND run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS attempts,
     groupUniqArrayIf(selected_workflow_id, selected_workflow_id > 0) AS workflow_ids,
     toUnixTimestamp64Milli(minIf(event_clock, isNotNull(event_clock))) AS first_ms,
     toUnixTimestamp64Milli(maxIf(event_clock, isNotNull(event_clock))) AS last_ms,
@@ -185,7 +193,8 @@ WHERE cohort != ''
 GROUP BY cohort
 UNION ALL
 SELECT 'unplaced' AS cohort, toUInt64(0) AS total, CAST([], 'Array(Int64)') AS samples,
-    toUInt64(0) AS failed, CAST([], 'Array(UInt64)') AS workflow_ids,
+    toUInt64(0) AS failed, CAST([], 'Array(Tuple(String, Nullable(Int64), UInt8))') AS attempts,
+    CAST([], 'Array(UInt64)') AS workflow_ids,
     CAST(NULL, 'Nullable(Int64)') AS first_ms, CAST(NULL, 'Nullable(Int64)') AS last_ms,
     toInt64(0) AS through_ms, uniqExact(delivery_id) AS unplaced
 FROM events.ci_markers_public
@@ -193,24 +202,31 @@ WHERE repository = {repository:String} AND event = 'workflow_run'
     AND received_at >= baseline_from AND received_at <= cutoff AND written_at <= cutoff
 HAVING unplaced > 0`;
 
-// The store's GitHub capture began on a known day and its loads can lag. A window counts as
-// captured only when the store holds runs of any repository in the hour before it starts and
-// in the hour after it ends, both by the cutoff.
+// The store's GitHub capture began on a known day, its loads can lag, and a capture outage
+// leaves a hole that looks like a quiet period. A window counts as captured only when the
+// selected workflow's receipts reach both of its edges and no gap between them, edges
+// included, is longer than the stated limit, all by the cutoff.
 const captureSql = `/* change-effect: capture */
-WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
-    fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC') AS baseline_from,
-    fromUnixTimestamp64Milli({baselineTo:Int64}, 'UTC') AS baseline_to,
-    fromUnixTimestamp64Milli({comparisonFrom:Int64}, 'UTC') AS comparison_from,
-    fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC') AS comparison_to,
-    received_at >= baseline_from - INTERVAL 1 HOUR AND received_at < baseline_from AS before_baseline,
-    received_at >= baseline_to AND received_at < baseline_to + INTERVAL 1 HOUR AS after_baseline,
-    received_at >= comparison_from - INTERVAL 1 HOUR AND received_at < comparison_from AS before_comparison,
-    received_at >= comparison_to AND received_at < comparison_to + INTERVAL 1 HOUR AS after_comparison
-SELECT countIf(before_baseline) > 0 AND countIf(after_baseline) > 0 AS baseline,
-    countIf(before_comparison) > 0 AND countIf(after_comparison) > 0 AS comparison
-FROM events.ci_runs_public
-WHERE received_at <= cutoff AND written_at <= cutoff
-    AND (before_baseline OR after_baseline OR before_comparison OR after_comparison)`;
+WITH {baselineFrom:Int64} AS bf, {baselineTo:Int64} AS bt,
+    {comparisonFrom:Int64} AS cf, {comparisonTo:Int64} AS ct
+SELECT arrayMax(arrayFilter(x -> x < bf, r)) AS baseline_before,
+    arrayMin(arrayFilter(x -> x >= bf AND x < bt, r)) AS baseline_first,
+    arrayMax(arrayFilter(x -> x >= bf AND x < bt, r)) AS baseline_last,
+    arrayMax(arrayDifference(arrayFilter(x -> x >= bf AND x < bt, r))) AS baseline_gap,
+    arrayMin(arrayFilter(x -> x >= bt, r)) AS baseline_after,
+    arrayMax(arrayFilter(x -> x < cf, r)) AS comparison_before,
+    arrayMin(arrayFilter(x -> x >= cf AND x < ct, r)) AS comparison_first,
+    arrayMax(arrayFilter(x -> x >= cf AND x < ct, r)) AS comparison_last,
+    arrayMax(arrayDifference(arrayFilter(x -> x >= cf AND x < ct, r))) AS comparison_gap,
+    arrayMin(arrayFilter(x -> x >= ct, r)) AS comparison_after
+FROM (
+    SELECT arraySort(groupArray(toUnixTimestamp64Milli(received_at))) AS r
+    FROM events.ci_runs_public
+    WHERE repository = {repository:String} AND path = {workflow:String}
+        AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64} - {maxGapMs:Int64}, 'UTC')
+        AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
+        AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
+)`;
 
 const nonnegative = z
   .union([z.int().nonnegative(), z.string().regex(/^\d+$/).transform(Number)])
@@ -226,12 +242,16 @@ const revision = z
   .string()
   .transform((sha) => (/^[\da-f]{40}$/i.test(sha) ? sha.toLowerCase() : null));
 const nativeId = z.union([z.string().regex(/^[1-9]\d*$/), z.int().positive().transform(String)]);
+const flag = z.union([z.literal(0), z.literal(1), z.boolean()]).transform(Boolean);
 const changeRow = z.object({
   number: nonnegative,
   merge_ms: stamp.nullable(),
   revision,
   base: z.string(),
   latest_transition: z.string(),
+  title: z.string(),
+  body: z.string(),
+  branch: z.string(),
   through_ms: stamp,
 });
 const destinationRow = z.object({
@@ -248,14 +268,25 @@ const workflowRow = z.object({
   total: nonnegative,
   samples: z.array(nonnegative),
   failed: nonnegative,
+  attempts: z.array(z.tuple([z.string(), nonnegative.nullable(), flag])),
   workflow_ids: z.array(nativeId),
   first_ms: stamp.nullable(),
   last_ms: stamp.nullable(),
   through_ms: stamp,
   unplaced: nonnegative,
 });
-const captured = z.union([z.literal(0), z.literal(1), z.boolean()]).transform(Boolean);
-const captureRow = z.object({ baseline: captured, comparison: captured });
+const captureRow = z.object({
+  baseline_before: nonnegative,
+  baseline_first: nonnegative,
+  baseline_last: nonnegative,
+  baseline_gap: nonnegative,
+  baseline_after: nonnegative,
+  comparison_before: nonnegative,
+  comparison_first: nonnegative,
+  comparison_last: nonnegative,
+  comparison_gap: nonnegative,
+  comparison_after: nonnegative,
+});
 const mergeWorkflowRow = z.object({ path: z.string().min(1), id: nativeId, at_ms: stamp });
 const cohorts = cohortSchema.options;
 
@@ -352,11 +383,25 @@ async function readDestination(
   };
 }
 
+function captureGap(row: z.output<typeof captureRow>, cohort: (typeof cohorts)[number]) {
+  const before = row[`${cohort}_before`];
+  const first = row[`${cohort}_first`];
+  const after = row[`${cohort}_after`];
+  if (!before || !after) return null;
+  return first
+    ? Math.max(first - before, row[`${cohort}_gap`], after - row[`${cohort}_last`])
+    : after - before;
+}
+
+const hours = (ms: number) => `${Math.round(ms / 360_000) / 10} hours`;
+
 async function readCohorts(
   store: StoreReader,
+  ancestry: Ancestry,
   input: EffectInput,
   params: Params,
   branch: string,
+  change: string,
   signal: AbortSignal
 ) {
   const baseline: EffectEvidence["baseline"] = { total: null, failed: null, samples: [] };
@@ -388,37 +433,68 @@ async function readCohorts(
       detail:
         "The store cannot reconstruct the required checks and landing-route admission history for the exact merged head by this cutoff. Workflow duration is not CI wait.",
     });
-    return { baseline, comparison, coverage };
+    return { baseline, comparison, coverage, containment: null };
   }
 
+  const maxGapMs = methodRules.maxCaptureGapHours * 3_600_000;
   const [records, [capture]] = await Promise.all([
     rows(store, workflowDurationSql, params, workflowRow, signal),
-    rows(store, captureSql, params, captureRow, signal),
+    rows(store, captureSql, { ...params, maxGapMs }, captureRow, signal),
   ]);
   const workflowIds = new Set(records.flatMap((row) => row.workflow_ids));
   const markers = records.some((row) => row.cohort === "unplaced");
+  let containment: EffectEvidence["containment"] = null;
   for (const cohort of cohorts) {
     const record = records.find((row) => row.cohort === cohort);
     const sample = byCohort[cohort];
+    const gap = capture ? captureGap(capture, cohort) : null;
     let detail: string;
     if (workflowIds.size > 1) {
       detail =
         "The path names more than one GitHub workflow across the windows. The samples are not comparable.";
-    } else if (!capture?.[cohort]) {
-      detail =
-        "The store has no GitHub run receipts in the hour before this window starts or in the hour after it ends, by the cutoff. It was not capturing the whole window, so the size of the population is unknown.";
+    } else if (gap === null || gap > maxGapMs) {
+      detail = `${
+        gap === null
+          ? "The store has no receipt for this workflow before this window or after it, by the cutoff."
+          : `The longest gap between this workflow's captured runs, edges included, is ${hours(gap)}.`
+      } A gap over ${methodRules.maxCaptureGapHours} hours means the store may have missed runs, so the size of the population is unknown.`;
     } else if (!record) {
       detail =
         "No captured attempts for this workflow and window. The size of the population is unknown.";
     } else {
-      sample.samples = record.samples;
-      sample.failed = record.failed;
-      const span = `The first captured attempt started at ${record.first_ms ?? "an unknown time"} and the last at ${record.last_ms ?? "an unknown time"}.`;
+      const span = `The first captured attempt started at ${record.first_ms ?? "an unknown time"} and the last at ${record.last_ms ?? "an unknown time"}. The longest gap between this workflow's captured runs, edges included, is ${hours(gap)}.`;
+      let attempts = record.attempts;
+      if (cohort === "comparison") {
+        const classes = await ancestry.classify(
+          input.repository,
+          change,
+          attempts.map(([head]) => head),
+          signal
+        );
+        const count = (kind: string) =>
+          attempts.filter(([head]) => (classes.get(head) ?? "unknown") === kind).length;
+        containment = {
+          contains: count("contains"),
+          lacks: count("lacks"),
+          unchecked: count("unknown"),
+        };
+        attempts = attempts.filter(([head]) => classes.get(head) === "contains");
+      }
+      sample.samples =
+        cohort === "comparison"
+          ? attempts.flatMap(([, duration]) => (duration === null ? [] : [duration]))
+          : record.samples;
+      sample.failed =
+        cohort === "comparison" ? attempts.filter(([, , failed]) => failed).length : record.failed;
       if (markers || record.unplaced > 0) {
         detail = `${record.total} attempts with known keys and clocks. Missing run bodies or identities prevent a complete count. ${span}`;
       } else {
-        sample.total = record.total;
-        detail = `${record.total} captured attempts: ${record.samples.length} succeeded with a start and an end, ${record.failed} failed. ${span}`;
+        sample.total = cohort === "comparison" ? attempts.length : record.total;
+        const without =
+          cohort === "comparison" && containment
+            ? ` Of ${record.total} captured attempts, ${containment.contains} ran a revision that contains the change, ${containment.lacks} ran one without it and ${containment.unchecked} are not yet checked against GitHub; only the first group is measured.`
+            : "";
+        detail = `${sample.total} attempts measured: ${sample.samples.length} succeeded with a start and an end, ${sample.failed} failed.${without} ${span}`;
       }
     }
     coverage.push({
@@ -428,17 +504,78 @@ async function readCohorts(
       detail,
     });
   }
-  return { baseline, comparison, coverage };
+  return { baseline, comparison, coverage, containment };
 }
+
+const dispatchKey = /^\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)(?:\/|$)/;
+const githubThread = /^\/([\w-]+)\/([\w.-]+)\/(?:pull|issues)\/([1-9]\d*)(?:\/|$)/;
+
+// A criteria link earns "the change's record" only when it is one of the selected pull
+// requests, a GitHub thread that one of them names, or a Dispatch issue or spec whose key one of
+// them names in its title, its body or its branch. The store keeps the first 2,048 characters of
+// a body, so a key past them is missed and the criteria then count as the reader's.
+export function verifyCriteriaRecord(
+  input: EffectInput,
+  pulls: readonly { number: number; title: string; body: string; branch: string }[],
+  dispatchOrigin: string | null
+): EffectEvidence["criteriaRecord"] {
+  const { sourceKind, source } = input.criteria;
+  if (sourceKind !== "change-record" || source === null) {
+    return { verified: false, detail: "The reader set these criteria." };
+  }
+  const url = new URL(source);
+  const thread = url.origin === "https://github.com" ? githubThread.exec(url.pathname) : null;
+  if (thread && `${thread[1]}/${thread[2]}`.toLowerCase() === input.repository) {
+    const number = Number(thread[3]);
+    if (pulls.some((pull) => pull.number === number)) {
+      return { verified: true, detail: `The link is pull request #${number}, a selected change.` };
+    }
+    const reference = new RegExp(
+      `(?:^|[^\\w/&])#${number}\\b|github\\.com/${input.repository.replaceAll(".", "\\.")}/(?:pull|issues)/${number}\\b`,
+      "i"
+    );
+    const naming = pulls.find(({ title, body }) => reference.test(`${title}\n${body}`));
+    if (naming) {
+      return { verified: true, detail: `Pull request #${naming.number} names #${number}.` };
+    }
+  }
+  const key =
+    dispatchOrigin !== null &&
+    URL.canParse(dispatchOrigin) &&
+    url.origin === new URL(dispatchOrigin).origin
+      ? dispatchKey.exec(url.pathname)?.[1]
+      : undefined;
+  const mention = key ? new RegExp(`(?:^|[^\\w-])${key}(?!\\d)`) : null;
+  const naming = mention
+    ? pulls.find(
+        ({ title, body, branch }) =>
+          mention.test(`${title}\n${body}`) || mention.test(branch.toUpperCase())
+      )
+    : undefined;
+  if (key && naming) {
+    return { verified: true, detail: `Pull request #${naming.number} names ${key}.` };
+  }
+  return {
+    verified: false,
+    detail:
+      "No selected pull request is this link or names it, so the criteria count as set by the reader.",
+  };
+}
+
+export type EvidenceContext = {
+  ancestry: Ancestry;
+  dispatchOrigin: string | null;
+  changeNumbers?: readonly number[];
+};
 
 export async function readEvidence(
   store: StoreReader,
   input: EffectInput,
   signal: AbortSignal,
-  changeNumbers: readonly number[] = input.number === undefined ? [] : [input.number]
+  { ancestry, dispatchOrigin, changeNumbers }: EvidenceContext
 ): Promise<EffectEvidence> {
   signal.throwIfAborted();
-  const numbers = [...new Set(changeNumbers)];
+  const numbers = [...new Set(changeNumbers ?? (input.number === undefined ? [] : [input.number]))];
   const destination = parseDestination(input.destination);
   const branch = destination.kind === "branch" ? destination.branch : "";
   const params = {
@@ -475,9 +612,15 @@ export async function readEvidence(
       href: `https://github.com/${input.repository}/pull/${number}`,
     };
   });
+  // For a merge whose record the store holds, runs are checked against the recorded merge
+  // revision, so a wrong entered revision changes the destination verdict, not the population.
+  const change =
+    input.changeKind === "merge" && merge?.merge_ms && merge.revision
+      ? merge.revision
+      : input.revision;
   const [target, result] = await Promise.all([
     readDestination(store, input, params, destination, merge, signal),
-    readCohorts(store, input, params, branch || merge?.base || "", signal),
+    readCohorts(store, ancestry, input, params, branch || merge?.base || "", change, signal),
   ]);
   result.coverage.push(target.receipt);
   if (numbers.length) {
@@ -493,7 +636,12 @@ export async function readEvidence(
       detail: `The store found ${pulls.size} of ${numbers.length} selected pull requests. A missing merge receipt does not prove a pull request was open.`,
     });
   }
-  return { ...result, changes, destination: target.destination };
+  return {
+    ...result,
+    changes,
+    destination: target.destination,
+    criteriaRecord: verifyCriteriaRecord(input, pullRows, dispatchOrigin),
+  };
 }
 
 export async function readMerge(

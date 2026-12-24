@@ -3,6 +3,7 @@ import {
   type EffectMerge,
   effectInputSchema,
   effectMarkerParameters,
+  methodRules,
 } from "../../../../server/surfaces/change-effect/contract";
 
 export type EffectDraft = Partial<
@@ -24,8 +25,10 @@ export const metricLabels = {
   "workflow-duration": "Workflow duration",
 } satisfies Record<EffectInput["metric"], string>;
 
+// The reader's claim. The result labels the criteria as the change's record only when the
+// server finds the link among the selected pull requests or named by one of them.
 export const sourceKindLabels = {
-  "change-record": "From the linked change record",
+  "change-record": "Cited from the change's record",
   reader: "Set by the reader",
 } satisfies Record<EffectInput["criteria"]["sourceKind"], string>;
 
@@ -60,7 +63,7 @@ export function markerDraft(draft: EffectDraft, merge: EffectMerge | null, now: 
   const defaults: EffectDraft = {
     "baseline.from": iso(baselineTo - week),
     "baseline.to": iso(baselineTo),
-    "criteria.minSamples": "20",
+    "criteria.minSamples": String(methodRules.minMeasured),
     "criteria.maxMissingPercent": "10",
   };
   if (comparisonTo > comparisonFrom) {

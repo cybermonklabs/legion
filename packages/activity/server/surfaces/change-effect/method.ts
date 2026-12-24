@@ -1,4 +1,4 @@
-import type { Distribution, EffectInput, EffectResponse } from "./contract";
+import { type Distribution, type EffectInput, type EffectResponse, methodRules } from "./contract";
 
 type Cohort = { total: number | null; failed: number | null; samples: number[] };
 
@@ -7,6 +7,8 @@ export interface EffectEvidence {
   comparison: Cohort;
   destination: EffectResponse["destination"];
   changes: EffectResponse["changes"];
+  containment: EffectResponse["containment"];
+  criteriaRecord: EffectResponse["criteriaRecord"];
   coverage: EffectResponse["coverage"];
 }
 
@@ -102,6 +104,33 @@ export function compare(input: EffectInput, evidence: EffectEvidence): EffectRes
       ) {
         reasons.push(`The ${name} exceeds the stated missing-data limit.`);
       }
+      if (
+        sample.total &&
+        sample.failed !== null &&
+        sample.failed * 100 > methodRules.maxFailedPercent * sample.total
+      ) {
+        reasons.push(
+          `More than ${methodRules.maxFailedPercent}% of the ${name}'s attempts failed (${sample.failed} of ${sample.total}), so its successful runs are not a representative sample.`
+        );
+      }
+    }
+    const { containment } = evidence;
+    const checked = containment
+      ? containment.contains + containment.lacks + containment.unchecked
+      : 0;
+    if (
+      containment &&
+      checked > 0 &&
+      (containment.lacks + containment.unchecked) * 100 >
+        methodRules.maxWithoutChangePercent * checked
+    ) {
+      reasons.push(
+        `${containment.lacks} of ${checked} comparison attempts ran a revision without the change${
+          containment.unchecked > 0
+            ? ` and ${containment.unchecked} are not yet checked against GitHub; run the comparison again in a few minutes to finish the check`
+            : ""
+        }. Over ${methodRules.maxWithoutChangePercent}% of attempts are not known to contain the change, so the comparison does not measure it.`
+      );
     }
     if (
       baseline.total &&
@@ -146,6 +175,8 @@ export function compare(input: EffectInput, evidence: EffectEvidence): EffectRes
     comparison,
     destination,
     changes: evidence.changes,
+    containment: evidence.containment,
+    criteriaRecord: evidence.criteriaRecord,
     coverage: evidence.coverage,
   };
 }

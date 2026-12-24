@@ -2,9 +2,10 @@ import type { ReactNode, Ref } from "react";
 import {
   type EffectInput,
   type EffectResponse,
+  methodRules,
   parseDestination,
 } from "../../../../server/surfaces/change-effect/contract";
-import { metricLabels, sourceKindLabels } from "./form";
+import { metricLabels } from "./form";
 
 const verdicts = {
   met: { text: "Met", tone: "border-l-success text-success" },
@@ -134,7 +135,8 @@ function Distributions({
   input,
   baseline,
   comparison,
-}: Pick<EffectResponse, "input" | "baseline" | "comparison">) {
+  containment,
+}: Pick<EffectResponse, "input" | "baseline" | "comparison" | "containment">) {
   const missing = ({ total, measured, failed }: typeof baseline) =>
     total === null ? null : total - measured - (failed ?? 0);
   const rows = [
@@ -172,7 +174,9 @@ function Distributions({
             Windows group attempts by start time. Only successful attempts are measured, from start
             to recorded completion. Each run attempt counts once, so a re-run is its own attempt.
             Failed attempts are counted apart. Pending, cancelled and skipped attempts count as
-            missing.
+            missing. In the comparison, an attempt counts only when GitHub shows that its head
+            revision contains the change; a pull request run tests a merge with its base branch, so
+            this can leave out runs that did test the change.
           </p>
         </>
       )}
@@ -210,11 +214,48 @@ function Distributions({
           ))}
         </tbody>
       </table>
+      {containment && (
+        <p className="mt-3 text-sm text-text-muted">
+          The comparison measures only attempts whose revision contains the change:{" "}
+          {containment.contains} do, {containment.lacks} ran a revision without it, and{" "}
+          {containment.unchecked} are not yet checked against GitHub.
+        </p>
+      )}
     </section>
   );
 }
 
-function Criteria({ value }: { value: EffectInput["criteria"] }) {
+function CriteriaSource({
+  criteria,
+  record,
+}: {
+  criteria: EffectInput["criteria"];
+  record: EffectResponse["criteriaRecord"];
+}) {
+  if (criteria.source === null) return <>Set by the reader.</>;
+  const link = (
+    <a className="text-link [overflow-wrap:anywhere]" href={criteria.source}>
+      {criteria.source}
+    </a>
+  );
+  return record.verified ? (
+    <>
+      From the change record, {link}. {record.detail}
+    </>
+  ) : (
+    <>Set by the reader, citing {link}.</>
+  );
+}
+
+function Criteria({
+  value,
+  metric,
+  record,
+}: {
+  value: EffectInput["criteria"];
+  metric: EffectInput["metric"];
+  record: EffectResponse["criteriaRecord"];
+}) {
   const median = [
     value.medianPercent === null ? null : `${value.medianPercent}% of the baseline median`,
     value.medianMinutes === null ? null : `${value.medianMinutes} minutes`,
@@ -222,8 +263,8 @@ function Criteria({ value }: { value: EffectInput["criteria"] }) {
   return (
     <section className={panel}>
       <h3 className="mb-1 text-base font-semibold">Criteria</h3>
-      <p className="mb-3 text-sm font-medium text-text-muted">
-        {sourceKindLabels[value.sourceKind]}
+      <p className="mb-3 text-sm text-text-muted">
+        <CriteriaSource criteria={value} record={record} />
       </p>
       <ul className="list-disc space-y-1 pl-5">
         {median.length > 0 && <li>Median at most {median.join(" or ")}.</li>}
@@ -238,10 +279,25 @@ function Criteria({ value }: { value: EffectInput["criteria"] }) {
         <li>At least {value.minSamples} measured results in each window.</li>
         <li>At most {value.maxMissingPercent}% of results missing in each window.</li>
       </ul>
-      {value.source !== null && (
-        <a className="text-link mt-3 inline-block" href={value.source}>
-          Open the criteria source
-        </a>
+      {metric === "workflow-duration" && (
+        <>
+          <h4 className="mt-3 mb-1 text-sm font-semibold">Rules of the method</h4>
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            <li>
+              At least {methodRules.minMeasured} measured successful results in each window, at any
+              criteria.
+            </li>
+            <li>At most {methodRules.maxFailedPercent}% of attempts failed in each window.</li>
+            <li>
+              No gap over {methodRules.maxCaptureGapHours} hours between the workflow's captured
+              runs, inside each window or at its edges.
+            </li>
+            <li>
+              At most {methodRules.maxWithoutChangePercent}% of comparison attempts not known to
+              contain the change.
+            </li>
+          </ul>
+        </>
       )}
     </section>
   );
@@ -339,19 +395,7 @@ export function EffectResult({
           </ul>
         )}
         <p className="mt-3 text-sm text-text-muted">
-          Criteria:{" "}
-          <strong className="font-medium text-text">
-            {sourceKindLabels[input.criteria.sourceKind]}
-          </strong>
-          .
-          {input.criteria.source !== null && (
-            <>
-              {" "}
-              <a className="text-link" href={input.criteria.source}>
-                Open the criteria source
-              </a>
-            </>
-          )}
+          Criteria: <CriteriaSource criteria={input.criteria} record={result.criteriaRecord} />
         </p>
         <p className="mt-1 text-sm text-text-muted">
           Repository: <strong className="font-medium text-text">{input.repository}</strong>.
@@ -363,8 +407,13 @@ export function EffectResult({
       <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <Delivery input={input} destination={result.destination} />
         <Windows input={input} />
-        <Distributions input={input} baseline={result.baseline} comparison={result.comparison} />
-        <Criteria value={input.criteria} />
+        <Distributions
+          input={input}
+          baseline={result.baseline}
+          comparison={result.comparison}
+          containment={result.containment}
+        />
+        <Criteria value={input.criteria} metric={input.metric} record={result.criteriaRecord} />
         <Changes rows={result.changes} />
         <Coverage rows={result.coverage} />
       </div>

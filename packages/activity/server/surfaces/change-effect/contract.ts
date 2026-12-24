@@ -20,6 +20,13 @@ export const pullNumber = z.int().positive();
 const count = z.int().nonnegative();
 const workflowPath = z.string().regex(/^\.github\/workflows\/[\w.-]+\.ya?ml$/);
 
+export const methodRules = {
+  minMeasured: 20,
+  maxFailedPercent: 50,
+  maxWithoutChangePercent: 25,
+  maxCaptureGapHours: 6,
+} as const;
+
 export type Destination =
   | { kind: "branch"; branch: string }
   | { kind: "program"; program: string }
@@ -72,7 +79,7 @@ export const effectInputSchema = z
       medianMinutes: z.number().nonnegative().nullable(),
       p90Percent: z.number().positive().nullable().optional(),
       p90Minutes: z.number().nonnegative().nullable().optional(),
-      minSamples: z.int().positive(),
+      minSamples: z.int().min(methodRules.minMeasured).default(methodRules.minMeasured),
       maxMissingPercent: z.number().min(0).lt(100),
       sourceKind: z.enum(["change-record", "reader"]),
       source: httpsLink.nullable(),
@@ -207,6 +214,8 @@ export const effectResponseSchema = z.strictObject({
       href: httpsLink,
     })
   ),
+  containment: z.strictObject({ contains: count, lacks: count, unchecked: count }).nullable(),
+  criteriaRecord: z.strictObject({ verified: z.boolean(), detail: z.string().min(1) }),
   coverage: z.array(
     z.strictObject({
       source: z.string().min(1),

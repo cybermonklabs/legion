@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { EffectInput } from "./contract";
+import { type EffectInput, effectInputSchema } from "./contract";
 import { compare, type EffectEvidence } from "./method";
 import { beforeChangeCase as historicalCase } from "./test-case";
 
@@ -22,6 +22,8 @@ const matching: EffectEvidence = {
     href: null,
   },
   changes: [],
+  containment: null,
+  criteriaRecord: { verified: true, detail: "Pull request #100 names the criteria." },
   coverage: [],
 };
 
@@ -180,4 +182,56 @@ test("a change time that is not the pull request's recorded merge time cannot pa
   expect(result.reasons).toEqual([
     "The change time is not the recorded merge time of pull request #100 (2026-01-20T05:00:00.000Z).",
   ]);
+});
+
+test("99 failures and 1 success per window cannot pass at the default rules", () => {
+  const { minSamples: _chosen, ...defaults } = input.criteria;
+  const atDefaults = effectInputSchema.parse({ ...input, criteria: defaults });
+  expect(atDefaults.criteria.minSamples).toBe(20);
+  expect(
+    effectInputSchema.safeParse({ ...input, criteria: { ...input.criteria, minSamples: 1 } })
+      .success
+  ).toBe(false);
+  const result = compare(atDefaults, {
+    ...matching,
+    baseline: { total: 100, failed: 99, samples: [16 * minute] },
+    comparison: { total: 100, failed: 99, samples: [12 * minute] },
+  });
+  expect(result.verdict).toBe("not-verifiable");
+  expect(result.reasons).toEqual([
+    "The baseline has 1 measured results. It needs at least 20.",
+    "More than 50% of the baseline's attempts failed (99 of 100), so its successful runs are not a representative sample.",
+    "The comparison has 1 measured results. It needs at least 20.",
+    "More than 50% of the comparison's attempts failed (99 of 100), so its successful runs are not a representative sample.",
+  ]);
+  const halfFailed = compare(input, {
+    ...matching,
+    baseline: { total: 40, failed: 20, samples: twenty(16, 25) },
+    comparison: { total: 40, failed: 20, samples: twenty(12, 25) },
+  });
+  expect(halfFailed.verdict).toBe("met");
+});
+
+test("a comparison with too many attempts not known to contain the change cannot pass", () => {
+  const passing = compare(input, {
+    ...matching,
+    containment: { contains: 20, lacks: 5, unchecked: 1 },
+  });
+  expect(passing.verdict).toBe("met");
+  expect(passing.containment).toEqual({ contains: 20, lacks: 5, unchecked: 1 });
+  const without = compare(input, {
+    ...matching,
+    containment: { contains: 20, lacks: 7, unchecked: 0 },
+  });
+  expect(without.verdict).toBe("not-verifiable");
+  expect(without.reasons).toEqual([
+    "7 of 27 comparison attempts ran a revision without the change. Over 25% of attempts are not known to contain the change, so the comparison does not measure it.",
+  ]);
+  const pending = compare(input, {
+    ...matching,
+    containment: { contains: 20, lacks: 0, unchecked: 10 },
+  });
+  expect(pending.reasons[0]).toBe(
+    "0 of 30 comparison attempts ran a revision without the change and 10 are not yet checked against GitHub; run the comparison again in a few minutes to finish the check. Over 25% of attempts are not known to contain the change, so the comparison does not measure it."
+  );
 });

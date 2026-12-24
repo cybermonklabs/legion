@@ -1,8 +1,12 @@
 import { Button, ErrorText, Field, Input, type InputProps, Label } from "@legion/design/ui";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import type { EffectInput } from "../../../../server/surfaces/change-effect/contract";
+import { type EffectInput, methodRules } from "../../../../server/surfaces/change-effect/contract";
 import { type EffectDraft, metricLabels, parseEffectForm, sourceKindLabels } from "./form";
 
+const ruleDefaults: Partial<Record<keyof EffectDraft, string>> = {
+  "criteria.minSamples": String(methodRules.minMeasured),
+  "criteria.maxMissingPercent": "10",
+};
 type FieldName = keyof EffectDraft;
 type ChoiceName = "changeKind" | "metric" | "criteria.sourceKind";
 type TextName = Exclude<FieldName, ChoiceName>;
@@ -114,9 +118,10 @@ const fields: Record<TextName, FieldSpec> = {
   "criteria.minSamples": {
     label: "Minimum measured per window",
     type: "number",
-    min: 1,
+    min: methodRules.minMeasured,
     required: true,
-    invalid: "Enter a positive whole number.",
+    description: `At least ${methodRules.minMeasured}, the method's floor.`,
+    invalid: `Enter a whole number of ${methodRules.minMeasured} or more.`,
   },
   "criteria.maxMissingPercent": {
     label: "Maximum missing per window (%)",
@@ -129,7 +134,8 @@ const fields: Record<TextName, FieldSpec> = {
   "criteria.source": {
     label: "Criteria link",
     type: "url",
-    description: "Required for criteria from the change record.",
+    description:
+      "Required for criteria from the change record. The page labels it the change record only when a selected pull request is this link or names it.",
     placeholder: "https://…",
     invalid: "Enter an HTTPS link to the criteria.",
   },
@@ -247,7 +253,12 @@ export function EffectEditor({
     const { label, description, invalid: _invalid, ...input } = fields[name];
     return (
       <Field label={label} description={description} error={errors[name]}>
-        <Input {...input} {...overrides} name={name} defaultValue={draft[name]} />
+        <Input
+          {...input}
+          {...overrides}
+          name={name}
+          defaultValue={draft[name] ?? ruleDefaults[name]}
+        />
       </Field>
     );
   }

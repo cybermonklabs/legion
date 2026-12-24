@@ -6,8 +6,9 @@ import {
   replaySql,
 } from "../../sources/sql-workload";
 import type { Param, StoreReader } from "../../sources/store";
+import type { Containment } from "./ancestry";
 import type { EffectInput } from "./contract";
-import { readEvidence, readMerge } from "./source";
+import { type EvidenceContext, readEvidence, readMerge } from "./source";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -18,6 +19,7 @@ function literal(value: Param): string {
 
 const revision = "a".repeat(40);
 const workflow = ".github/workflows/check.yaml";
+const sparse = ".github/workflows/sparse.yaml";
 const input: EffectInput = {
   repository: "example/project",
   changeKind: "merge",
@@ -34,7 +36,7 @@ const input: EffectInput = {
   criteria: {
     medianMinutes: 1,
     medianPercent: null,
-    minSamples: 1,
+    minSamples: 20,
     maxMissingPercent: 10,
     sourceKind: "reader",
     source: null,
@@ -51,6 +53,7 @@ function run(
   observed: string,
   args: {
     branch?: string;
+    path?: string;
     event?: string;
     repository?: string;
     conclusion?: string;
@@ -61,7 +64,7 @@ function run(
 ) {
   return `(${[
     args.repository ?? input.repository,
-    workflow,
+    args.path ?? workflow,
     args.event ?? "push",
     args.branch ?? "main",
     args.revision ?? "b".repeat(40),
@@ -110,10 +113,31 @@ const nativeRows = [
   }),
   run(12, "2026-01-02 00:06:00", "2026-01-02 00:06:09", "2026-01-02 00:06:10", {
     conclusion: "failure",
+    revision: "d".repeat(40),
   }),
   run(13, "2025-12-31 23:30:00", "2025-12-31 23:30:01", "2025-12-31 23:30:02", {
     repository: "example/other",
   }),
+  ...[
+    "2025-12-31 23:00:00",
+    "2026-01-01 04:00:00",
+    "2026-01-01 09:00:00",
+    "2026-01-01 14:00:00",
+    "2026-01-01 19:00:00",
+    "2026-01-02 05:00:00",
+    "2026-01-02 10:00:00",
+    "2026-01-02 15:00:00",
+    "2026-01-02 20:00:00",
+  ].map((at, index) => run(100 + index, at, at, at, { branch: "capture" })),
+  ...[
+    "2025-12-31 23:00:00",
+    "2026-01-01 01:00:00",
+    "2026-01-01 20:00:00",
+    "2026-01-02 00:30:00",
+  ].map((at, index) => run(200 + index, at, at, at, { path: sparse })),
+  ...["2026-01-01 05:00:00", "2026-01-01 10:00:00", "2026-01-01 15:00:00"].map((at, index) =>
+    run(300 + index, at, at, at, { path: sparse, repository: "example/other" })
+  ),
 ];
 
 const deliveryColumns =
@@ -131,15 +155,21 @@ function deployment(id: number, environment: string, state: string, second: stri
 }
 
 function pull(number: number, action: string, observed: string, merge?: { base: string }) {
+  const record = {
+    title: `Change ${number}`,
+    body: "Closes #19.",
+    head_ref: `demo-${number}/work`,
+  };
   const payload = JSON.stringify(
     merge
       ? {
+          ...record,
           merged: "true",
           merged_at: "2026-01-02T00:00:00Z",
           merge_commit_sha: revision,
           base_ref: merge.base,
         }
-      : { merged: "false", base_ref: "main" }
+      : { ...record, merged: "false", base_ref: "main" }
   );
   return (
     `('example/project','example/project','pr','',${literal(payload)},${literal(action)},` +
@@ -231,18 +261,33 @@ afterAll(async () => {
   }
 });
 
+const withoutChange = "d".repeat(40);
+const context: EvidenceContext = {
+  dispatchOrigin: "https://dispatch.example",
+  ancestry: {
+    classify: async (_repository, _change, heads) =>
+      new Map(
+        heads.map((head): [string, Containment] => [
+          head,
+          head === withoutChange ? "lacks" : /^[0-9a-f]{40}$/.test(head) ? "contains" : "unknown",
+        ])
+      ),
+  },
+};
+
 sqlTest(
   "ClickHouse groups exact repository, path, trigger and head branch by run attempt before the cutoff",
   async () => {
-    const evidence = await readEvidence(store, input, new AbortController().signal);
+    const evidence = await readEvidence(store, input, new AbortController().signal, context);
     expect(evidence.destination).toMatchObject({
       state: "observed",
       revision,
       at: "2026-01-02T00:00:05.000Z",
     });
     expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [2000] });
-    expect(evidence.comparison.total).toBe(4);
-    expect(evidence.comparison.failed).toBe(1);
+    expect(evidence.containment).toEqual({ contains: 3, lacks: 1, unchecked: 0 });
+    expect(evidence.comparison.total).toBe(3);
+    expect(evidence.comparison.failed).toBe(0);
     expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 3000]);
   }
 );
@@ -251,17 +296,35 @@ sqlTest("a window the store was not capturing has an unknown population", async 
   const evidence = await readEvidence(
     store,
     { ...input, baseline: { from: "2025-12-30T00:00:00Z", to: "2026-01-02T00:00:00Z" } },
-    new AbortController().signal
+    new AbortController().signal,
+    context
   );
   expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
-  expect(evidence.comparison.total).toBe(4);
+  expect(evidence.comparison.total).toBe(3);
 });
+
+sqlTest(
+  "a gap in the selected workflow's receipts stays a gap when another repository ran meanwhile",
+  async () => {
+    const evidence = await readEvidence(
+      store,
+      { ...input, workflow: sparse, destinationWorkflow: workflow },
+      new AbortController().signal,
+      context
+    );
+    expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
+    expect(evidence.coverage[0]?.detail).toContain(
+      "The longest gap between this workflow's captured runs, edges included, is 19 hours."
+    );
+  }
+);
 
 sqlTest("only a success at the named GitHub environment can verify deployment", async () => {
   const evidence = await readEvidence(
     store,
     { ...input, changeKind: "deploy", destination: "production", metric: "ci-wait" },
-    new AbortController().signal
+    new AbortController().signal,
+    context
   );
   expect(evidence.destination).toMatchObject({
     state: "observed",
@@ -281,14 +344,19 @@ sqlTest(
       destination: "program:api",
       metric: "ci-wait",
     } as const;
-    const evidence = await readEvidence(store, options, signal);
+    const evidence = await readEvidence(store, options, signal, context);
     expect(evidence.destination).toMatchObject({
       state: "observed",
       revision,
       at: "2026-01-02T00:00:06.000Z",
       href: "https://example.org/deploy/5",
     });
-    const early = await readEvidence(store, { ...options, cutoff: "2026-01-02T00:00:08Z" }, signal);
+    const early = await readEvidence(
+      store,
+      { ...options, cutoff: "2026-01-02T00:00:08Z" },
+      signal,
+      context
+    );
     expect(early.destination.state).toBe("unknown");
   }
 );
@@ -318,13 +386,21 @@ sqlTest(
 );
 
 sqlTest(
-  "a merged pull request's receipts give its revision and an open one stays open",
+  "a merged pull request's receipts give its revision, its record and an open one stays open",
   async () => {
     const evidence = await readEvidence(
       store,
-      { ...input, number: 24 },
+      {
+        ...input,
+        number: 24,
+        criteria: {
+          ...input.criteria,
+          sourceKind: "change-record",
+          source: "https://dispatch.example/issues/DEMO-24/spec",
+        },
+      },
       new AbortController().signal,
-      [24, 25]
+      { ...context, changeNumbers: [24, 25] }
     );
     expect(evidence.changes).toEqual([
       {
@@ -343,5 +419,9 @@ sqlTest(
       },
     ]);
     expect(evidence.destination.state).toBe("observed");
+    expect(evidence.criteriaRecord).toEqual({
+      verified: true,
+      detail: "Pull request #24 names DEMO-24.",
+    });
   }
 );

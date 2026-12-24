@@ -18,6 +18,8 @@ const emptyEvidence: EffectEvidence = {
   },
   coverage: [],
   changes: [],
+  containment: null,
+  criteriaRecord: { verified: false, detail: "The reader set these criteria." },
 };
 const passingNumbers = Array.from({ length: 20 }, () => 60_000);
 const observedEvidence: EffectEvidence = {

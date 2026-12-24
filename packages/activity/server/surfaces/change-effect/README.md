@@ -25,13 +25,35 @@ The measured workflow path, trigger and optional head branch select attempts for
 Windows include the start and exclude the end, and group attempts by start time.
 Each attempt counts once, so a re-run is its own attempt.
 Failed attempts are counted apart: they are neither measured nor missing.
-A larger share of failed attempts in the comparison than in the baseline makes the result not verifiable: the change may have turned slow runs into failures, and the remaining successful runs would then look faster.
-A smaller failure share after the change does not block a verdict, because fewer failures is part of delivering the work.
 Pending, cancelled, skipped and stale attempts count as missing, not as zero-duration results.
-The store can count captured attempts but not certify the complete GitHub inventory.
-A window counts as captured only when the store holds GitHub run receipts in the hour before it starts and in the hour after it ends, both by the cutoff; otherwise its population is unknown. So set the cutoff at least a few minutes after the comparison ends.
 The response shows what the store captured, the first and last captured attempt and the latest receipt it used.
 The route refuses a cutoff later than the current time.
+
+## Rules of the method
+
+These rules hold at any criteria; `methodRules` in `contract.ts` holds the numbers, and the page lists them under the criteria.
+Each rule that fails makes the result not verifiable, with its own reason.
+
+- **At least 20 measured successful results in each window.** The criteria cannot set a lower minimum.
+- **At most 50% of attempts failed in each window.** Above that, the successful runs are not a representative sample.
+  A larger failure share in the comparison than in the baseline also blocks a verdict: the change may have turned slow runs into failures, and the remaining successful runs would then look faster.
+  A smaller failure share after the change does not, because fewer failures is part of delivering the work.
+- **No gap over 6 hours in the selected workflow's receipts.** The check reads only the selected repository and workflow path: the last receipt before the window, every receipt inside it and the first receipt after it, all by the cutoff.
+  A longer gap, or no receipt on one side, means the store may have missed runs, so the window's population is unknown.
+  Set the cutoff late enough that the workflow has run after the comparison ends.
+- **At most 25% of comparison attempts not known to contain the change.** The comparison measures only attempts whose head revision contains the change revision: the pull request's recorded merge revision when the store holds it, else the entered revision.
+  GitHub's compare API (`repos/<repository>/compare/<change>...<head>`) answers that once per distinct head revision; the answers never change, so the server keeps them in memory.
+  At most four calls run at once, fetching pauses while fewer than 5,000 calls remain in the shared hourly budget, and one request waits at most two seconds for answers.
+  Attempts still unchecked count against the 25%, so a first comparison of a busy window can read not verifiable; run it again a few minutes later.
+  A pull request run tests a merge of its head with the base branch, so this rule can leave out runs that did test the change; it never counts a run that did not.
+  Without `ACTIVITY_GITHUB_TOKEN_FILE`, no attempt can be checked, and a workflow-duration comparison reads not verifiable.
+
+## Criteria source
+
+The reader says whether the criteria come from the change's record and gives its link.
+The result labels them "From the change record" only when the server confirms the link: it is one of the selected pull requests, a GitHub issue or pull request that one of them names as `#<number>` or by its URL, or a Dispatch issue or spec at `ACTIVITY_DISPATCH_URL` whose key one of them names in its title, body or branch.
+Otherwise the result reads "Set by the reader, citing <link>".
+The store keeps the first 2,048 characters of a pull request body, so a key past them is missed and the criteria then count as the reader's.
 
 The CI wait of a merged pull request is the union of the wait for the required checks on its exact merged head and its active landing-route interval.
 The store does not reconstruct that union at an historical cutoff.
