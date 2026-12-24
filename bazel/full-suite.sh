@@ -38,7 +38,7 @@ full_suite() {
   ci_tools_fetch bazel "$bindir/bazel"
   chmod 755 "$bindir/bazel"
   export PATH=$bindir:$PATH
-  bash .github/scripts/fetch-main-history.sh
+  bash bazel/fetch-main-history.sh
   /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
   base=$(git merge-base HEAD origin/main)
   bazel_started=$(date -u +%FT%TZ)

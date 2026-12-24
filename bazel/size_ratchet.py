@@ -64,8 +64,8 @@ def public_tests(graph):
     while stack:
         label = stack.pop()
         kind = graph.rules[label].kind
-        # The inventory checks ci-inner ownership via a public test's data. Service internals
-        # need the actual service/test edge, not just a tag or a data dependency.
+
+
         links = []
         if not INTERNAL & tags[label]:
             links.append(("data", "ci-inner"))
@@ -151,20 +151,7 @@ def change_base():
             "comparison UNKNOWN: CI_COMPARISON_KIND=none is only for a local run without LEGION_BASE_SHA"
         )
     if actions and not base:
-        # The graph check is a separate step: only ci-leg.sh's child processes inherit its
-        # export. The targets job supplies the same base.txt to every graph-check route.
-        temp = os.environ.get("RUNNER_TEMP")
-        if not temp:
-            raise ValueError(
-                "comparison UNKNOWN: neither LEGION_BASE_SHA nor RUNNER_TEMP is set in GitHub Actions"
-            )
-        path = Path(temp, "ci-targets/base.txt")
-        try:
-            base = path.read_text().strip()
-        except OSError as error:
-            raise ValueError(
-                f"comparison UNKNOWN: cannot read {path}: {error.strerror}"
-            ) from error
+        raise ValueError("comparison UNKNOWN: LEGION_BASE_SHA is required in GitHub Actions")
     if (base or actions) and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError(
             "comparison UNKNOWN: the change base must be a full Git commit ID"
@@ -174,8 +161,8 @@ def change_base():
 
 def limits(path):
     flags = []
-    # Bazel joins continued lines before reading their tokens. A flag on another
-    # command can still take effect through --config, and an import can hide flags.
+
+
     for line in path.read_text().replace("\\\n", "").splitlines():
         tokens = shlex.split(line, comments=True)
         if not tokens:
@@ -272,8 +259,8 @@ def base_exceptions(base, files):
         return read_exceptions(
             path.read_bytes(), f"{base}:{EXCEPTIONS}"
         ), f"change base {base}"
-    # While main has not adopted the list, use its audited seed by object ID. Never
-    # use a proposed exception file as its own baseline or fall back after adoption.
+
+
     ancestor = subprocess.run(
         ["git", "merge-base", "--is-ancestor", SEED_COMMIT, base],
         capture_output=True,

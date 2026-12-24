@@ -150,22 +150,3 @@ go_test_part(
     images = [_DOCKER_IMAGE],
     tags = ["requires-docker"],
 )
-
-# keep
-exports_files(
-    [
-        "golangci.go",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "shellcheck.go",
-        "sqruff.go",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)

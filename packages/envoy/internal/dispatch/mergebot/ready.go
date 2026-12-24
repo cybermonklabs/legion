@@ -12,37 +12,12 @@ const (
 	CICheck   = contracts.CIJob
 )
 
-// VerdictJobName chooses between the split and one-job workflow layouts.
 func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
 const PrivateNamesCheck = "private-names"
 
-// IssueResults is what the caller read of one pull request's Dispatch issue: its acceptance
-// and the Verification document's before_merge checks (api.GateReader.ResultsAt).
-// Read means the reads succeeded, including a Git-history proof where needed. A check whose
-// answer at this head is a read that failed (read_failed) leaves Read false, and Failing names it
-// as well: whether the bot would take the pull request is not known. AcceptanceRequired means
-// the pull request has a Dispatch issue. AcceptancePassed means the right actor accepted this
-// pull request and, on a Legion pull request, each planned owner acceptance step passed too.
-// Each accepted commit must be at this head or carry across only merges of the base.
-// Failing names each before_merge check whose pass does not stand at this head, by its block id.
-// NoBranchNoResult names those of Failing that name no branch and whose answer at this head is no
-// result, with no CI side, or, for a check CI proves, a ci-ok run that proves no check (the ci case
-// absent), while no check of the issue names branches: the owner's interim keeps no pull request
-// out for them (Ready). The gate's answer still fails them, as the results route does.
-// A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
-// check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
-// DesignGateNotOpen is the stage- and land-mode design gate read before those results
-// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
-// readIssue answers the read's error instead.
-// StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
-// log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
-// waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
-// the pull request's stored open head and a check applies there: every applicable check fails.
-// UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
-// owner/repo, with the value it holds: such a check fails at every pull request.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -54,23 +29,14 @@ type IssueResults struct {
 	UnreadableCIRepo   []UnreadableCIRepo
 }
 
-// StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at
-// (Asked), where they differ or the stored pull request is no longer open.
 type StaleHead struct {
 	Stored, Asked string
 }
 
-// UnreadableCIRepo is a check, by its block id, and the `ci_repo` value Dispatch cannot read.
 type UnreadableCIRepo struct {
 	Check, Value string
 }
 
-// Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
-// does not, the code of the one fact that keeps it out, with the check that code names (Check,
-// for LeftOutCheckNotPassed) or the fact not read (Fact, one of the LeftOutFact names, for
-// LeftOutFactNotRead), as the group's record gives them (LeftOut). Ready answers
-// LeftOutWaitsForLayer for the window's own wait for a lower layer, and Build names that layer
-// (LeftOut.Behind) from the window's verdict.
 type Readiness struct {
 	Ready  bool
 	Reason LeftOutReason
