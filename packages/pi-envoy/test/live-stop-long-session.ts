@@ -17,7 +17,7 @@ import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-di
 import { settled, span } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { AssistantEntry, liveStopFixture, stopped, UserEntry } from "./live-stop-omp-fixture";
-import { writeLongSession } from "./long-session";
+import { STORED_HISTORY_END, writeLongSession } from "./long-session";
 import { loopTimerExtension, overlaps } from "./loop-timer";
 
 export interface LongSessionWindows {
@@ -129,6 +129,9 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), blocksFile)
     );
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
+    await session.observe("the terminal's draw of the stored history to reach its end", () =>
+      session.host.screen().includes(STORED_HISTORY_END)
+    );
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);

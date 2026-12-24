@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -42,6 +42,8 @@ _TIMEOUT = [
     "--timeout",
     "50000",
 ]
+
+_OMP_WARM_CACHE_ENV = {"BUN_RUNNER_RUNFILE_ONLY_OMP_WARM_CACHE": "$(rlocationpath :omp_warm_cache)"}
 
 _ENVOY = "extensions/envoy.test.ts"
 
@@ -153,12 +155,25 @@ bun_test(
     tools = ["nats_servers"],
 )
 
+bun_output(
+    name = "omp_warm_cache",
+    srcs = _SRCS + ["//packages/pi-shared:test_support"],
+    command = [
+        "bun",
+        "packages/pi-shared/test/warm-omp-cache.ts",
+        "packages/pi-envoy/extensions/envoy.ts",
+    ],
+    overlay = API_GENERATED,
+    tools = ["//bazel/tools:omp"],
+)
+
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
-    data = _TEST_DATA,
+    data = _TEST_DATA + [":omp_warm_cache"],
+    env = _OMP_WARM_CACHE_ENV,
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],

@@ -525,8 +525,10 @@ old form). It resolves a bare command name on the caller's PATH, or a relative p
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
 `--timeout 50000` and the row-deadline preload.
-The short test resumes a 52,606-step transcript, sends through 2 s after the turn, and watches
-the event loop for 2 s after the stopped turn ends. It sends at least 20 messages.
+The short test resumes a 52,606-step transcript and waits until the terminal shows the stored
+history's newest message, the end of Oh My Pi's draw of that history, before its first card and
+Send. It then sends through 2 s after the turn, and watches the event loop for 2 s after the
+stopped turn ends. It sends at least 20 messages.
 `bun run test:omp-long` keeps the full acceptance windows: 90 s after the turn and 10 s after Stop.
 It is a plain script (`test/live-stop-long-session-full.ts`), not a test file: it runs the same case
 and checks, and exits 0 on a pass, 1 on a failure, 124 past its internal deadline of 266 s and 2
@@ -542,6 +544,10 @@ Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for 
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
 (the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
+Each test's HOME is fresh, so each target takes `:omp_warm_cache` as data, a build action that
+extracts the pinned Oh My Pi's natives and loads `extensions/envoy.ts` in it once
+(`packages/pi-shared/test/warm-omp-cache.ts`), and the harness seeds its natives and parse caches
+from it.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
 linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
 three targets, each a part of its rows by name:

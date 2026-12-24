@@ -20,6 +20,10 @@ function draws(seed: number): () => number {
   };
 }
 
+/** The text of the stored history's newest message, before the cut of the session's newest
+ *  compaction: Oh My Pi's terminal shows it once its draw of the stored history reaches its end. */
+export const STORED_HISTORY_END = "The stored history of this session ends with this message.";
+
 export function writeLongSession(sessions: string, cwd: string, steps: number): string {
   const random = draws(7);
   const pool = (() => {
@@ -228,6 +232,7 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
       });
     }
   }
+  user(STORED_HISTORY_END);
   const kept = user(words(300));
   assistant([{ type: "text", text: words(200) }], "stop");
   put({ type: "compaction", summary: words(5000), firstKeptEntryId: kept, tokensBefore: 180_000 });

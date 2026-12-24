@@ -576,6 +576,7 @@ def _bun_output_impl(ctx):
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
+    overlay = ctx.file.overlay
     ctx.actions.run(
         executable = ctx.executable._output,
         arguments = [
@@ -584,9 +585,10 @@ def _bun_output_impl(ctx):
             ctx.file._install_archive.path,
             listing.path,
             output.path,
+            overlay.path if overlay else "",
         ] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools,
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools + ([overlay] if overlay else []),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -610,6 +612,10 @@ bun_output = rule(
         "command": attr.string_list(
             mandatory = True,
             doc = "The command, run from the copy's root; the output directory is its last argument.",
+        ),
+        "overlay": attr.label(
+            allow_single_file = True,
+            doc = "A directory whose files are copied onto the copy at their paths from the root, as bun_build's.",
         ),
         "tools": attr.label_list(
             allow_files = True,
