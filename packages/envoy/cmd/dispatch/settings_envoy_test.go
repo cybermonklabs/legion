@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -119,3 +120,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "envoy-listener", "ENVOY_ACCOUNT_TOKEN_FILE": "/run/token"}, "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	},
 })
+
+// Each mark setting wires its own reader into the API: ENVOY_MARK_LEADER_READ alone gives claim
+// writes the leader's mark read, which keeps a suspended holder's claim, whatever
+// ENVOY_SUSPENDED_ROSTER says, and ENVOY_SUSPENDED_ROSTER alone gives only the display its read.
+func TestEachMarkSettingWiresItsOwnReader(t *testing.T) {
+	t.Parallel()
+	_, natsURL := testnats.Start(t)
+	client := connectDispatchPublisher(t, natsURL, natsURL)
+	for _, row := range []struct {
+		name                        string
+		leaderRead, suspendedRoster bool
+	}{
+		{"neither", false, false},
+		{"ENVOY_MARK_LEADER_READ alone", true, false},
+		{"ENVOY_SUSPENDED_ROSTER alone", false, true},
+		{"both", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			boot := bootConfig{IdentityHeader: "X-Test-Identity", MarkLeaderRead: row.leaderRead, SuspendedRoster: row.suspendedRoster}
+			deps := builtStartup(t, boot, client).appCtx.APIDeps()
+			if wired := deps.LeaderSuspension != nil; wired != row.leaderRead {
+				t.Errorf("claim writes' leader mark read wired = %t, want %t", wired, row.leaderRead)
+			}
+			if wired := deps.SessionSuspension != nil; wired != row.suspendedRoster {
+				t.Errorf("display's mark read wired = %t, want %t", wired, row.suspendedRoster)
+			}
+		})
+	}
+}
