@@ -8,9 +8,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/paneuser",
-        "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime/shellprefix",
-        "@org_golang_x_sys//unix",
     ],
 )
 

@@ -154,6 +154,15 @@ clone "$@"
 	if got, err := run(pathGh, "api", "repos/acme/private", "--jq", ".full_name"); err != nil || got != "acme/private\n" || rest.Load() != 1 {
 		t.Fatalf("ordinary gh api did not use the relay: %q, %v", got, err)
 	}
+	for _, args := range [][]string{{"run", "watch", "42", "-R", "acme/private"}, {"pr", "checks", "1", "-R", "acme/private", "--watch"}} {
+		got, err := run(pathGh, args...)
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(got, "so it sends nothing") || !strings.Contains(got, "notifications.github.") {
+			t.Errorf("the session's gh %q = %q, %v; want exit 2 and the watch refusal that names the Envoy topic", args, got, err)
+		}
+	}
+	if rest.Load() != 1 || graphql.Load() != 1 {
+		t.Fatalf("a refused watch reached the relay (REST=%d, GraphQL=%d)", rest.Load(), graphql.Load())
+	}
 	adapter := shimwire.EnvValue(env, "GH_PATH")
 	if !filepath.IsAbs(adapter) || filepath.Dir(adapter) != g.dir {
 		t.Fatal("GH_PATH does not name a separate credential-only executable")

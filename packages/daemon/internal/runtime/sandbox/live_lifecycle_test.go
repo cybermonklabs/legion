@@ -1114,7 +1114,7 @@ func (r *liveRig) checkSecondOwner() error {
 	socket := filepath.Join(apiDir, "relay", "github.sock")
 	checkRelay := `test "$(stat -c %a "$GH_CONFIG_DIR")" = 700 &&
 test "$(command -v gh)" = "$GH_CONFIG_DIR/bin/gh" &&
-test "$(readlink "$(command -v gh)")" = "$LEGION_GH_PATH" &&
+grep -Fq -- "gh-gate --real '$LEGION_GH_PATH' --" "$(command -v gh)" &&
 test -x "$GH_PATH" &&
 test "$(dirname "$GH_PATH")" = "$GH_CONFIG_DIR" &&
 grep -Fxq -- ` + shellQuote(fmt.Sprintf("http_unix_socket: %q", socket)) + ` "$GH_CONFIG_DIR/config.yml" &&

@@ -13,4 +13,4 @@ hide_cache_include() {
     done
 }
 hide_cache_include
-exec /usr/local/libexec/gh-real "$@"
+exec /opt/legion/bin/legion gh-gate --real /usr/local/libexec/gh-real -- "$@"

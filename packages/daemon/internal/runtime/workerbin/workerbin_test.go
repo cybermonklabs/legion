@@ -73,148 +73,30 @@ func entryNames(t *testing.T, dir string) []string {
 	return names
 }
 
-func TestInstallStopsAnOldLauncherFromShadowingStockGh(t *testing.T) {
-	root := t.TempDir()
-	legacyLegion := filepath.Join(t.TempDir(), "previous release's legion")
-	if err := os.WriteFile(legacyLegion, []byte("#!/bin/sh\nprintf 'legacy %s\\n' \"$*\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+func TestInstallWritesThePanesGhThroughTheWatchGate(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state dir")
 	bin := LauncherDir(root)
-	if err := os.Mkdir(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stale := filepath.Join(bin, "gh")
-	oldScript := "#!/bin/sh\nexec " + shellprefix.Literal(legacyLegion) + " gh \"$@\"\n"
-	if err := os.WriteFile(stale, []byte(oldScript), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stock := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stock, "gh"), []byte("#!/bin/sh\necho stock-gh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runGh := func() string {
-		t.Helper()
-		cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", "gh --version")
-		cmd.Env = []string{"PATH=" + Path(stock, root)}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("gh --version: %v: %s", err, out)
-		}
-		return string(out)
-	}
-	if got := runGh(); got != "legacy gh --version\n" {
-		t.Fatalf("before Install, the old script did not shadow stock gh: %q", got)
-	}
-	if err := Install(root, "/bin/false", stock, paneuser.Modes{}); err != nil {
-		t.Fatalf("Install: %v", err)
-	}
-	if got := runGh(); got != "stock-gh\n" {
-		t.Fatalf("after Install, gh printed %q; want stock-gh", got)
-	}
-	if _, err := os.Lstat(stale); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("old gh script after Install: %v, want it removed", err)
-	}
-}
-
-func TestInstallLeavesCustomGhEntriesAlone(t *testing.T) {
-	const legacy = "#!/bin/sh\nexec '/old/legion' gh \"$@\"\n"
-	for _, kind := range []string{"custom script", "near match", "different mode", "symlink", "hard link", "directory"} {
-		t.Run(kind, func(t *testing.T) {
-			root := t.TempDir()
-			bin := LauncherDir(root)
-			if err := os.Mkdir(bin, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			path, target := filepath.Join(bin, "gh"), filepath.Join(root, "keep")
-			body, mode := legacy, fs.FileMode(0o700)
-			var err error
-			switch kind {
-			case "symlink", "hard link":
-				if err := os.WriteFile(target, []byte(legacy), mode); err != nil {
-					t.Fatal(err)
-				}
-				if kind == "symlink" {
-					err = os.Symlink(target, path)
-				} else {
-					err = os.Link(target, path)
-				}
-			case "directory":
-				err = os.Mkdir(path, mode)
-			default:
-				switch kind {
-				case "custom script":
-					body = "#!/bin/sh\necho custom-gh\n"
-				case "near match":
-					body = legacy + "# operator notes\n"
-				case "different mode":
-					mode = 0o755
-				}
-				err = os.WriteFile(path, []byte(body), mode)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if kind == "different mode" {
-				if err := os.Chmod(path, mode); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before, err := os.Lstat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := Install(root, "/opt/legion", "", paneuser.Modes{}); err != nil {
-				t.Fatalf("Install: %v", err)
-			}
-			after, err := os.Lstat(path)
-			if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
-				t.Fatalf("Install modified the %s at %s: %v", kind, path, err)
-			}
-			if kind != "directory" {
-				if got, err := os.ReadFile(path); err != nil || string(got) != body {
-					t.Fatalf("the preserved %s reads %q, %v; want %q", kind, got, err, body)
-				}
-			}
-		})
-	}
-}
-
-func TestInstallRemovesAnOldGroupExecutableGh(t *testing.T) {
-	root := t.TempDir()
-	bin := LauncherDir(root)
-	if err := os.Mkdir(bin, 0o750); err != nil {
+	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	old := filepath.Join(bin, "gh")
-	if err := os.WriteFile(old, []byte("#!/bin/sh\nexec '/retired/legion' gh \"$@\"\n"), 0o750); err != nil {
+	if err := os.WriteFile(old, []byte("#!/bin/sh\nexec '/retired/legion' gh \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(old, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := Install(root, "/opt/legion", "", paneuser.Modes{}); err != nil {
+	if err := Install(root, "/opt/legion state/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("old group-executable gh script after Install: %v, want it removed", err)
+	contents, err := os.ReadFile(old)
+	if err != nil {
+		t.Fatalf("gh: %v", err)
 	}
-}
-
-func TestInstallDoesNotFollowASymlinkAtTheLauncherDirectory(t *testing.T) {
-	root, target := t.TempDir(), t.TempDir()
-	const body = "#!/bin/sh\nexec '/old/legion' gh \"$@\"\n"
-	path := filepath.Join(target, "gh")
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
+	if want := "#!/bin/sh\nexec '/opt/legion state/legion' gh-gate --after " + shellprefix.Literal(bin) + " -- \"$@\"\n"; string(contents) != want {
+		t.Fatalf("gh = %q, want %q", contents, want)
 	}
-	if err := os.Symlink(target, LauncherDir(root)); err != nil {
-		t.Fatal(err)
-	}
-	if err := Install(root, "/opt/legion", "", paneuser.Modes{}); err == nil {
-		t.Fatal("Install accepted a symlink in place of its launcher directory")
-	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != body {
-		t.Fatalf("gh through the launcher directory link reads %q, %v; want %q", got, err, body)
+	if info, err := os.Stat(old); err != nil {
+		t.Fatalf("gh stat: %v", err)
+	} else if info.Mode().Perm() != 0o700 {
+		t.Fatalf("gh mode = %o, want 0700", info.Mode().Perm())
 	}
 }
 
@@ -240,7 +122,7 @@ func TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories(t *testing.T)
 	if err != nil {
 		t.Fatalf("bash: %v: %s", err, out)
 	}
-	want := filepath.Join(LauncherDir(root), "legion") + "\n" + filepath.Join(rc, "gh") + "\nstable\n"
+	want := filepath.Join(LauncherDir(root), "legion") + "\n" + filepath.Join(LauncherDir(root), "gh") + "\nstable\n"
 	if string(out) != want {
 		t.Fatalf("resolved\n%s\nwant\n%s", out, want)
 	}
@@ -271,7 +153,7 @@ func TestInstallInstallsThePrivateLauncher(t *testing.T) {
 	if want := "#!/bin/sh\nexec '/opt/legion' \"$@\"\n"; string(contents) != want {
 		t.Fatalf("legion = %q, want %q", contents, want)
 	}
-	for dir, want := range map[string][]string{root: {"bin"}, bin: {"jj", "legion"}} {
+	for dir, want := range map[string][]string{root: {"bin"}, bin: {"gh", "jj", "legion"}} {
 		if names := entryNames(t, dir); !slices.Equal(names, want) {
 			t.Fatalf("%s holds %q after Install, want %q", dir, names, want)
 		}
@@ -322,7 +204,7 @@ func TestInstallWritesTheGitWrapperWhereTheImagesGitDoesNotLeadPath(t *testing.T
 			} else if info.Mode().Perm() != 0o700 {
 				t.Fatalf("git mode = %o, want 0700", info.Mode().Perm())
 			}
-			if names := entryNames(t, bin); !slices.Equal(names, []string{"git", "jj", "legion"}) {
+			if names := entryNames(t, bin); !slices.Equal(names, []string{"gh", "git", "jj", "legion"}) {
 				t.Fatalf("bin holds %q after Install, want git, jj and legion", names)
 			}
 		})
@@ -346,7 +228,7 @@ func TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath(t *testing.T) {
 	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("bin/git after an Install whose path the image's git leads: %v, want it removed", err)
 	}
-	if names := entryNames(t, LauncherDir(root)); !slices.Equal(names, []string{"jj", "legion"}) {
+	if names := entryNames(t, LauncherDir(root)); !slices.Equal(names, []string{"gh", "jj", "legion"}) {
 		t.Fatalf("bin holds %q after Install, want jj and legion", names)
 	}
 	shell := exec.Command("sh", "-c", "command -v git")

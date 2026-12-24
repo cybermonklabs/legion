@@ -181,6 +181,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "docker/gh-stock.sh",
         "docker/jj",
     ],
     visibility = [

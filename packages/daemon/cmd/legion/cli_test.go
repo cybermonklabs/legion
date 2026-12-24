@@ -161,7 +161,7 @@ var legionHidden = [][]string{
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
-	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
+	{"git-credential"}, {"git"}, {"jj"}, {"gh"}, {"gh-gate"},
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 

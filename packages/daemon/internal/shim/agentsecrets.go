@@ -319,7 +319,8 @@ func (g *gitHubSession) prepare(env []string) error {
 		if err := os.Mkdir(filepath.Join(dir, "bin"), 0o700); err != nil {
 			return err
 		}
-		if err := os.Symlink(gh, filepath.Join(dir, "bin", "gh")); err != nil {
+		gate := "#!/bin/sh\nexec legion gh-gate --real " + shellprefix.Literal(gh) + " -- \"$@\"\n"
+		if err := programfile.Write(filepath.Join(dir, "bin", "gh"), os.O_EXCL, 0o700, strings.NewReader(gate)); err != nil {
 			return err
 		}
 		if err := programfile.Write(filepath.Join(dir, gitHubCredentialAdapter), os.O_EXCL, 0o700, strings.NewReader(gitHubCredentialScript)); err != nil {
