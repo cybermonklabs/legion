@@ -1,8 +1,0 @@
-["TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder"]	120
-["TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound"]	120
-["TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart"]	120
-["TestAKeptDecisionToldInALateTurnIsToldOnce"]	120
-["TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead"]	120
-["TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNothingMore"]	120
-["TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain"]	120
-["TestARetainedEventKeepsTheSessionFenceOfItsActor"]	120

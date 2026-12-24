@@ -1,9 +1,0 @@
-["TestAClosedIssueIsNotReopenedByItsLinks"]	120
-["TestADrainingDriftOpensNoRound"]	120
-["TestAReplayWaitsForTheReleaseOfAHeldRow"]	120
-["TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages"]	120
-["TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath"]	120
-["TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain"]	120
-["TestReviewerUsesTheBaseFromTheMatchingPullRequest"]	120
-["TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge"]	120
-["TestTheStateCarriesTheDaemonsSettingsAndNoSecret"]	120

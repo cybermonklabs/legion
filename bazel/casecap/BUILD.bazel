@@ -43,6 +43,7 @@ harness_test(
         "graph_test.py",
         "seed.py",
         "seed_test.py",
+        "stale.py",
         "//bazel:bazel_patterns.py",
         "//bazel:size_ratchet.py",
     ],
