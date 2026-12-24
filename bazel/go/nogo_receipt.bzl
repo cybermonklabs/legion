@@ -1,7 +1,7 @@
 def _receipt_impl(ctx):
     required = []
     for target in ctx.attr.required:
-        files = target[OutputGroupInfo]._validation.to_list()
+        files = [f for f in target[OutputGroupInfo]._validation.to_list() if f.owner == target.label]
         if not files:
             fail("%s did not produce a Go validation" % target.label)
         required.extend(files)

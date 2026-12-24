@@ -179,7 +179,7 @@ func Check(dir string, files []*ast.File, ignored []string, info *types.Info, fs
 	var sites []site
 	var wrapped, untyped []problem
 	for _, file := range files {
-		filename := fset.Position(file.Package).Filename
+		filename := fset.File(file.FileStart).Name()
 		if !walked(dir, filename) {
 			continue
 		}
