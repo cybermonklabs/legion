@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `TestClusteredNatsHubRoutesKeepTheirPingBesideACallout` (`infra/gcp`, natslive) waits for
+  facts instead of fixed spans where a fact exists. The pinned row waits for the burst's byte
+  floor to reach B's subscriber, up to the test's give-up, instead of reading the count 7 s after
+  the burst, so a loaded machine that delivers late no longer fails it. The control without the
+  pin waits for the stale-close log line instead of holding the route for 8 s. The pinned row and
+  the burst that never crosses still hold the route through the stale bound, since only time
+  shows that a route stayed open.
+time: 2026-12-24T03:22:05Z
+custom:
+  Issue: INFRA-8088

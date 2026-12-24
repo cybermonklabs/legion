@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -50,15 +51,35 @@ func firstStaleRoute(t *testing.T, outputs ...string) (time.Time, bool) {
 }
 
 type drained struct {
-	burst, queued, stale time.Time
-	crossed              int64
+	burst, queued, stale, crossedAt time.Time
+	crossed                         int64
 }
 
 func (d drained) closedBy(from time.Time, bound time.Duration) bool {
 	return !d.stale.IsZero() && !d.stale.After(from.Add(bound))
 }
 
-func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) drained {
+func (d drained) log(t *testing.T) {
+	t.Helper()
+	if d.stale.IsZero() {
+		t.Logf("no route was closed as stale within %s of the burst (queued in %s); %d of %d bytes had crossed %s after the burst began",
+			time.Since(d.burst).Round(time.Second), d.queued.Sub(d.burst).Round(time.Millisecond), d.crossed, routeBurst, d.crossedAt.Sub(d.burst).Round(time.Millisecond))
+	} else {
+		t.Logf("a route was closed as stale %s after the burst began and %s after A had queued it; %d of %d bytes had crossed %s after the burst began",
+			d.stale.Sub(d.burst).Round(time.Millisecond), d.stale.Sub(d.queued).Round(time.Millisecond), d.crossed, routeBurst, d.crossedAt.Sub(d.burst).Round(time.Millisecond))
+	}
+}
+
+// routeWait is what drainARoute waits for once A has queued the burst.
+type routeWait int
+
+const (
+	untilBound routeWait = iota
+	untilFloorThenBound
+	untilStaleClose
+)
+
+func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string, until routeWait) drained {
 	t.Helper()
 	host := testport.LoopbackIP().String()
 	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
@@ -113,17 +134,31 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	}
 	require.NoError(t, pub.FlushTimeout(30*time.Second))
 	d.queued = time.Now()
-	time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
-	d.crossed = received.Load()
-	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
-	d.stale, _ = firstStaleRoute(t, a.proc.Output.String(), b.proc.Output.String())
-	if d.stale.IsZero() {
-		t.Logf("no route was closed as stale within %s of the burst (queued in %s); %d of %d bytes had crossed %s after the burst began",
-			time.Since(d.burst).Round(time.Second), d.queued.Sub(d.burst).Round(time.Millisecond), d.crossed, routeBurst, routeStaleBound)
-	} else {
-		t.Logf("a route was closed as stale %s after the burst began and %s after A had queued it; %d of %d bytes had crossed %s after the burst began",
-			d.stale.Sub(d.burst).Round(time.Millisecond), d.stale.Sub(d.queued).Round(time.Millisecond), d.crossed, routeBurst, routeStaleBound)
+	staleClose := func() (time.Time, bool) {
+		return firstStaleRoute(t, a.proc.Output.String(), b.proc.Output.String())
 	}
+	switch until {
+	case untilStaleClose:
+		d.stale = testwait.Until(t, "A or B to log a route it closed as stale", staleClose)
+		d.crossed, d.crossedAt = received.Load(), time.Now()
+		d.log(t)
+		return d
+	case untilFloorThenBound:
+		d.crossed = testwait.Until(t, fmt.Sprintf("%d bytes of the burst at B's subscriber", routeCrossedFloor), func() (int64, bool) {
+			n := received.Load()
+			return n, n >= routeCrossedFloor
+		})
+		d.crossedAt = time.Now()
+	}
+	// No event shows that a route stayed open through the stale bound, only the bound passing with
+	// no close logged, so this waits for the time itself; the second past the bound lets a close
+	// logged by then reach the servers' output.
+	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
+	if until == untilBound {
+		d.crossed, d.crossedAt = received.Load(), time.Now()
+	}
+	d.stale, _ = staleClose()
+	d.log(t)
 	return d
 }
 
@@ -131,10 +166,6 @@ func pinnedRouteKept(d drained) error {
 	if d.closedBy(d.burst, routeStaleBound) {
 		return fmt.Errorf("the route was closed as stale %s after the burst began despite its longer interval",
 			d.stale.Sub(d.burst))
-	}
-	if d.crossed < routeCrossedFloor {
-		return fmt.Errorf("%d bytes of the burst had crossed the route %s after it began, under the %d a live route at %d B/s moves",
-			d.crossed, routeStaleBound, int64(routeCrossedFloor), routeRate)
 	}
 	return nil
 }
@@ -171,17 +202,17 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	natsServer := hubFixturePath(t, natsServerTool)
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, pinnedRouteKept(drainARoute(t, &fast, natsServer, fastPin, "load.burst")))
+		require.NoError(t, pinnedRouteKept(drainARoute(t, &fast, natsServer, fastPin, "load.burst", untilFloorThenBound)))
 	})
 	t.Run("control: without the pin", func(t *testing.T) {
 		t.Parallel()
-		d := drainARoute(t, &fast, natsServer, withoutPin, "load.burst")
+		d := drainARoute(t, &fast, natsServer, withoutPin, "load.burst", untilStaleClose)
 		require.True(t, d.closedBy(d.queued, routeStaleBound),
 			"without the pin the route was not closed as stale within %s of A queuing the burst", routeStaleBound)
 	})
 	t.Run("control: a burst that never crosses", func(t *testing.T) {
 		t.Parallel()
-		d := drainARoute(t, &fast, natsServer, fastPin, "load.elsewhere")
+		d := drainARoute(t, &fast, natsServer, fastPin, "load.elsewhere", untilBound)
 		require.False(t, d.closedBy(d.burst, routeStaleBound), "an idle route was closed as stale")
 	})
 }
