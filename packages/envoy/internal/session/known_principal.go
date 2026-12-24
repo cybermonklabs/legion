@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -228,6 +229,7 @@ func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) str
 		return ""
 	}
 	state, err := watcher.KV().ReadStreamState(ctx)
+	eventline.APIError("KnownSessions.RegistrationBucket", "STREAM.INFO", err)
 	if err != nil || !state.FromLeader || !state.Created.Equal(a.streamCreated) {
 		return ""
 	}
