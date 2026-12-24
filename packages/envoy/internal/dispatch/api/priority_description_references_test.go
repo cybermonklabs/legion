@@ -86,7 +86,18 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
-	options, _ := tracedIssueReadOptions(t, counter)
+	options, database := tracedIssueReadOptions(t, counter)
+	for _, fill := range []struct {
+		name string
+		run  func(context.Context) (int64, error)
+	}{
+		{"priority_members", database.FillPriorityMembers},
+		{"priority_members fields", database.FillPriorityMembersFields},
+	} {
+		if _, err := fill.run(t.Context()); err != nil {
+			t.Fatalf("run the %s fill to its end, so that no counted read rereads whether it is done: %v", fill.name, err)
+		}
+	}
 	handler, _, _, _ := newRegisteredTestServer(t, options)
 	cited := createInteractionIssue(t, handler, "CORE", "The cited issue", "A spec.\n")
 	var asks, comments, issues []string
