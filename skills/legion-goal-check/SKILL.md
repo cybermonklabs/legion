@@ -31,10 +31,9 @@ The council studies the plan Legion runs, not a draft.
 
 2. **Start the council.**
    Start three `task(agent="goal-council")` subagents together, one per perspective.
-   Give each member the root key, goal, and approved spec document and version, or why they are unavailable.
-   List each issue by key with its running plan document and version, confirmed default task, or unavailable plan record.
-   Include the task and worker states from `read_record`.
-   Include the pull request step and the member's perspective.
+   Give each member its perspective, the root key, goal, and approved spec document and version, or why they are unavailable.
+   List each issue by key with its running plan document and version, and each pull request by repository and number.
+   Give references, not their contents; each member reads them.
    The records let each member judge the work rather than the wording of a status summary.
    Use `wait` until all three return findings.
 
@@ -88,7 +87,7 @@ The council studies the plan Legion runs, not a draft.
    If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
    If the token is stale, reread the plan before saving.
    Compare the exact saved version with the running plan, including tasks and plan-defined roles.
-   Reread the approved spec and running plan before registration.
+   Before registration, read the spec's `Approval:` line, then `read_record` on the root and on each issue under it, and the plan version each record names.
    If they still support the change and the saved version contains only the intended changes, give it to Legion.
    Pass `issue`, `artifactId` and the saved `version` to `register_plan`.
    Confirm the result with `read_record`.
