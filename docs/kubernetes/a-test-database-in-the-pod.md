@@ -192,7 +192,7 @@ Then:
   Setting the key opens no update round, because the shape a pod records (`legion.dev/pod-shape`) does not hold it:
   a running pod keeps its `emptyDir` until it is replaced, and the pod that replaces it gets the disk.
   A change to both the key and the worker image opens no update round for those settings.
-  The next pod, including one made by a quiet image replacement, gets the disk.
+  A running pod keeps its `emptyDir` until the pod ends, and the issue's next pod gets the disk.
 
 - **Upgrading.**
   This release refuses one operator mount the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at `/var/run/legion/testpg.log` (or `/run/legion/testpg.log`, the same path through the image's link), where role-init now binds the server's log.

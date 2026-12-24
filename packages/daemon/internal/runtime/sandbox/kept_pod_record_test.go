@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -28,8 +29,8 @@ func TestAReleasedPodStartsAgainWithTheSameSandboxVolume(t *testing.T) {
 		t.Fatalf("the issue's Sandbox = %+v, want one that owns the kept volume, or this case proves nothing", s)
 	}
 
-	if released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil || !released {
-		t.Fatalf("ReleaseIssue = %v, %v; want the issue's pod released", released, err)
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &first}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
 	}
 	next := g.relaunchOnNewPod(first, &spec)
 	if kept := g.sandbox(next.Sandbox.Name); kept == nil || kept.UID != s.UID || !ownsKeptVolume(kept) {

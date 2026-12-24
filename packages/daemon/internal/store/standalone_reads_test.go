@@ -120,20 +120,12 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, _, err := s.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
 		}},
-		{name: "OpenPodHold", run: func(ctx context.Context, s *Store) error {
-			_, err := s.OpenPodHold(ctx, "legion", "LEGION-208")
-			return err
-		}},
 		{name: "IssueSuspension", locks: 1, run: func(ctx context.Context, s *Store) error {
 			_, err := s.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
 			return err
 		}},
 		{name: "PodReplacements", run: func(ctx context.Context, s *Store) error {
 			_, err := s.PodReplacements(ctx, "legion")
-			return err
-		}},
-		{name: "IssueRelease", locks: 1, run: func(ctx context.Context, s *Store) error {
-			_, err := s.IssueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
 			return err
 		}},
 		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {

@@ -103,19 +103,6 @@ type IssueSuspend struct {
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
-// IssueRelease ends the pod no claim owns without ending the claims. It keeps the Sandbox if that
-// Sandbox owns the issue's retained volume. Otherwise it deletes the Sandbox.
-// The row binds the release to both workflow generations and to the pod it targets. An empty
-// PodUID leaves the runtime pod fence unset.
-type IssueRelease struct {
-	Tree           string `json:"tree"`
-	Generation     uint64 `json:"generation"`
-	TreeGeneration uint64 `json:"treeGeneration"`
-	PodUID         string `json:"podUid,omitempty"`
-}
-
-func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
-
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`
 	Tree   string `json:"tree,omitempty"`

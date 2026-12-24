@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	idleNow    = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	idlePeriod = 10 * time.Minute
+	idleNow      = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	idleContract = 47
 )
 
 func idleChild() pods.IdleView {
@@ -27,11 +27,10 @@ func idleChild() pods.IdleView {
 				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
 				State:      supervise.StateIdle,
 				LastTurnAt: idleNow.Add(-20 * time.Minute),
-				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
+				ActivityAt: idleNow.Add(-15 * time.Minute),
 			},
 			{
 				Token: "legion-legion-legion-209-tester", Role: claim.RoleTester, State: supervise.StateQueued,
-				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
 	}
@@ -40,7 +39,7 @@ func idleChild() pods.IdleView {
 func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 	t.Parallel()
 	seen := map[string]IdleHold{}
-	for hold := IdleHoldNone; hold <= IdleHoldVerifying; hold++ {
+	for hold := IdleHoldNone; hold <= IdleHoldPaused; hold++ {
 		name := hold.String()
 		if name == "unknown" {
 			t.Fatalf("hold %d has no name", int(hold))
@@ -50,7 +49,7 @@ func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 		}
 		seen[name] = hold
 	}
-	if got := (IdleHoldVerifying + 1).String(); got != "unknown" {
+	if got := (IdleHoldPaused + 1).String(); got != "unknown" {
 		t.Fatalf("an unmapped hold prints %q, want unknown", got)
 	}
 }

@@ -1276,10 +1276,10 @@ The rest of the prompt follows as for Legion's roles: the sentence that says whi
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
-An issue pod built before the plan named such an agent runs it once the pod's update round, or the release of a pod no claim owns, replaces the pod.
+An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim records the pod, the wait opens an update round that asks running roles to push and replaces the pod when due.
-Where no claim records the pod, the [unowned release](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses) can end it once its lifecycle and activity conditions hold.
+Where no claim records the pod, no round opens and no idle time ends the pod: the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 
 ## Phase workers on Claude Code
 

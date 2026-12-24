@@ -319,12 +319,11 @@ It reads nothing of how the daemon answers the death: each piece proves that for
 
 ## The checker-wait safety test
 
-`TestAWaitingCheckerSharesItsPodUntilTheOtherRoleStops` runs the daemon, Sandbox runtime,
-launchers, listener and PostgreSQL over the Kubernetes stand-in.
-It keeps the checker’s pod while another role is working, then runs the authorized cleanup when the roles stop.
-
-`TestUnownedReleaseWaitsForTheOtherRoleWithoutChangingTheProductionCheck` exercises the pass and outbox against the fake pod runtime.
-The test reads the recorded check before and after release to confirm it did not change.
+`TestAWaitingCheckersPodIsNotTornDownBetweenLooks` runs the idle pass and the outbox against the
+fake pod runtime while a production checker waits between its looks. It holds another role's turn,
+then stops that role, leaves the pod quiet for 30 minutes and runs three idle passes: no pass queues
+a row or takes the pod, and the waiting check and the checker's session stay as they were. No idle
+pass tears a pod down between production checks.
 
 `TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session
 and Dispatch-comment messages to the live checker and checks that it receives each one without
@@ -336,9 +335,7 @@ stand in `awaiting_children` on them, with no pod or role process, instead of wa
 
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
-  -run '^TestAWaitingCheckerSharesItsPodUntilTheOtherRoleStops$'
-go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
-  -run '^TestUnownedReleaseWaitsForTheOtherRoleWithoutChangingTheProductionCheck$'
+  -run '^TestAWaitingCheckersPodIsNotTornDownBetweenLooks$'
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
   -run '^TestA(Waiting|Lingering|Verifying)ProductionCheckerReceivesMessagesAndRunsEachLook$'
 ```

@@ -1,7 +1,7 @@
 -- A queued check can be the only record of an authorized close. Keep its lifecycle work.
 -- Run the way back with every daemon stopped. It restores the empty inspection tables and
 -- the earlier index predicate. It does not restore retired rows or reopen hold streaks.
--- See docs/rollbacks/20261224085850_no_sandbox_check.md.
+-- See docs/rollbacks/20261224143259_no_sandbox_check.md.
 --
 -- begin;
 -- do $check$
@@ -75,7 +75,7 @@
 --   (project, issue, pod_uid, started_row, coalesce(turn_start, '-infinity'::timestamptz));
 -- drop index if exists outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
---   where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
+--   where kind in ('supervise', 'issue_suspend', 'issue_bundle',
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
 --     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
 --     'wait_due', 'core_point');
@@ -93,7 +93,7 @@
 --     end loop;
 --   end if;
 -- end $restore_tree_fence$;
--- delete from schema_version where version = 20261224085850;
+-- delete from schema_version where version = 20261224143259;
 -- commit;
 
 -- Retire these notices before checking for waiting work: no session needs to receive them.
@@ -151,7 +151,7 @@ with closes as (
       'op', 'end_session', 'tree', b.payload->'tree', 'role', c.role,
       'claim', nullif(c.token, 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role),
       'generation', b.payload->'generation', 'turnStart', b.turn_start, 'podUid', b.pod_uid,
-      'reason', b.issue || ' left the workflow, and its pod has had no activity for the quiet period')) as payload
+      'reason', b.issue || ' left the workflow')) as payload
   from closes b
   join claims c on c.project = b.project and c.issue = b.issue and (b.payload->'closeRoles') ? c.role
   where c.state not in ('queued', 'failed') and c.locator->>'runtime' = 'sandbox'
@@ -164,29 +164,6 @@ with closes as (
 )
 insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 select kind, issue, payload, 0, now(), '' from effects order by id, stage, token;
-
--- Keep an existing teardown and its release boundary. If only the check remains, reuse its
--- row ID so a start that followed the release remains outside the mark's row range.
-with restored as (
-  update outbox b
-  set kind = 'issue_release',
-    payload = jsonb_strip_nulls(jsonb_build_object(
-      'tree', b.payload->'tree', 'generation', b.payload->'generation',
-      'treeGeneration', b.payload->'treeGeneration', 'podUid', nullif(b.payload->>'podUid', ''))),
-    attempts = 0, next_at = now(), last_error = '', lease_token = '', lease_until = null
-  from issue_releases r
-  where r.kind = 'unowned' and r.issue = b.issue and r.project = lower(b.project)
-    and b.id = r.first_row and b.kind = 'issue_bundle' and r.generation = (b.payload->>'generation')::bigint
-    and (b.payload->>'launcher')::boolean and not coalesce((b.payload->>'close')::boolean, false)
-    and coalesce(jsonb_array_length(b.payload->'closeRoles'), 0) = 0
-    and not exists (
-      select 1 from outbox o where o.kind = 'issue_release' and o.issue = r.issue
-        and o.id between r.first_row and r.last_row
-    )
-  returning r.project, r.issue, b.id
-)
-update issue_releases r set boundary_row = b.id, last_row = b.id
-from restored b where r.project = b.project and r.issue = b.issue;
 
 delete from outbox where kind = 'issue_bundle';
 
@@ -207,7 +184,7 @@ drop table workspace_release_confirmations;
 
 drop index outbox_project_kind_due;
 create index outbox_project_kind_due on outbox (project, kind, next_at)
-  where kind in ('supervise', 'issue_suspend', 'issue_release',
+  where kind in ('supervise', 'issue_suspend',
     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
     'wait_due', 'core_point');

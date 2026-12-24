@@ -34,7 +34,7 @@ The release does five things, in this order:
      A record whose commit the daemon has not sent by then, or that the store says did not commit, is refused as one that does not commit, above.
      A record whose commit the daemon has sent, and whose outcome the store has still not said by then, is refused too: the daemon clears the mark, and the command prints the daemon's refusal, which says `the store did not say whether the transaction committed`.
      But that record may have committed, or may still commit, and a record that commits so has no release that runs it.
-     It refuses every pause (`409 PROJECT_RELEASING`) until a release that the operator runs again finishes, and every release of a pod no claim owns until the daemon's next boot.
+     It refuses every pause (`409 PROJECT_RELEASING`) until a release that the operator runs again finishes, and every close of a left pod until the daemon's next boot.
      So run `legion project release` again: since the earlier start was refused, the daemon sets the mark again and records and runs a new release, as at a first run.
      Once that release has finished, its record is the project's newest, and a pause is taken again; the earlier record stays unfinished until the next boot ends it.
 
@@ -44,7 +44,6 @@ The release does five things, in this order:
      A project that is paused as well gets the same refusal, not the pause's `PROJECT_PAUSED`, because each of those routes asks the release's refusal first ([Pausing a project](pausing-a-project.md#pausing-a-project)).
      A task, notice, message or start that comes due waits in the database until after the next boot.
      An alert does not wait: a controller notice of an alert kind (`claim-write-refused`, `session-store-fault`, `worker-stalled` or `stall-stopped`, `record.ClassAlert`) prompts no role and goes to the deployment's alert route while the release runs, which posts it where the route has a topic and logs it as undelivered where it has none (`record.HeldByProjectRelease`).
-     A release of a pod no claim owns that is still in flight is taken over and acts on nothing more.
      The daemon still serves its API, and `legion state --json` shows the release and its result as `projectRelease`.
      The daemon's state events do not wait: they start or prompt no role, so each claim the release stops goes out as a change of that claim's state on the project's state lane ([Rolling out and rolling back the release that publishes the daemon's state events](../rollbacks/20261126163320_state_events.md#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)).
      `projectRelease` is no part of what Dispatch observes of the daemon, so the release's start, its pods' lines and its end at the next boot publish no event of their own.

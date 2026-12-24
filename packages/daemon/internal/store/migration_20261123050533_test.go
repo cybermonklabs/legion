@@ -88,7 +88,7 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	exec(bundleInsertBefore)
 	exec(bundleTakeBefore)
 
-	migrateThrough(t, store, workspaceNoReaderVersion)
+	migrateThrough(t, store, unownedReleaseRemovedVersion-1)
 	if exists("workspace_bundles") || !exists("idle_release_declines") || !turnStart() || !versionApplied() {
 		t.Fatalf("after the migration workspace_bundles exists = %t, idle_release_declines exists = %t, turn_start exists = %t, version applied = %t; want the first gone and the other three there",
 			exists("workspace_bundles"), exists("idle_release_declines"), turnStart(), versionApplied())
@@ -146,8 +146,8 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	}
 	t.Logf("the way back made workspace_bundles again in the release before's shape, dropped idle_release_declines and turn_start and deleted the version row")
 
-	if applied := migrateThrough(t, store, workspaceNoReaderVersion); applied != 5 {
-		t.Fatalf("the roll forward applied %d migrations, want the five the way backs re-armed", applied)
+	if applied := migrateThrough(t, store, unownedReleaseRemovedVersion-1); applied != 5 {
+		t.Fatalf("the roll forward applied %d migrations; want the five the way backs re-armed", applied)
 	}
 	if !exists("workspace_no_reader_observations") || !exists("workspace_release_confirmations") {
 		t.Fatal("after the roll forward the records of a pod no path can read are missing, want them made again")

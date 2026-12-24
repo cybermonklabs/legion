@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -26,34 +25,18 @@ import (
 )
 
 const (
-	cutoverOldSchema = 20261224055525
-	cutoverNewSchema = 20261224085850
+	cutoverOldSchema = 20261224115059
+	cutoverNewSchema = 20261224143259
 	cutoverRoot      = "LEGION-880"
 	cutoverLauncher  = "LEGION-881"
 	cutoverRoles     = "LEGION-882"
-	cutoverCommitted = "LEGION-883"
-	cutoverPending   = "LEGION-884"
-	cutoverUnowned   = "LEGION-885"
-	cutoverEntryTask = "Implement the remaining change."
 )
 
-func TestTheFullUpgradeKeepsChildStopsAndTeardownsAndRecoversReleases(t *testing.T) {
+func TestTheFullUpgradeKeepsChildStopsAndRetiresTheReadsNotices(t *testing.T) {
 	t.Parallel()
 	r := newSandboxCutoverUpgrade(t)
 	r.seedChild(cutoverLauncher, "launcher child", true)
 	r.seedChild(cutoverRoles, "roles child", false)
-	r.seedIssue(cutoverCommitted, "committed idle release", false)
-	committedClaim := r.seedClaim(cutoverCommitted, claim.RoleArchitect, "suspended", "released")
-	committed := r.seedRelease(cutoverCommitted, "idle", claim.RoleArchitect, committedClaim, true)
-	r.seedRecoveryStep()
-	recovered := r.seedClaim(cutoverPending, claim.RoleImplementer, "suspended", "released")
-	savedSession := "ses-" + string(recovered)
-	r.rt.ScriptResume(fake.SpawnResult{Locator: cutoverLocator(cutoverPending, recovered, 2)})
-	r.seedClaim(cutoverPending, claim.RolePlanner, "idle", "")
-	r.seedRelease(cutoverPending, "idle", claim.RolePlanner, recovered, false)
-	r.seedIssue(cutoverUnowned, "unowned release", false)
-	r.seedClaim(cutoverUnowned, claim.RoleArchitect, "failed", "")
-	unowned := r.seedRelease(cutoverUnowned, "unowned", "", "", false)
 	architect := r.seedClaim(cutoverRoot, claim.RoleArchitect, "idle", "")
 	r.publisher.holds(architectTopic(t, cutoverRoot), "ses-"+string(architect))
 	r.enqueue(cutoverRoot, "notice", map[string]any{
@@ -63,63 +46,14 @@ func TestTheFullUpgradeKeepsChildStopsAndTeardownsAndRecoversReleases(t *testing
 	r.upgrade()
 	r.checkChildRows(cutoverLauncher, "launcher child", nil)
 	r.checkChildRows(cutoverRoles, "roles child", []string{"architect", "planner"})
-	r.checkReleaseQueue(cutoverCommitted, "committed idle release", 1, 1)
-	r.checkReleaseQueue(cutoverPending, "uncommitted idle release", 0, 0)
-	r.checkReleaseQueue(cutoverUnowned, "unowned release", 1, 1)
-	if got, found, err := r.st.ReadClaim(t.Context(), recovered); err != nil || !found || got.State != supervise.StateQueued ||
-		got.Locator != nil || got.Session != savedSession {
-		t.Errorf("uncommitted idle release: before boot, claim state = %s, locator = %+v, session = %q; want queued with no process and session %q (found %t, read error: %v)",
-			got.State, got.Locator, got.Session, savedSession, found, err)
-	}
 	r.bootWorkflow()
 	r.bootWorkflow()
-	var committedStarts int
-	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, cutoverCommitted).Scan(&committedStarts); err != nil || committedStarts != 0 {
-		t.Errorf("committed idle release: queued starts = %d, want none while its teardown remains (read error: %v)", committedStarts, err)
-	}
 	r.drain()
 
 	r.checkChildPod(cutoverLauncher, "launcher child", false)
 	r.checkChildPod(cutoverRoles, "roles child", false)
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
 		r.checkChildRole(role, false)
-	}
-	r.checkRelease(cutoverCommitted, "committed idle release", committed, false)
-	r.checkRelease(cutoverPending, "uncommitted idle release", 0, true)
-	r.checkRelease(cutoverUnowned, "unowned release", unowned, false)
-	got, found, err := r.st.ReadClaim(t.Context(), recovered)
-	if err != nil || !found || got.Locator == nil || got.Locator.Sandbox == nil || got.Locator.Sandbox.PodUID != cutoverPod(cutoverPending) ||
-		got.Session != savedSession {
-		t.Errorf("uncommitted idle release: claim %s after the run = %s, session %q, locator %+v; want the saved session in pod %q (found %t, read error: %v)",
-			recovered, got.State, got.Session, got.Locator, cutoverPod(cutoverPending), found, err)
-	}
-	if task := got.Pending; task == nil || !strings.Contains(task.Task, cutoverEntryTask) ||
-		task.Phase != phase.Implementing || task.Generation != 3 || !task.PhaseAssignment || task.PhaseAssignmentEntry != 1 {
-		t.Errorf("uncommitted idle release: saved session has pending task %+v, want the open implementing step at generation 3, entry 1, carrying %q",
-			task, cutoverEntryTask)
-	}
-	resumes := 0
-	for _, call := range r.rt.CallsOf("Resume") {
-		if call.Spec.Claim == recovered {
-			resumes++
-			if call.Spec.ResumeSessionID != savedSession {
-				t.Errorf("uncommitted idle release: resumed %s in session %q, want %q", recovered, call.Spec.ResumeSessionID, savedSession)
-			}
-		}
-	}
-	if resumes != 1 {
-		t.Errorf("uncommitted idle release: resumed %s in its saved session %d times, want once", recovered, resumes)
-	}
-	for _, call := range r.rt.CallsOf("Spawn") {
-		if call.Spec.Claim == recovered || call.Spec.Claim == committedClaim {
-			t.Errorf("idle release unexpectedly spawned a session for %s", call.Spec.Claim)
-		}
-	}
-	for _, call := range r.rt.CallsOf("Resume") {
-		if call.Spec.Claim == committedClaim {
-			t.Errorf("committed idle release resumed %s while finishing its teardown", committedClaim)
-		}
 	}
 	for _, payload := range r.publisher.payloads() {
 		var kind record.NoticeKind
@@ -161,23 +95,6 @@ func TestAMigratedChildStopHonoursItsTurnFence(t *testing.T) {
 	r.checkChildRole(claim.RolePlanner, true)
 	r.checkChildRole(claim.RoleArchitect, false)
 	r.checkChildPod(cutoverRoles, "roles child", true)
-}
-
-func (r *sandboxCutoverUpgrade) seedRecoveryStep() {
-	r.t.Helper()
-	parent := cutoverRoot
-	issue := record.Issue{Key: cutoverPending, Tree: cutoverRoot, Parent: &parent, Project: "LEGION",
-		Title: "uncommitted idle release", Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress",
-		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "U",
-		Generation: 3, TreeGeneration: 2, HandedOver: true, LastDispatchSeq: 1}
-	putOutboxIssue(r.t, r.st.Pool(), record.NewStore(), issue)
-	r.exec(`insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, issue.Key, r.turn)
-	run := seedEntryRun(r.t, r.st.Pool(), issue.Key, claim.RoleImplementer,
-		record.RunEntry{Entry: 1, Task: cutoverEntryTask}, r.turn)
-	if token := mustClaimToken(r.t, issue.Key, claim.RoleImplementer); run.Claim != token {
-		r.t.Fatalf("uncommitted idle release: open step is owned by %s, want %s", run.Claim, token)
-	}
-	r.rt.ScriptIssuePod(issue.Key, cutoverPod(issue.Key))
 }
 
 func (r *sandboxCutoverUpgrade) bootWorkflow() {
@@ -231,7 +148,7 @@ func newSandboxCutoverUpgrade(t *testing.T) *sandboxCutoverUpgrade {
 	r := &sandboxCutoverUpgrade{t: t, st: st, turn: now.UTC().Add(-time.Hour), publisher: &outboxPublisher{}}
 	rt := fake.NewRuntime()
 	rt.InPod = true
-	r.rt = &sandboxCutoverRuntime{Runtime: rt, suspensions: make(map[string]int), releaseAttempts: make(map[string]int)}
+	r.rt = &sandboxCutoverRuntime{Runtime: rt, suspensions: make(map[string]int)}
 	r.seedIssue(cutoverRoot, "running root", false)
 	r.exec(`insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, cutoverRoot)
 	return r
@@ -324,42 +241,6 @@ func (r *sandboxCutoverUpgrade) seedChild(issue, title string, launcher bool) {
 		payload["role"], payload["closeRoles"] = "architect", []string{"architect", "planner"}
 	}
 	r.enqueue(issue, "issue_bundle", payload)
-}
-
-func (r *sandboxCutoverUpgrade) seedRelease(issue, kind string, reader claim.Role, stopped claim.Token, committed bool) int64 {
-	r.t.Helper()
-	check := map[string]any{"tree": cutoverRoot, "generation": 3, "treeGeneration": 2, "podUid": cutoverPod(issue), "role": reader}
-	if kind == "unowned" {
-		check["launcher"] = true
-	}
-	first := r.enqueue(issue, "issue_bundle", check)
-	var boundary int64
-	if kind == "idle" {
-		boundary = r.enqueue(issue, "supervise", map[string]any{"op": "release", "tree": cutoverRoot, "role": reader,
-			"generation": 3, "reason": "the issue's pod has been idle for the release period"})
-	}
-	last := r.enqueue(issue, "issue_release", map[string]any{
-		"tree": cutoverRoot, "generation": 3, "treeGeneration": 2, "podUid": cutoverPod(issue),
-	})
-	if kind == "unowned" {
-		boundary = last
-	}
-	suspended := []string{}
-	if committed {
-		r.exec(`delete from outbox where id in ($1, $2)`, first, boundary)
-	}
-	if stopped != "" {
-		suspended = append(suspended, string(stopped))
-	}
-	var release int64
-	if err := r.st.Pool().QueryRow(r.t.Context(), `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, turn_start, teardown, committed, suspended)
-		values ('legion', $1, 3, $2, $3, $4, (select max(last_start_row) from claims where issue = $1),
-			0, $5, $6, $7, '', $8, $9) returning id`, issue, first, boundary, last, string(reader), kind, r.turn,
-		committed, suspended).Scan(&release); err != nil {
-		r.t.Fatalf("seed %s release mark of %s: %v", kind, issue, err)
-	}
-	return release
 }
 
 func (r *sandboxCutoverUpgrade) upgrade() {
@@ -519,36 +400,6 @@ func (r *sandboxCutoverUpgrade) checkChildPod(issue, label string, kept bool) {
 	}
 }
 
-func (r *sandboxCutoverUpgrade) checkReleaseQueue(issue, label string, minRows, maxRows int) {
-	r.t.Helper()
-	var queued int
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from outbox
-		where issue = $1 and kind = 'issue_release'`, issue).Scan(&queued); err != nil || queued < minRows || queued > maxRows {
-		r.t.Errorf("%s: migrated teardown rows = %d, want %d to %d (read error: %v)", label, queued, minRows, maxRows, err)
-	}
-}
-
-func (r *sandboxCutoverUpgrade) checkRelease(issue, label string, release int64, kept bool) {
-	r.t.Helper()
-	wantPod, wantRecords, wantAttempts := "", 1, 1
-	if kept {
-		wantPod, wantRecords, wantAttempts = cutoverPod(issue), 0, 0
-	}
-	var records, marks int
-	var recorded int64
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*), coalesce(min(issue_release_id), 0),
-		(select count(*) from issue_releases where project = 'legion' and issue = $1)
-		from pod_releases where project = 'legion' and issue = $1`, issue).Scan(&records, &recorded, &marks); err != nil ||
-		records != wantRecords || recorded != release || marks != 0 {
-		r.t.Errorf("%s: stored pod releases = %d for mark ID %d, pending marks = %d; want %d for mark ID %d and no pending marks (read error: %v)",
-			label, records, recorded, marks, wantRecords, release, err)
-	}
-	if pod, _ := r.rt.IssuePod(issue); pod != wantPod || r.rt.releaseAttempts[issue] != wantAttempts || r.rt.suspensions[issue] != 0 {
-		r.t.Errorf("%s: after the outbox ran, pod = %q, release attempts = %d, suspension attempts = %d; want pod %q, %d release attempts and no suspension attempts",
-			label, pod, r.rt.releaseAttempts[issue], r.rt.suspensions[issue], wantPod, wantAttempts)
-	}
-}
-
 func (r *sandboxCutoverUpgrade) checkNoRetiredRows() {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(r.t.Context(), `select id::text || ' ' || issue || ' ' || kind from outbox
@@ -565,8 +416,7 @@ func (r *sandboxCutoverUpgrade) checkNoRetiredRows() {
 
 type sandboxCutoverRuntime struct {
 	*fake.Runtime
-	suspensions     map[string]int
-	releaseAttempts map[string]int
+	suspensions map[string]int
 }
 
 func (r *sandboxCutoverRuntime) IssueSandbox(issue string) (string, bool) {
@@ -577,35 +427,18 @@ func (r *sandboxCutoverRuntime) IssueSandbox(issue string) (string, bool) {
 func (r *sandboxCutoverRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
 	r.suspensions[issue]++
-	_, err := r.takePod(ctx, issue, authorize, nil)
-	return err
+	return r.takePod(ctx, issue, authorize)
 }
 
-var (
-	_ runtime.IssueSuspender = (*sandboxCutoverRuntime)(nil)
-	_ runtime.IssueReleaser  = (*sandboxCutoverRuntime)(nil)
-)
+var _ runtime.IssueSuspender = (*sandboxCutoverRuntime)(nil)
 
-func (r *sandboxCutoverRuntime) ReleaseIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	r.releaseAttempts[issue]++
-	return r.takePod(ctx, issue, authorize, writing)
-}
-
-func (r *sandboxCutoverRuntime) takePod(ctx context.Context, issue string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
+func (r *sandboxCutoverRuntime) takePod(ctx context.Context, issue string, authorize func(context.Context) (bool, error)) error {
 	allowed, err := authorize(ctx)
 	if err != nil || !allowed {
-		return false, err
+		return err
 	}
-	if pod, _ := r.IssuePod(issue); pod == "" {
-		return false, nil
+	if pod, _ := r.IssuePod(issue); pod != "" {
+		r.ScriptIssuePod(issue, "")
 	}
-	if writing != nil {
-		if err := writing(ctx); err != nil {
-			return false, err
-		}
-	}
-	r.ScriptIssuePod(issue, "")
-	return true, nil
+	return nil
 }

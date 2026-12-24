@@ -3,14 +3,11 @@ package daemon
 import (
 	"context"
 	"slices"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
@@ -37,35 +34,6 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 		t.Fatalf("create the root's architect: %v", err)
 	}
 	return rig, publisher
-}
-
-func TestAnUnownedReleaseRefusesAStartOrTurnAfterTheSweep(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, write string }{
-		{"a start", `update claims c set last_start_row = r.started_row + 1
-			from issue_releases r where r.issue = c.issue and c.token = $1`},
-		{"a turn", `update claims set last_turn_start = clock_timestamp() where token = $1`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig, _ := noRoleRig(t, false)
-			rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-			rig.w.releaseUnownedPods(t.Context())
-			if !rig.marked(t) {
-				t.Fatal("the sweep did not mark the release")
-			}
-			rig.rt.beforeAuthorize = func() {
-				if _, err := rig.pool.Exec(t.Context(), tc.write, string(rig.token)); err != nil {
-					t.Errorf("record %s before teardown authorization: %v", tc.name, err)
-				}
-			}
-			rig.drain(t)
-			requireRefusedTeardown(t, rig, "ReleaseIssue")
-			if rig.marked(t) || len(rig.records(t).Releases) != 0 || len(holdsOf(t, rig, workflow.IdleHoldOvertaken)) != 1 {
-				t.Fatalf("after cancellation: marked = %t, records = %+v; want no release and one overtaken hold", rig.marked(t), rig.records(t))
-			}
-		})
-	}
 }
 
 func TestALeftPodSuspensionWithNoRoleHonorsItsTurnFence(t *testing.T) {
@@ -100,78 +68,6 @@ func TestALeftPodSuspensionWithNoRoleHonorsItsTurnFence(t *testing.T) {
 			}
 			if rows := rig.rows(t); len(rows) != 0 {
 				t.Fatalf("rows after the suspension = %v, want none", rows)
-			}
-		})
-	}
-}
-
-type commitWatch struct {
-	outboxTrees
-	commits atomic.Int32
-}
-
-func (s *commitWatch) CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased,
-	outOfWorkflow func(status string) bool) (store.ReleaseDecision, error) {
-	decision, err := s.outboxTrees.CommitIssueRelease(ctx, project, release, outOfWorkflow)
-	if err == nil && decision.Committed {
-		s.commits.Add(1)
-	}
-	return decision, err
-}
-
-func TestAQueuedTeardownDoesNotTakeThePodThatReplacedItsTarget(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, kind, method  string
-		parked, beforeDrain bool
-	}{
-		{name: "unowned release before the lane runs", kind: "issue_release", method: "ReleaseIssue", beforeDrain: true},
-		{name: "unowned release before runtime authorization", kind: "issue_release", method: "ReleaseIssue"},
-		{name: "left pod close before runtime authorization", kind: "issue_suspend", method: "SuspendIssue", parked: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig, _ := noRoleRig(t, tc.parked)
-			var logs syncBuffer
-			rig.runner.log = jsonLogger(&logs)
-			watch := &commitWatch{outboxTrees: rig.st}
-			rig.runner.trees = watch
-			rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-			if rows := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(rows, []string{tc.kind}) {
-				t.Fatalf("the sweep queued %v, want one %s", rows, tc.kind)
-			}
-			var target string
-			if err := rig.pool.QueryRow(t.Context(), `select payload->>'podUid' from outbox where issue = $1 and kind = $2`,
-				rig.issue.Key, tc.kind).Scan(&target); err != nil || target != "pod-a" {
-				t.Fatalf("the queued teardown names pod %q (%v), want pod-a", target, err)
-			}
-			replace := func() { rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b") }
-			if tc.beforeDrain {
-				replace()
-			} else {
-				rig.rt.beforeAuthorize = replace
-			}
-			rig.drain(t)
-			requireRefusedTeardown(t, rig, tc.method)
-			if pod, present := rig.rt.IssuePod(rig.issue.Key); !present || pod != "pod-b" {
-				t.Fatalf("runtime pod = %q (present %t), want pod-b left standing", pod, present)
-			}
-			if rows := rig.rows(t); len(rows) != 0 || rig.marked(t) || len(rig.records(t).Releases) != 0 {
-				t.Fatalf("rows = %v, marked = %t, releases = %+v; want teardown finished without a release", rows, rig.marked(t), rig.records(t).Releases)
-			}
-			if commits := watch.commits.Load(); commits != 0 {
-				t.Fatalf("committed releases = %d, want none", commits)
-			}
-			if failed := loggedMessages(t, logs.String(), "outbox row failed"); len(failed) != 0 {
-				t.Fatalf("the stale teardown failed rather than finishing: %v", failed)
-			}
-			if !tc.parked {
-				if holds := rig.records(t).Holds; len(holds) != 1 || holds[0].Reason != workflow.IdleHoldOvertaken.String() {
-					t.Fatalf("holds = %+v, want one %s", holds, workflow.IdleHoldOvertaken)
-				}
-				if lines := loggedMessages(t, logs.String(), idleRigReleaseTargetGone); len(lines) != 1 || lines[0]["pod"] != "pod-a" {
-					t.Fatalf("the teardown logged %v, want the one cancellation naming pod-a", lines)
-				}
 			}
 		})
 	}

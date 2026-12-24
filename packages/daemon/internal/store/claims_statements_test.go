@@ -330,7 +330,6 @@ func fixtureRows() []planRow {
 		}
 	}
 	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
-	release := byIssueScan(2)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -440,10 +439,6 @@ func fixtureRows() []planRow {
 			_, err := f.st.LeftPods(ctx, "legion", "legion", []string{"done"})
 			return err
 		}),
-		one("internal/store Store.UnownedPods 1", byIssue(planProbed), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.UnownedPods(ctx, "legion", "legion", []string{"done"})
-			return err
-		}),
 		one("internal/store Store.LiveClaimsTx 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.LiveClaims(ctx, "legion")
 			return err
@@ -464,31 +459,6 @@ func fixtureRows() []planRow {
 				_, err := f.st.TreeLiveClaims(ctx, "legion", planTree)
 				return err
 			}),
-		{
-			keys: []string{"internal/store releaseOvertaken 1", "internal/store Store.issueRelease 1", "internal/store issueStopFences 1"},
-			bounds: []planBound{
-				{Bound: byIssue(2)},
-				{Bound: scans(byTokenScan(), release), claimsMayBePruned: true},
-				{Bound: byIssue(2)},
-			},
-			call: func(ctx context.Context, f *planFixture) (result error) {
-				var pause int64
-				err := f.st.pool.QueryRow(ctx, `update project_pauses
-					set ended_at = began_at, ended_by_kind = 'operator', ended_by_session = ''
-					where project = 'LEGION' and ended_at is null returning id`).Scan(&pause)
-				if err != nil {
-					return err
-				}
-				defer func() {
-					_, err := f.st.pool.Exec(ctx, `update project_pauses
-						set ended_at = null, ended_by_kind = null, ended_by_session = null where id = $1`, pause)
-					result = errors.Join(result, err)
-				}()
-				_, err = f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
-					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
-				return err
-			},
-		},
 		one("internal/store foldDesignNews 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			return foldDesignNews(ctx, tx, planToken, "delivery-1", []byte(`{"items": []}`), at, 0)
 		})),

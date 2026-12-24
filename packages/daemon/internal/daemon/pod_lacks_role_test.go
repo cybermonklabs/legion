@@ -212,15 +212,6 @@ func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID st
 	return err
 }
 
-func (r *lacksRoleRuntime) ReleaseIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	released, err := r.pauseRuntime.ReleaseIssue(ctx, issue, sandbox, authorize, writing)
-	if released {
-		r.takeIssue(issue)
-	}
-	return released, err
-}
-
 func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
 	authorized := false

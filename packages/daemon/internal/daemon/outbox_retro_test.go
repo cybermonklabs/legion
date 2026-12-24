@@ -388,42 +388,6 @@ func TestARetroStartResumesTheSuspendedImplementerOfAClosedIssue(t *testing.T) {
 	}
 }
 
-func TestTheImplementerInATurnAtItsIssuesCloseKeepsItAndGetsItsRetroAfterTheClose(t *testing.T) {
-	t.Parallel()
-	closed := retroClosedChild()
-	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-	machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateQueued)
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
-		t.Fatalf("spawn the implementer: %v", err)
-	}
-	generation := machine.Claim().Generation
-	for _, ev := range []supervise.Event{
-		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: retroAgentSession},
-	} {
-		if err := machine.Handle(r.ctx, ev); err != nil {
-			t.Fatalf("handle %T: %v", ev, err)
-		}
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start the implementer's turn: %v", err)
-	}
-	run := r.openRetroAfterClose(closed, token)
-	stopsBefore := len(r.rt.CallsOf("Stop"))
-
-	if err := r.runner.execute(r.ctx, retroStart(t, closed, claim.RoleImplementer, run, 74)); err != nil {
-		t.Fatalf("the retro start of the closed issue while its implementer is in a turn = %v, want its task held for it", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.State != supervise.StateWorking || got.Session != retroAgentSession || got.EndedWork.Turn || len(r.rt.CallsOf("Stop")) != stopsBefore {
-		t.Fatalf("the implementer after its retro start is %s on %q with ended work %+v and %d new stops, want its turn kept in its session and no stop",
-			got.State, got.Session, got.EndedWork, len(r.rt.CallsOf("Stop"))-stopsBefore)
-	}
-	heldRetroTask(t, machine, 74, closed, run)
-}
-
 func TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession(t *testing.T) {
 	t.Parallel()
 	closed := retroClosedChild()
@@ -989,10 +953,16 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 
 	endTurn(ctx, t, machine, implementer)
+	run("the close's effects after the implementer's turn ends")
 	awaitSent(t, machine)
 	takeHeldTask(ctx, t, machine, implementer)
 	if got := machine.Claim(); got.ServingRetro() != 1 || got.Pending == nil || got.Pending.ID != p.ID {
 		t.Fatalf("the implementer's next turn serves retro run %d on %+v, want run 1 on the retro's task %s", got.ServingRetro(), got.Pending, p.ID)
+	}
+	for _, call := range rt.Calls() {
+		if (call.Method == "Stop" || call.Method == "Release") && call.Locator.Claim == implementer {
+			t.Fatalf("the close's effects after the turn stopped the implementer (%s), want it kept for the retro", call.Method)
+		}
 	}
 }
 

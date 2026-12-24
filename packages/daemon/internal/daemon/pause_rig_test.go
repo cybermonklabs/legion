@@ -36,15 +36,21 @@ import (
 )
 
 const (
+	pausePausedLine   = "pause: the project is paused"
+	pauseStoppedLine  = "outbox pause stop ended its stop row"
+	pauseReleasedLine = pause.HeldRowReleasedMessage
+)
+
+const (
 	pauseRigTick           = 100 * time.Millisecond
 	pauseRigPodUpdateGrace = 15 * time.Minute
 	pauseRigOutboxSweep    = time.Second
 )
 
 const (
-	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = "outbox pause stop ended its stop row"
-	pauseReleasedLine = pause.HeldRowReleasedMessage
+	tracePodPass        = "where i.project = $1 and i.key <> i.tree"
+	traceDueRowsOfIssue = "from outbox where issue = $10::text"
+	traceNextDue        = "select min(next_at) from outbox"
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -57,12 +63,6 @@ type rigTrace struct {
 }
 
 type lanePasses struct{ listed, ended int }
-
-const (
-	tracePodPass        = "where i.project = $1 and i.key <> i.tree"
-	traceDueRowsOfIssue = "from outbox where issue = $10::text"
-	traceNextDue        = "select min(next_at) from outbox"
-)
 
 func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
 	tr.mu.Lock()
@@ -244,33 +244,17 @@ func (r *pauseRuntime) IssuePod(issue string) (string, bool) {
 	return "pod-" + strings.ToLower(issue), true
 }
 
-func (r *pauseRuntime) ReleaseIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return r.teardown(ctx, issue, authorize, writing)
-}
-
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
-	_, err := r.teardown(ctx, issue, authorize, nil)
-	return err
-}
-
-func (r *pauseRuntime) teardown(ctx context.Context, issue string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
 	act, err := authorize(ctx)
 	if err != nil || !act {
-		return false, err
-	}
-	if writing != nil {
-		if err := writing(ctx); err != nil {
-			return false, err
-		}
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deleted = append(r.deleted, issue)
 	r.sandboxes[issue] = false
-	return true, nil
+	return nil
 }
 
 func (r *pauseRuntime) deletedPods() []string {
@@ -562,7 +546,7 @@ func (r *pauseDaemonRig) restart() []supervise.Claim {
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"unowned release:`) || strings.Contains(line, `"msg":"left pod close:`) {
+		if strings.Contains(line, `"msg":"left pod close:`) {
 			continue
 		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
@@ -669,28 +653,7 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
-	since, moved := r.mark(), r.clock.Now()
-	r.eventually("two passes of the pod pass at the clock's new moment", func() bool {
-		unowned, err := r.st.UnownedPods(r.ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
-		if err != nil {
-			r.t.Fatalf("list the pods no claim owns: %v", err)
-		}
-		if len(unowned) == 0 {
-			return true
-		}
-		seen := map[string]int{}
-		for _, msg := range []string{"unowned release: the pod is kept", "unowned release: decided every pod of the project no claim owns"} {
-			for _, line := range r.linesAfter(since, msg) {
-				key := msg + " " + fmt.Sprint(line["issue"])
-				seen[key]++
-				if seen[key] == 3 {
-					return true
-				}
-			}
-		}
-		return false
-	})
-	r.awaitPodPass(trace, moved)
+	r.awaitPodPass(trace, r.clock.Now())
 }
 
 func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {

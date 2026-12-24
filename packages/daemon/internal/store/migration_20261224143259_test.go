@@ -8,20 +8,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const noSandboxCheckVersion = 20261224085850
+const noSandboxCheckVersion = 20261224143259
 
 func seedSandboxCheckCutover(t *testing.T) *Store {
 	t.Helper()
 	st := emptyStore(t)
-	migrateThrough(t, st, claimsReleaseStoppedVersion)
+	migrateThrough(t, st, unownedReleaseRemovedVersion)
 	execAll(t, st, `insert into issues (key, tree, project, parent, title, phase, generation, tree_generation, status, rank, last_dispatch_seq) values
 		('LEGION-100', 'LEGION-100', 'LEGION', null, 'Running tree', 'implementing', 2, 17, 'in_progress', 'A', 1),
 		('LEGION-101', 'LEGION-100', 'LEGION', 'LEGION-100', 'Left child without live roles', 'done', 3, 1, 'backlog', 'B', 2),
 		('LEGION-102', 'LEGION-100', 'LEGION', 'LEGION-100', 'Left child with live roles', 'done', 4, 1, 'backlog', 'C', 3),
 		('LEGION-103', 'LEGION-100', 'LEGION', 'LEGION-100', 'Unowned pod', 'implementing', 5, 1, 'in_progress', 'D', 4),
 		('LEGION-104', 'LEGION-100', 'LEGION', 'LEGION-100', 'Recovered claim', 'implementing', 6, 1, 'in_progress', 'E', 5),
-		('LEGION-105', 'LEGION-100', 'LEGION', 'LEGION-100', 'Committed release', 'implementing', 7, 1, 'in_progress', 'F', 6),
-		('LEGION-106', 'LEGION-100', 'LEGION', 'LEGION-100', 'Unowned pod with only a check', 'implementing', 8, 1, 'in_progress', 'G', 7),
 		('LEGION-107', 'LEGION-100', 'LEGION', 'LEGION-100', 'Left child with no recorded pod UID', 'done', 9, 1, 'backlog', 'H', 8)`,
 		`insert into claims (token, project, tree, issue, role, generation, state, session, session_file, locator,
 			last_turn_start, last_turn_end, activity_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
@@ -37,18 +35,14 @@ func seedSandboxCheckCutover(t *testing.T) *Store {
 			('LEGION-102', 'implementer', 'other-worker', 'idle', 'different-pod', '2000-01-01T02:00:00Z'),
 			('LEGION-103', 'implementer', 'implementer', 'failed', null, null),
 			('LEGION-104', 'implementer', 'implementer', 'queued', null, null),
-			('LEGION-106', 'implementer', 'implementer', 'failed', null, null),
 			('LEGION-107', 'tester', 'tester', 'idle', 'pod-without-uid-on-check', null)) seed(issue, role, agent, state, pod, turned)
 		cross join lateral (select 'legion-legion-' || lower(issue) || '-' || agent as token) slot`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('issue_bundle', 'LEGION-101', '{"tree":"LEGION-100","generation":3,"treeGeneration":17,"role":"","launcher":true,"close":true,"turnStart":"2000-01-01T01:00:00Z","podUid":"pod-launcher"}', 0, now(), ''),
 			('issue_bundle', 'LEGION-102', '{"tree":"LEGION-100","generation":4,"treeGeneration":17,"role":"architect","closeRoles":["architect","implementer","implementer"],"turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}', 0, now(), ''),
 			('issue_bundle', 'LEGION-103', '{"tree":"LEGION-100","generation":5,"treeGeneration":17,"role":"","launcher":true,"podUid":"pod-unowned"}', 0, now(), ''),
-			('issue_release', 'LEGION-103', '{"tree":"LEGION-100","generation":5,"treeGeneration":17,"podUid":"pod-unowned"}', 0, now(), ''),
 			('issue_bundle', 'LEGION-104', '{"tree":"LEGION-100","generation":6,"treeGeneration":17,"role":"implementer","podUid":"pod-claim"}', 0, now(), ''),
 			('supervise', 'LEGION-104', '{"op":"start","tree":"LEGION-100","role":"implementer","generation":6,"phase":"implementing"}', 0, now(), ''),
-			('issue_release', 'LEGION-105', '{"tree":"LEGION-100","generation":7,"treeGeneration":17,"podUid":"pod-committed"}', 0, now(), ''),
-			('issue_bundle', 'LEGION-106', '{"tree":"LEGION-100","generation":8,"treeGeneration":17,"role":"","launcher":true,"podUid":"pod-check-only"}', 2, now(), 'the reader did not answer'),
 			('issue_bundle', 'LEGION-107', '{"tree":"LEGION-100","generation":9,"treeGeneration":17,"role":"tester","closeRoles":["tester"]}', 0, now(), ''),
 			('notice', 'LEGION-100', '{"kind":"workspace-kept","role":"architect","reason":"The pod stays."}', 0, now(), ''),
 			('notice', 'LEGION-100', '{"kind":"workspace-taken","role":"architect","reason":"The pod was replaced."}', 0, now(), ''),
@@ -56,15 +50,6 @@ func seedSandboxCheckCutover(t *testing.T) *Store {
 			('controller_notice', 'LEGION-100', '{"kind":"workspace-no-reader","reason":"No reader can read the workspace."}', 0, now(), ''),
 			('notice', 'LEGION-100', '{"kind":"pod-wait-held","role":"architect","reason":"An update is pending."}', 0, now(), ''),
 			('controller_notice', 'LEGION-100', '{"kind":"held","reason":"An issue needs a decision."}', 0, now(), '')`,
-		`insert into issue_releases (project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, committed, teardown)
-		select 'legion', o.issue, (o.payload->>'generation')::bigint, coalesce(b.id, o.id), o.id, o.id, 0,
-			case when b.id is null then 'implementer' else '' end,
-			case when b.id is null then 'idle' else 'unowned' end, b.id is null, ''
-		from outbox o left join outbox b on b.issue = o.issue and b.kind = 'issue_bundle'
-		where o.kind = 'issue_release'
-		union all
-		select 'legion', issue, 8, id, id, id, 0, '', 'unowned', false, ''
-		from outbox where issue = 'LEGION-106' and kind = 'issue_bundle'`,
 		`update claims set update_round = 'pod:pending-pod', update_opened_at = now(),
 			update_reasons = 'the project controller asked for replacement'
 		where issue = 'LEGION-104' and role = 'implementer'`,
@@ -113,13 +98,11 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 		count int
 	}{
 		{"unrelated outbox rows", `select to_jsonb(o)::text from outbox o
-			where (kind = 'issue_release' and issue <> 'LEGION-106') or (kind = 'supervise' and issue = 'LEGION-104')
+			where (kind = 'supervise' and issue = 'LEGION-104')
 				or (kind in ('notice', 'controller_notice') and payload->>'kind' in ('pod-wait-held', 'held'))
-			order by id`, 5},
+			order by id`, 3},
 		{"recovered claim", `select to_jsonb(c)::text from claims c
 			where issue = 'LEGION-104' and role = 'implementer' and state = 'queued' and locator is null`, 1},
-		{"queued and committed release marks", `select to_jsonb(r)::text from issue_releases r
-			where (issue = 'LEGION-103' and kind = 'unowned') or (issue = 'LEGION-105' and kind = 'idle' and committed) order by issue`, 2},
 		{"explicit update", `select update_round || '/' || update_reasons || '/' || update_opened_at::text
 			from claims where issue = 'LEGION-104' and update_round = 'pod:pending-pod'`, 1},
 	}
@@ -130,11 +113,6 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 			t.Fatalf("setup: %s has %d rows, want %d", p.name, len(before[i]), p.count)
 		}
 	}
-	checkOnly := rowsAsText(t, st, `select id::text from outbox where issue = 'LEGION-106' and kind = 'issue_bundle'`)
-	if len(checkOnly) != 1 {
-		t.Fatalf("setup: missing the check-only release: %v", checkOnly)
-	}
-
 	const lifecycleIndex = `select pg_get_indexdef('outbox_project_kind_due'::regclass)`
 	indexBefore := rowsAsText(t, st, lifecycleIndex)
 	if len(indexBefore) != 1 || !strings.Contains(indexBefore[0], "'issue_bundle'::text, ") {
@@ -150,9 +128,9 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 	})
 	t.Run("roles form", func(t *testing.T) {
 		assertSandboxCutoverPayloads(t, st, "LEGION-102", "supervise",
-			`{"op":"end_session","tree":"LEGION-100","role":"architect","generation":4,"reason":"LEGION-102 left the workflow, and its pod has had no activity for the quiet period","turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}`,
-			`{"op":"end_session","tree":"LEGION-100","role":"implementer","generation":4,"reason":"LEGION-102 left the workflow, and its pod has had no activity for the quiet period","turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}`,
-			`{"op":"end_session","tree":"LEGION-100","role":"implementer","claim":"legion-legion-legion-102-fix-worker","generation":4,"reason":"LEGION-102 left the workflow, and its pod has had no activity for the quiet period","turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}`)
+			`{"op":"end_session","tree":"LEGION-100","role":"architect","generation":4,"reason":"LEGION-102 left the workflow","turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}`,
+			`{"op":"end_session","tree":"LEGION-100","role":"implementer","generation":4,"reason":"LEGION-102 left the workflow","turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}`,
+			`{"op":"end_session","tree":"LEGION-100","role":"implementer","claim":"legion-legion-legion-102-fix-worker","generation":4,"reason":"LEGION-102 left the workflow","turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}`)
 		assertSandboxCutoverPayloads(t, st, "LEGION-102", "issue_suspend",
 			`{"tree":"LEGION-100","generation":4,"treeGeneration":17,"turnStart":"2000-01-01T02:00:00Z","podUid":"pod-roles"}`)
 		if got, want := rowsAsText(t, st, `select kind from outbox where issue = 'LEGION-102' and kind <> 'issue_bundle' order by id`),
@@ -162,24 +140,11 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 	})
 	t.Run("no recorded pod UID or turn", func(t *testing.T) {
 		assertSandboxCutoverPayloads(t, st, "LEGION-107", "supervise",
-			`{"op":"end_session","tree":"LEGION-100","role":"tester","generation":9,"reason":"LEGION-107 left the workflow, and its pod has had no activity for the quiet period","turnStart":"0001-01-01T00:00:00Z"}`)
+			`{"op":"end_session","tree":"LEGION-100","role":"tester","generation":9,"reason":"LEGION-107 left the workflow","turnStart":"0001-01-01T00:00:00Z"}`)
 		assertSandboxCutoverPayloads(t, st, "LEGION-107", "issue_suspend",
 			`{"tree":"LEGION-100","generation":9,"treeGeneration":17,"turnStart":"0001-01-01T00:00:00Z"}`)
 	})
 
-	assertSandboxCutoverPayloads(t, st, "LEGION-103", "issue_release",
-		`{"tree":"LEGION-100","generation":5,"treeGeneration":17,"podUid":"pod-unowned"}`)
-	assertSandboxCutoverPayloads(t, st, "LEGION-106", "issue_release",
-		`{"tree":"LEGION-100","generation":8,"treeGeneration":17,"podUid":"pod-check-only"}`)
-	if got := rowsAsText(t, st, `select o.id::text from issue_releases r
-		join outbox o on o.issue = r.issue and o.id = r.first_row and o.id = r.boundary_row and o.id = r.last_row
-		where r.project = 'legion' and r.issue = 'LEGION-106' and r.kind = 'unowned' and r.generation = 8
-			and o.kind = 'issue_release' and o.attempts = 0 and o.last_error = ''`); !slices.Equal(got, checkOnly) {
-		t.Errorf("the check-only mark names teardown %v, want the recovered row %v", got, checkOnly)
-	}
-	if got := rowsAsText(t, st, `select issue from issue_releases where issue in ('LEGION-101', 'LEGION-102', 'LEGION-104', 'LEGION-107') order by issue`); len(got) != 0 {
-		t.Errorf("the close or recovered claim has unexpected release marks: %q", got)
-	}
 	if got := rowsAsText(t, st, `select issue || ' ' || kind || coalesce(' ' || (payload->>'kind'), '') from outbox
 		where kind = 'issue_bundle'
 			or (kind in ('notice', 'controller_notice') and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader'))

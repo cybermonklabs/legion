@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -500,13 +502,24 @@ const (
 	helperHoldCheckoutEnv = "LEGION_TEST_TASK_COPY_HOLD_CHECKOUT"
 )
 
-type helperRun struct{ log, release, issue string }
+type helperRun struct {
+	log, release, issue string
+	letGoOnce           func() error
+}
 
 func newHelperRun(t *testing.T, issue string) helperRun {
 	t.Helper()
 	scratch := t.TempDir()
 	h := helperRun{log: filepath.Join(scratch, "log"), release: filepath.Join(scratch, "release"), issue: issue}
-	t.Cleanup(func() { _ = os.WriteFile(h.release, nil, 0o600) })
+	if err := unix.Mkfifo(h.release, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.OpenFile(h.release, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.letGoOnce = sync.OnceValue(held.Close)
+	t.Cleanup(func() { _ = h.letGoOnce() })
 	return h
 }
 
@@ -542,7 +555,7 @@ func (h helperRun) lines(t *testing.T) []string {
 
 func (h helperRun) letGo(t *testing.T) {
 	t.Helper()
-	if err := os.WriteFile(h.release, nil, 0o600); err != nil {
+	if err := h.letGoOnce(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -848,16 +861,13 @@ func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 }
 
 func TestHelperProvision(t *testing.T) {
+	t.Parallel()
 	role := os.Getenv(helperRoleEnv)
 	if role == "" {
 		t.Skip("the child process of the rows of task_copy_test.go that start processes")
 	}
-	for _, entry := range fixtureenv.Home(os.Getenv(helperHomeEnv)) {
-		key, value, _ := strings.Cut(entry, "=")
-		t.Setenv(key, value)
-	}
-	t.Setenv("JJ_USER", "Legion test")
-	t.Setenv("JJ_EMAIL", "legion-test@example.invalid")
+	env := merge(os.Environ(), fixtureenv.Home(os.Getenv(helperHomeEnv)))
+	env = merge(env, []string{"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid"})
 	log := os.Getenv(helperLogEnv)
 	issue, branch := os.Getenv(helperIssueEnv), os.Getenv(helperBranchEnv)
 	clone, err := locationOf(issue)
@@ -907,7 +917,7 @@ func TestHelperProvision(t *testing.T) {
 			}
 			tools[name] = wrapper
 		}
-		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, logged); err != nil {
+		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunnerIn(procgroup.NoReaper, env, testTimeout, tools), issue, branch, logged); err != nil {
 			appendLine(t, log, who+" failed: "+err.Error())
 			t.Fatalf("ProvisionTask: %v", err)
 		}
@@ -919,16 +929,18 @@ func TestHelperProvision(t *testing.T) {
 
 func holdUntilReleased(t *testing.T, log string, letGo func()) {
 	t.Helper()
+	gate, err := os.OpenFile(os.Getenv(helperReleaseEnv), os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	if err := gate.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	appendLine(t, log, "first holds")
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
-		if _, err := os.Stat(os.Getenv(helperReleaseEnv)); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no release came")
-		}
-		time.Sleep(10 * time.Millisecond)
+	var unused [1]byte
+	if _, err := gate.Read(unused[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("no release came: %v", err)
 	}
 	appendLine(t, log, "first lets go")
 	letGo()

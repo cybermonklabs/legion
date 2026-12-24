@@ -10,25 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func TestAuditedReadsJoinTheCallerWriteTransaction(t *testing.T) {
-	t.Parallel()
-	sent := &sentStatements{}
-	s := statementTracedStore(t, migratedStore(t), sent)
-	err := TransactScoped(context.Background(), s.Pool(), "audit joined reads", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := s.IssueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false }); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "create temporary table audit_joined_write (id integer)")
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if begins, readOnly, ids, barriers := sent.opened(); begins != 1 || readOnly != 0 || ids != 1 || barriers != 1 {
-		t.Fatalf("begins=%d read-only=%d ID reads=%d project barriers=%d; want 1,0,1,1", begins, readOnly, ids, barriers)
-	}
-}
-
 func TestAReadScopedJoinsAnOuterReadScopedTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -66,18 +47,5 @@ func TestAReadScopedJoinsAnOuterReadScopedTransaction(t *testing.T) {
 		if strings.Contains(sql, "pg_advisory_xact_lock_shared(1208002") || strings.Contains(sql, "from leader") {
 			t.Errorf("a scoped read before the epoch take sent %q", sql)
 		}
-	}
-}
-
-func TestIssueReleaseCommitKeepsAWriteTransaction(t *testing.T) {
-	t.Parallel()
-	sent := &sentStatements{}
-	s := statementTracedStore(t, migratedStore(t), sent)
-	_, err := s.CommitIssueRelease(context.Background(), "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if begins, readOnly, ids, barriers := sent.opened(); begins != 1 || readOnly != 0 || ids != 1 || barriers != 1 {
-		t.Fatalf("begins=%d read-only=%d ID reads=%d project barriers=%d; want 1,0,1,1", begins, readOnly, ids, barriers)
 	}
 }

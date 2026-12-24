@@ -1875,7 +1875,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindLingerClose:              false,
 		record.OutboxKindIssueSuspend:             false,
 		record.OutboxKindWorkspaceRemove:          false,
-		record.OutboxKindIssueRelease:             false,
 		record.OutboxKindGatewayClass:             false,
 		record.OutboxKindTaskAttestationRead:      false,
 		record.OutboxKindCheckWake:                false,

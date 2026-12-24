@@ -333,7 +333,7 @@ func checkerWaitReport(t *testing.T, r *idleWakeRig, issue idleRigIssue, check r
 		var finished bool
 		checkerWaitEffectsDue(t, r, issue.key)
 		if err := r.pool.QueryRow(t.Context(), `select not exists (select 1 from outbox where issue = $1
-			and kind = 'supervise' and payload->>'op' in ('retire_look', 'suspend', 'issue_close'))`, issue.key).Scan(&finished); err != nil {
+			and kind = 'supervise' and payload->>'op' in ('retire_look', 'issue_close'))`, issue.key).Scan(&finished); err != nil {
 			t.Fatal(err)
 		}
 		return finished

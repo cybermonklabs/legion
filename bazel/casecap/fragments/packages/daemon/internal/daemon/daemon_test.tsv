@@ -400,7 +400,6 @@
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
 ["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
 ["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
-["TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain"]	120
 ["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
 ["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
 ["TestAPodlessBootRoundOverALeftRepositoryGoesOn"]	120
@@ -481,7 +480,7 @@
 ["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
 ["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
 ["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
-["TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
+["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120
 ["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]	120
@@ -525,7 +524,6 @@
 ["TestARetriedAgentCarriesItsNews"]	120
 ["TestARetriedReviewerOfANextChangeFailsAsOnMain"]	120
 ["TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry"]	120
-["TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid"]	120
 ["TestARetroAfterTheLingerReopensAndClosesTheTree"]	120
 ["TestARetroStartReachesTheImplementerWhileTheIssueVerifies"]	120
 ["TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession"]	120
@@ -651,8 +649,6 @@
 ["TestATaskConfirmationOwesItsPass"]	120
 ["TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce"]	120
 ["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120
-["TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease"]	120
-["TestATeardownWhoseRuntimeFailsAfterItTookThePodFinishesOnItsNextAttempt"]	120
 ["TestATerminalAttemptEndedByCtrlCIsInterrupted"]	120
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
 ["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120
@@ -764,8 +760,6 @@
 ["TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade"]	120
 ["TestAnOwnersLaunchReadsThePlanGuidanceCopy"]	120
 ["TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews"]	120
-["TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered"]	120
-["TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone"]	120
 ["TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask"]	120
 ["TestAnUnreadablePodIsToldOncePastItsBound"]	120
 ["TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile"]	120
@@ -1038,7 +1032,7 @@
 ["TestProjectReleaseTakesEachPodOfTheProject"]	120
 ["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
 ["TestProjectReleaseWaitsForAPodUpdateSweepInFlight"]	120
-["TestProjectReleaseWaitsForTheControllersTurnToTheBound"]	120
+["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseWaitsForTheInitialRepositoryCachePass"]	120
 ["TestProjectReleaseWritesAgainAnAskItCouldNotWrite"]	120
 ["TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed"]	120
@@ -1284,7 +1278,6 @@
 ["TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText"]	120
 ["TestTheOwnersAcceptanceUpgradeGoesOn"]	120
 ["TestThePaneUserProbeChecksPaneEnvVariablesSudoDrops"]	120
-["TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease"]	120
 ["TestThePendingBasisSeedLogsTheNonPersonsApprovalItRefuses"]	120
 ["TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClosed"]	120
 ["TestThePendingBasisSeedReadsTheReviewsOnlyForACarryOfACarry"]	120
@@ -1371,7 +1364,6 @@
 ["TestTheTurnReadsABlockerOutsideTheProject"]	120
 ["TestTheTwoBootRecordersOfAPullRequest"]	120
 ["TestTheTwoReadsHoldEachStepAndEachGivenRating"]	120
-["TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused"]	120
 ["TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone"]	120
 ["TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate"]	120
 ["TestThreeTasksOfOneRoleRunAtOneTime"]	120

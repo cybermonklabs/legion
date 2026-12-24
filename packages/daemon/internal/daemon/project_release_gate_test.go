@@ -259,17 +259,14 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 
 	t.Run("the pod tick", func(t *testing.T) {
-		rig := newIdleRig(t)
-		rig.stoppedImplementer(t, false)
+		rig := newLeftPodRig(t, true)
 		rig.w.releaseMark = releasedMark(t)
-		queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) })
-		if marked := rig.marked(t); len(queued) != 0 || marked {
-			t.Fatalf("the tick queued %v and marked a release (%t) while the release holds, want neither", queued, marked)
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); len(queued) != 0 {
+			t.Fatalf("the tick queued %v while the release holds, want nothing", queued)
 		}
 		rig.w.releaseMark.unmark()
-		queued = rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) })
-		if marked := rig.marked(t); !slices.Equal(queued, []string{"issue_release"}) || !marked {
-			t.Fatalf("the tick with the mark clear queued %v and marked a release (%t), want one marked teardown", queued, marked)
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"supervise:end_session", "issue_suspend"}) {
+			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its stop and its suspension", queued)
 		}
 	})
 
@@ -351,7 +348,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
 		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
-		record.OutboxKindIssueRelease:      {{"an idle release's teardown", record.IssueRelease{}, true}},
 		record.OutboxKindDispatchStatus:    {{"a status write", record.StatusWrite{}, false}},
 		record.OutboxKindDispatchMessage:   {{"a message post", record.MessagePost{}, false}},
 		record.OutboxKindClaimRelease: {

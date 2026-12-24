@@ -78,10 +78,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
-	case IssueRelease:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
-			return fmt.Errorf("an issue release requires its tree and both workflow generations")
-		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")

@@ -94,129 +94,17 @@ func debugLogged(w *workflowRuntime) *syncBuffer {
 
 func TestAnIdleTickThatWritesNoRowTakesNoFactLock(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		rig    func(t *testing.T) *idleRig
-		streak bool
-		want   []string
-	}{
-		{name: "the release of a quiet pod no claim owns whose failed claim records a process", rig: func(t *testing.T) *idleRig {
-			rig := newIdleRig(t)
-			rig.stoppedImplementer(t, true)
-			return rig
-		}, want: []string{workflow.IdleHoldUnownedClaimProcess.String()}},
-		{name: "the release of a pod no claim owns that is not quiet", rig: func(t *testing.T) *idleRig {
-			rig := newIdleRig(t)
-			rig.stoppedImplementer(t, false)
-			rig.wrote(t, rig.token, 1)
-			return rig
-		}, streak: true, want: []string{workflow.IdleHoldBackgroundWork.String() + ":ended"}},
-		{name: "the close of a left pod that is not quiet", rig: func(t *testing.T) *idleRig {
-			rig := newLeftPodRig(t, true)
-			rig.wrote(t, rig.token, 1)
-			return rig
-		}, streak: true, want: []string{workflow.IdleHoldBackgroundWork.String() + ":ended"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := tc.rig(t)
-			seedHistory(t, rig.pool, true)
-			if tc.streak {
-				openStreak(t, rig.st, rig.issue.Key)
-			}
-			before := rig.outboxRows(t)
-			endsUnderTheFactLock(t, rig.pool, func() { idlePasses(rig) })
-			if after := rig.outboxRows(t); !slices.Equal(after, before) {
-				t.Errorf("outbox rows after the tick = %v, want %v: a decision that writes nothing queues nothing", after, before)
-			}
-			if got := holdRows(t, rig.pool, rig.issue.Key); !slices.Equal(got, tc.want) {
-				t.Errorf("the pod's holds after the tick = %q, want %q", got, tc.want)
-			}
-			var marks int
-			if err := rig.pool.QueryRow(context.Background(), `select count(*) from issue_releases where issue = $1`, rig.issue.Key).Scan(&marks); err != nil {
-				t.Fatal(err)
-			}
-			if marks != 0 {
-				t.Errorf("the tick marked %d releases of the pod it kept, want none", marks)
-			}
-		})
-	}
-}
-
-func putUnownedChild(t *testing.T, rig *idleRig, key string) {
-	t.Helper()
-	parent := rig.issue.Key
-	putOutboxIssue(t, rig.pool, rig.issues, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: rig.issue.Tree, Parent: &parent, Title: "child",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
-	if _, err := rig.st.PutClaim(context.Background(), supervise.Claim{Token: mustClaimToken(t, key, claim.RoleImplementer),
-		Project: "legion", Tree: rig.issue.Tree, Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateFailed, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
-		PluginContract: api.DaemonAPIVersion()}); err != nil {
-		t.Fatalf("seed the failed implementer of %s: %v", key, err)
-	}
-	if _, err := rig.pool.Exec(context.Background(), `update claims set updated_at = now() - interval '30 minutes' where issue = $1`, key); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAnUnownedPodWhoseSandboxIsGoneReadsNoClaimAndTakesNoFactLock(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
-	const child = "LEGION-209"
-	putUnownedChild(t, rig, child)
+	rig := newLeftPodRig(t, true)
+	pauseLegion(t, rig)
 	seedHistory(t, rig.pool, true)
-	openStreak(t, rig.st, rig.issue.Key)
-	leftPodGone(rig)
-	trace := &claimsTrace{}
-	rig.w.idleStore = tracedStore(t, rig.pool.Config().ConnString(), trace)
-	logs := debugLogged(rig.w)
-
-	endsUnderTheFactLock(t, rig.pool, func() { rig.w.releaseUnownedPods(context.Background()) })
-
-	sent := trace.since(0)
-	at := slices.IndexFunc(sent, func(statement tracedStatement) bool {
-		reads := claimsReads(t, []tracedStatement{statement})
-		return len(reads) == 1 && reads[0].is("internal/store Store.UnownedPods 1")
-	})
-	if at < 0 {
-		t.Fatalf("the pass sent no candidate answer (Store.UnownedPods); sent:\n%v", sent)
+	before := rig.outboxRows(t)
+	endsUnderTheFactLock(t, rig.pool, func() { idlePasses(rig) })
+	if after := rig.outboxRows(t); !slices.Equal(after, before) {
+		t.Errorf("outbox rows after the tick = %v, want %v: a decision that writes nothing queues nothing", after, before)
 	}
-	after := sent[at+1:]
-	if reads := claimsReads(t, after); len(reads) != 0 {
-		t.Errorf("the pass read claims for candidates whose Sandbox is gone: %v", reads)
+	if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldPaused.String()}; !slices.Equal(got, want) {
+		t.Errorf("the pod's holds after the tick = %q, want %q", got, want)
 	}
-	var readOnly, written int
-	for _, statement := range after {
-		sql := strings.ToLower(statement.SQL)
-		switch {
-		case strings.HasPrefix(sql, "begin") && strings.Contains(sql, "read only"):
-			readOnly++
-		case strings.HasPrefix(sql, "begin"):
-			written++
-		case strings.Contains(sql, "pg_advisory"):
-			t.Errorf("the pass took an advisory lock for a candidate whose Sandbox is gone:\n%s", statement.SQL)
-		}
-	}
-	if readOnly != 2 || written != 1 {
-		t.Errorf("the pass began %d read-only and %d write transactions after the candidate answer, want two read-only (one a candidate) and one write (the root's streak)", readOnly, written)
-	}
-	lines := loggedLines(t, logs.String(), "unowned release: decided every pod of the project no claim owns")
-	if len(lines) != 1 || lines[0]["held"] != workflow.IdleHoldUnownedSandboxGone.String()+"=2" || lines[0]["released"] != float64(0) {
-		t.Errorf("the pass's line = %v, want two candidates held as %s and none released", lines, workflow.IdleHoldUnownedSandboxGone)
-	}
-	if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldBackgroundWork.String() + ":ended"}; !slices.Equal(got, want) {
-		t.Errorf("the root's holds = %q, want %q: the pass ends a running streak as main does", got, want)
-	}
-	if got := holdRows(t, rig.pool, child); len(got) != 0 {
-		t.Errorf("the child's holds = %q, want none", got)
-	}
-}
-
-type sandboxGoneFor struct {
-	issuePods
-	gone map[string]bool
 }
 
 func (s *sandboxGoneFor) IssueSandbox(issue string) (string, bool) {
@@ -224,6 +112,11 @@ func (s *sandboxGoneFor) IssueSandbox(issue string) (string, bool) {
 		return "", false
 	}
 	return s.issuePods.IssueSandbox(issue)
+}
+
+type sandboxGoneFor struct {
+	issuePods
+	gone map[string]bool
 }
 
 func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
@@ -324,66 +217,41 @@ func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside)
 	})
 }
 
-func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
+func TestALeftPodCloseWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		beside commitBeside
 		want   []string
 	}{
-		{name: "a pause committed while the release waits", beside: pauseLegion},
-		{name: "a turn started while the release waits", beside: turnStarts},
-		{name: "nothing changed", want: []string{"issue_release"}},
+		{name: "a pause committed while the close waits", beside: pauseLegion},
+		{name: "a turn started while the close waits", beside: turnStarts},
+		{name: "nothing changed", want: []string{"supervise:end_session", "issue_suspend"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newIdleRig(t)
-			rig.stoppedImplementer(t, false)
-			queued := waitedRelease(t, rig, func() { rig.w.releaseUnownedPods(context.Background()) }, tc.beside)
+			rig := newLeftPodRig(t, true)
+			queued := waitedRelease(t, rig, func() { rig.w.closeLeftPods(context.Background()) }, tc.beside)
 			if !slices.Equal(queued, tc.want) {
-				t.Errorf("the release queued %v, want %v", queued, tc.want)
+				t.Errorf("the close queued %v, want %v", queued, tc.want)
 			}
 		})
 	}
 }
 
-func TestEachIdleRuleReportsOnlyItsLastDecision(t *testing.T) {
+func TestALeftPodCloseReportsOnlyItsLastDecision(t *testing.T) {
 	t.Parallel()
-	t.Run("the release of a pod no claim owns", func(t *testing.T) {
-		t.Parallel()
-		rig := newIdleRig(t)
-		rig.stoppedImplementer(t, false)
-		openStreak(t, rig.st, rig.issue.Key)
-		logs := debugLogged(rig.w)
-		wrote := func(t *testing.T, rig *idleRig) { rig.wrote(t, rig.token, 0) }
-		if queued := waitedRelease(t, rig, func() { rig.w.releaseUnownedPods(context.Background()) }, wrote); len(queued) != 0 {
-			t.Errorf("the release queued %v, want nothing", queued)
-		}
-		if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldBackgroundWork.String() + ":ended"}; !slices.Equal(got, want) {
-			t.Errorf("the pod's holds = %q, want %q: the second decision ends the streak", got, want)
-		}
-		lines := loggedLines(t, logs.String(), "unowned release: decided every pod of the project no claim owns")
-		if len(lines) != 1 || lines[0]["released"] != float64(0) || lines[0]["held"] != workflow.IdleHoldUnownedNotIdle.String()+"=1" {
-			t.Errorf("the pass's line = %v, want the pod held as %s and none released", lines, workflow.IdleHoldUnownedNotIdle)
-		}
-		if strings.Contains(logs.String(), "unowned release: releasing an issue's pod") {
-			t.Errorf("the release logged the first decision's release:\n%s", logs.String())
-		}
-	})
-	t.Run("the close of a left pod", func(t *testing.T) {
-		t.Parallel()
-		rig := newLeftPodRig(t, true)
-		openStreak(t, rig.st, rig.issue.Key)
-		logs := debugLogged(rig.w)
-		gone := func(t *testing.T, rig *idleRig) { leftPodGone(rig) }
-		if queued := waitedRelease(t, rig, func() { rig.w.closeLeftPods(context.Background()) }, gone); len(queued) != 0 {
-			t.Errorf("the close queued %v, want nothing", queued)
-		}
-		if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldBackgroundWork.String()}; !slices.Equal(got, want) {
-			t.Errorf("the pod's holds = %q, want %q: a Sandbox gone at the second read records nothing and ends nothing", got, want)
-		}
-		if strings.Contains(logs.String(), "left pod close:") {
-			t.Errorf("the close logged a line for a pod whose Sandbox went at its second read:\n%s", logs.String())
-		}
-	})
+	rig := newLeftPodRig(t, true)
+	openStreak(t, rig.st, rig.issue.Key)
+	logs := debugLogged(rig.w)
+	gone := func(t *testing.T, rig *idleRig) { leftPodGone(rig) }
+	if queued := waitedRelease(t, rig, func() { rig.w.closeLeftPods(context.Background()) }, gone); len(queued) != 0 {
+		t.Errorf("the close queued %v, want nothing", queued)
+	}
+	if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldBackgroundWork.String()}; !slices.Equal(got, want) {
+		t.Errorf("the pod's holds = %q, want %q: a Sandbox gone at the second read records nothing and ends nothing", got, want)
+	}
+	if strings.Contains(logs.String(), "left pod close:") {
+		t.Errorf("the close logged a line for a pod whose Sandbox went at its second read:\n%s", logs.String())
+	}
 }
