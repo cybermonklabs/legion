@@ -41,7 +41,7 @@ func TestTheReviewRoundGoesToTheSessionWhoseRequestHasOne(t *testing.T) {
 			t.Cleanup(server.Close)
 			work := SessionWork{Resolver: &Resolver{base: server.URL, client: *server.Client()}}
 			spec := runtime.SpawnSpec{Issue: "TEST-1", Role: claim.Role(row.role), Session: runtime.SessionStart{
-				Issue: "TEST-1", Role: row.role, Mode: "a2", RequestID: request, RuntimeHandle: key, RunEpoch: 1, ModeEpoch: 1, ReviewRoundID: "forged",
+				Issue: "TEST-1", Role: row.role, Mode: "a2", RequestID: request, RuntimeHandle: key, RunEpoch: 1, ModeEpoch: 1,
 			}}
 			if _, err := work.Resolve(t.Context(), &spec); err != nil {
 				t.Fatal(err)
@@ -57,15 +57,13 @@ func TestTheReviewRoundGoesToTheSessionWhoseRequestHasOne(t *testing.T) {
 	}
 }
 
-func TestACheckoutOfAnotherRepositoryTakesThatRepositorysDefaultBranch(t *testing.T) {
+func TestACheckoutTakesItsRepositorysDefaultBranch(t *testing.T) {
 	t.Parallel()
 	const key = "rh_0149118c-5d06-43bb-8027-50f529d29856"
-	for _, row := range []struct {
-		name, repo, want string
-		reads            int
-	}{
-		{"the issue's repository", "acme/widgets", "main", 0},
-		{"another repository", "acme/tools", "trunk", 1},
+	branches := map[string]string{"acme/widgets": "main", "acme/tools": "trunk"}
+	for _, row := range []struct{ name, repo string }{
+		{"the issue's repository", "acme/widgets"},
+		{"another repository", "acme/tools"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -73,22 +71,23 @@ func TestACheckoutOfAnotherRepositoryTakesThatRepositorysDefaultBranch(t *testin
 				fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":"TEST-1","request_id":"e115361e-9b32-48bd-a1d2-15ffe72d7132","role":"tester","state":"open","run_epoch":1,"mode_epoch":1,"inputs":[],"checkout":{"repo":%q,"ref":"main"}}`, key, row.repo)
 			}))
 			t.Cleanup(server.Close)
-			var reads int
+			var read []string
 			work := SessionWork{Resolver: &Resolver{base: server.URL, client: *server.Client()}, ReadDefaultBranch: func(_ context.Context, repo ghrepo.Repository) (string, error) {
-				reads++
-				if repo.String() != "acme/tools" {
-					return "", errors.New("read the wrong repository")
+				read = append(read, repo.String())
+				branch, ok := branches[repo.String()]
+				if !ok {
+					return "", errors.New("read an unknown repository")
 				}
-				return "trunk", nil
+				return branch, nil
 			}}
-			spec := runtime.SpawnSpec{Issue: "TEST-1", Role: claim.RoleTester, Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main", Session: runtime.SessionStart{
+			spec := runtime.SpawnSpec{Issue: "TEST-1", Role: claim.RoleTester, Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "recorded", Session: runtime.SessionStart{
 				Issue: "TEST-1", Role: "tester", Mode: "a2", RequestID: "e115361e-9b32-48bd-a1d2-15ffe72d7132", RuntimeHandle: key, RunEpoch: 1, ModeEpoch: 1,
 			}}
 			if _, err := work.Resolve(t.Context(), &spec); err != nil {
 				t.Fatal(err)
 			}
-			if spec.Repository.String() != row.repo || spec.DefaultBranch != row.want || reads != row.reads {
-				t.Fatalf("launch of %s = %s at %s after %d reads; want %s at %s after %d", row.repo, spec.Repository, spec.DefaultBranch, reads, row.repo, row.want, row.reads)
+			if spec.Repository.String() != row.repo || spec.DefaultBranch != branches[row.repo] || len(read) != 1 || read[0] != row.repo {
+				t.Fatalf("launch of %s = %s at %s after reading %v; want %s at %s after one read of it", row.repo, spec.Repository, spec.DefaultBranch, read, row.repo, branches[row.repo])
 			}
 		})
 	}

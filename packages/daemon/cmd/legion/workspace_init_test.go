@@ -112,6 +112,21 @@ if [ "$2 $3 $4 $5" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]
 	shift 5
 	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" ls-remote --symref "$WINIT_REMOTE" HEAD "$@"
 fi
+transfer=
+for arg in "$@"; do
+	case "$arg" in fetch | ls-remote) transfer=1 ;; esac
+done
+if [ -n "$github" ] && [ -n "$transfer" ]; then
+	for arg in "$@"; do
+		shift
+		if [ "$arg" = https://github.com/acme/widgets ]; then
+			set -- "$@" "$WINIT_REMOTE"
+		else
+			set -- "$@" "$arg"
+		fi
+	done
+	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$@"
+fi
 exec "$WINIT_REAL_GIT" "$@"
 `
 

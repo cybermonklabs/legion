@@ -70,7 +70,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
 		},
-		hostWorkspaces:  true,
+		hostWorkspaces: true,
 		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token, _ time.Time) (string, string, error) {
 			head, err := recorded.read(ctx, issue, role, token)
 			return head, "", err
@@ -174,8 +174,8 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		},
-		hostWorkspaces:  true,
-		reviewCommits:   w.reviewCommits,
+		hostWorkspaces: true,
+		reviewCommits:  w.reviewCommits,
 	}
 	rt, conns := fake.NewRuntime(), fake.NewConns()
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
