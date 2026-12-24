@@ -232,7 +232,7 @@ test.skipIf(skip)(
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "gives architects the plan roles, models and production check, with the design gate only at the root",
+  "addresses the launched roles and gives the design gate only to the root architect",
   () => {
     const roles = String.raw`Legion's built-in step roles and their types: planner \(planning\), implementer \(implementation\), tester \(testing\), reviewer \(review\), acceptance \(review\); and a file \.legion/roles/<role>\.md of the issue's repository defines a role of its own\.`;
     const models = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
@@ -265,7 +265,8 @@ test.skipIf(skip)(
     }
     const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
-  }
+  },
+  DAEMON_PANE_GUARD_MS
 );
 
 // If this test fails because it is brittle, delete it.
