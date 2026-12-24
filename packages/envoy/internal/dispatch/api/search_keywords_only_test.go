@@ -5,22 +5,21 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func embedderCalls(embedder *sqltest.FakeEmbedder) int {
-	embedder.CallsMu.Lock()
-	defer embedder.CallsMu.Unlock()
-	return embedder.Calls
+func embedderCalls(embedder *fakeEmbedder) int {
+	embedder.callsMu.Lock()
+	defer embedder.callsMu.Unlock()
+	return embedder.calls
 }
 
 func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		"wibbleflorp":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		"wibbleflorp":                   queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "KWON", title, spec)
@@ -52,9 +51,9 @@ func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 func TestSearchKeywordsOnlyFalseSearchesByMeaning(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		"wibbleflorp":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		"wibbleflorp":                   queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "KWOF", title, spec)

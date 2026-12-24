@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -23,16 +21,16 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	if retiredGraphStands(t, fixture.database) {
 		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
-	walkSettings := append(searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound), searchPlanSettings...)
+	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	exactSettings := append(searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		searchWithoutApproximateIndexes, "set local jit = off")
-	exactPlanSettings := append(searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+	exactPlanSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
 		var raw []byte
-		sqltest.RunSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, walkSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, walkSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		countMeaningDistanceReads(t, nodes)
@@ -58,24 +56,24 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 			{"joined scoped", "meaningJoined", fixture.projects[0], "todo"},
 		} {
 			t.Run(kind.kind+"/"+shape.name, func(t *testing.T) {
-				parameters := searchroutes.SearchParameters{Text: "unmatchedlexeme", Project: shape.project, Status: shape.status,
-					Limit: searchroutes.SearchDefaultLimit, Kinds: searchroutes.SearchNoKind &^ (1 << index), Viewer: sqltest.EveryProjectViewer}
-				vector := fixture.embedder.Vectors[kind.word]
-				meaningArguments := searchroutes.SearchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
+				parameters := searchParameters{text: "unmatchedlexeme", project: shape.project, status: shape.status,
+					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), viewer: everyProjectViewer}
+				vector := fixture.embedder.vectors[kind.word]
+				meaningArguments := searchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
 				arguments := presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments)
 				mainArguments := mainAt4975Arguments(meaningArguments, true)
-				selectText := func(s *searchroutes.SearchStatements) string {
+				selectText := func(s *searchStatements) string {
 					switch shape.field {
 					case "meaningScoped":
-						return s.MeaningScoped
+						return s.meaningScoped
 					case "meaningJoined":
-						return s.MeaningJoined
+						return s.meaningJoined
 					default:
-						return s.MeaningEvery
+						return s.meaningEvery
 					}
 				}
-				live := selectText(parameters.Kinds.Statements())
-				main := selectText(mainAt4975Statements(uint8(parameters.Kinds)))
+				live := selectText(parameters.kinds.statements())
+				main := selectText(mainAt4975Statements(uint8(parameters.kinds)))
 				candidates := "meaning_" + kind.kind + "_candidates"
 				if kind.kind == "issue" && shape.status != "" && shape.field != "meaningJoined" {
 					candidates = "meaning_issue_filtered_candidates"
@@ -99,14 +97,14 @@ select count(*) from ` + source
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
 					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
-				liveArguments[searchroutes.SearchMeaningSeenParam+1] = string(liveArguments[searchroutes.SearchMeaningSeenParam+1].([]byte))
+				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
 				liveCount, mainCount := countQuery(live, candidates, liveTypes), countQuery(main, "meaning_"+kind.kind+"_candidates", mainTypes)
 				indexName := searchMeaningArmIndexes[kind.kind]
 				requireWalk(t, liveCount, liveArguments, indexName)
 				count := func(statement string, countArguments []any, settings []string) int64 {
 					var n int64
-					sqltest.RunSearchStatement(t, ctx, fixture.database, statement, countArguments, settings,
+					runSearchStatement(t, ctx, fixture.database, statement, countArguments, settings,
 						func(row pgx.CollectableRow) error { return row.Scan(&n) })
 					return n
 				}
@@ -129,14 +127,14 @@ select count(*) from ` + source
 	}
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
-		sqltest.RecordEmbeddingProjectKeyFill(t, fixture.database, true)
-		parameters := searchroutes.SearchParameters{Text: "unmatchedlexeme", Limit: searchroutes.SearchDefaultLimit, Kinds: searchroutes.SearchNoKind &^ 1, Viewer: sqltest.EveryProjectViewer}
+		recordEmbeddingProjectKeyFill(t, fixture.database, true)
+		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchroutes.SearchMeaningQueryArguments(ctx, parameters, fixture.embedder.Vectors["wombat"], fixture.embedder.Identity()))
+			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
 		arguments[6] = 10
-		statement := parameters.Kinds.Statements().MeaningEvery
+		statement := parameters.kinds.statements().meaningEvery
 		var raw []byte
-		sqltest.RunSearchStatement(t, ctx, fixture.database, "explain (analyze, format json) "+statement, arguments, walkSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, format json) "+statement, arguments, walkSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		inWalk := map[int]bool{}
@@ -169,13 +167,13 @@ select count(*) from ` + source
 	})
 
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
-		parameters := searchroutes.SearchParameters{Text: "unmatchedlexeme", Project: fixture.projects[0], Status: "todo",
-			Limit: searchroutes.SearchDefaultLimit, Kinds: searchroutes.SearchNoKind &^ (1 << 3), Viewer: sqltest.EveryProjectViewer}
+		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
+			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3), viewer: everyProjectViewer}
 		arguments := presentMeaningArguments(t, ctx, fixture.database, parameters,
-			fixture.embedder.Vectors["quokka"], fixture.embedder.Identity())
-		statement := parameters.Kinds.Statements().MeaningScoped
+			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
+		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		sqltest.RunSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactPlanSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactPlanSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)

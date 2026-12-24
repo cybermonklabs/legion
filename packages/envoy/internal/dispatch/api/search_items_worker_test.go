@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -49,7 +48,7 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 	var visible bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from search_items s where s.kind = $1 and s.id = $2 and `+
-		refs.VisibleEnd(searchroutes.SearchRowKinds, "s.node_kind", "s.node_id", true, "$3")+`)`,
+		refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$3")+`)`,
 		key.kind, key.id, refs.VisibilityArg(who)).Scan(&visible); err != nil {
 		t.Fatalf("read %s %s through its node as %s: %v", key.kind, key.id, who.ID, err)
 	}

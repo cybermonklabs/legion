@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -19,8 +18,8 @@ func conditionWordsDefinition(tb testing.TB, ctx context.Context, database *stor
 	tb.Helper()
 	if err := database.Pool.QueryRow(ctx, `select p.prosrc, coalesce(p.proconfig, '{}')
 		  from pg_catalog.pg_proc p
-		 where p.proname = $1 and p.pronamespace = 'public'::regnamespace`, searchroutes.SearchConditionWordsFunction).Scan(&source, &settings); err != nil {
-		tb.Fatalf("read the definition of the words function %s: %v", searchroutes.SearchConditionWordsFunction, err)
+		 where p.proname = $1 and p.pronamespace = 'public'::regnamespace`, searchConditionWordsFunction).Scan(&source, &settings); err != nil {
+		tb.Fatalf("read the definition of the words function %s: %v", searchConditionWordsFunction, err)
 	}
 	return source, settings
 }
@@ -39,8 +38,8 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 		tb.Fatalf("begin the words statement's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, searchroutes.SearchBM25ReadPlanSettings); err != nil {
-		tb.Fatalf("%s: %v", searchroutes.SearchBM25ReadPlanSettings, err)
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		tb.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
 	if own {
 		for _, setting := range settings {
@@ -85,10 +84,10 @@ func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	}
 }
 
-func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchroutes.SearchKinds) {
+func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	tb.Helper()
 	runs := bm25ConditionRuns(tb, plan)
-	for index, kind := range searchroutes.SearchIndexedKinds {
+	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
@@ -107,13 +106,13 @@ func requireWordsReadByTheFunction(tb testing.TB, name string, plan json.RawMess
 	var calls int
 	var reads []string
 	for at, node := range nodes {
-		if node.SubplanName != "CTE "+searchroutes.SearchBM25ConditionCandidatesName {
+		if node.SubplanName != "CTE "+searchBM25ConditionCandidatesName {
 			continue
 		}
 		held = true
 		for _, below := range explaintest.Subtree(nodes, at) {
 			switch read := nodes[below]; {
-			case read.Type == "Function Scan" && read.FunctionName == searchroutes.SearchConditionWordsFunction:
+			case read.Type == "Function Scan" && read.FunctionName == searchConditionWordsFunction:
 				calls++
 			case read.Relation == "search_items":
 				reads = append(reads, read.String())
@@ -122,7 +121,7 @@ func requireWordsReadByTheFunction(tb testing.TB, name string, plan json.RawMess
 	}
 	if !held || calls != 1 || len(reads) > 0 {
 		tb.Errorf("%s reads the condition's candidates (CTE held %v) by %d scans of %s and by %v, want one such scan "+
-			"and no read of search_items:\n%s", name, held, calls, searchroutes.SearchConditionWordsFunction, reads, explaintest.Outline(tb, plan))
+			"and no read of search_items:\n%s", name, held, calls, searchConditionWordsFunction, reads, explaintest.Outline(tb, plan))
 	}
 }
 
@@ -134,14 +133,14 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 	writeLanternComments(t, ctx, w, 5000)
 	comments, _ := parseSearchKinds([]string{"comment"})
 	every, ofComments := conditionSearch(conditionPhrase), conditionSearch(conditionPhrase)
-	ofComments.Kinds = comments
-	for _, parameters := range []searchroutes.SearchParameters{every, ofComments} {
-		name := fmt.Sprintf("the read of kinds %v", parameters.Kinds.Ranked())
-		plan := explainBM25Read(t, ctx, w.database, "explain (format json) ", bm25ReadOn(parameters, searchroutes.SearchBM25Narrow), searchroutes.SearchBM25Narrow, parameters)
+	ofComments.kinds = comments
+	for _, parameters := range []searchParameters{every, ofComments} {
+		name := fmt.Sprintf("the read of kinds %v", parameters.kinds.ranked())
+		plan := explainBM25Read(t, ctx, w.database, "explain (format json) ", bm25ReadOn(parameters, searchBM25Narrow), searchBM25Narrow, parameters)
 		requireWordsReadByTheFunction(t, name, plan)
-		requireConditionFirstByCtid(t, name, plan, parameters.Kinds.CandidateKinds())
+		requireConditionFirstByCtid(t, name, plan, parameters.kinds.candidateKinds())
 	}
-	most := searchroutes.SearchBM25ProductionDepths.Candidates + 1
+	most := searchBM25ProductionDepths.candidates + 1
 	requireWordsThroughGIN(t, "the words function's statement", conditionWordsPlan(t, ctx, w.database, most, true, false))
 	requireWordsThroughGIN(t, "the words function's generic statement", conditionWordsPlan(t, ctx, w.database, most, true, true))
 	control := conditionWordsPlan(t, ctx, w.database, most, false, false)
@@ -162,7 +161,7 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 			tb.Fatalf("begin: %v", err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		for _, setting := range []string{searchroutes.SearchBM25ReadPlanSettings, extra} {
+		for _, setting := range []string{searchBM25ReadPlanSettings, extra} {
 			if setting == "" {
 				continue
 			}
@@ -171,7 +170,7 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 			}
 		}
 		var rows int
-		if err := tx.QueryRow(ctx, `select count(*) from public.`+searchroutes.SearchConditionWordsFunction+`($1::pg_catalog.tsquery, 100, `+searchroutes.SearchConditionWordsBudgetLiteral+`)`,
+		if err := tx.QueryRow(ctx, `select count(*) from public.`+searchConditionWordsFunction+`($1::pg_catalog.tsquery, 100, `+searchConditionWordsBudgetLiteral+`)`,
 			conditionWordsQuery).Scan(&rows); err != nil || rows == 0 {
 			tb.Fatalf("read the words of %s: %d rows, %v", conditionWordsQuery, rows, err)
 		}
@@ -217,7 +216,7 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	writeLanternComments(t, ctx, w, 5000)
 	count := func(budget string) (rows, kinds int) {
 		t.Helper()
-		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+searchroutes.SearchConditionWordsFunction+
+		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+searchConditionWordsFunction+
 			`($1::pg_catalog.tsquery, 100001, `+budget+`) w`, conditionWordsQuery).Scan(&rows, &kinds); err != nil {
 			t.Fatalf("count the words at a budget of %s: %v", budget, err)
 		}
@@ -230,14 +229,14 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 		t.Errorf("the count at a budget of an hour answers %d rows, %d with a kind, want every candidate, each with its kind", rows, kinds)
 	}
 	parameters := conditionSearch(conditionPhrase)
-	kinds := parameters.Kinds.CandidateKinds()
-	read := bm25ReadOn(parameters, searchroutes.SearchBM25Narrow)
-	spent := strings.Replace(read, searchroutes.SearchConditionWordsBudgetLiteral, `'0 milliseconds'::interval`, 1)
+	kinds := parameters.kinds.candidateKinds()
+	read := bm25ReadOn(parameters, searchBM25Narrow)
+	spent := strings.Replace(read, searchConditionWordsBudgetLiteral, `'0 milliseconds'::interval`, 1)
 	if spent == read {
-		t.Fatalf("the read holds no budget %s to plant", searchroutes.SearchConditionWordsBudgetLiteral)
+		t.Fatalf("the read holds no budget %s to plant", searchConditionWordsBudgetLiteral)
 	}
-	requireTheOrderedScansAnswer(t, "the read past its budget", ctx, w.database, spent, bm25ReadWithoutConditionFirst(t, kinds, searchroutes.SearchBM25ProductionDepths), parameters)
-	control := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchroutes.SearchBM25Narrow, parameters)
+	requireTheOrderedScansAnswer(t, "the read past its budget", ctx, w.database, spent, bm25ReadWithoutConditionFirst(t, kinds, searchBM25ProductionDepths), parameters)
+	control := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
 	explaintest.RequireControlFails(t, "the read at searchConditionWordsBudget", "the control",
 		"a read that scanned the kinds' indexes in score order from one that answered their condition-first rows",
 		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -109,7 +107,7 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	record := searchTaskOriginBaselineRecord(t, "short-unchecked-heading")
-	if record.StartSel != searchtest.MarkStart || record.StopSel != searchtest.MarkEnd || !record.PairFree || record.WindowStart != 1 ||
+	if record.StartSel != markStart || record.StopSel != markEnd || !record.PairFree || record.WindowStart != 1 ||
 		record.RawSource != record.NormalizedWindow {
 		t.Fatalf("the baseline row is not read with searchRowShape's sentinels, window start and source: %+v", record)
 	}
@@ -120,19 +118,19 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		return searchroutes.ScanRows(rows, "zqorigin", searchroutes.SearchDefaultLimit, 0, true)
+		return scanSearchRows(rows, "zqorigin", searchDefaultLimit, 0, true)
 	}
-	intact, err := scan(searchtest.RowShape)
+	intact, err := scan(searchRowShape)
 	if err != nil || len(intact.Results) != 1 || !slices.Equal(intact.Results[0].SnippetTreeTaskComments, []int{0}) {
 		t.Fatalf("the intact origin was not traced to its task: %+v, %v", intact, err)
 	}
-	broken := strings.Replace(searchtest.RowShape, "1::int, $2::text, null::text[]",
+	broken := strings.Replace(searchRowShape, "1::int, $2::text, null::text[]",
 		"1::int, 'changed ' || $2::text, null::text[]", 1)
-	if broken == searchtest.RowShape {
+	if broken == searchRowShape {
 		t.Fatal("the scanner fixture has no origin column to corrupt")
 	}
 	broken = strings.Replace(broken, "'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text", "'broken-origin'::text", 1)
-	answer, err := scan(broken + " union all " + searchtest.RowShape)
+	answer, err := scan(broken + " union all " + searchRowShape)
 	if err != nil || len(answer.Results) != 2 {
 		t.Fatalf("broken provenance failed the page: %+v, %v", answer, err)
 	}

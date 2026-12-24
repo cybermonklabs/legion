@@ -224,7 +224,7 @@ func TestAProjectsTelemetryPagesServeTheViewsRowsAsTheyAre(t *testing.T) {
 			t.Fatalf("%s on a refusing store: status=%d body=%s, want 200", page, response.Code, response.Body.String())
 		}
 		answer := decodeBody[projectTelemetryPageAnswer](t, response)
-		if answer.Telemetry.State != telemetry.StatusFailed || answer.Telemetry.Note == nil ||
+		if answer.Telemetry.State != telemetryFailed || answer.Telemetry.Note == nil ||
 			!strings.HasPrefix(*answer.Telemetry.Note, "telemetry read failed: ") || !strings.Contains(*answer.Telemetry.Note, "exception 241") {
 			t.Errorf("%s on a refusing store: telemetry=%+v, want failed with the refusal in its note", page, answer.Telemetry)
 		}

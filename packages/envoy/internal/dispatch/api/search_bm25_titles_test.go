@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -65,14 +63,14 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := readBM25ForTest(ctx, tx, searchroutes.SearchParameters{Text: c.q, Limit: searchroutes.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}, time.Minute)
+		read, err := readBM25ForTest(ctx, tx, searchParameters{text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, time.Minute)
 		_ = tx.Rollback(ctx)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
 		var titled []string
 		for i := range read.ids {
-			if read.lists[i] == searchroutes.SearchListTitle {
+			if read.lists[i] == searchListTitle {
 				titled = append(titled, read.kinds[i]+"/"+read.ids[i])
 			}
 		}
@@ -100,12 +98,12 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		q      string
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
-		parameters := searchroutes.SearchParameters{Text: c.q, Kinds: issues, Limit: searchroutes.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
+		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 		text, path := bm25ReadOf(t, database, parameters)
 		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
 		for _, list := range read.lists {
-			if list == searchroutes.SearchListTitle {
+			if list == searchListTitle {
 				titled++
 			}
 		}
@@ -130,7 +128,7 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	tb.Helper()
 	var read, heldBack float64
 	for _, scan := range explaintest.ScanReads(tb, plan) {
-		if scan.Relation != "search_items" || (scan.Node.Type != "Tid Scan" && !strings.HasPrefix(scan.Node.Index, searchroutes.SearchBM25NameIndex)) {
+		if scan.Relation != "search_items" || (scan.Node.Type != "Tid Scan" && !strings.HasPrefix(scan.Node.Index, searchBM25NameIndex)) {
 			continue
 		}
 		read += scan.RowsRead
@@ -147,20 +145,20 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-func rankedTitleScansAlone(t testing.TB, read string, parameters searchroutes.SearchParameters) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameters) string {
 	t.Helper()
-	window := searchroutes.SearchSince
-	if parameters.Until != nil {
-		window = searchroutes.SearchUntil
+	window := searchSince
+	if parameters.until != nil {
+		window = searchUntil
 	}
-	few, ranked := searchroutes.SearchBM25TitleTests(searchroutes.SearchBM25NameQuery(searchroutes.SearchBM25ReadParams(window)))
+	few, ranked := searchBM25TitleTests(searchBM25NameQuery(searchBM25ReadParams(window)))
 	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
 		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
 	}
 	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
 }
 
-func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path searchroutes.SearchBM25Path, parameters searchroutes.SearchParameters) searchBM25Read {
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path searchBM25Path, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -168,28 +166,28 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.Text)
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
-		t.Fatalf("read %q: %v", parameters.Text, err)
+		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	if _, err := tx.Exec(ctx, searchroutes.SearchBM25ReadPlanSettings); err != nil {
-		t.Fatalf("%s: %v", searchroutes.SearchBM25ReadPlanSettings, err)
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
-	_, names := parameters.Bm25Read(path)
+	_, names := parameters.bm25Read(path)
 	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names)...)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.Text, err)
+		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
 	answer, err := scanBM25Read(rows, engine)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.Text, err)
+		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
 	return answer
 }
 
 func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filter string) string) string {
 	tb.Helper()
-	filter := searchroutes.SearchBM25OwnerFilter(searchroutes.SearchOneProject, searchroutes.SearchParam(searchroutes.SearchBM25ReadParams(searchroutes.SearchSince).Viewer))
+	filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
 	if !strings.Contains(read, filter) {
 		tb.Fatal("the BM25 read holds no owner filter to replace")
 	}
@@ -203,6 +201,6 @@ func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filte
 func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {
 	tb.Helper()
 	return bm25ReadReplacingOwnerFilter(tb, read, func(string) string {
-		return "($2::text is not null and " + searchroutes.SearchParam(searchroutes.SearchBM25ReadParams(searchroutes.SearchSince).Viewer) + "::text is not null)"
+		return "($2::text is not null and " + searchParam(searchBM25ReadParams(searchSince).viewer) + "::text is not null)"
 	})
 }

@@ -12,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -760,12 +758,12 @@ func mainAt4975Statement(base string, set uint8) string {
 		mainAt4975KindsFilter+"not (kind in ("+strings.Join(left, ", ")+")) and ", 1)
 }
 
-func mainAt4975Statements(set uint8) *searchroutes.SearchStatements {
-	return &searchroutes.SearchStatements{
-		Keyword:       mainAt4975Statement(mainAt4975SearchQuery, set),
-		MeaningEvery:  mainAt4975Statement(mainAt4975SearchQueryMeaning, set),
-		MeaningScoped: mainAt4975Statement(mainAt4975SearchQueryMeaningScoped, set),
-		MeaningJoined: mainAt4975Statement(mainAt4975SearchQueryMeaningJoined, set),
+func mainAt4975Statements(set uint8) *searchStatements {
+	return &searchStatements{
+		keyword:       mainAt4975Statement(mainAt4975SearchQuery, set),
+		meaningEvery:  mainAt4975Statement(mainAt4975SearchQueryMeaning, set),
+		meaningScoped: mainAt4975Statement(mainAt4975SearchQueryMeaningScoped, set),
+		meaningJoined: mainAt4975Statement(mainAt4975SearchQueryMeaningJoined, set),
 	}
 }
 
@@ -2320,7 +2318,7 @@ var searchResultsBase = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 type searchResultsFixture struct {
 	database *store.Store
-	embedder *sqltest.FakeEmbedder
+	embedder *fakeEmbedder
 	projects [2]string
 	since    time.Time
 	oldest   map[string]string
@@ -2346,11 +2344,11 @@ var searchResultsProjects = [2]string{"ANSA", "BETA"}
 
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	for dimension, kind := range searchResultsKinds {
 		vector := make([]float32, embed.Dimension)
 		vector[dimension] = 1
-		embedder.Vectors[kind.word] = vector
+		embedder.vectors[kind.word] = vector
 	}
 	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
 		writeSearchResultsCorpus(t, database, embedder)
@@ -2373,7 +2371,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	return fixture
 }
 
-func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *sqltest.FakeEmbedder) {
+func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 	defer stop()
@@ -2504,7 +2502,7 @@ type statementAnswer struct {
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
 	answer := statementAnswer{rows: []string{}}
-	sqltest.RunSearchStatement(t, ctx, database, statement, arguments, settings, answer.read)
+	runSearchStatement(t, ctx, database, statement, arguments, settings, answer.read)
 	return answer
 }
 
@@ -2542,14 +2540,14 @@ const (
 
 type searchFilter struct {
 	name        string
-	narrow      func(*searchroutes.SearchParameters)
+	narrow      func(*searchParameters)
 	keepsOldest bool
 	total       searchFilterTotal
 }
 
 func searchKindFilters(index int) []searchFilter {
 	row := func(asked ...int) searchFilter {
-		var named searchroutes.SearchKinds
+		var named searchKinds
 		var names []string
 		holds := false
 		for _, kind := range asked {
@@ -2559,7 +2557,7 @@ func searchKindFilters(index int) []searchFilter {
 		}
 		filter := searchFilter{
 			name:   "kinds " + strings.Join(names, " and "),
-			narrow: func(p *searchroutes.SearchParameters) { p.Kinds = searchroutes.SearchNoKind &^ named },
+			narrow: func(p *searchParameters) { p.kinds = searchNoKind &^ named },
 			total:  totalNone,
 		}
 		if holds {
@@ -2602,21 +2600,21 @@ func searchWithoutUnkeptWindows(keep []string) string {
 		strings.Join(owners, ", ") + "]::text[])"
 }
 
-func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters) statementAnswer {
+func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) statementAnswer {
 	t.Helper()
-	parameters.Limit, parameters.Offset = len(searchroutes.SearchIndexedKinds)*contracts.SearchKindDepth, 0
-	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.Kinds)).Keyword,
-		mainAt4975Arguments(searchroutes.SearchQueryArguments(ctx, parameters), false), searchroutes.SearchScanSettings(searchKeywordScan, searchStatementBound))
+	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
+	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
+		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
-		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.Limit, len(answer.items), answer.reachable)
+		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
 	}
 	return answer
 }
 
 func searchKeptByKeywords(candidates statementAnswer) []string {
 	fit := map[string]int{
-		"document": min(contracts.SearchKindDepth, searchroutes.SearchOwnWindowDocumentWindows),
-		"comment":  min(contracts.SearchKindDepth, searchroutes.SearchOwnWindowCommentWindows),
+		"document": min(contracts.SearchKindDepth, searchOwnWindowDocumentWindows),
+		"comment":  min(contracts.SearchKindDepth, searchOwnWindowCommentWindows),
 	}
 	var kept []string
 	taken := map[string]int{}
@@ -2653,7 +2651,7 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
 		answer := statementAnswer{rows: []string{}}
-		sqltest.RunSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.read)
+		runSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.read)
 		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s %d: %v", statement, index, err)
@@ -2669,8 +2667,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
-		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchroutes.SearchIndexedKinds[bit] {
-			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchroutes.SearchIndexedKinds[bit])
+		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
+			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
 		}
 	}
 	every, one := "", searchResultsProjects[0]
@@ -2679,16 +2677,16 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		meaning    bool
 		projects   []string
 		generic    bool
-		selectText func(*searchroutes.SearchStatements) string
+		selectText func(*searchStatements) string
 	}{
 		{"keyword", false, []string{every, one}, false,
-			func(s *searchroutes.SearchStatements) string { return s.Keyword }},
+			func(s *searchStatements) string { return s.keyword }},
 		{"meaningEvery", true, []string{every}, false,
-			func(s *searchroutes.SearchStatements) string { return s.MeaningEvery }},
+			func(s *searchStatements) string { return s.meaningEvery }},
 		{"meaningScoped", true, []string{one}, false,
-			func(s *searchroutes.SearchStatements) string { return s.MeaningScoped }},
+			func(s *searchStatements) string { return s.meaningScoped }},
 		{"meaningJoined", true, []string{every, one}, true,
-			func(s *searchroutes.SearchStatements) string { return s.MeaningJoined }},
+			func(s *searchStatements) string { return s.meaningJoined }},
 	}
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
@@ -2702,12 +2700,12 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			oldest := kind.kind + "/" + fixture.oldest[kind.kind]
 			filters := append([]searchFilter{
 				{"no filter", nil, true, totalEvery},
-				{"status todo", func(p *searchroutes.SearchParameters) { p.Status = "todo" }, true, totalOpen},
-				{"author alice", func(p *searchroutes.SearchParameters) { p.Author = "alice" }, true, totalOpen},
-				{"updated since", func(p *searchroutes.SearchParameters) { p.Since = &fixture.since }, false, totalOpen},
+				{"status todo", func(p *searchParameters) { p.status = "todo" }, true, totalOpen},
+				{"author alice", func(p *searchParameters) { p.author = "alice" }, true, totalOpen},
+				{"updated since", func(p *searchParameters) { p.since = &fixture.since }, false, totalOpen},
 			}, searchKindFilters(index)...)
-			parametersOf := func(project string, filter int) searchroutes.SearchParameters {
-				parameters := searchroutes.SearchParameters{Text: kind.word, Project: project, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
+			parametersOf := func(project string, filter int) searchParameters {
+				parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 				if narrow := filters[filter].narrow; narrow != nil {
 					narrow(&parameters)
 				}
@@ -2720,21 +2718,21 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				return []int{0, 50}
 			}
 			settingsOf := func(statement int, project string) []string {
-				settings := searchroutes.SearchScanSettings(searchKeywordScan, searchStatementBound)
+				settings := searchScanSettings(searchKeywordScan, searchStatementBound)
 				if statements[statement].meaning {
-					settings = searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound)
+					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 				}
 				if statements[statement].generic && project != every {
 					settings = append(settings, searchGenericPlanSetting)
 				}
 				return settings
 			}
-			bindOf := func(statement int) func(searchroutes.SearchParameters) []any {
-				return func(parameters searchroutes.SearchParameters) []any {
+			bindOf := func(statement int) func(searchParameters) []any {
+				return func(parameters searchParameters) []any {
 					if statements[statement].meaning {
-						return searchroutes.SearchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
+						return searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
 					}
-					return searchroutes.SearchQueryArguments(ctx, parameters)
+					return searchQueryArguments(ctx, parameters)
 				}
 			}
 			type form struct {
@@ -2789,10 +2787,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					}
 					through := parametersOf(other.project, other.filter)
 					offsets := offsetsOf(filters[other.filter])
-					through.Limit += offsets[len(offsets)-1]
+					through.limit += offsets[len(offsets)-1]
 					group = append(group, other)
 					reads = append(reads, searchReferenceRead{
-						statement: statement.selectText(mainAt4975Statements(uint8(through.Kinds))),
+						statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
 						arguments: mainAt4975Arguments(bindOf(other.statement)(through), true),
 						settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 					})
@@ -2816,13 +2814,13 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				bind := bindOf(key.statement)
 				filter := filters[key.filter]
 				parameters := parametersOf(key.project, key.filter)
-				live := statement.selectText(parameters.Kinds.Statements())
+				live := statement.selectText(parameters.kinds.statements())
 				for _, offset := range offsetsOf(filter) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
-						page.Offset = offset
+						page.offset = offset
 						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
-						want := reference(t, key).page(offset, page.Limit)
+						want := reference(t, key).page(offset, page.limit)
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
 						switch filter.total {
@@ -2831,9 +2829,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							if key.project != every {
 								matches /= 2
 							}
-							if counted := min(matches, searchroutes.SearchTotalCap); got.total != counted {
+							if counted := min(matches, searchTotalCap); got.total != counted {
 								t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
-									got.total, counted, matches, kind.word, searchroutes.SearchTotalCap)
+									got.total, counted, matches, kind.word, searchTotalCap)
 							}
 						case totalNone:
 							if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
@@ -2856,7 +2854,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
 	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
-	w.embedder.Vectors[word] = sqltest.QueryVector()
+	w.embedder.vectors[word] = queryVector()
 	agentEdit(t, w.handler, w.spec, 2, map[string]string{"op": "insert", "after": "end", "markdown": "The wombat burrows by the creek hold two litters.\n"})
 	kept := w.comment(t, "A wombat sighting at the creek.")
 	edited := w.comment(t, "Two wombat burrows by the fence.")
@@ -2868,13 +2866,13 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	goneBefore := uploadSearchDocument(t, w.handler, w.issue, "wombat-tally.md", "# Wombat tally\n\nThe wombat tally of the first survey.\n")
 	goneAfter := uploadSearchDocument(t, w.handler, w.issue, "wombat-notes.md", "# Wombat notes\n\nThe wombat notes of the second survey.\n")
 	markDeleted(t, w.database, goneBefore.ID, 1)
-	w.embedPost(t, "comment", kept, sqltest.AngledVector(0.9, 2))
-	w.embedPost(t, "comment", edited, sqltest.AngledVector(0.85, 3))
-	w.embedPost(t, "message", message, sqltest.AngledVector(0.8, 4))
-	w.embedPost(t, "message", otherMessage, sqltest.AngledVector(0.88, 5))
+	w.embedPost(t, "comment", kept, angledVector(0.9, 2))
+	w.embedPost(t, "comment", edited, angledVector(0.85, 3))
+	w.embedPost(t, "message", message, angledVector(0.8, 4))
+	w.embedPost(t, "message", otherMessage, angledVector(0.88, 5))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
-	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
 	markDeleted(t, w.database, goneAfter.ID, 1)
 	late := w.comment(t, "A late wombat sighting.")
@@ -2904,19 +2902,19 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
 		name                             string
-		narrow                           func(*searchroutes.SearchParameters)
+		narrow                           func(*searchParameters)
 		filtered, wordsAlone, scopedOnly bool
 	}
 	filters := []cutFilter{
 		{"no filter", nil, false, false, false},
-		{"project " + project, func(p *searchroutes.SearchParameters) { p.Project = project }, false, false, false},
-		{"status todo", func(p *searchroutes.SearchParameters) { p.Status = "todo" }, true, false, false},
-		{"project " + project + ", status triage", func(p *searchroutes.SearchParameters) { p.Project, p.Status = project, "triage" }, true, false, false},
-		{"author alice", func(p *searchroutes.SearchParameters) { p.Author = "alice" }, true, false, false},
-		{"updated since an hour before the cut", func(p *searchroutes.SearchParameters) { p.Since = &since }, true, false, false},
+		{"project " + project, func(p *searchParameters) { p.project = project }, false, false, false},
+		{"status todo", func(p *searchParameters) { p.status = "todo" }, true, false, false},
+		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true, false, false},
+		{"author alice", func(p *searchParameters) { p.author = "alice" }, true, false, false},
+		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true, false, false},
 	}
-	for set := searchroutes.SearchKinds(1); set < searchroutes.SearchNoKind; set++ {
-		named := sqltest.SearchKindsAsked(set)
+	for set := searchKinds(1); set < searchNoKind; set++ {
+		named := searchKindsAsked(set)
 		wordsAlone := true
 		for _, kind := range named {
 			if kind != "document" && kind != "comment" {
@@ -2925,13 +2923,13 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		}
 		filters = append(filters, cutFilter{"kinds " + strings.Join(named, " and "),
-			func(p *searchroutes.SearchParameters) { p.Kinds = set }, false, wordsAlone, false})
+			func(p *searchParameters) { p.kinds = set }, false, wordsAlone, false})
 		if !wordsAlone {
 			filters = append(filters, cutFilter{"project " + project + ", kinds " + strings.Join(named, " and "),
-				func(p *searchroutes.SearchParameters) { p.Project, p.Kinds = project, set }, false, false, true})
+				func(p *searchParameters) { p.project, p.kinds = project, set }, false, false, true})
 		}
 	}
-	pages := []struct{ limit, offset int }{{searchroutes.SearchDefaultLimit, 0}, {2, 1}}
+	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
 	var reading pgx.Tx
 	var applied []string
@@ -2961,7 +2959,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			applied = settings
 		}
 		answer := statementAnswer{rows: []string{}}
-		sqltest.RunSearchStatementIn(t, ctx, reading, statement, arguments, nil, answer.read)
+		runSearchStatementIn(t, ctx, reading, statement, arguments, nil, answer.read)
 		return answer
 	}
 
@@ -2981,24 +2979,24 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				continue
 			}
 			for _, page := range pages {
-				parameters := searchroutes.SearchParameters{Text: word, Limit: page.limit, Offset: page.offset, Viewer: sqltest.EveryProjectViewer}
+				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
 				if filter.narrow != nil {
 					filter.narrow(&parameters)
 				}
-				if statement.scoped && parameters.Project == "" {
+				if statement.scoped && parameters.project == "" {
 					continue
 				}
-				arguments, settings := searchroutes.SearchQueryArguments(ctx, parameters), searchroutes.SearchScanSettings(searchKeywordScan, searchStatementBound)
-				live := searchroutes.SearchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.Kinds, statement.inline)
+				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+				live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
 				if statement.meaning {
-					arguments = searchroutes.SearchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
-					settings = searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound)
-					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.Kinds)
+					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
+					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
 				if statement.scoped {
-					live = searchroutes.SearchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.Kinds)
+					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
-				set := uint8(parameters.Kinds)
+				set := uint8(parameters.kinds)
 				text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
 				base := text
 				if statement.meaning {

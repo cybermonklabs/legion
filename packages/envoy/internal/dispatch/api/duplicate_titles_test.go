@@ -10,12 +10,11 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-var headlineMark = regexp.MustCompile(searchtest.MarkStart + "([^" + searchtest.MarkStart + searchtest.MarkEnd + "]*)" + searchtest.MarkEnd)
+var headlineMark = regexp.MustCompile(markStart + "([^" + markStart + markEnd + "]*)" + markEnd)
 
 func snippetOfHeadline(t *testing.T, database *store.Store, title, headline string) string {
 	t.Helper()

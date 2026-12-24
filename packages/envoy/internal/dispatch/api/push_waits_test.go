@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,7 +56,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 			inbox := personRequest(http.MethodGet, "/api/v1/inbox", nil, login, http.StatusOK)
 			rows := decodeBody[[]struct {
 				ID string `json:"id"`
-				conversation.InboxCountRow
+				inboxCountRow
 			}](t, inbox)
 			count := 0
 			for _, row := range rows {
@@ -68,7 +67,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 				}
 			}
 			countResponse := personRequest(http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login, http.StatusOK)
-			if got := decodeBody[conversation.AsksWaitingCount](t, countResponse).Count; got != count {
+			if got := decodeBody[asksWaitingCount](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
 			}
 			if waits := want[key{askID, login}]; waits != (login == wantLogin) {
@@ -271,9 +270,9 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		listed := make(map[string]bool)
 		for _, row := range decodeBody[[]struct {
 			ID string `json:"id"`
-			conversation.InboxCountRow
+			inboxCountRow
 		}](t, inbox) {
-			if row.WaitsOn("bob", now) {
+			if row.waitsOn("bob", now) {
 				listed[row.ID] = true
 			}
 		}
@@ -288,7 +287,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		}
 		count := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, "bob")
 		requirePushAnswer(t, count, http.StatusOK, "")
-		if got := decodeBody[conversation.AsksWaitingCount](t, count).Count; got != len(listed) {
+		if got := decodeBody[asksWaitingCount](t, count).Count; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and counted %d", listed, got)
 		}
 		unified := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, "bob")

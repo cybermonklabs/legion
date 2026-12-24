@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -44,7 +42,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	}
 	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
-		plan, _ := sqltest.ExplainSearchSamples(t, database, statement, scan, "analyze, buffers, verbose", label, 1, 2)
+		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers, verbose", label, 1, 2)
 		nodes := explaintest.Nodes(t, plan)
 		var artifacts float64
 		for at, node := range nodes {
@@ -79,10 +77,10 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	for _, project := range []string{"", fixture.project} {
 		for _, kind := range []struct {
 			names []string
-			set   searchroutes.SearchKinds
+			set   searchKinds
 		}{
-			{[]string{"document"}, searchroutes.SearchNoKind &^ (1 << searchroutes.SearchDocumentKind)},
-			{[]string{"document", "comment"}, searchroutes.SearchNoKind &^ searchroutes.SearchMeaningUnindexedKinds},
+			{[]string{"document"}, searchNoKind &^ (1 << searchDocumentKind)},
+			{[]string{"document", "comment"}, searchNoKind &^ searchMeaningUnindexedKinds},
 		} {
 			t.Run(fmt.Sprintf("project=%s/kinds=%s", project, strings.Join(kind.names, "+")), func(t *testing.T) {
 				var oldKeyword explaintest.Statement
@@ -106,20 +104,20 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
 							Args: slices.Clone(live.Args),
 						}
-						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(sqltest.QueryVector()), searchroutes.SearchMeaningFloor, fixture.embedder.Identity())
+						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(queryVector()), searchMeaningFloor, fixture.embedder.Identity())
 						meaningArgs = append(meaningArgs, live.Args[8:]...)
 						mainMeaning := explaintest.Statement{
 							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(true, true, project != "", set), true, cut.Time(), set)),
 							Args: meaningArgs,
 						}
-						mainArtifacts, mainTotal = artifactReads(mainMeaning, searchroutes.SearchMeaningScan, target+" frozen main full")
+						mainArtifacts, mainTotal = artifactReads(mainMeaning, searchMeaningScan, target+" frozen main full")
 						oldArtifacts, oldTotal = artifactReads(oldKeyword, searchKeywordScan, target+" frozen main keyword")
 						if oldArtifacts <= mainArtifacts {
 							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 						}
 					}
-					want := readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchroutes.SearchScanSettings(searchKeywordScan, time.Minute))
-					got := readStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchroutes.SearchScanSettings(searchKeywordScan, time.Minute))
+					want := readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchScanSettings(searchKeywordScan, time.Minute))
+					got := readStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					if !slices.Equal(got.rows, want.rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 					}

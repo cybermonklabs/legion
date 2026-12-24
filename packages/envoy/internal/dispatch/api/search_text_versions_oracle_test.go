@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -178,7 +177,7 @@ const keywordVersionsQuery = `
 func (h *keywordHistory) verify() {
 	h.t.Helper()
 	ctx := h.t.Context()
-	sqltest.FillTextVersionsPast(h.t, h.database, asof.CutAt(h.kept[len(h.kept)-1].at))
+	fillTextVersionsPast(h.t, h.database, asof.CutAt(h.kept[len(h.kept)-1].at))
 	h.versions = make([]map[keywordItem][]keywordVersion, len(h.kept))
 	for index, kept := range h.kept {
 		relation, err := h.database.TextVersionsAt(ctx, kept.at)

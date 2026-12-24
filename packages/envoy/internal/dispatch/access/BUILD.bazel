@@ -10,7 +10,6 @@ go_library(
         "listed.go",
         "members.go",
         "store.go",
-        "viewer_read.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access",
     visibility = ["//packages/envoy:__subpackages__"],

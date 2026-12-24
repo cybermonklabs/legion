@@ -41,14 +41,6 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/api/apiroute",
-        "//packages/envoy/internal/dispatch/api/conversation",
-        "//packages/envoy/internal/dispatch/api/documents",
-        "//packages/envoy/internal/dispatch/api/execution",
-        "//packages/envoy/internal/dispatch/api/issuemap",
-        "//packages/envoy/internal/dispatch/api/issues",
-        "//packages/envoy/internal/dispatch/api/reviewresults",
-        "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -240,6 +232,10 @@ _API_CONTRACTS_DATA = [
     "//packages/contracts:srcs",
 ]
 
+# LISTING_BLOCKS counts the shared buffer blocks a listing reads against main's text, so it runs
+# alone on its PostgreSQL server: beside the other cases of a shard it reads more.
+LISTING_BLOCKS = ["TestNoListingTextAtACutReadsMoreThanMains"]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -250,7 +246,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + CONTRACTS),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + CONTRACTS + LISTING_BLOCKS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -338,14 +334,6 @@ go_test(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
-        "//packages/envoy/internal/dispatch/api/conversation",
-        "//packages/envoy/internal/dispatch/api/documents",
-        "//packages/envoy/internal/dispatch/api/execution",
-        "//packages/envoy/internal/dispatch/api/issuemaplayout",
-        "//packages/envoy/internal/dispatch/api/issuemaplayout/layouttest",
-        "//packages/envoy/internal/dispatch/api/search",
-        "//packages/envoy/internal/dispatch/api/search/searchtest",
-        "//packages/envoy/internal/dispatch/api/search/sqltest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -542,6 +530,23 @@ go_test_part(
         "postgresql",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_listing_blocks_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(LISTING_BLOCKS),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_listing_blocks_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    shared = True,
+    tags = ["resources:memory:4000"],
 )
 
 # keep
@@ -802,20 +807,6 @@ filegroup(
     name = "reads_contracts",
     srcs = ["issue_tree_history_fields_generated_test.go"],
     visibility = ["//packages/contracts:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "inbox_counts_testdata",
-    srcs = ["testdata/inbox-counts.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api/conversation:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "search_cost_testdata",
-    srcs = ["testdata/asof_corpus_derive.test.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/api/search:__pkg__"],
 )
 
 # keep

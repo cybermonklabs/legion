@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -68,10 +67,10 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	rig.settle(t)
 	cut := rig.cut(t)
-	sqltest.AwaitDatabasePast(t, rig.database, cut.Time())
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
-	sqltest.FillTextVersionsPast(t, rig.database, cut)
+	fillTextVersionsPast(t, rig.database, cut)
 	later := rig.cut(t)
 	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
 

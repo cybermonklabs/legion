@@ -849,7 +849,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxsql.InboxAskVisible(inboxsql.InboxViewer)+`
+			where `+inboxsql.InboxAskVisible(inboxViewer)+`
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (

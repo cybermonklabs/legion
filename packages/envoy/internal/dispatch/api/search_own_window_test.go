@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -37,20 +35,20 @@ func ownWindowItemPositions(hits, items []string) []int {
 func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{query: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, "Harbour duty roster", "Who keeps the harbour watch.")
 	document := createProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := searchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = searchroutes.SearchDefaultLimit + 5
+	const messages = searchDefaultLimit + 5
 	for n := range messages {
 		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
-		embedWindowsAs(t, database, embedder, "message_block", "message/"+id, sqltest.AngledVector(0.85, 10+n))
+		embedWindowsAs(t, database, embedder, "message_block", "message/"+id, angledVector(0.85, 10+n))
 	}
 	windowOwedOwners(t, deps)
-	embedWindowsAs(t, database, embedder, "document_block", document.ID, sqltest.AngledVector(0.9, 3))
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, sqltest.AngledVector(0.88, 4))
+	embedWindowsAs(t, database, embedder, "document_block", document.ID, angledVector(0.9, 3))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.88, 4))
 	processAllPending(t, database, embedder)
 
 	items := []string{"document/" + document.ID, "comment/" + comment}
@@ -63,7 +61,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
 	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
-	if len(messageHits) < searchroutes.SearchDefaultLimit-3 {
+	if len(messageHits) < searchDefaultLimit-3 {
 		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
@@ -84,7 +82,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 // its keyword statement (TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld).
 func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "OWNW", "Survey kit", "The kit list.")
 	first := searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
@@ -93,10 +91,10 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 	older := createProjectDocument(t, handler, "OWNW", "notes-one.md", "# Notes\n\nAstrolabe sighting one.\n")
 	newer := createProjectDocument(t, handler, "OWNW", "notes-two.md", "# Notes\n\nAstrolabe sighting two.\n")
 	windowOwedOwners(t, deps)
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+higher, sqltest.AngledVector(0.9, 2))
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+lower, sqltest.AngledVector(0.1, 3))
-	embedWindowsAs(t, database, embedder, "document_block", older.ID, sqltest.AngledVector(0.9, 4))
-	embedWindowsAs(t, database, embedder, "document_block", newer.ID, sqltest.AngledVector(0.1, 5))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+higher, angledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+lower, angledVector(0.1, 3))
+	embedWindowsAs(t, database, embedder, "document_block", older.ID, angledVector(0.9, 4))
+	embedWindowsAs(t, database, embedder, "document_block", newer.ID, angledVector(0.1, 5))
 	processAllPending(t, database, embedder)
 	for _, row := range []struct {
 		name, target string
@@ -119,7 +117,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 			}
 			served.detached.Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
-			if record.Shape != searchShapeMeaningEvery || !slices.Contains(searchStepNames(record.Steps), searchroutes.SearchStepEmbed) {
+			if record.Shape != searchShapeMeaningEvery || !slices.Contains(searchStepNames(record.Steps), searchStepEmbed) {
 				t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
 					row.target, record.Shape, searchStepNames(record.Steps), searchShapeMeaningEvery)
 			}
@@ -146,7 +144,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 // its meaning row and leads, and the plan reads one vector more than the budget.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "OWNB", "Survey kit", "The kit list.")
 	searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
@@ -157,27 +155,27 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		t.Fatalf("before any window is embedded the page is %+v, want the two comments by their keyword places alone", order)
 	}
 	first, second := order[0].ID, order[1].ID
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, sqltest.AngledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	ctx := context.Background()
 	if written, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
 		from generate_series(1, $3::int) n
-	`, first, embedder.Identity(), searchroutes.SearchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchroutes.SearchOwnWindowCommentWindows-1 {
-		t.Fatalf("give the first comment %d more windows: %v", searchroutes.SearchOwnWindowCommentWindows-1, err)
+	`, first, embedder.Identity(), searchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchOwnWindowCommentWindows-1 {
+		t.Fatalf("give the first comment %d more windows: %v", searchOwnWindowCommentWindows-1, err)
 	}
 	var windows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = $1`,
-		"comment/"+first).Scan(&windows); err != nil || windows != searchroutes.SearchOwnWindowCommentWindows {
-		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchroutes.SearchOwnWindowCommentWindows)
+		"comment/"+first).Scan(&windows); err != nil || windows != searchOwnWindowCommentWindows {
+		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchOwnWindowCommentWindows)
 	}
 
 	page := searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
 	if len(page) != 2 || page[0].ID != first || page[1].ID != second {
 		t.Fatalf("the page is %+v, want the comment %s and then %s: the second's window does not fit in the budget", page, first, second)
 	}
-	if keywordOnly := 1.0 / float64(searchroutes.SearchFusionK+2); math.Abs(page[1].Rank-keywordOnly) > 1e-12 || page[1].BlockID != nil {
+	if keywordOnly := 1.0 / float64(searchFusionK+2); math.Abs(page[1].Rank-keywordOnly) > 1e-12 || page[1].BlockID != nil {
 		t.Errorf("the second comment scores %v and names the block %v, want its keyword place's score alone, %v, and no block",
 			page[1].Rank, page[1].BlockID, keywordOnly)
 	}
@@ -199,15 +197,15 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first)
 	seedExec(t, database, "relabel them back", `update embeddings set model = $2
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first, embedder.Identity())
-	set := searchroutes.SearchNoKind &^ (1 << searchroutes.SearchCommentKind)
-	parameters := searchroutes.SearchParameters{Text: "astrolabe", Kinds: set, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
-	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.Statements().MeaningEvery,
-		searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound),
-		presentMeaningArguments(t, ctx, database, parameters, sqltest.QueryVector(), embedder.Identity())...)
+	set := searchNoKind &^ (1 << searchCommentKind)
+	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.statements().meaningEvery,
+		searchScanSettings(searchMeaningScan, searchStatementBound),
+		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity())...)
 	vectors, _ := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if vectors == 0 || vectors > searchroutes.SearchOwnWindowCommentWindows {
+	if vectors == 0 || vectors > searchOwnWindowCommentWindows {
 		t.Errorf("the statement read %.0f comment vectors, want some and at most the budget's %d:\n%s",
-			vectors, searchroutes.SearchOwnWindowCommentWindows, explaintest.Outline(t, plan))
+			vectors, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
 	}
 }
 
@@ -243,7 +241,7 @@ func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, co
 // comment that does not fit, which counts the second's and the third's too.
 func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "CNTW", "Survey kit", "The kit list.")
 	bodies := []string{"Astrolabe astrolabe astrolabe note.", "Astrolabe astrolabe note two.", "Astrolabe note three."}
@@ -253,7 +251,7 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	}
 	windowOwedOwners(t, deps)
 	for index, comment := range comments {
-		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, sqltest.AngledVector(0.9, 2+index))
+		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.9, 2+index))
 	}
 	processAllPending(t, database, embedder)
 	seedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
@@ -273,15 +271,15 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 		t.Fatalf("the page answers %v, want the comments in keyword order %v", order, comments)
 	}
 
-	set := searchroutes.SearchNoKind &^ (1 << searchroutes.SearchCommentKind)
-	parameters := searchroutes.SearchParameters{Text: "astrolabe", Kinds: set, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
-	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.Statements().MeaningEvery,
-		searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound),
-		presentMeaningArguments(t, t.Context(), database, parameters, sqltest.QueryVector(), embedder.Identity())...)
+	set := searchNoKind &^ (1 << searchCommentKind)
+	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
+		searchScanSettings(searchMeaningScan, searchStatementBound),
+		presentMeaningArguments(t, t.Context(), database, parameters, queryVector(), embedder.Identity())...)
 	vectors, counted := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if counted != searchroutes.SearchOwnWindowCommentWindows+1 || vectors != 0 {
+	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 {
 		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, want %d counted and none read:\n%s",
-			counted, vectors, searchroutes.SearchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
+			counted, vectors, searchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
 	}
 }
 
@@ -297,7 +295,7 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 // offset + limit candidates, under which the first page of one answers one of the twenty.
 func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"quokka": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"quokka": queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "PAGES", "Survey kit", "The kit list.")
 	weak, strong := map[string]bool{}, map[string]bool{}
@@ -310,11 +308,11 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	windowOwedOwners(t, deps)
 	axis := 2
 	for comment := range weak {
-		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, sqltest.AngledVector(0.1, axis))
+		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.1, axis))
 		axis++
 	}
 	for comment := range strong {
-		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, sqltest.AngledVector(0.9, axis))
+		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.9, axis))
 		axis++
 	}
 	processAllPending(t, database, embedder)
@@ -417,7 +415,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
-		from generate_series(1, $3::int) n`, fixture.specID, privateBlockID, searchroutes.SearchOwnWindowDocumentWindows)
+		from generate_series(1, $3::int) n`, fixture.specID, privateBlockID, searchOwnWindowDocumentWindows)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	seedExec(t, fixture.database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.specID)
@@ -442,7 +440,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	t.Parallel()
 	const query = "beacon tide table"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{query: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "ANCH", "Harbour duty roster", "Who keeps the harbour watch.")
 	document := createProjectDocument(t, handler, "ANCH", "harbour-notes.md",
@@ -455,9 +453,9 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	for _, window := range windows {
 		switch {
 		case strings.Contains(window, "south harbour"):
-			embedder.Vectors[window] = sqltest.AngledVector(0.9, 2)
+			embedder.vectors[window] = angledVector(0.9, 2)
 		case strings.Contains(window, "north harbour"):
-			embedder.Vectors[window] = sqltest.AngledVector(0.5, 3)
+			embedder.vectors[window] = angledVector(0.5, 3)
 		default:
 			t.Fatalf("a window of the document holds neither section's paragraph: %q", window)
 		}

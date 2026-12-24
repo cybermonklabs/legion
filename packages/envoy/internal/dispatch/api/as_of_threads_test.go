@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -246,7 +245,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "A message its author withdraws later, corrected: narwhal."}, "alice")
 	quote := world.message(t, map[string]any{"body": "Bob answers the message.", "in_reply_to": message}, "bob").ID
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	for _, id := range []string{reply, askReply, remark} {
 		asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice")
 	}
@@ -363,7 +362,7 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 		t.Fatalf("the edit before the cut answers no edited_at: %+v", edited)
 	}
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "The draft as edited after the cut."}, "alice")
 	world.settle(t)
 
@@ -431,7 +430,7 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	doomed := world.comment(t, map[string]any{"body": "The comment its author deletes later."})
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+doomed, map[string]any{"body": "The comment its author deletes later, edited."}, "alice")
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The comment as edited after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "The message as edited after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+doomed, nil, "alice")
@@ -514,7 +513,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 		t.Fatalf("the ask's waiting_on is %v after the person's reply, want agent", turn)
 	}
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/comments",
 		map[string]any{"body": "The cut is the database's clock.", "ask_id": answered})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"text": "Read it at the cut."}, "alice")
@@ -568,7 +567,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	comment := world.comment(t, map[string]any{"body": long("gannet"), "ask_id": ask})
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": long("puffin")}, "alice")
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Cut short after the cut: cormorant."}, "alice")
 	world.settle(t)
 	if _, err := database.Pool.Exec(context.Background(), `delete from post_body_history where comment_id = $1`, comment); err != nil {
@@ -720,7 +719,7 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	}
 	send("Sent before the cut.")
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, world.served.deps.Store, cut.Time().Add(time.Millisecond))
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time().Add(time.Millisecond))
 	after := send("Sent after the cut.")
 	world.settle(t)
 
@@ -793,7 +792,7 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 	onKeptAsk := world.comment(t, map[string]any{"body": "Thursday works.", "ask_id": keptAsk, "reply_to_block": "b2"})
 	world.settle(t)
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+edited, map[string]any{"body": "Alpha.\n\nBeta, rewritten after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "One.\n\nTwo, rewritten after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Monday"}}, "alice")
@@ -913,7 +912,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		then[read.target] = world.readNow(t, read.target)
 	}
 	cut := takeCut()
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	for _, post := range posts {
 		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
@@ -1336,7 +1335,7 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		t.Fatalf("s1's reply: status=%d body=%s", first.Code, first.Body.String())
 	}
 	cut := databaseCut(t, database)
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	later := postAgentMessage(t, handler, "s1", map[string]any{"body": "Written after the cut.", "delivery": "aside"}, "alice")
 	if later.Code != http.StatusCreated {
 		t.Fatalf("a direct message after the cut: status=%d body=%s", later.Code, later.Body.String())

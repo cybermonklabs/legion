@@ -1242,6 +1242,7 @@
 ["TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows"]	300
 ["TestASearchAtACutReadsEachItemAsItStoodThen"]	300
 ["TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent"]	300
+["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	300
 ["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300
 ["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300
 ["TestASearchHitCarriesItsSnippetAsPlainText"]	300
@@ -2117,6 +2118,7 @@
 ["TestBM25TitleOnlyCandidateUsesKindTextFallback"]	300
 ["TestBM25UsesCurrentOwnerWhenIndexedProjectIsStale"]	300
 ["TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing"]	300
+["TestBacklinkCountEqualsTodaysStatement"]	300
 ["TestBacklinkCountsCountEachCitingBlock"]	300
 ["TestBadCarriedIDsAreRefused"]	300
 ["TestBatchedIssueReadAnswersTheSequentialLoadersBytes"]	300
@@ -2987,6 +2989,8 @@
 ["TestIssueMapUnknownIssue"]	300
 ["TestIssueMapWalkBound"]	300
 ["TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle"]	300
+["TestIssueMapWalkKeepsTheParentIndexWithPinnedStats"]	300
+["TestIssueMapWalksThroughTheParentIndex"]	300
 ["TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries"]	300
 ["TestIssueMessageListWithoutMessagesIsAnEmptyArray"]	300
 ["TestIssueMessageReplyStillReachesAuthorsInbox"]	300
@@ -3280,7 +3284,6 @@
 ["TestNoLinkNamesAMissingIssue"]	300
 ["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
 ["TestNoListingShapeReadsMoreThanMainsText"]	300
-["TestNoListingTextAtACutReadsMoreThanMains"]	300
 ["TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner"]	300
 ["TestNoMintHoldsLegionStatus"]	300
 ["TestNoProjectReadOrEventCarriesARankOrder"]	300
@@ -3714,9 +3717,13 @@
 ["TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame"]	300
 ["TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout"]	300
 ["TestSearchScanMarksAMatchInsideABlockOfHTMLTags"]	300
+["TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom"]	300
+["TestSearchScanTakesARowWithANullHeadline"]	300
 ["TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck"]	300
 ["TestSearchScoresEveryKindOnOneList"]	300
 ["TestSearchSkipsTheEmbedderForAStopWordOnlyQuery"]	300
+["TestSearchSnippetKeepsEveryTagShapeTheParserReads"]	300
+["TestSearchSnippetOriginsAreStatementArguments"]	300
 ["TestSearchSnippetsKeepTagTextInACommentAndADocument"]	300
 ["TestSearchSnippetsKeepTagsBesideStoredSentinels"]	300
 ["TestSearchStatementEndedReadsA57014WhoeverCancelled"]	300
@@ -4163,6 +4170,7 @@
 ["TestTheMountedServerAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestTheMountedServerHoldsAHiddenViewerOnEveryRow"]	300
 ["TestTheMountedServerServesAResultsTokenOnTheResultsListAlone"]	300
+["TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid"]	300
 ["TestTheNearestNamedRootDecides"]	300
 ["TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300

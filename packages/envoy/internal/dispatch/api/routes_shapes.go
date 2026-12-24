@@ -11,12 +11,34 @@ package api
 
 import (
 	"sort"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 )
 
-type routeAnswer = apiroute.Answer
-type routeShape apiroute.Shape
+type routeAnswer struct {
+	Status      int
+	Body        any
+	Advice      any
+	OtherAdvice []any
+}
+
+type routeShape struct {
+	Status             int
+	Response           any
+	Headers            map[string]string
+	Nullable           bool
+	Also               []routeAnswer
+	Request            any
+	OptionalRequest    bool
+	Multipart          bool
+	Params             any
+	Advice             any
+	OtherAdvice        []any
+	Refusals           []routeAnswer
+	Opaque             string
+	OpaqueContentTypes []string
+	OpaqueRequest      string
+	NoETag             string
+	TaggedAtV1         string
+}
 
 type asOfQuery struct {
 	AsOf string `query:"as_of"`

@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+var everyProjectViewer = *model.ServerViewer
+
 func withoutViewer[T any](arguments []T) []T {
 	return slices.Clone(arguments[:len(arguments)-1])
 }

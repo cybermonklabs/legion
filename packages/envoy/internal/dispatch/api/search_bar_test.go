@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -498,17 +496,17 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 
 func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := searchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")
 	keptComment := searchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
 	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
 	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, sqltest.AngledVector(0.9, 2))
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, sqltest.AngledVector(0.9, 3))
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, sqltest.AngledVector(0.9, 4))
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, sqltest.AngledVector(0.9, 5))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, angledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, angledVector(0.9, 3))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, angledVector(0.9, 4))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, angledVector(0.9, 5))
 	processAllPending(t, database, embedder)
 	left := map[string]string{}
 	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
@@ -613,17 +611,17 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 
 func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := searchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")
 	keptComment := searchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
 	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
 	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, sqltest.AngledVector(0.9, 2))
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, sqltest.AngledVector(0.9, 3))
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, sqltest.AngledVector(0.9, 4))
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, sqltest.AngledVector(0.9, 5))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, angledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, angledVector(0.9, 3))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, angledVector(0.9, 4))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, angledVector(0.9, 5))
 	processAllPending(t, database, embedder)
 
 	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage}
@@ -668,7 +666,7 @@ func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 		searchComment(t, handler, issue.Key, "alice", "The astrolabe astrolabe astrolabe.")
 	}
 
-	for offset := 0; offset <= contracts.SearchKindDepth; offset += searchroutes.SearchMaxLimit {
+	for offset := 0; offset <= contracts.SearchKindDepth; offset += searchMaxLimit {
 		page := searchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
 		}.Encode())
@@ -692,15 +690,15 @@ func TestSearchRefusesAFilterItCannotRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	cases := map[string]string{
-		"q=astrolabe&status=":                 "INVALID_STATUS",
-		"q=astrolabe&status=almost":           "INVALID_STATUS",
-		"q=astrolabe&status=todo&status=done": "INVALID_STATUS",
-		"q=astrolabe&author=":                 "INVALID_AUTHOR",
-		"q=astrolabe&author=alice&author=bob": "INVALID_AUTHOR",
-		"q=astrolabe&author=two+people":       "INVALID_AUTHOR",
-		"q=astrolabe&author=" + strings.Repeat("a", searchroutes.SearchAuthorMax+1): "INVALID_AUTHOR",
-		"q=astrolabe&updated_since=":          "INVALID_UPDATED_SINCE",
-		"q=astrolabe&updated_since=yesterday": "INVALID_UPDATED_SINCE",
+		"q=astrolabe&status=":                                          "INVALID_STATUS",
+		"q=astrolabe&status=almost":                                    "INVALID_STATUS",
+		"q=astrolabe&status=todo&status=done":                          "INVALID_STATUS",
+		"q=astrolabe&author=":                                          "INVALID_AUTHOR",
+		"q=astrolabe&author=alice&author=bob":                          "INVALID_AUTHOR",
+		"q=astrolabe&author=two+people":                                "INVALID_AUTHOR",
+		"q=astrolabe&author=" + strings.Repeat("a", searchAuthorMax+1): "INVALID_AUTHOR",
+		"q=astrolabe&updated_since=":                                   "INVALID_UPDATED_SINCE",
+		"q=astrolabe&updated_since=yesterday":                          "INVALID_UPDATED_SINCE",
 		"q=astrolabe&updated_since=2026-01-01T00:00:00Z&updated_since=2026-02-01T00:00:00Z": "INVALID_UPDATED_SINCE",
 	}
 	for query, code := range cases {

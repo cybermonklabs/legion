@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -203,11 +202,11 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	issue := createInteractionIssue(t, handler, "TEST", "Collaborators", "The quick brown fox")
 	key := issue.Key
 	testerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
-	sqltest.AwaitDatabasePast(t, database, testerAt)
+	awaitDatabasePast(t, database, testerAt)
 	oldReviewerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{
 		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-old-reviewer"},
 	}), "reviewer")
-	sqltest.AwaitDatabasePast(t, database, oldReviewerAt)
+	awaitDatabasePast(t, database, oldReviewerAt)
 	newReviewerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{
 		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
 	}), "reviewer")
@@ -405,9 +404,9 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "TAKE", "Role take-back", "spec").Key
 		firstA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
-		sqltest.AwaitDatabasePast(t, database, firstA)
+		awaitDatabasePast(t, database, firstA)
 		atB := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-b"}}), "architect")
-		sqltest.AwaitDatabasePast(t, database, atB)
+		awaitDatabasePast(t, database, atB)
 		takeBackA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
 
 		answer := readCollaborators(t, handler, key)
@@ -427,7 +426,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 				b, token, timestampValue(atB), timestampValue(takeBackA))
 		}
 
-		sqltest.AwaitDatabasePast(t, database, takeBackA)
+		awaitDatabasePast(t, database, takeBackA)
 		atC := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-c"}}), "architect")
 		later := readCollaborators(t, handler, key)
 		if got, want := later.sessionIDs(), []string{"ses-c", "ses-a", "ses-b"}; !slices.Equal(got, want) {
@@ -450,9 +449,9 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "MOVE", "Re-role", "spec").Key
 		firstImpAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "implementer", Session: "ses-first-imp"}}), "implementer")
-		sqltest.AwaitDatabasePast(t, database, firstImpAt)
+		awaitDatabasePast(t, database, firstImpAt)
 		impAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "implementer", Session: "ses-worker"}}), "implementer")
-		sqltest.AwaitDatabasePast(t, database, impAt)
+		awaitDatabasePast(t, database, impAt)
 		testerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-worker"}}), "tester")
 
 		answer := readCollaborators(t, handler, key)
@@ -474,7 +473,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 				worker, testerToken, timestampValue(testerAt))
 		}
 
-		sqltest.AwaitDatabasePast(t, database, testerAt)
+		awaitDatabasePast(t, database, testerAt)
 		publishRoleHolders(t, handler, key, []issueRoleHolder{})
 		after := readCollaborators(t, handler, key)
 		if got, want := after.sessionIDs(), []string{"ses-first-imp", "ses-worker"}; !slices.Equal(got, want) {
@@ -518,9 +517,9 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "BACK", "Successor retried", "spec").Key
 		atA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
-		sqltest.AwaitDatabasePast(t, database, atA)
+		awaitDatabasePast(t, database, atA)
 		firstB := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-b"}}), "architect")
-		sqltest.AwaitDatabasePast(t, database, firstB)
+		awaitDatabasePast(t, database, firstB)
 		publishRoleHolders(t, handler, key, []issueRoleHolder{})
 		againB := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-b"}}), "architect")
 		if !againB.After(firstB) {
@@ -612,7 +611,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("ses-b's pair is recorded at %s, before the lock it waited for was released at %s",
 				timestampValue(atB), timestampValue(released))
 		}
-		sqltest.AwaitDatabasePast(t, database, atB)
+		awaitDatabasePast(t, database, atB)
 		atC := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-c"}}), "architect")
 
 		answer := readCollaborators(t, handler, key)

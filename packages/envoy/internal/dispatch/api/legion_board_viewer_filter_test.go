@@ -82,7 +82,7 @@ func boardIssueNumbers(t *testing.T, handler http.Handler, login string) map[str
 		t.Fatalf("%s's GET of INFRA's board: status=%d body=%s", login, response.Code, response.Body.String())
 	}
 	board := decodeBody[legionBoardResponse](t, response)
-	if board.Telemetry.State != telemetry.StatusConfigured {
+	if board.Telemetry.State != telemetryConfigured {
 		t.Fatalf("%s's read of INFRA's board: telemetry state %q note %v, want configured", login, board.Telemetry.State, board.Telemetry.Note)
 	}
 	for _, key := range []string{"INFRA-1", "VAULT-1"} {

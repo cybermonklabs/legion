@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -27,17 +26,20 @@ var (
 )
 
 var (
-	searchAuthorInvalidRefusal    = apicode.Refusal{Condition: apicode.SearchAuthorInvalid, Code: apicode.InvalidAuthor}
-	numberProjectMalformedRefusal = apicode.Refusal{Condition: apicode.NumberProjectMalformed, Code: apicode.InvalidNumberProject}
-	searchTimedOutRefusal         = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
-	searchBusyRefusal             = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
-	goingAskerNamesNobodyRefusal  = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
-	goingWordsBlankRefusal        = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
-	bodyProjectMalformedRefusal   = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
-	sessionGroupInvalidRefusal    = apicode.Refusal{Condition: apicode.SessionGroupInvalid, Code: apicode.SessionGroupInput}
-	sessionAlreadyGroupedRefusal  = apicode.Refusal{Condition: apicode.SessionAlreadyGrouped, Code: apicode.SessionInGroup}
-	sessionGroupNameHeldRefusal   = apicode.Refusal{Condition: apicode.SessionGroupNameHeld, Code: apicode.SessionGroupNameTaken}
-	sessionGroupNameTitledRefusal = apicode.Refusal{Condition: apicode.SessionGroupNameTitled, Code: apicode.SessionGroupNameIsSessionTitle}
+	searchAuthorInvalidRefusal      = apicode.Refusal{Condition: apicode.SearchAuthorInvalid, Code: apicode.InvalidAuthor}
+	numberProjectMalformedRefusal   = apicode.Refusal{Condition: apicode.NumberProjectMalformed, Code: apicode.InvalidNumberProject}
+	searchCoverageTimedOutRefusal   = apicode.Refusal{Condition: apicode.SearchCoverageTimedOut, Code: apicode.SearchCoverageTimeout}
+	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
+	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
+	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
+	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
+	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
+	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
+	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
+	sessionGroupInvalidRefusal      = apicode.Refusal{Condition: apicode.SessionGroupInvalid, Code: apicode.SessionGroupInput}
+	sessionAlreadyGroupedRefusal    = apicode.Refusal{Condition: apicode.SessionAlreadyGrouped, Code: apicode.SessionInGroup}
+	sessionGroupNameHeldRefusal     = apicode.Refusal{Condition: apicode.SessionGroupNameHeld, Code: apicode.SessionGroupNameTaken}
+	sessionGroupNameTitledRefusal   = apicode.Refusal{Condition: apicode.SessionGroupNameTitled, Code: apicode.SessionGroupNameIsSessionTitle}
 )
 
 func sessionGroupWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -230,8 +232,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchroutes.SearchMaxLimit,
-	searchroutes.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
+	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
 	pageQuery
@@ -280,25 +282,25 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, problem)
 		return
 	}
-	parameters.Who, parameters.Viewer = who, viewer
-	parameters.LogKey = s.searchRequestKey(parameters)
+	parameters.who, parameters.viewer = who, viewer
+	parameters.logKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	filters := searchFiltersV2{Project: parameters.Projects, Status: parameters.Status, Author: parameters.Author}
+	filters := searchFiltersV2{Project: parameters.projects, Status: parameters.status, Author: parameters.author}
 	switch {
-	case parameters.Project != "":
-		filters.Project = []string{parameters.Project}
+	case parameters.project != "":
+		filters.Project = []string{parameters.project}
 	case filters.Project == nil:
 		filters.Project = []string{}
 	}
-	if parameters.Since != nil {
-		filters.From = parameters.Since.Format(time.RFC3339Nano)
+	if parameters.since != nil {
+		filters.From = parameters.since.Format(time.RFC3339Nano)
 	}
-	if parameters.Until != nil {
-		filters.To = parameters.Until.Format(time.RFC3339Nano)
+	if parameters.until != nil {
+		filters.To = parameters.until.Format(time.RFC3339Nano)
 	}
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(response.Results, response.Total, query.pageQuery),
@@ -307,16 +309,16 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchroutes.SearchParameters, *apiError) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apiError) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
-		return searchroutes.SearchParameters{}, problem
+		return searchParameters{}, problem
 	}
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
 		if !projectKeyPattern.MatchString(project) {
-			return searchroutes.SearchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
+			return searchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
@@ -324,31 +326,31 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchrout
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
 	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
-		return searchroutes.SearchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
+		return searchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
-	parameters := searchroutes.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
-		Kinds: kinds, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Trees: wantsDisplayTrees(r)}
+	parameters := searchParameters{text: text, numberProject: numberProject, since: query.From, until: query.To,
+		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly, trees: wantsDisplayTrees(r)}
 	if query.Status != nil {
-		if parameters.Status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.Status) {
-			return searchroutes.SearchParameters{}, searchStatusRefusal()
+		if parameters.status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.status) {
+			return searchParameters{}, searchStatusRefusal()
 		}
 	}
 	if query.Author != nil {
-		if parameters.Author = strings.TrimSpace(*query.Author); !searchAuthorTaken(parameters.Author) {
-			return searchroutes.SearchParameters{}, searchAuthorRefusal()
+		if parameters.author = strings.TrimSpace(*query.Author); !searchAuthorTaken(parameters.author) {
+			return searchParameters{}, searchAuthorRefusal()
 		}
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		return searchroutes.SearchParameters{}, errorf(apicode.InvalidQuery, "from must be before to")
+		return searchParameters{}, errorf(apicode.InvalidQuery, "from must be before to")
 	}
 	if len(projects) == 1 {
-		parameters.Project = projects[0]
+		parameters.project = projects[0]
 	} else {
-		parameters.Projects = projects
+		parameters.projects = projects
 	}
-	reading := searchroutes.ReadSearchQuery(text)
-	parameters.Reading = &reading
+	reading := readSearchQuery(text)
+	parameters.reading = &reading
 	return parameters, nil
 }
 

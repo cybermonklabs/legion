@@ -643,7 +643,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 	if err == nil && project != "" {
 		var viewer model.Viewer
 		viewer, err = s.requestViewer(ctx)
-		if err == nil && !access.ViewerReads(viewer, project) {
+		if err == nil && !viewerReads(viewer, project) {
 			err = pgx.ErrNoRows
 		}
 	}

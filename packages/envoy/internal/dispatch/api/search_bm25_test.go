@@ -17,8 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -110,9 +108,9 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 		searchComment(t, handler, issue.Key, "alice", fmt.Sprintf("orrery orrery orrery %d", i))
 	}
 	ask := createSearchAsk(t, handler, issue.Key, "Where is the manual for the orrery that the calibration team keeps?")
-	query := url.Values{"q": {"orrery"}, "kind": {"comment", "ask"}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchroutes.SearchMaxLimit)}}
+	query := url.Values{"q": {"orrery"}, "kind": {"comment", "ask"}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchMaxLimit)}}
 	place, reachable := -1, 0
-	for offset := 0; offset <= contracts.SearchKindDepth && place < 0; offset += searchroutes.SearchMaxLimit {
+	for offset := 0; offset <= contracts.SearchKindDepth && place < 0; offset += searchMaxLimit {
 		query.Set("offset", strconv.Itoa(offset))
 		body := searchResponse(t, handler, query.Encode())
 		reachable = body.Reachable
@@ -154,7 +152,7 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 		accepted, refused := 0, 0
 		for n := 28; n <= 34; n++ {
 			q := spelling(strings.Repeat("-", n))
-			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+searchroutes.SearchWebsearchText+")", q)
+			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', "+searchWebsearchText+")", q)
 			if parseErr == nil {
 				accepted++
 			} else {
@@ -215,7 +213,7 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 
 func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{embedder: &sqltest.FakeEmbedder{}})
+	handler, _, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	issue := createInteractionIssue(t, handler, "RCOND", "Condition survey", "Readings of the old pump house.")
 	number := strings.TrimPrefix(issue.Key, "RCOND-")
 	for _, mode := range []string{"true", "false"} {
@@ -346,9 +344,9 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
-		if engine.Ranked != c.ranked || engine.Conditions != c.conditions || !slices.Equal(engine.Operators(), c.operators) {
+		if engine.ranked != c.ranked || engine.conditions != c.conditions || !slices.Equal(engine.operators(), c.operators) {
 			t.Errorf("q=%q: ranks by %q, conditions %q, operators %q; want %q, %q, %q",
-				c.q, engine.Ranked, engine.Conditions, engine.Operators(), c.ranked, c.conditions, c.operators)
+				c.q, engine.ranked, engine.conditions, engine.operators(), c.ranked, c.conditions, c.operators)
 		}
 	}
 }
@@ -408,14 +406,14 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}
-			candidates := answered(engine.Ranked)
+			candidates := answered(engine.ranked)
 			for _, body := range c.refused {
 				if matches(c.q, body) {
 					t.Fatalf("websearch_to_tsquery(%q) matches %q, so its refusal decides nothing", c.q, body)
 				}
 				if !slices.Contains(candidates, comments[body]) {
 					t.Fatalf("q=%q, the words %q ranks by, answered %v without the comment %q, so no condition of that query is what keeps it out",
-						engine.Ranked, c.q, candidates, body)
+						engine.ranked, c.q, candidates, body)
 				}
 			}
 		}
@@ -550,11 +548,11 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	t.Parallel()
 	const title = "Red fast ferry sentinel"
 	queries := []string{`"red ferry"`, `sentinel -red`, `-red`}
-	vectors := map[string][]float32{issueEmbeddingText(title, "ordinary notes"): sqltest.AngledVector(0.9, 2)}
+	vectors := map[string][]float32{issueEmbeddingText(title, "ordinary notes"): angledVector(0.9, 2)}
 	for _, q := range queries {
-		vectors[q] = sqltest.QueryVector()
+		vectors[q] = queryVector()
 	}
-	embedder := &sqltest.FakeEmbedder{Vectors: vectors}
+	embedder := &fakeEmbedder{vectors: vectors}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "RMEAN", title, "ordinary notes")
 	timetable := createSearchIssue(t, handler, "RMEAN", "Red ferry timetable", "ordinary notes")
@@ -584,7 +582,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := t.Context()
 	server := &server{deps: deps}
-	parameters := searchroutes.SearchParameters{Text: "sentineltoken", Status: "triage", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
+	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
 		read, err := readBM25(ctx, tx, parameters, time.Minute)
@@ -600,12 +598,12 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
 		}
-		rows, err := tx.Query(ctx, parameters.Kinds.Statements().Keyword, searchBM25StatementArguments(searchroutes.SearchQueryArguments(ctx, parameters), read)...)
+		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
 		if err != nil {
 			t.Fatalf("run the page statement: %v", err)
 		}
 		defer rows.Close()
-		body, err := searchroutes.ScanRows(rows, parameters.Text, parameters.Limit, parameters.Offset, false)
+		body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
 		if err != nil {
 			t.Fatalf("read the page: %v", err)
 		}
@@ -614,7 +612,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginKeywordRead(ctx, searchroutes.SearchParameters{Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}, time.Minute)
+	tx, err := server.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
@@ -632,7 +630,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, searchroutes.SearchBM25ReadPlanSettings); err != nil {
+	if _, err := control.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("set the control's BM25 plan settings: %v", err)
 	}
 	body = answer(t, control, committed.Key)
@@ -665,13 +663,13 @@ func drainThenAnalyze(t testing.TB, ctx context.Context, database *store.Store, 
 	}
 }
 
-func presentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters, arguments []any) []any {
+func presentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	return bm25ReadAnswered(t, ctx, database, parameters, arguments)
 }
 
-func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters, arguments []any) []any {
+func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -680,23 +678,23 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.Text, err)
+		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-		t.Fatalf("run the capped count for %q: %v", parameters.Text, err)
+		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
 	return searchBM25StatementArguments(arguments, read)
 }
 
-func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters) []any {
+func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {
 	t.Helper()
-	return presentSearchArguments(t, ctx, database, parameters, searchroutes.SearchQueryArguments(ctx, parameters))
+	return presentSearchArguments(t, ctx, database, parameters, searchQueryArguments(ctx, parameters))
 }
 
-func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters, vector []float32, identity string) []any {
+func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
 	return presentSearchArguments(t, ctx, database, parameters,
-		searchroutes.SearchMeaningQueryArguments(ctx, parameters, vector, identity))
+		searchMeaningQueryArguments(ctx, parameters, vector, identity))
 }
 
 func mainAt4975Arguments(arguments []any, meaning bool) []any {
@@ -708,16 +706,16 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 	return slices.Concat(arguments[:opener], []any{"", ""}, arguments[opener:len(arguments)-1])
 }
 
-func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters, got, want statementAnswer) {
+func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer) {
 	t.Helper()
 	for _, item := range got.items {
 		kind, _, _ := strings.Cut(item, "/")
-		at := slices.Index(searchroutes.SearchIndexedKinds[:], kind)
-		if at < 0 || parameters.Kinds&(1<<at) != 0 {
-			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.Kinds)
+		at := slices.Index(searchIndexedKinds[:], kind)
+		if at < 0 || parameters.kinds&(1<<at) != 0 {
+			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.kinds)
 		}
 	}
-	engine, err := readSearchEngine(ctx, database.Pool, parameters.Text)
+	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}
@@ -728,22 +726,22 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 		 where not exists (
 		       select from search_items s
 		        where s.kind || '/' || s.id = x.item
-		          and (numnode(plainto_tsquery('english', $2)) > 0 and s.search @@ `+searchroutes.SearchBM25AnyWord("$2")+`
+		          and (numnode(plainto_tsquery('english', $2)) > 0 and s.search @@ `+searchBM25AnyWord("$2")+`
 		               or numnode(plainto_tsquery('english', $2)) = 0 and $3 <> '')
 		          and ($3 = '' or s.search @@ $3::tsquery))`,
-		got.items, engine.Ranked, engine.Conditions).Scan(&unmatched); err != nil {
+		got.items, engine.ranked, engine.conditions).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
-		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, parameters.Text)
+		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, parameters.text)
 	}
 	switch {
-	case want.total <= searchroutes.SearchTotalCap && got.total != want.total:
+	case want.total <= searchTotalCap && got.total != want.total:
 		t.Errorf("total = %d, want main's %d: the same filters and kinds narrow the matches both count", got.total, want.total)
-	case want.total > searchroutes.SearchTotalCap && (got.total < searchroutes.SearchTotalCap || got.total > want.total):
-		t.Errorf("total = %d, want the cap of %d matches and at most main's %d", got.total, searchroutes.SearchTotalCap, want.total)
+	case want.total > searchTotalCap && (got.total < searchTotalCap || got.total > want.total):
+		t.Errorf("total = %d, want the cap of %d matches and at most main's %d", got.total, searchTotalCap, want.total)
 	}
-	end := int64(parameters.Offset + parameters.Limit)
+	end := int64(parameters.offset + parameters.limit)
 	if got.reachable <= end && want.reachable <= end {
 		gotItems, wantItems := slices.Sorted(slices.Values(got.items)), slices.Sorted(slices.Values(want.items))
 		if !slices.Equal(gotItems, wantItems) {
@@ -752,18 +750,18 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 	}
 }
 
-func bm25ReadOf(t testing.TB, database *store.Store, parameters searchroutes.SearchParameters) (string, searchroutes.SearchBM25Path) {
+func bm25ReadOf(t testing.TB, database *store.Store, parameters searchParameters) (string, searchBM25Path) {
 	t.Helper()
 	path := searchPathOf(t, database, parameters)
 	return bm25ReadOn(parameters, path), path
 }
 
-func bm25ReadOn(parameters searchroutes.SearchParameters, path searchroutes.SearchBM25Path) string {
-	read, _ := parameters.Bm25Read(path)
+func bm25ReadOn(parameters searchParameters, path searchBM25Path) string {
+	read, _ := parameters.bm25Read(path)
 	return read
 }
 
-func searchPathOf(t testing.TB, database *store.Store, parameters searchroutes.SearchParameters) searchroutes.SearchBM25Path {
+func searchPathOf(t testing.TB, database *store.Store, parameters searchParameters) searchBM25Path {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -771,9 +769,9 @@ func searchPathOf(t testing.TB, database *store.Store, parameters searchroutes.S
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.Text)
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
-		t.Fatalf("read %q: %v", parameters.Text, err)
+		t.Fatalf("read %q: %v", parameters.text, err)
 	}
 	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
 	if err != nil {
@@ -782,49 +780,49 @@ func searchPathOf(t testing.TB, database *store.Store, parameters searchroutes.S
 	return path
 }
 
-func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters, settings ...string) (json.RawMessage, searchroutes.SearchBM25Path) {
+func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) (json.RawMessage, searchBM25Path) {
 	t.Helper()
 	read, path := bm25ReadOf(t, database, parameters)
 	return explainBM25Read(t, ctx, database, "explain (format json) ", read, path, parameters, settings...), path
 }
 
-func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchroutes.SearchBM25Path,
-	parameters searchroutes.SearchParameters, settings ...string) json.RawMessage {
+func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
+	parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	return explainBM25ReadOnCurrentItems(t, ctx, database, explain, read, path, parameters, settings...)
 }
 
-func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchroutes.SearchBM25Path,
-	parameters searchroutes.SearchParameters, settings ...string) json.RawMessage {
+func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
+	parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.Text)
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
-		t.Fatalf("read %q: %v", parameters.Text, err)
+		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	for _, setting := range append([]string{searchroutes.SearchBM25ReadPlanSettings}, settings...) {
+	for _, setting := range append([]string{searchBM25ReadPlanSettings}, settings...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	_, names := parameters.Bm25Read(path)
+	_, names := parameters.bm25Read(path)
 	var raw []byte
 	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, names)...).Scan(&raw); err != nil {
-		t.Fatalf("explain the bm25 read for %q: %v", parameters.Text, err)
+		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
-	if _, err := tx.Exec(ctx, searchroutes.SearchBM25ReadPlanReset); err != nil {
-		t.Fatalf("%s: %v", searchroutes.SearchBM25ReadPlanReset, err)
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
+		t.Fatalf("%s: %v", searchBM25ReadPlanReset, err)
 	}
 	return explaintest.OnePlan(t, raw)
 }
 
-func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchroutes.SearchParameters, bound time.Duration) (searchBM25Read, error) {
-	if _, err := tx.Exec(ctx, searchroutes.SearchBM25ReadPlanSettings); err != nil {
+func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		return searchBM25Read{}, err
 	}
 	return readBM25(ctx, tx, parameters, bound)
@@ -835,10 +833,10 @@ type searchItemsRead struct {
 	cte string
 }
 
-func searchItemsReads(tree sqltest.SearchPlanTree) []searchItemsRead {
-	ctes := make([]string, len(tree.Nodes))
+func searchItemsReads(tree searchPlanTree) []searchItemsRead {
+	ctes := make([]string, len(tree.nodes))
 	var reads []searchItemsRead
-	for at, node := range tree.Nodes {
+	for at, node := range tree.nodes {
 		switch {
 		case strings.HasPrefix(node.SubplanName, "CTE "):
 			ctes[at] = node.SubplanName
@@ -851,14 +849,14 @@ func searchItemsReads(tree sqltest.SearchPlanTree) []searchItemsRead {
 		read := searchItemsRead{Node: node, cte: ctes[at]}
 		if node.Type == "Bitmap Heap Scan" {
 			var indexes []string
-			for _, below := range explaintest.Subtree(tree.Nodes, at) {
-				if tree.Nodes[below].Type == "Bitmap Index Scan" {
-					indexes = append(indexes, tree.Nodes[below].Index)
+			for _, below := range explaintest.Subtree(tree.nodes, at) {
+				if tree.nodes[below].Type == "Bitmap Index Scan" {
+					indexes = append(indexes, tree.nodes[below].Index)
 				}
 			}
 			read.Index = strings.Join(indexes, ", ")
-			for _, child := range tree.Children[at] {
-				switch tree.Nodes[child].Type {
+			for _, child := range tree.children[at] {
+				switch tree.nodes[child].Type {
 				case "Bitmap Index Scan", "BitmapAnd", "BitmapOr":
 					if throughSearchItemsSearch(tree, child) {
 						read.Index = searchItemsSearchIndex
@@ -871,12 +869,12 @@ func searchItemsReads(tree sqltest.SearchPlanTree) []searchItemsRead {
 	return reads
 }
 
-func throughSearchItemsSearch(tree sqltest.SearchPlanTree, at int) bool {
-	inputs := tree.Children[at]
+func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
+	inputs := tree.children[at]
 	through := func(input int) bool { return throughSearchItemsSearch(tree, input) }
-	switch tree.Nodes[at].Type {
+	switch tree.nodes[at].Type {
 	case "Bitmap Index Scan":
-		return tree.Nodes[at].Index == searchItemsSearchIndex
+		return tree.nodes[at].Index == searchItemsSearchIndex
 	case "BitmapAnd":
 		return slices.ContainsFunc(inputs, through)
 	case "BitmapOr":
@@ -891,26 +889,26 @@ func isStatusCommentItemRead(read searchItemsRead) bool {
 		strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
 }
 
-func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree sqltest.SearchPlanTree, kinds searchroutes.SearchKinds, path searchroutes.SearchBM25Path) {
+func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlanTree, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
 	conditionFirst := map[string]int{}
 	var want []string
 	named := false
-	for index, kind := range searchroutes.SearchIndexedKinds {
+	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if path == searchroutes.SearchBM25Narrow {
+		if path == searchBM25Narrow {
 			conditionFirst[kind] = 0
 		}
-		body := searchroutes.SearchBM25KindIndex(kind)
-		if path == searchroutes.SearchBM25Wide {
-			body = searchroutes.SearchBM25Index
+		body := searchBM25KindIndex(kind)
+		if path == searchBM25Wide {
+			body = searchBM25Index
 		}
 		want = append(want, body)
-		if searchroutes.SearchBM25Named(kind) {
+		if searchBM25Named(kind) {
 			named = true
-			want = append(want, searchroutes.SearchBM25KindNameIndex(kind))
+			want = append(want, searchBM25KindNameIndex(kind))
 		}
 	}
 	slices.Sort(want)
@@ -925,7 +923,7 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree sqltest.Se
 			conditionFirst[kind]++
 		case read.Type == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
 			got = append(got, read.Index)
-		case named && read.Type == "Index Scan" && read.Index == searchroutes.SearchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
+		case named && read.Type == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
 			everyWord++
 		case read.Type == "Tid Scan" && read.Alias == "candidate_text":
 			texts++
@@ -935,30 +933,30 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree sqltest.Se
 			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q in %q, want an Index Scan ordered by its BM25 score, "+
 				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path a "+
 				"kind's condition-first rows by ctid:\n%s",
-				name, read.Type, read.Index, read.IndexCond, read.OrderBy, read.cte, searchroutes.SearchBM25NameIndex, explaintest.Outline(t, tree.Plan))
+				name, read.Type, read.Index, read.IndexCond, read.OrderBy, read.cte, searchBM25NameIndex, explaintest.Outline(t, tree.plan))
 		}
 	}
 	for kind, reads := range conditionFirst {
 		if reads > 1 {
-			t.Errorf("%s's bm25 read reads the condition-first rows of %s %d times, want at most once:\n%s", name, kind, reads, explaintest.Outline(t, tree.Plan))
+			t.Errorf("%s's bm25 read reads the condition-first rows of %s %d times, want at most once:\n%s", name, kind, reads, explaintest.Outline(t, tree.plan))
 		}
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("%s's bm25 read on path %s reads search_items through %q, want %q, one ordered scan for each list:\n%s",
-			name, path, got, want, explaintest.Outline(t, tree.Plan))
+			name, path, got, want, explaintest.Outline(t, tree.plan))
 	}
 	if named && (everyWord == 0 || byCtid != 1) {
 		t.Errorf("%s's bm25 read holds %d Boolean scans of %s and %d reads by ctid, want the title list's few names read through "+
-			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchroutes.SearchBM25NameIndex, byCtid, explaintest.Outline(t, tree.Plan))
+			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchBM25NameIndex, byCtid, explaintest.Outline(t, tree.plan))
 	}
 	if texts != 1 {
 		t.Errorf("%s's bm25 read holds %d reads of a candidate's text by ctid, want one, which its score is computed from:\n%s",
-			name, texts, explaintest.Outline(t, tree.Plan))
+			name, texts, explaintest.Outline(t, tree.plan))
 	}
 }
 
-func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree sqltest.SearchPlanTree) int {
+func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree searchPlanTree) int {
 	t.Helper()
 	reads := searchItemsReads(tree)
 	for _, read := range reads {
@@ -967,7 +965,7 @@ func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree sqltest.S
 			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
 		if read.Index != searchItemsSearchIndex && !keyed {
 			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
-				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.Plan))
+				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
 	}
 	return len(reads)
@@ -975,9 +973,9 @@ func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree sqltest.S
 
 const searchItemsSearchIndex = "search_items_search"
 
-func countPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters, settings ...string) json.RawMessage {
+func countPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
-	count := parameters.Bm25Count()
+	count := parameters.bm25Count()
 	if count == "" {
 		t.Fatalf("a search of %+v has no count statement to explain", parameters)
 	}
@@ -987,11 +985,11 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 		t.Fatalf("begin the count's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.Text)
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
-		t.Fatalf("read %q: %v", parameters.Text, err)
+		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	settings = append(slices.Clone(settings), parameters.CountScan()...)
+	settings = append(slices.Clone(settings), parameters.countScan()...)
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -999,23 +997,23 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+count, searchBM25CountArguments(parameters, engine)...).Scan(&raw); err != nil {
-		t.Fatalf("explain the capped count for %q: %v", parameters.Text, err)
+		t.Fatalf("explain the capped count for %q: %v", parameters.text, err)
 	}
 	return explaintest.OnePlan(t, raw)
 }
 
-func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters searchroutes.SearchParameters,
+func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters searchParameters,
 	plan json.RawMessage, settings ...string) {
 	t.Helper()
 	read, path := bm25ReadPlan(t, ctx, database, parameters, settings...)
-	requireBM25ReadThroughItsIndexes(t, name, sqltest.NewSearchPlanTree(t, read), parameters.Kinds.CandidateKinds(), path)
-	requireCountReadsTheGINIndex(t, name, sqltest.NewSearchPlanTree(t, countPlan(t, ctx, database, parameters, settings...)))
-	if requireSearchItemsReadByKeyOrWord(t, name, sqltest.NewSearchPlanTree(t, plan)) == 0 {
+	requireBM25ReadThroughItsIndexes(t, name, newSearchPlanTree(t, read), parameters.kinds.candidateKinds(), path)
+	requireCountReadsTheGINIndex(t, name, newSearchPlanTree(t, countPlan(t, ctx, database, parameters, settings...)))
+	if requireSearchItemsReadByKeyOrWord(t, name, newSearchPlanTree(t, plan)) == 0 {
 		t.Errorf("%s reads search_items nowhere, so its totals test no fused hit:\n%s", name, explaintest.Outline(t, plan))
 	}
 }
 
-func requireCountReadsTheGINIndex(t testing.TB, name string, tree sqltest.SearchPlanTree) {
+func requireCountReadsTheGINIndex(t testing.TB, name string, tree searchPlanTree) {
 	t.Helper()
 	gin := false
 	for _, read := range searchItemsReads(tree) {
@@ -1025,10 +1023,10 @@ func requireCountReadsTheGINIndex(t testing.TB, name string, tree sqltest.Search
 		case isStatusCommentItemRead(read):
 		default:
 			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s:\n%s",
-				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.Plan))
+				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
 	}
 	if !gin {
-		t.Errorf("%s's count never reads %s, so it does not exercise the ordinary count's index:\n%s", name, searchItemsSearchIndex, explaintest.Outline(t, tree.Plan))
+		t.Errorf("%s's count never reads %s, so it does not exercise the ordinary count's index:\n%s", name, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 	}
 }

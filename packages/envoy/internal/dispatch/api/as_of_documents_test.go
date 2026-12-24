@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -73,7 +72,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 		t.Fatalf("decode the text read at the cut: %v", err)
 	}
 	cut := databaseCut(t, database)
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 
 	editIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "end", "markdown": "A version made after the cut.\n"}})
 	peer := connectBrowserPeer(t, documentService, notes.ID)
@@ -430,7 +429,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 		}
 	}
 	cut := databaseCut(t, database)
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	removedDocument(t, handler, scratch.ID)
 	settleServed(t, served)
 
@@ -492,7 +491,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 		}
 	}
 	cut := databaseCut(t, database)
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	uploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe third version, made after the cut.\n")
 	uploadFile("The data as sent again after the cut.")
 	settleServed(t, served)

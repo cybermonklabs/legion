@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -255,7 +254,7 @@ func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 						t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 					}
 					viewer, err := served.viewerOf(t.Context(), caller)
-					if err != nil || !access.ViewerReads(viewer, "OPEN") || access.ViewerReads(viewer, "VAULT") != (login == "alice") {
+					if err != nil || !viewerReads(viewer, "OPEN") || viewerReads(viewer, "VAULT") != (login == "alice") {
 						t.Fatalf("project access fixture for %s: %+v, %v; only Alice should see VAULT", login, viewer, err)
 					}
 				}
@@ -453,7 +452,7 @@ func e4RequireProjectAccess(t *testing.T, served *server, login, project string,
 		t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 	}
 	viewer, err := served.viewerOf(t.Context(), caller)
-	if err != nil || access.ViewerReads(viewer, project) != want {
+	if err != nil || viewerReads(viewer, project) != want {
 		t.Fatalf("%s access to %s: viewer=%+v err=%v, want readable=%t", login, project, viewer, err, want)
 	}
 }
@@ -859,8 +858,8 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 					t.Fatalf("resolve %s's sign-in: actor=%s human=%t err=%v", login, caller.ID, human, err)
 				}
 				viewer, err := served.viewerOf(ctx, caller)
-				if err != nil || !viewer.AnyPrivate || access.ViewerReads(viewer, project) != want {
-					t.Fatalf("%s can read private project %s = %t, want %t (viewer=%+v, err=%v)", login, project, access.ViewerReads(viewer, project), want, viewer, err)
+				if err != nil || !viewer.AnyPrivate || viewerReads(viewer, project) != want {
+					t.Fatalf("%s can read private project %s = %t, want %t (viewer=%+v, err=%v)", login, project, viewerReads(viewer, project), want, viewer, err)
 				}
 			}
 			ownerCookie, _ := signIn(owner, "Alice")

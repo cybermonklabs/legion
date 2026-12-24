@@ -22,8 +22,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -37,7 +35,7 @@ import (
 // A hybrid search must keep keyword hits of kinds excluded only from its meaning arms.
 func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	corpus := seedKindSearchCorpus(t, handler, "HYBRID", "Astrolabe survey")
 	processAllPending(t, database, embedder)
@@ -55,7 +53,7 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 	}
 	served.detached.Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
-	if record.Shape != searchShapeMeaningEvery || !slices.Contains(searchStepNames(record.Steps), searchroutes.SearchStepEmbed) {
+	if record.Shape != searchShapeMeaningEvery || !slices.Contains(searchStepNames(record.Steps), searchStepEmbed) {
 		t.Fatalf("search ran shape %q with steps %v, want the hybrid meaning shape with embedding", record.Shape, searchStepNames(record.Steps))
 	}
 }
@@ -185,8 +183,8 @@ func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 	ctx := context.Background()
 	served := directServer(deps)
 	cut := databaseCut(t, database)
-	atCut := searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer,
-		Versions: &store.TextVersions{Cut: cut.Time()}}
+	atCut := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+		versions: &store.TextVersions{Cut: cut.Time()}}
 	for _, tc := range []struct {
 		name  string
 		begin func() (pgx.Tx, error)
@@ -197,7 +195,7 @@ func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 			return served.beginMeaningRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
 		}, "on"},
 		{"meaning search of the present", func() (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, searchroutes.SearchParameters{Text: "orrery", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}, searchStatementBound)
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", limit: searchDefaultLimit, viewer: everyProjectViewer}, searchStatementBound)
 		}, "off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -238,7 +236,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	}{
 		{"meaning search", func() (pgx.Tx, error) {
 			bound, _ := served.searchBounds(ctx)
-			return served.beginMeaningRead(ctx, searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}, bound)
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
 		}},
 		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
 	} {
@@ -293,7 +291,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordRead(ctx, searchroutes.SearchParameters{Text: "orrery", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}, searchStatementBound)
+	tx, err := directServer(deps).beginKeywordRead(ctx, searchParameters{text: "orrery", limit: searchDefaultLimit, viewer: everyProjectViewer}, searchStatementBound)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -339,9 +337,9 @@ func showSearchScanSettings(t *testing.T, q queryer, where string) (timeout, che
 func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	healthy := searchroutes.SearchMeaningScan
-	searchroutes.SearchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
-	testcleanup.Add(t, func() { searchroutes.SearchMeaningScan = healthy })
+	healthy := searchMeaningScan
+	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
+	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
 	tx, err := directServer(deps).beginMeaningScan(ctx)
@@ -372,9 +370,9 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		"wibbleflorp":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		"wibbleflorp":                   queryVector(),
 	}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, spec)
@@ -404,7 +402,7 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	t.Parallel()
 	const title, query = "Celestial navigation device maintenance", "navigation"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{query: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
@@ -483,9 +481,9 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		"wibbleflorp":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		"wibbleflorp":                   queryVector(),
 	}}
 	leaving := &leaveAsTheStatementEnds{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: leaving})
@@ -584,9 +582,9 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	t.Parallel()
 	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
 	const text = "Nightly snapshots finish late"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		text:                            sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		text:                            queryVector(),
 	}}
 	handler, database, srv := meaningServer(t, embedder)
 	createSuggestionProject(t, handler, "MBOUND")
@@ -594,10 +592,10 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	processAllPending(t, database, embedder)
 	srv.meaningBound, srv.suggestionTimeout = pastTheRun, pastTheRun
 
-	checked := withHeldViewer(context.Background(), sqltest.EveryProjectViewer)
+	checked := withHeldViewer(context.Background(), everyProjectViewer)
 	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = srv.relatedCheck(checked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+		healthy = srv.relatedCheck(checked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -607,7 +605,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := holdMeaningStatements(t, database)
 	var suggestions *displaymodel.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = srv.relatedCheck(checked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+		suggestions = srv.relatedCheck(checked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -713,7 +711,7 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 }
 
 type refusingQueryEmbedder struct {
-	*sqltest.FakeEmbedder
+	*fakeEmbedder
 	refused string
 }
 
@@ -721,11 +719,39 @@ func (e refusingQueryEmbedder) Embed(ctx context.Context, texts []string, inputT
 	if inputType == embed.InputQuery && slices.Contains(texts, e.refused) {
 		return nil, errors.New("the model service did not answer")
 	}
-	return e.FakeEmbedder.Embed(ctx, texts, inputType)
+	return e.fakeEmbedder.Embed(ctx, texts, inputType)
 }
 
-func searchSetStatementName(set searchroutes.SearchKinds, field string) string {
+const (
+	searchKeywordField       = "keyword"
+	searchMeaningEveryField  = "meaningEvery"
+	searchMeaningScopedField = "meaningScoped"
+	searchMeaningJoinedField = "meaningJoined"
+)
+
+type searchStatementField struct{ name, text string }
+
+func (s *searchStatements) fields() [4]searchStatementField {
+	return [...]searchStatementField{
+		{searchKeywordField, s.keyword},
+		{searchMeaningEveryField, s.meaningEvery},
+		{searchMeaningScopedField, s.meaningScoped},
+		{searchMeaningJoinedField, s.meaningJoined},
+	}
+}
+
+func searchSetStatementName(set searchKinds, field string) string {
 	return fmt.Sprintf("set %d %s", set, field)
+}
+
+func searchKindsAsked(set searchKinds) []string {
+	var asked []string
+	for index, kind := range searchIndexedKinds {
+		if set&(1<<index) == 0 {
+			asked = append(asked, kind)
+		}
+	}
+	return asked
 }
 
 const searchReadName = "the bm25 read"
@@ -733,27 +759,27 @@ const searchReadName = "the bm25 read"
 func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	const degradedQuery, anyWordQuery = "lighthouse keeper", "lighthouse zzzabsent"
-	embedder := refusingQueryEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{anyWordQuery: sqltest.QueryVector()}}, refused: degradedQuery}
+	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{anyWordQuery: queryVector()}}, refused: degradedQuery}
 	statements := &backendStatements{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
 	issue := createInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
-	sqltest.RecordEmbeddingProjectKeyFill(t, database, true)
+	recordEmbeddingProjectKeyFill(t, database, true)
 
-	sets := len(searchroutes.SearchStatementsByKinds)
+	sets := len(searchStatementsByKinds)
 	texts := map[string]string{}
 	want := 0
-	for set := range searchroutes.SearchKinds(sets) {
-		fields := sqltest.StatementFields(set.Statements())
+	for set := range searchKinds(sets) {
+		fields := set.statements().fields()
 		want += len(fields)
-		if set != searchroutes.SearchNoKind && set|searchroutes.SearchMeaningUnindexedKinds == searchroutes.SearchNoKind {
+		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
 			want -= 2
 		}
 		for _, field := range fields {
-			if _, named := texts[field.Text]; !named {
-				texts[field.Text] = searchSetStatementName(set, field.Name)
+			if _, named := texts[field.text]; !named {
+				texts[field.text] = searchSetStatementName(set, field.name)
 			}
 		}
 	}
@@ -762,25 +788,25 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			sets, len(texts), want)
 	}
 	reads := map[string]string{}
-	for set := range searchroutes.SearchKinds(sets) {
-		for path := range searchroutes.SearchBM25Paths {
-			if read := set.Statements().Bm25Read[path]; reads[read] == "" {
+	for set := range searchKinds(sets) {
+		for path := range searchBM25Paths {
+			if read := set.statements().bm25Read[path]; reads[read] == "" {
 				reads[read] = searchSetStatementName(set, fmt.Sprintf("bm25Read on path %d", path))
 			}
 		}
 	}
-	if want := (sets - 1) * int(searchroutes.SearchBM25Paths); len(reads) != want {
+	if want := (sets - 1) * int(searchBM25Paths); len(reads) != want {
 		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
 			sets, len(reads), want)
 	}
 	counts, countOf := map[string]string{}, map[string]string{}
-	for set := range searchroutes.SearchKinds(sets) {
-		own := set.Statements()
-		for path := range searchroutes.SearchBM25Paths {
-			countOf[own.Bm25Read[path]] = own.Bm25Count
+	for set := range searchKinds(sets) {
+		own := set.statements()
+		for path := range searchBM25Paths {
+			countOf[own.bm25Read[path]] = own.bm25Count
 		}
-		if counts[own.Bm25Count] == "" {
-			counts[own.Bm25Count] = searchSetStatementName(set, "bm25Count")
+		if counts[own.bm25Count] == "" {
+			counts[own.bm25Count] = searchSetStatementName(set, "bm25Count")
 		}
 	}
 	if len(counts) != sets-1 || counts[""] != "" {
@@ -794,11 +820,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
-	direct := func(parameters searchroutes.SearchParameters) func(*testing.T) displaymodel.SearchResponse {
+	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
-			response, err := served.runSearch(withHeldViewer(context.Background(), parameters.Viewer), directSearchOrigin(), parameters)
+			response, err := served.runSearch(withHeldViewer(context.Background(), parameters.viewer), directSearchOrigin(), parameters)
 			served.detached.Wait()
 			if err != nil {
 				t.Fatalf("run the search %+v: %v", parameters, err)
@@ -813,41 +839,41 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		read      string
 		degraded  bool
 	}
-	every := searchroutes.SearchKinds(0).Statements()
-	wide, narrow := every.Bm25Read[searchroutes.SearchBM25Wide], every.Bm25Read[searchroutes.SearchBM25Narrow]
+	every := searchKinds(0).statements()
+	wide, narrow := every.bm25Read[searchBM25Wide], every.bm25Read[searchBM25Narrow]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.Keyword, wide, false},
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"keyword, degraded because no embedder answered", over("/api/v1/search",
-			url.Values{"q": {degradedQuery}}), every.Keyword, wide, true},
+			url.Values{"q": {degradedQuery}}), every.keyword, wide, true},
 		{"meaning, every project", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}}), every.MeaningEvery, wide, false},
+			url.Values{"q": {"lighthouse"}}), every.meaningEvery, wide, false},
 		{"meaning, one project with the fill done", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.MeaningScoped, narrow, false},
+			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.MeaningJoined, narrow, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, narrow, false},
 		{"keyword, any word", over("/api/v1/search/results",
-			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.Keyword, wide, false},
+			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"meaning, any word", over("/api/v1/search",
-			url.Values{"q": {anyWordQuery}}), every.MeaningEvery, wide, false},
+			url.Values{"q": {anyWordQuery}}), every.meaningEvery, wide, false},
 	}
-	for set := range searchroutes.SearchKinds(sets) {
-		own := set.Statements()
-		wide, narrow := own.Bm25Read[searchroutes.SearchBM25Wide], own.Bm25Read[searchroutes.SearchBM25Narrow]
-		if set == searchroutes.SearchNoKind {
-			every := searchroutes.SearchParameters{Text: "lighthouse", Kinds: set, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
+	for set := range searchKinds(sets) {
+		own := set.statements()
+		wide, narrow := own.bm25Read[searchBM25Wide], own.bm25Read[searchBM25Narrow]
+		if set == searchNoKind {
+			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
-			keywords.KeywordsOnly, scoped.Project, joined.Author = true, "BOUND", "alice"
+			keywords.keywordsOnly, scoped.project, joined.author = true, "BOUND", "alice"
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
-				searchShape{name + ", keyword, keywords only", direct(keywords), own.Keyword, wide, false},
-				searchShape{name + ", meaning, every project", direct(every), own.MeaningEvery, wide, false},
-				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.MeaningScoped, narrow, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.MeaningJoined, narrow, false},
+				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, wide, false},
+				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, wide, false},
+				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, narrow, false},
 			)
 			continue
 		}
-		kinds := sqltest.SearchKindsAsked(set)
+		kinds := searchKindsAsked(set)
 		query := func(more url.Values) url.Values {
 			more["q"], more["kind"] = []string{"lighthouse"}, kinds
 			return more
@@ -855,13 +881,13 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		name := fmt.Sprintf("set %d, kind %s", set, strings.Join(kinds, " and "))
 		shapes = append(shapes,
 			searchShape{name + ", keyword, keywords only",
-				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.Keyword, wide, false},
+				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, wide, false},
 			searchShape{name + ", meaning, every project",
-				over("/api/v1/search", query(url.Values{})), own.MeaningEvery, wide, false},
+				over("/api/v1/search", query(url.Values{})), own.meaningEvery, wide, false},
 			searchShape{name + ", meaning, one project with the fill done",
-				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.MeaningScoped, narrow, false},
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.MeaningJoined, narrow, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, narrow, false},
 		)
 	}
 
@@ -894,7 +920,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					}
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchroutes.SearchClientConnectionCheck); why != "" {
+				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					covered[name] = true
@@ -915,11 +941,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 		})
 	}
-	for set := range searchroutes.SearchKinds(sets) {
-		for _, field := range sqltest.StatementFields(set.Statements()) {
-			if name := texts[field.Text]; !covered[name] {
+	for set := range searchKinds(sets) {
+		for _, field := range set.statements().fields() {
+			if name := texts[field.text]; !covered[name] {
 				t.Errorf("%s (%s) ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound",
-					searchSetStatementName(set, field.Name), name)
+					searchSetStatementName(set, field.name), name)
 			}
 		}
 	}
@@ -984,8 +1010,8 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	}
 	cut := databaseCut(t, database)
 	atCut := asof.WithCut(context.Background(), cut)
-	cutSearch := searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer,
-		Versions: &store.TextVersions{Cut: cut.Time()}}
+	cutSearch := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+		versions: &store.TextVersions{Cut: cut.Time()}}
 	served := directServer(deps)
 	for _, scan := range []struct {
 		name  string
@@ -1053,9 +1079,9 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
 	embedder := refusingQueryEmbedder{
-		FakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-			issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-			sqltest.SearchAtCutQuery:        sqltest.QueryVector(),
+		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{
+			issueEmbeddingText(title, spec): angledVector(0.9, 2),
+			searchAtCutQuery:                queryVector(),
 		}},
 		refused: "quillmotor",
 	}
@@ -1065,7 +1091,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
-	sqltest.FillTextVersionsPast(t, database, cut)
+	fillTextVersionsPast(t, database, cut)
 
 	for _, search := range []struct {
 		name, path, query string
@@ -1075,10 +1101,10 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 		{"keyword, keywords only, kind issue", "/api/v1/search/results", "q=quillmotor&keywords_only=true&kind=issue", false, false},
 		{"keyword, keywords only, reading whole for its author", "/api/v1/search/results", "q=quillmotor&keywords_only=true&author=alice", false, false},
 		{"keyword, degraded because no embedder answered", "/api/v1/search", "q=quillmotor", false, true},
-		{"meaning", "/api/v1/search", "q=" + sqltest.SearchAtCutQuery, true, false},
-		{"meaning, kind issue", "/api/v1/search", "q=" + sqltest.SearchAtCutQuery + "&kind=issue", true, false},
-		{"meaning, reading whole for its author", "/api/v1/search/results", "q=" + sqltest.SearchAtCutQuery + "&author=alice", true, false},
-		{"meaning, naming the project", "/api/v1/search", "q=" + sqltest.SearchAtCutQuery + "&project=CUTBOUND", true, false},
+		{"meaning", "/api/v1/search", "q=" + searchAtCutQuery, true, false},
+		{"meaning, kind issue", "/api/v1/search", "q=" + searchAtCutQuery + "&kind=issue", true, false},
+		{"meaning, reading whole for its author", "/api/v1/search/results", "q=" + searchAtCutQuery + "&author=alice", true, false},
+		{"meaning, naming the project", "/api/v1/search", "q=" + searchAtCutQuery + "&project=CUTBOUND", true, false},
 	} {
 		t.Run(search.name, func(t *testing.T) {
 			query := search.query + "&" + url.Values{asOfParameter: {cut.String()}}.Encode()
@@ -1200,7 +1226,7 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 	comment := w.comment(t, "The marigold bed needs water.")
 	cut := w.cut(t)
 	w.fill(t, cut)
-	keywordAtTheCut, err := asof.Bind(searchroutes.SearchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, searchroutes.SearchKinds(0)), cut)
+	keywordAtTheCut, err := asof.Bind(searchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
@@ -1459,9 +1485,9 @@ type hedgeWorld struct {
 func newHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
 	t.Helper()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		hedgeQuery:                      sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		hedgeQuery:                      queryVector(),
 	}}
 	trace := &statementTrace{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, searchHedgeAfter: hedgeAfter})
@@ -1471,8 +1497,8 @@ func newHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
 }
 
 func hedgeStatements() (meaning, keyword string) {
-	statements := searchroutes.SearchKinds(0).Statements()
-	return statements.MeaningEvery, statements.Keyword
+	statements := searchKinds(0).statements()
+	return statements.meaningEvery, statements.keyword
 }
 
 func (w *hedgeWorld) search(ctx context.Context) <-chan *httptest.ResponseRecorder {
@@ -1753,11 +1779,11 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	cut := w.cut(t)
 	w.fill(t, cut)
 	versions := store.TextVersions{Cut: cut.Time()}
-	keywordAtTheCut, err := asof.Bind(searchroutes.SearchAsOfQuery(versions, true, searchroutes.SearchKinds(0)), cut)
+	keywordAtTheCut, err := asof.Bind(searchAsOfQuery(versions, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchroutes.SearchKinds(0)), cut)
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}

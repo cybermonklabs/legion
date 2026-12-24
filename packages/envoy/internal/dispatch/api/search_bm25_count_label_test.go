@@ -6,30 +6,28 @@ import (
 	"strings"
 	"testing"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func withoutCountLabel(t *testing.T, count string, scope searchroutes.SearchProjectScope) string {
+func withoutCountLabel(t *testing.T, count string, scope searchProjectScope) string {
 	t.Helper()
-	label := searchroutes.SearchBM25Label(scope) + " and "
+	label := searchBM25Label(scope) + " and "
 	if labels := strings.Count(count, label); labels != 1 {
 		t.Fatalf("the count tests the project label %d times, want once:\n%s", labels, count)
 	}
 	return strings.Replace(count, label, "", 1)
 }
 
-func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters, meaning bool,
+func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool,
 	read searchBM25Read, unlabel bool) statementAnswer {
 	t.Helper()
-	scope := parameters.ProjectScope()
+	scope := parameters.projectScope()
 	page := presentPageStatement(parameters, meaning)
-	count := parameters.Bm25Count()
-	labels := strings.Count(page, searchroutes.SearchBM25Label(scope)+" and ")
+	count := parameters.bm25Count()
+	labels := strings.Count(page, searchBM25Label(scope)+" and ")
 	if count == "" {
-		if labels != 1 || !strings.Contains(countedCTE(t, page), searchroutes.SearchBM25Label(scope)) {
+		if labels != 1 || !strings.Contains(countedCTE(t, page), searchBM25Label(scope)) {
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
 		}
 		if unlabel {
@@ -74,8 +72,8 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 			{"meaning, every project", "orrery", "", nil, true},
 		} {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := searchroutes.SearchParameters{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchroutes.SearchDefaultLimit,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer, MissingIndexes: form.missing}
+				parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
+					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
 				text, path := bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
@@ -105,8 +103,8 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	}
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
-			parameters := searchroutes.SearchParameters{Text: "orrery", Project: "SCOPE", Limit: searchroutes.SearchDefaultLimit,
-				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer, MissingIndexes: form.missing}
+			parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
+				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
 			text, path := bm25ReadOf(t, database, parameters)
 			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
 			if !slices.Contains(read.ids, stale) {

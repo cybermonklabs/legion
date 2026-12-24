@@ -12,39 +12,46 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type routeAuth = apiroute.Auth
+type routeAuth string
 
 const (
-	authPublic  = apiroute.AuthPublic
-	authAny     = apiroute.AuthAny
-	authBearer  = apiroute.AuthBearer
-	authBrowser = apiroute.AuthBrowser
+	authPublic  routeAuth = "public"
+	authAny     routeAuth = "any"
+	authBearer  routeAuth = "bearer"
+	authBrowser routeAuth = "browser"
 )
 
-type writeScope = apiroute.WriteScope
+type writeScope string
 
 const (
-	scopeProject = apiroute.ScopeProject
+	scopeProject writeScope = "project"
 	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
 	//     credential past the session check (withinSessionScope).
-	scopeSession    = apiroute.ScopeSession
-	scopeDeployment = apiroute.ScopeDeployment
+	scopeSession    writeScope = "session"
+	scopeDeployment writeScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	scopeProjectInBody = apiroute.ScopeProjectInBody
+	scopeProjectInBody writeScope = "project-in-body"
 	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	scopeNoWrite = apiroute.ScopeNoWrite
+	scopeNoWrite writeScope = "no-write"
 )
 
-type idRoute apiroute.IDRoute
+type idRoute struct {
+	Kind            string
+	WithinIssue     bool
+	Blocks          bool
+	NotFound        apicode.Code
+	NotFoundMessage string
+	NoNotFound      bool
+	BlockNotFound   apicode.Code
+	Reason          string
+}
 
 func (route idRoute) resolves() bool { return route.Kind != "" || route.Blocks }
 
@@ -90,7 +97,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-type routeScopeSet = apiroute.ScopeSet
+type routeScopeSet []string
 
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
@@ -98,12 +105,19 @@ var (
 	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
-type scopeRule = apiroute.ScopeRule
+type scopeRule uint8
 
 const (
-	noScopeRule    = apiroute.NoScopeRule
-	controllerRule = apiroute.ControllerRule
+	noScopeRule scopeRule = iota
+	controllerRule
 )
+
+func (rule scopeRule) String() string {
+	if rule == controllerRule {
+		return "controller"
+	}
+	return ""
+}
 
 type routeDecl struct {
 	Method      string
@@ -303,7 +317,7 @@ func searchRefusalDescription() string {
 
 func searchOwnWindowBudgetDescription() string {
 	return fmt.Sprintf("Until comments and documents have vector indexes of their own, a meaning search of the present, the related-item check's included, finds them by their words only: it takes the comments and documents its keyword arms keep in keyword order, each kind apart, and ranks each whose windows the reader may see, with every earlier one's of its kind, fit within its kind's budget - %d document windows, %d comment windows - with the cosine of its own nearest window the reader may see, and its hit names that window's block (block_id); the first of a kind that does not fit, and every later one of the same kind, ranks on its words alone and names none, whatever the offset and limit are, so a document that does not fit stops no comment's term. A window over a block the reader may not see counts for nothing.",
-		searchroutes.SearchOwnWindowDocumentWindows, searchroutes.SearchOwnWindowCommentWindows)
+		searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows)
 }
 
 func searchDescription(declares string) string {

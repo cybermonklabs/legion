@@ -33,7 +33,7 @@ type projectDeliveryResponse struct {
 	Project    string                      `json:"project"`
 	Window     delivery.DeliveryWindowView `json:"window"`
 	ComputedAt time.Time                   `json:"computed_at"`
-	Telemetry  telemetry.TelemetryStatus   `json:"telemetry"`
+	Telemetry  telemetryStatus             `json:"telemetry"`
 	LeadTimes  []telemetry.LeadTime        `json:"lead_times" nullable:"false"`
 	CIRuns     []telemetry.CIRun           `json:"ci_runs" nullable:"false"`
 }
@@ -84,7 +84,7 @@ func (s *server) getProjectDelivery(w http.ResponseWriter, r *http.Request) {
 			s.logTelemetryReadFailure(r.Context(), "GET /api/v2/projects/{key}/delivery", key, readErr)
 		}
 	}
-	answer.Telemetry = telemetry.StatusOf(s.telemetry, readErr)
+	answer.Telemetry = telemetryStatusOf(s.telemetry, readErr)
 	answer.ComputedAt = s.clock().Now().UTC()
 	WriteJSON(w, http.StatusOK, answer)
 }

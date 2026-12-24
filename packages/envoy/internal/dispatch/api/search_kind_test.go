@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -83,9 +81,9 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 			if len(body.Results) != 1 || body.Results[0].Kind != kind || body.Results[0].ID != id {
 				t.Fatalf("results = %v, want the one %s %s", resultKinds(body.Results), kind, id)
 			}
-			if body.Total != 1 || body.Reachable != 1 || body.Limit != searchroutes.SearchDefaultLimit || body.Offset != 0 {
+			if body.Total != 1 || body.Reachable != 1 || body.Limit != searchDefaultLimit || body.Offset != 0 {
 				t.Fatalf("total=%d reachable=%d limit=%d offset=%d, want 1, 1, %d and 0",
-					body.Total, body.Reachable, body.Limit, body.Offset, searchroutes.SearchDefaultLimit)
+					body.Total, body.Reachable, body.Limit, body.Offset, searchDefaultLimit)
 			}
 		})
 	}
@@ -153,14 +151,14 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		"wibbleflorp":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		"wibbleflorp":                   queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "MEAN", title, spec)
 	messageID := searchIssueMessage(t, handler, issue.Key, "alice", "The rete turns freely again.")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+messageID, sqltest.AngledVector(0.9, 3))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+messageID, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
 
 	every := searchResponse(t, handler, "q=wibbleflorp")

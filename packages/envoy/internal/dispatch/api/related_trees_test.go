@@ -8,7 +8,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,7 +57,7 @@ func relatedTreesFixture(t *testing.T, asking, other string) (http.Handler, stri
 	t.Helper()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	var handler http.Handler
 	var database *store.Store

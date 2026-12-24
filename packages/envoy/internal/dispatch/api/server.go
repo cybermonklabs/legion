@@ -31,12 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversation"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/reviewresults"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -503,7 +497,7 @@ type Deps struct {
 	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
 	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a deployment with no ClickHouse or no read
 	// user, shows current state alone and says "telemetry not configured" where the numbers would be
-	// (telemetry.StatusOf).
+	// (telemetryStatusOf).
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
@@ -974,17 +968,10 @@ func (d *Deps) resultsGitHub() *githubapp.Client {
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
 type server struct {
-	deps                   Deps
-	searchRoutes           searchroutes.Service
-	inboxCounts            conversation.InboxCounts
-	ciVerification         reviewresults.CIVerification
-	attestations           issues.Attestations
-	projectPipeline        issues.ProjectPipeline
-	deliverySettingsRoutes execution.DeliverySettings
-	sessionLookup          execution.SessionLookup
-	goingRunEvents         *GoingRunEventSignal
-	agentReads             http.Handler
-	goingReaders           goingRunReaders
+	deps           Deps
+	goingRunEvents *GoingRunEventSignal
+	agentReads     http.Handler
+	goingReaders   goingRunReaders
 	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
 	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
 	telemetry *telemetry.Reader
@@ -1031,7 +1018,7 @@ type server struct {
 	commentLists *commentListCache
 	serverRouteState
 	serverSearchState
-	sourceMaps documents.SourceMaps
+	serverSourceMapsState
 	serverDeliveryState
 	serverCommentsState
 	serverEventState
@@ -1428,10 +1415,6 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // dials on a goroutine of its own, since a process has to be listening before another process
 // calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
-	return registerWithMapWalkLimit(mux, lifetime, deps, 0)
-}
-
-func registerWithMapWalkLimit(mux RouteMux, lifetime context.Context, deps Deps, issueMapWalkLimit int) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
@@ -1443,29 +1426,24 @@ func registerWithMapWalkLimit(mux RouteMux, lifetime context.Context, deps Deps,
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
-	s.bindSearchRoutes()
-	s.bindInboxCounts()
-	s.bindReviewResults()
-	s.bindIssueRoutes()
-	s.bindExecution()
 	s.goingRunEvents = deps.GoingRunEvents
 	if s.goingRunEvents == nil {
 		s.goingRunEvents = NewGoingRunEventSignal()
 	}
 	s.brokerTokenCheck = s.brokerTokenStillLive
-	s.issueMap = s.newIssueMap(issueMapWalkLimit)
+	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
 	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
-	s.bindDocuments()
+	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
-	s.searchPipeline = searchroutes.PipelineVersion(searchroutes.PipelineInputsOf(deps.BuildCommit, deps.Embedder))
+	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},

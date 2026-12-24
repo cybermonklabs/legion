@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -68,11 +67,11 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}
-			_, candidates := search(engine.Ranked, "true")
+			_, candidates := search(engine.ranked, "true")
 			for _, id := range c.excluded {
 				if !slices.Contains(candidates, id) {
 					t.Fatalf("q=%q ranks by %q, which answered %v without %s, so no condition of the query is what keeps it out",
-						c.q, engine.Ranked, candidates, names[id])
+						c.q, engine.ranked, candidates, names[id])
 				}
 			}
 		}
@@ -148,13 +147,13 @@ func TestAMeaningSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	reviewSpec, mergedSpec := orreryPull+" for review", orreryPull+" merged"
 	queries := []string{orreryPull, orreryPull + " -review"}
 	vectors := map[string][]float32{
-		issueEmbeddingText(reviewTitle, reviewSpec): sqltest.AngledVector(0.9, 2),
-		issueEmbeddingText(mergedTitle, mergedSpec): sqltest.AngledVector(0.85, 3),
+		issueEmbeddingText(reviewTitle, reviewSpec): angledVector(0.9, 2),
+		issueEmbeddingText(mergedTitle, mergedSpec): angledVector(0.85, 3),
 	}
 	for _, q := range queries {
-		vectors[q] = sqltest.QueryVector()
+		vectors[q] = queryVector()
 	}
-	embedder := &sqltest.FakeEmbedder{Vectors: vectors}
+	embedder := &fakeEmbedder{vectors: vectors}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	review := createInteractionIssue(t, handler, "RURLA", reviewTitle, reviewSpec)
 	merged := createInteractionIssue(t, handler, "RURLB", mergedTitle, mergedSpec)

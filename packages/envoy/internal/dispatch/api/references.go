@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -545,7 +544,7 @@ func answerQuestionMap(kind, id string, scope refs.ScopeMeta, mapMeta refs.Quest
 }
 
 func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (refs.ScopeMeta, refs.QuestionMapMeta) {
-	if mapMeta.ProjectKey == "" || access.ViewerReads(viewer, mapMeta.ProjectKey) {
+	if mapMeta.ProjectKey == "" || viewerReads(viewer, mapMeta.ProjectKey) {
 		return scope, mapMeta
 	}
 	if kind != "artifact" {

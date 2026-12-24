@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -198,7 +197,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
-		parameters := searchroutes.SearchParameters{Text: q, Project: project, Limit: searchroutes.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
+		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
 			return nil, err

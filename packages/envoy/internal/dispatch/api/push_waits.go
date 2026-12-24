@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversation"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -71,14 +70,14 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 	var waiting []WaitingPair
 	for rows.Next() {
 		var pair WaitingPair
-		var count conversation.InboxCountRow
+		var count inboxCountRow
 		if err := rows.Scan(&pair.AskID, &pair.Login, &pair.ProjectKey, &pair.IssueKey, &pair.IssueTitle,
 			&pair.DocumentSlug, &pair.DocumentName, &pair.Question, &pair.AsOf,
 			&count.WaitingOn, &count.SnoozedUntil); err != nil {
 			return nil, err
 		}
 		count.WaitingOnPerson = pair.Login
-		if count.WaitsOn(pair.Login, now) {
+		if count.waitsOn(pair.Login, now) {
 			waiting = append(waiting, pair)
 		}
 	}
@@ -95,7 +94,7 @@ func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now t
 	if err != nil {
 		return false, err
 	}
-	count := conversation.InboxCountRow{WaitingOnPerson: login}
+	count := inboxCountRow{WaitingOnPerson: login}
 	err = q.QueryRow(ctx, `with `+pushViewerScope+`
 		select `+inboxsql.WaitingOnExpression+`, sn.snoozed_until
 		`+inboxsql.AskReadFrom+`
@@ -105,5 +104,5 @@ func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now t
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && count.WaitsOn(login, now), err
+	return err == nil && count.waitsOn(login, now), err
 }

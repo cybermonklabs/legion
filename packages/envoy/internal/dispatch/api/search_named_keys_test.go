@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func TestNamedIssueLeadsSearchUnlessExcluded(t *testing.T) {
@@ -24,7 +23,7 @@ func TestNamedIssueLeadsSearchUnlessExcluded(t *testing.T) {
 			query.Set(asOfParameter, asOf)
 		}
 		got := searchResponse(t, w.handler, query.Encode())
-		if len(got.Results) < 2 || got.Results[0].ID != w.issue || got.Results[0].Rank < searchroutes.SearchOwnKeyLead || searchResultOf(got, "issue", citing) == nil {
+		if len(got.Results) < 2 || got.Results[0].ID != w.issue || got.Results[0].Rank < searchOwnKeyLead || searchResultOf(got, "issue", citing) == nil {
 			t.Fatalf("as_of=%q: named issue %s must lead and citing issue %s must also be found, got %+v", asOf, w.issue, citing, got.Results)
 		}
 		query.Set("q", w.issue+" -navigation")
@@ -83,7 +82,7 @@ func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 		{"linux 5 kernel", []string{}},
 		{"deploy 5 now", []string{}},
 	} {
-		if keys := searchKeysIn(searchroutes.ReadSearchQuery(c.query).Words); !slices.Equal(keys, c.keys) {
+		if keys := searchKeysIn(readSearchQuery(c.query).words); !slices.Equal(keys, c.keys) {
 			t.Errorf("%q names %q, want %q", c.query, keys, c.keys)
 		}
 	}

@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -405,7 +404,7 @@ func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 	for index := range 50 {
 		tooMany.Add("role", fmt.Sprintf("role-%d", index))
 	}
-	long := strings.Repeat("s", execution.KnownSessionIDMax+1)
+	long := strings.Repeat("s", knownSessionIDMax+1)
 	cases := []struct {
 		name, query, names string
 	}{

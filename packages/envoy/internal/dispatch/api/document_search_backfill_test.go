@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -106,11 +104,11 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 		t.Fatalf("analyze the filled database: %v", err)
 	}
 
-	weighted := searchroutes.SearchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchroutes.SearchFusedSQL, "", searchroutes.SearchSeenParam)
+	weighted := searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
 	for _, word := range []string{"zebra", "plateau", "quagga"} {
 		t.Run(word, func(t *testing.T) {
-			subject := searchroutes.SearchParameters{Text: word, Project: "FILL", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
-			arguments := searchroutes.SearchQueryArguments(ctx, subject)
+			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
+			arguments := searchQueryArguments(ctx, subject)
 			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
 			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
 			if !slices.Equal(got, want) {

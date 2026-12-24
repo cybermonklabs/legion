@@ -4,28 +4,27 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-type readWrites = apiroute.ReadWrites
+type readWrites int
 
 const (
-	readWritesUnset   = apiroute.ReadWritesUnset
-	readWritesNothing = apiroute.ReadWritesNothing
-	readWritesState   = apiroute.ReadWritesState
+	readWritesUnset readWrites = iota
+	readWritesNothing
+	readWritesState
 )
 
-type asOfKind = apiroute.AsOfKind
+type asOfKind int
 
 const (
-	asOfUnset   = apiroute.AsOfUnset
-	asOfAnswers = apiroute.AsOfAnswers
+	asOfUnset asOfKind = iota
+	asOfAnswers
 	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
-	asOfNoHistory = apiroute.AsOfNoHistory
+	asOfNoHistory
 	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
-	asOfCaller      = apiroute.AsOfCaller
-	asOfMemberReads = apiroute.AsOfMemberReads
+	asOfCaller
+	asOfMemberReads
 )
 
 const asOfCallerRow = "GET /api/v1/whoami"
@@ -51,7 +50,13 @@ func callerIntrospectionRoutes(name string) bool {
 	return false
 }
 
-type readEntry = apiroute.ReadEntry
+type readEntry struct {
+	Writes         readWrites
+	RefuseReadOnly bool
+	WriteNote      string
+	AsOf           asOfKind
+	AtACut         string
+}
 
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
@@ -173,7 +178,7 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 
 // Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
 
-var readNoHistory = apiroute.ReadNoHistory
+var readNoHistory = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
 
 func readNoHistoryNoted(note string) readEntry {
 	return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}

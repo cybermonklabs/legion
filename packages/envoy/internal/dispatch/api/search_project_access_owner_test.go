@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,7 +51,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 	})
 	cut := databaseCut(t, database)
 	versions := store.TextVersions{Cut: cut.Time()}
-	statement, err := asof.Bind(searchroutes.SearchAsOfQuery(versions, false, 0), cut)
+	statement, err := asof.Bind(searchAsOfQuery(versions, false, 0), cut)
 	if err != nil {
 		t.Fatalf("bind the historical search statement: %v", err)
 	}
@@ -70,7 +68,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		{"shared token", model.Actor{Credential: &model.Credential{}}, false},
 	}
 	for _, reader := range readers {
-		viewer := sqltest.EveryProjectViewer
+		viewer := everyProjectViewer
 		if reader.name != "server" {
 			var err error
 			viewer, err = access.Resolve(ctx, database.Pool, reader.actor)
@@ -78,8 +76,8 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 				t.Fatalf("resolve %s: %v", reader.name, err)
 			}
 		}
-		parameters := searchroutes.SearchParameters{Text: "zebraquill OR spare", Author: "alice", Limit: searchroutes.SearchMaxLimit, Who: reader.actor, Viewer: viewer}
-		answer := readStatementAnswer(t, ctx, database, statement, searchroutes.SearchQueryArguments(ctx, parameters), nil)
+		parameters := searchParameters{text: "zebraquill OR spare", author: "alice", limit: searchMaxLimit, who: reader.actor, viewer: viewer}
+		answer := readStatementAnswer(t, ctx, database, statement, searchQueryArguments(ctx, parameters), nil)
 		for _, item := range []string{"comment/" + comment, "ask/" + ask} {
 			if found := slices.Contains(answer.items, item); found != reader.want {
 				t.Errorf("%s reads %s at the cut: %t, want %t (items %v)", reader.name, item, found, reader.want, answer.items)

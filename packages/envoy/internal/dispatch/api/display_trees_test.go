@@ -13,7 +13,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -618,7 +617,7 @@ func TestASearchHitCarriesTheTreeOfItsSnippet(t *testing.T) {
 		if !strings.Contains(strings.ToLower(highlighted), "astrolabe") {
 			t.Errorf("hit %s highlights %q, want the matched word", result.ID, highlighted)
 		}
-		if strings.Contains(treeText(t, json.RawMessage(result.SnippetTree)), searchtest.MarkStart) {
+		if strings.Contains(treeText(t, json.RawMessage(result.SnippetTree)), markStart) {
 			t.Errorf("hit %s keeps a sentinel in its tree: %s", result.ID, result.SnippetTree)
 		}
 	}

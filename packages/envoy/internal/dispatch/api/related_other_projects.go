@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -15,18 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var relatedOtherProjectsSQL = `with ` + searchroutes.SearchMeaningCandidates("other_project", `
+var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project", `
   select k.id, k.issue_key,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
          coalesce(k.artifact_id, k.block_artifact_id, `+store.CastableUUID(`k.anchor->>'artifact_id'`)+`) as artifact_id,
-         `+searchroutes.AskBlockNodeSQL+` as block_id,
+         `+askBlockNodeSQL+` as block_id,
          i.title as issue_title, i.status as issue_status,
          coalesce(i.project_key, a.project_key) as project,
          a.slug as owner_slug, a.name as owner_name,
          e.id as window_id,
          e.embedding <=> $1::vector as distance
     from embeddings e
-    join asks k on k.id = `+searchroutes.WindowItemUUID+`
+    join asks k on k.id = `+windowItemUUID+`
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
@@ -34,9 +33,9 @@ var relatedOtherProjectsSQL = `with ` + searchroutes.SearchMeaningCandidates("ot
      and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
-     and `+searchroutes.SearchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
-     and `+searchroutes.SearchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
-	"e.embedding <=> $1::vector", fmt.Sprint(searchroutes.SearchWindowCandidates)) + `best as (
+     and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
+     and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
+	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
   select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
    where 1 - distance >= $4
    order by other_project_candidates.id, r desc, window_id
@@ -51,7 +50,7 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 `
 
 func relatedOtherProjectsArguments(vector []float32, project, identity string, viewer model.Viewer) []any {
-	return []any{embed.Literal(vector), project, identity, searchroutes.SearchMeaningFloor, contracts.SearchKindDepth,
+	return []any{embed.Literal(vector), project, identity, searchMeaningFloor, contracts.SearchKindDepth,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 }
 
@@ -118,7 +117,7 @@ func (s *server) relatedOtherProjects(
 		if slug != nil {
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: deref(name)}
 		}
-		result.Href = searchroutes.Href(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, nil, "")
+		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, nil, "")
 		results = append(results, result)
 	}
 	if err := rows.Err(); err != nil {

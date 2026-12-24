@@ -8,11 +8,10 @@ import (
 	"testing"
 	"time"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var searchKeywordLegsSQL = searchroutes.KeywordLegs(searchroutes.SearchKeywordRank)
+var searchKeywordLegsSQL = searchKeywordLegs(searchKeywordRank)
 
 func searchSplitLiteral(t *testing.T, value any, vector string) string {
 	t.Helper()

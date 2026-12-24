@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
@@ -33,7 +32,7 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 	fail()
 	first := journalEntry(t, handler, staging, 5, before, databaseClock(t, db))
 	refused, failed := entryTime(t, first, "refused_at", before, databaseClock(t, db)), entryTime(t, first, "failure_posted_at", before, databaseClock(t, db))
-	sqltest.AwaitDatabasePast(t, db, failed)
+	awaitDatabasePast(t, db, failed)
 	refuse()
 	fail()
 	again := journalEntry(t, handler, staging, 5, before, databaseClock(t, db))

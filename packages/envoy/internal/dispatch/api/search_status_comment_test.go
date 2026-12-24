@@ -9,8 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -19,7 +17,7 @@ import (
 func TestStatusCommentSearchAtACutUsesVisibleText(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
-	rig.database.TextVersionsReachMargin = sqltest.AsOfReachMargin
+	rig.database.TextVersionsReachMargin = asOfReachMargin
 	parent := rig.issue(t, brokerTestProject, "Parent of a past change", nil)
 	hidden := rig.issue(t, privateTestProject, "Child of a past change", nil)
 	visible := rig.issue(t, brokerTestProject, "Visible child of a past change", nil)
@@ -30,7 +28,7 @@ func TestStatusCommentSearchAtACutUsesVisibleText(t *testing.T) {
 	awaitBackgroundWrites(t, rig.served)
 	safeHorizon(t, rig.served)
 	cut := databaseCut(t, rig.database)
-	sqltest.FillTextVersionsPast(t, rig.database, cut)
+	fillTextVersionsPast(t, rig.database, cut)
 	if _, err := rig.database.Pool.Exec(t.Context(), `update comments set body = 'Replacement wording' where id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
@@ -124,12 +122,12 @@ func TestSearchStatusCommentSQLMatchesSharedProjection(t *testing.T) {
 		"Dispatch's parent status rule (R24): HIDDEN-2",
 		"Dispatch's parent status rule (R24): TEST-2, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.",
 	} {
-		for _, viewer := range []model.Viewer{{Sees: []string{"TEST"}}, sqltest.EveryProjectViewer} {
+		for _, viewer := range []model.Viewer{{Sees: []string{"TEST"}}, everyProjectViewer} {
 			want, _ := contracts.RedactDispatchStatusComment(body, func(project string) bool {
 				return viewer.All || project == "TEST"
 			})
 			var got string
-			err := database.Pool.QueryRow(t.Context(), `select `+searchroutes.SearchStatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
+			err := database.Pool.QueryRow(t.Context(), `select `+searchStatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
 				body, parentStatusRuleActor, access.VisibilityArgument(viewer)).Scan(&got)
 			if err != nil {
 				t.Fatal(err)
@@ -151,17 +149,17 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 	rig.makePrivate(t)
 	drainSearchItems(t, t.Context(), rig.database)
 	kinds, _ := parseSearchKinds([]string{"comment"})
-	parameters := searchroutes.SearchParameters{
-		Project: brokerTestProject, Kinds: kinds, Limit: searchroutes.SearchDefaultLimit,
-		Who: model.Actor{Kind: "user", ID: brokerTestPerson}, Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}},
+	parameters := searchParameters{
+		project: brokerTestProject, kinds: kinds, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: brokerTestPerson}, viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}},
 	}
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
 			p := parameters
-			p.MissingIndexes = form.missing
+			p.missingIndexes = form.missing
 			for _, term := range []string{"moved", "issue", "moved -triage", "triage"} {
-				p.Text = term
-				response, err := rig.served.runKeywordSearch(withHeldViewer(t.Context(), p.Viewer), p, searchStatementBound)
+				p.text = term
+				response, err := rig.served.runKeywordSearch(withHeldViewer(t.Context(), p.viewer), p, searchStatementBound)
 				if err != nil {
 					t.Fatalf("search for %q: %v", term, err)
 				}
@@ -200,7 +198,7 @@ func TestStatusCommentSearchHasAnIndexForGeneratedCandidates(t *testing.T) {
 		var raw []byte
 		if err := tx.QueryRow(ctx, `explain (format json)
 			select c.id, c.body from public.comments c
-			where `+extra+searchroutes.SearchStatusCommentAuthorSQL("c.author")).Scan(&raw); err != nil {
+			where `+extra+searchStatusCommentAuthorSQL("c.author")).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		found := false

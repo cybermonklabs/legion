@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -22,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"(newSearchTrace, searchResultsV2), and its took_ms is the time that read's search took " +
 				"(runKeywordSearch, runMeaningSearch).",
 		},
-		List: listBounds{Default: searchroutes.SearchDefaultLimit, Max: searchroutes.SearchMaxLimit},
+		List: listBounds{Default: searchDefaultLimit, Max: searchMaxLimit},
 		Refusals: listRefusals(queryProjectMalformedRefusal, numberProjectMalformedRefusal, issueStatusInvalidRefusal,
 			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal, searchItemsNotFilledRefusal),
 	}

@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func sqlstateSiteError(code string) error {
@@ -51,7 +49,7 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 		err  error
 		wrap error
 	}{
-		{"statement timeout", live, canceled, searchroutes.ErrSearchTimedOut},
+		{"statement timeout", live, canceled, errSearchTimedOut},
 		{"query canceled after caller left", ended, canceled, context.Canceled},
 		{"context error", ended, context.Canceled, nil},
 		{"different code", live, sqlstateSiteError(pgerrcode.UniqueViolation), nil},
@@ -67,7 +65,7 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 			if !errors.Is(got, tt.wrap) || !errors.Is(got, tt.err) || !errors.Is(got, pgErr) {
 				t.Errorf("searchFailed = %v, want it to wrap %v and keep the original error and PgError", got, tt.wrap)
 			}
-			if errors.Is(got, searchroutes.ErrSearchTimedOut) == errors.Is(got, context.Canceled) {
+			if errors.Is(got, errSearchTimedOut) == errors.Is(got, context.Canceled) {
 				t.Errorf("searchFailed = %v, classified as both a timeout and a caller that left", got)
 			}
 		})

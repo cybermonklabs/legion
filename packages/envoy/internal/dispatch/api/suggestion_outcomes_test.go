@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -72,7 +71,7 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 	`, source, target, actor.Kind, actor.ID).Scan(&recorded); err != nil {
 		t.Fatalf("seed the issue suggestion: %v", err)
 	}
-	sqltest.AwaitDatabasePast(t, database, recorded)
+	awaitDatabasePast(t, database, recorded)
 }
 
 func sweepSuggestionOutcomes(t *testing.T, srv *server) error {
@@ -329,7 +328,7 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 	if err := recording.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
 		t.Fatalf("read the suggestion's transaction's start: %v", err)
 	}
-	sqltest.AwaitDatabasePast(t, database, began)
+	awaitDatabasePast(t, database, began)
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {

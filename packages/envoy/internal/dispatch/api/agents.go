@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -381,10 +380,10 @@ func checkAgentStatesQuery(query agentStatesQuery) error {
 			switch {
 			case value == "":
 				return errorf(apicode.InvalidQuery, "%s holds an empty value", parameter.key)
-			case len(value) > execution.KnownSessionIDMax:
+			case len(value) > knownSessionIDMax:
 				return errorf(apicode.InvalidQuery,
 					"%s names a value of %d bytes, and no reference in text names one longer than %d",
-					parameter.key, len(value), execution.KnownSessionIDMax)
+					parameter.key, len(value), knownSessionIDMax)
 			}
 		}
 	}

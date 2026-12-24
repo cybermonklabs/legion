@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -155,7 +153,7 @@ func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *tes
 			t.Parallel()
 			options := testServerOptions{}
 			const fogTitle, fogSpec = "Fog horn calibration", "Routine upkeep notes."
-			embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{q: sqltest.QueryVector(), issueEmbeddingText(fogTitle, fogSpec): sqltest.AngledVector(0.8, 4)}}
+			embedder := &fakeEmbedder{vectors: map[string][]float32{q: queryVector(), issueEmbeddingText(fogTitle, fogSpec): angledVector(0.8, 4)}}
 			if row.meaning {
 				options.embedder = embedder
 			}
@@ -164,7 +162,7 @@ func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *tes
 			var meaningOnly string
 			if row.meaning {
 				meaningOnly = createSearchIssue(t, w.handler, "FALL", fogTitle, fogSpec)
-				embedWindowsAs(t, w.database, embedder, "comment_block", "comment/"+w.near, sqltest.AngledVector(0.9, 3))
+				embedWindowsAs(t, w.database, embedder, "comment_block", "comment/"+w.near, angledVector(0.9, 3))
 				processAllPending(t, w.database, embedder)
 			} else {
 				query.Set("keywords_only", "true")
@@ -271,10 +269,10 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
-	ctx := withSearchTrace(t.Context(), &searchroutes.SearchTrace{Id: recordID})
+	ctx := withSearchTrace(t.Context(), &searchTrace{id: recordID})
 	createSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	drainSearchItems(t, ctx, w.database)
-	parameters := searchroutes.SearchParameters{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
+	parameters := searchParameters{text: fallbackParagraph(fallbackAbsentPhrase), limit: searchDefaultLimit, viewer: everyProjectViewer}
 	for _, row := range []struct {
 		name      string
 		bound     time.Duration
@@ -307,12 +305,12 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 				t.Fatalf("run the capped count after the read: %v", err)
 			}
-			rows, err := tx.Query(ctx, parameters.Kinds.Statements().Keyword, searchBM25StatementArguments(searchroutes.SearchQueryArguments(ctx, parameters), read)...)
+			rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
 			if err != nil {
 				t.Fatalf("run the page statement after the read: %v", err)
 			}
 			defer rows.Close()
-			body, err := searchroutes.ScanRows(rows, parameters.Text, parameters.Limit, parameters.Offset, false)
+			body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
 			if err != nil {
 				t.Fatalf("read the page: %v", err)
 			}
@@ -373,7 +371,7 @@ func TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing(t *testi
 	w := newSearchAtCutWorld(t, "FALLCUT", "Harbour pilot roster", "The roster.")
 	held := w.comment(t, fallbackParagraph(fallbackHeldPhrase))
 	cut := w.cut(t)
-	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.fill(t, cut)
 
 	if found := w.searchAt(t, keywords(fallbackParagraph(fallbackHeldPhrase)), cut); found.hit("comment", held) == nil {

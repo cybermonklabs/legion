@@ -7,12 +7,13 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 )
 
-type routeVersions = apiroute.Versions
+type routeVersions int
 
-const onlyV2 = apiroute.OnlyV2
+const (
+	onlyV2 routeVersions = iota + 1
+)
 
 func versionPrefix(version apiVersion) string {
 	if version == apiV2 {
@@ -60,30 +61,38 @@ func testHookV2Pattern(pattern string) string {
 	return "/api/v2/_test" + rest
 }
 
-type resourceKind = apiroute.ResourceKind
+type resourceKind string
 
 const (
-	kindCollection  = apiroute.KindCollection
-	kindLog         = apiroute.KindLog
-	kindItem        = apiroute.KindItem
-	kindSingleton   = apiroute.KindSingleton
-	kindState       = apiroute.KindState
-	kindReport      = apiroute.KindReport
-	kindComputation = apiroute.KindComputation
-	kindBytes       = apiroute.KindBytes
-	kindStream      = apiroute.KindStream
+	kindCollection  resourceKind = "collection"
+	kindLog         resourceKind = "log"
+	kindItem        resourceKind = "item"
+	kindSingleton   resourceKind = "singleton"
+	kindState       resourceKind = "state"
+	kindReport      resourceKind = "report"
+	kindComputation resourceKind = "computation"
+	kindBytes       resourceKind = "bytes"
+	kindStream      resourceKind = "stream"
 )
 
-type positionType = apiroute.PositionType
+type positionType string
 
 const (
-	positionInteger   = apiroute.PositionInteger
-	positionTimeAndID = apiroute.PositionTimeAndID
+	positionInteger   positionType = "integer"
+	positionTimeAndID positionType = "time,id"
 )
 
-type positionField = apiroute.PositionField
+type positionField struct {
+	Field string
+	Type  positionType
+}
 
-type listBounds apiroute.ListBounds
+type listBounds struct {
+	Default int
+	Max     int
+	Whole   bool
+	Counts  bool
+}
 
 func (bounds listBounds) limits() (least, fallback, most int) {
 	least, fallback, most = 1, bounds.Default, bounds.Max
@@ -96,18 +105,26 @@ func (bounds listBounds) limits() (least, fallback, most int) {
 	return least, fallback, most
 }
 
-type bodyKind = apiroute.BodyKind
+type bodyKind int
 
 const (
-	bodyNone       = apiroute.BodyNone
-	bodyJSON       = apiroute.BodyJSON
-	bodyUpload     = apiroute.BodyUpload
-	bodyStateUnion = apiroute.BodyStateUnion
-	bodyKindUnion  = apiroute.BodyKindUnion
-	bodyBytes      = apiroute.BodyBytes
+	bodyNone bodyKind = iota
+	bodyJSON
+	bodyUpload
+	bodyStateUnion
+	bodyKindUnion
+	bodyBytes
 )
 
-type requestBody = apiroute.RequestBody
+type requestBody struct {
+	Kind        bodyKind
+	Type        any
+	Arms        map[string]any
+	Optional    bool
+	Opaque      string
+	TextChecked bool
+	Sensitive   bool
+}
 
 type routeBodyLimit struct {
 	Bytes    int64
@@ -122,31 +139,41 @@ var (
 	fileRoundTripBodyLimit     = routeBodyLimit{fileRoundTripLimit, errFileRoundTripTooLarge}
 )
 
-type requestPart = apiroute.RequestPart
+type requestPart string
 
 const (
-	partBody  = apiroute.PartBody
-	partPath  = apiroute.PartPath
-	partQuery = apiroute.PartQuery
+	partBody  requestPart = "body"
+	partPath  requestPart = "path"
+	partQuery requestPart = "query"
 )
 
-type authorityWhere = apiroute.AuthorityWhere
-type authorityRule = apiroute.AuthorityRule
+type authorityWhere struct {
+	In   requestPart
+	Name string
+}
+
+type authorityRule struct {
+	Where       authorityWhere
+	Value       string
+	Absent      bool
+	Scopes      routeScopeSet
+	Alternative scopeRule
+}
 
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
-type projectPath = apiroute.ProjectPath
+type projectPath int
 
 const (
-	projectPathNone           = apiroute.ProjectPathNone
-	projectPathIssue          = apiroute.ProjectPathIssue
-	projectPathProject        = apiroute.ProjectPathProject
-	projectPathArtifact       = apiroute.ProjectPathArtifact
-	projectPathAsk            = apiroute.ProjectPathAsk
-	projectPathComment        = apiroute.ProjectPathComment
-	projectPathMessage        = apiroute.ProjectPathMessage
-	projectPathResult         = apiroute.ProjectPathResult
-	projectPathSession        = apiroute.ProjectPathSession
-	projectPathMarkedDocument = apiroute.ProjectPathMarkedDocument
+	projectPathNone projectPath = iota
+	projectPathIssue
+	projectPathProject
+	projectPathArtifact
+	projectPathAsk
+	projectPathComment
+	projectPathMessage
+	projectPathResult
+	projectPathSession
+	projectPathMarkedDocument
 )
 
 type documentOwnerKind int
@@ -217,33 +244,6 @@ type routeRow struct {
 	KeyedFor             func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret    bool
 	DocumentOwner        documentOwnerKind
-}
-
-// bindDomainRow brings a domain declaration into the existing catalogue. A
-// caller sets any assembly-only fields (for example, keyed replay) separately.
-func bindDomainRow(row apiroute.Row) routeRow {
-	return routeRow{
-		Method: row.Method, Pattern: row.Pattern, Auth: row.Auth, Sight: sightClass(row.Sight),
-		Description: row.Description, Handler: row.Handler, VariesOnAsks: row.VariesOnAsks,
-		Versions: row.Versions, OfINFRA979: row.OfINFRA979,
-		Resource: row.Resource, Kind: row.Kind, Key: row.Key, TimeFields: row.TimeFields,
-		Position: row.Position, CrossProject: row.CrossProject,
-		Query: row.Query, Body: row.Body, Shape: routeShape(row.Shape), Refusals: row.Refusals,
-		List:        listBounds(row.List),
-		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative,
-		Authorities: row.Authorities, CreatesCredential: row.CreatesCredential,
-		CreatesCredentialStates: row.CreatesCredentialStates, Scope: row.Scope, ProjectOf: row.ProjectOf,
-		AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, SessionPath: row.SessionPath,
-		IDs: (*idRoute)(row.IDs), Read: row.Read, CallerIntrospection: row.CallerIntrospection,
-		DelegationRead: row.DelegationRead, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
-		ProjectScopedCallers: row.ProjectScopedCallers,
-	}
-}
-
-func (s *server) writeRetryAfter(w http.ResponseWriter, r *http.Request, code apicode.Code, retryAfter int, message string) {
-	refusal := errorf(code, "%s", message)
-	refusal.retryAfter = retryAfter
-	s.writeHandlerError(w, r, refusal)
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {

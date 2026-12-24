@@ -18,8 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -195,14 +193,14 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 		search   string
 	}{
 		{"keywords only", nil, "keywords_only"},
-		{"meaning and keywords", &sqltest.FakeEmbedder{}, "meaning_and_keywords"},
+		{"meaning and keywords", &fakeEmbedder{}, "meaning_and_keywords"},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			t.Parallel()
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, directServer(deps),
-				relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+				relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot", viewer: fixedRelatedViewer(everyProjectViewer)})
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -213,7 +211,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 }
 
-func meaningServer(t *testing.T, embedder *sqltest.FakeEmbedder) (http.Handler, *store.Store, *server) {
+func meaningServer(t *testing.T, embedder *fakeEmbedder) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	return handler, database, directServer(deps)
@@ -249,7 +247,7 @@ func onHeldClock(srv *server) *server {
 const binaryDeadlineMargin = 30 * time.Second
 
 type heldQueryEmbedder struct {
-	*sqltest.FakeEmbedder
+	*fakeEmbedder
 	called chan context.Context
 }
 
@@ -265,16 +263,16 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	t.Parallel()
 	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
 	const text = "Archive snapshots finish late"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		text:                            sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		text:                            queryVector(),
 	}}
 	handler, database, srv := meaningServer(t, embedder)
 	createSuggestionProject(t, handler, "MEAN")
 	key := createSearchIssue(t, handler, "MEAN", title, spec)
 	processAllPending(t, database, embedder)
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MEAN", text: text, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MEAN", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -303,9 +301,9 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 		words[index] = fmt.Sprintf("zymur%cvex", 'a'+index)
 	}
 	text := "Archive snapshots finish late " + strings.Join(words, " ")
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		text:                            sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		text:                            queryVector(),
 	}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	srv := directServer(deps)
@@ -314,7 +312,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	vectors := make([][]float32, len(words))
 	for index, word := range words {
 		titles[index] = fmt.Sprintf("Filler %d holding %s", index, word)
-		vectors[index] = sqltest.DefaultVector()
+		vectors[index] = defaultVector()
 	}
 	crowd := seedRelatedTitles(t, database, "CROWD", titles)
 	seedRelatedVectors(t, database, embedder, crowd, vectors)
@@ -322,7 +320,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	refreshTermStats(t, database, "CROWD")
 	processAllPending(t, database, embedder)
 
-	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if crowded.Outcome != "found" || crowded.Search != "keywords_only" || len(crowded.Related) != suggestionRelatedCount {
 		t.Fatalf("the keyword-only check = %+v, want %d items found by keywords only", crowded, suggestionRelatedCount)
 	}
@@ -333,7 +331,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 		}
 	}
 
-	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -352,7 +350,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	t.Parallel()
 	const text = "Archive snapshots finish late"
 	const keeperTitle = "Our own nightly backup cousin"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{text: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{text: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	deps.Embedder = embedder
 	srv := directServer(deps)
@@ -361,7 +359,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	keys := seedRelatedTitles(t, database, "MWIN", append(titles, keeperTitle))
 	seedRelatedVectors(t, database, embedder, keys, append(vectors, relatedArcVector(0.8)))
 	excluded, keeper := keys[:len(titles)], keys[len(titles)]
-	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if crowded.Outcome != relatedFound || crowded.Search != relatedMeaningAndKeywords ||
 		crowded.SearchNote != "" || len(crowded.Related) != suggestionRelatedCount {
 		t.Fatalf("the check with nothing excluded = %+v, want %d nearer issues found by meaning and keywords: an empty keyword fallback would prove nothing about the meaning window", crowded, suggestionRelatedCount)
@@ -369,7 +367,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	if owners := relatedOwnerKeys(crowded.Related); slices.Contains(owners, keeper) {
 		t.Fatalf("related owners with nothing excluded = %v, want %s behind the %d nearer issues", owners, keeper, len(excluded))
 	}
-	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text, excludeIssues: excluded, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "MWIN", text: text, excludeIssues: excluded, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -381,12 +379,12 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 // A failing embedder leaves the check its keyword search, and the result says so and why.
 func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Err: errors.New("model service throttled")}
+	embedder := &fakeEmbedder{err: errors.New("model service throttled")}
 	handler, _, srv := meaningServer(t, embedder)
 	createSuggestionProject(t, handler, "MFAIL")
 	key := createSearchIssue(t, handler, "MFAIL", "Nightly backups overrun their window", "")
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MFAIL", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MFAIL", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
 		suggestions.SearchNote != "the text could not be embedded for meaning search" {
 		t.Fatalf("suggestions = %+v, want found by keywords only, the embedding having failed", suggestions)
@@ -404,7 +402,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	createSuggestionProject(t, handler, "MSLOW")
 	key := createSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
 	srv := directServer(deps)
-	embedder := &heldQueryEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{}, called: make(chan context.Context, 1)}
+	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, 1)}
 	srv.deps.Embedder = embedder
 	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
@@ -413,12 +411,12 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := fakeClockEpoch.Add(-time.Second)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answer, _ := srv.runRelatedCheck(withHeldViewer(request, sqltest.EveryProjectViewer), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)}, started)
+		answer, _ := srv.runRelatedCheck(withHeldViewer(request, everyProjectViewer), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
 	meaningEnd := started.Add(relatedMeaningAllowance)
-	embedEnd := fakeClockEpoch.Add(searchroutes.SearchEmbedTimeout)
+	embedEnd := fakeClockEpoch.Add(searchEmbedTimeout)
 	defer clk.Set(embedEnd)
 	clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
 	clk.Set(meaningEnd.Add(-time.Nanosecond))
@@ -460,7 +458,7 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, sqltest.EveryProjectViewer), input) }()
+	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input) }()
 	return answered
 }
 
@@ -469,7 +467,7 @@ func awaitRelatedCheck(t *testing.T, srv *server, input relatedInput) *displaymo
 	return testwait.Receive(t, "the related check to answer", checkOnTheSide(srv, t.Context(), input))
 }
 
-func relatedArcVector(angle float64) []float32 { return sqltest.AngledVector(math.Cos(angle), 1) }
+func relatedArcVector(angle float64) []float32 { return angledVector(math.Cos(angle), 1) }
 
 func relatedVectorCrowd(count int) ([]string, [][]float32) {
 	titles := make([]string, count)
@@ -496,7 +494,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	t.Parallel()
 	const text = "Find what this is about"
 	const nearer = 60
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{text: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{text: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "CROWD")
 	createSuggestionProject(t, handler, "MINE")
@@ -515,7 +513,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	indexDeps.Store = indexStore
 	indexDeps.Embedder = embedder
 
-	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want the meaning search to have answered", suggestions)
 	}
@@ -548,7 +546,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{
-		project: "STUCK", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer),
+		project: "STUCK", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -597,7 +595,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
 	answered := checkOnTheSide(srv, request, relatedInput{
-		project: "GONE", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer),
+		project: "GONE", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -773,7 +771,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 		t.Fatalf("lock asks: %v", err)
 	}
 	suggestions := expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
-		project: "MIGR", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer),
+		project: "MIGR", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -872,7 +870,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	}()
 
 	expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
-		project: "SHUT", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer),
+		project: "SHUT", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
@@ -910,7 +908,7 @@ func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 	createSearchIssue(t, handler, "BLANK", "Is it to be or not to be", "")
 	srv := directServer(deps)
 	for _, text := range []string{"   \n\t", "Is it to be or not to be?"} {
-		suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "BLANK", text: text, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+		suggestions := awaitRelatedCheck(t, srv, relatedInput{project: "BLANK", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 		if suggestions.Outcome != "not_made" || suggestions.Missing != "the text holds no word to search for" ||
 			suggestions.Related == nil || len(suggestions.Related) != 0 || suggestions.SearchQuery != "" {
 			t.Fatalf("check of %q = %+v, want not made for a blank text", text, suggestions)
@@ -1073,7 +1071,7 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 		t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "CLOSED", text: "Who pilots the airship?", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "CLOSED", text: "Who pilots the airship?", viewer: fixedRelatedViewer(everyProjectViewer)})
 	item := relatedAsk(t, suggestions, fixture.asks["closed"])
 	if item.Ask == nil || item.Ask.State != "resolved" {
 		t.Fatalf("ask state = %+v, want resolved", item.Ask)
@@ -1084,7 +1082,7 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 func TestRelatedCheckShowsAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "OPENASK")
-	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "OPENASK", text: "Should the balloon cross the fjord?", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := checkThroughJSON(t, fixture.srv, relatedInput{project: "OPENASK", text: "Should the balloon cross the fjord?", viewer: fixedRelatedViewer(everyProjectViewer)})
 	item := relatedAsk(t, suggestions, fixture.asks["open"])
 	if item.Ask == nil || item.Ask.State != "open" {
 		t.Fatalf("ask state = %+v, want open", item.Ask)
@@ -1146,7 +1144,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	createSuggestionProject(t, handler, "OWNER")
 	key := createSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
 
-	suggestions := awaitRelatedCheck(t, directServer(deps), relatedInput{project: "OWNER", text: "zymurgy ledger drift", viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+	suggestions := awaitRelatedCheck(t, directServer(deps), relatedInput{project: "OWNER", text: "zymurgy ledger drift", viewer: fixedRelatedViewer(everyProjectViewer)})
 	if keys := relatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
 		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
 	}
@@ -1254,13 +1252,13 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	const title = "Astrolabe drift spoils the mooring calibration"
 	const spec = "The astrolabe drifts during the quadrant sweep and the mooring calibration is spoiled."
 	const text = "Astrolabe drift during mooring"
-	handler, database, srv := meaningServer(t, &sqltest.FakeEmbedder{Vectors: map[string][]float32{}})
+	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
 	createSuggestionProject(t, handler, "OWNROW")
 	key := createSearchIssue(t, handler, "OWNROW", title, spec)
 	refreshTermStats(t, database, "OWNROW")
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "OWNROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)})
+		relatedInput{project: "OWNROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue found by its own words", suggestions)
 	}

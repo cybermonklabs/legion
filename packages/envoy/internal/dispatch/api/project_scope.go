@@ -310,7 +310,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if namesDocumentByID && private && !access.ViewerReads(viewer, belongsTo) {
+			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}

@@ -159,7 +159,7 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 				return
 			}
 			if slices.ContainsFunc(states, func(state string) bool {
-				return authorityHoldsFor(authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}, decoded)
+				return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
 			}) {
 				writeCredentialNeedsBrowser(w, r)
 				return

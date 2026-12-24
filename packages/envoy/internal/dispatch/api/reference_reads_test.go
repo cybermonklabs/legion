@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -261,10 +260,10 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	rig.settle(t)
 	cut := rig.cut(t)
-	sqltest.AwaitDatabasePast(t, rig.database, cut.Time())
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
-	sqltest.FillTextVersionsPast(t, rig.database, cut)
+	fillTextVersionsPast(t, rig.database, cut)
 	callers := rig.callers(t)
 	token := rig.cutCaller(t, cut)
 	held := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.person && caller.login == token.login })

@@ -24,8 +24,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -41,6 +39,69 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type fakeEmbedder struct {
+	vectors          map[string][]float32
+	err              error
+	errFor           map[embed.InputType]error
+	holdDocuments    atomic.Bool
+	documentsHeld    chan struct{}
+	releaseDocuments chan struct{}
+	holding          atomic.Int32
+
+	callsMu sync.Mutex
+	calls   int
+}
+
+func (f *fakeEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	f.callsMu.Lock()
+	f.calls++
+	f.callsMu.Unlock()
+	if inputType == embed.InputDocument && f.holdDocuments.Load() {
+		f.holding.Add(1)
+		select {
+		case f.documentsHeld <- struct{}{}:
+		default:
+		}
+		select {
+		case <-f.releaseDocuments:
+		case <-ctx.Done():
+		}
+		f.holding.Add(-1)
+	}
+	err := f.err
+	if e, ok := f.errFor[inputType]; ok {
+		err = e
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		if v, ok := f.vectors[text]; ok {
+			out[i] = v
+		} else {
+			out[i] = defaultVector()
+		}
+	}
+	return out, nil
+}
+
+// Identity and Limits are Bedrock's: the identity embedqueue records today for the vectors these
+// tests embed.
+func (f *fakeEmbedder) Identity() string     { return embed.BedrockModel }
+func (f *fakeEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
+
+func angledVector(similarity float64, axis int) []float32 {
+	v := make([]float32, embed.Dimension)
+	v[0] = float32(similarity)
+	v[axis] = float32(math.Sqrt(1 - similarity*similarity))
+	return v
+}
+
+func queryVector() []float32 { return angledVector(1, 1) }
+
+func defaultVector() []float32 { return angledVector(0, 1) }
 
 func issueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
 
@@ -130,10 +191,10 @@ func windowOwedOwners(t *testing.T, deps Deps) {
 	t.Fatal("ten passes of the block-index reconciliation still had owners to window")
 }
 
-func embedWindowsAs(t *testing.T, database *store.Store, embedder *sqltest.FakeEmbedder, kind, ownerKey string, vector []float32) {
+func embedWindowsAs(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, ownerKey string, vector []float32) {
 	t.Helper()
 	for _, text := range windowTexts(t, database, kind, ownerKey) {
-		embedder.Vectors[text] = vector
+		embedder.vectors[text] = vector
 	}
 }
 
@@ -144,9 +205,9 @@ func embedWindowsAs(t *testing.T, database *store.Store, embedder *sqltest.FakeE
 func TestSearchFindsAMeaningOnlyMatch(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		"wibbleflorp":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		"wibbleflorp":                   queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "MEAN", title, spec)
@@ -171,12 +232,12 @@ func TestSearchFindsAMeaningOnlyMatch(t *testing.T) {
 // block the hit names is the first the window covers, the question.
 func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "MEAN", "Bearing upkeep", "Routine upkeep notes.")
 	askID := createSearchAsk(t, handler, issue.Key, "Which lubricant for the bearings?", "Clock oil", "Grease")
 	given := answerSearchAsk(t, handler, askID, map[string]any{"text": "Clock oil, sparingly."})
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+askID, sqltest.AngledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+askID, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 
 	response := searchRequest(t, handler, "q=wibbleflorp")
@@ -247,18 +308,18 @@ func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
 
 func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-		"wibbleflorp":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		"wibbleflorp":                   queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "PRIO", title, spec)
 	processAllPending(t, database, embedder)
 
 	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
-	embedder.ErrFor = map[embed.InputType]error{embed.InputDocument: throttleErr}
-	embedder.DocumentsHeld = make(chan struct{}, 1)
-	embedder.ReleaseDocuments = make(chan struct{})
+	embedder.errFor = map[embed.InputType]error{embed.InputDocument: throttleErr}
+	embedder.documentsHeld = make(chan struct{}, 1)
+	embedder.releaseDocuments = make(chan struct{})
 	createInteractionIssue(t, handler, "SAT", "Other bulk content that never finishes embedding", "Body.")
 
 	bgCtx, cancel := context.WithCancel(context.Background())
@@ -286,18 +347,18 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 		return interval, interval > floor
 	})
 
-	release := sync.OnceFunc(func() { close(embedder.ReleaseDocuments) })
+	release := sync.OnceFunc(func() { close(embedder.releaseDocuments) })
 	defer release()
-	embedder.HoldDocuments.Store(true)
+	embedder.holdDocuments.Store(true)
 	testwait.Until(t, "the background drain's next call of the model service to be held (the calls held)", func() (int32, bool) {
 		select {
-		case <-embedder.DocumentsHeld:
-			return embedder.Holding.Load(), true
+		case <-embedder.documentsHeld:
+			return embedder.holding.Load(), true
 		case <-done:
 			t.Fatal("the background drain stopped before its next call of the model service was held")
 		default:
 		}
-		return embedder.Holding.Load(), false
+		return embedder.holding.Load(), false
 	})
 
 	for i := range 5 {
@@ -308,7 +369,7 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 		}
 		go func() { answered <- searchRequestOn(t, handler, "/api/v1/search", "q=wibbleflorp") }()
 		raw := testwait.Receive(t, fmt.Sprintf("live search request %d to answer while the background drain is held in its call of the model service", i), answered)
-		if embedder.Holding.Load() == 0 {
+		if embedder.holding.Load() == 0 {
 			t.Fatalf("search request %d answered once the background drain's call was no longer held, which shows nothing", i)
 		}
 		if lane == benchtime.OnTheClock {
@@ -340,10 +401,10 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	const belowFloor = 0.1
 	const atFloor = 0.25
 	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Right at the line", "Body text."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(weakTitle, spec): sqltest.AngledVector(belowFloor, 2),
-		issueEmbeddingText(lineTitle, spec): sqltest.AngledVector(atFloor, 3),
-		"wibbleflorp":                       sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(weakTitle, spec): angledVector(belowFloor, 2),
+		issueEmbeddingText(lineTitle, spec): angledVector(atFloor, 3),
+		"wibbleflorp":                       queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	weak := createInteractionIssue(t, handler, "WEAK", weakTitle, spec)
@@ -370,12 +431,12 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 // search's.
 func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Err: errors.New("bedrock: simulated outage")}
+	embedder := &fakeEmbedder{err: errors.New("bedrock: simulated outage")}
 	handler, _, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "DEGR", "Astrolabe calibration guide", "Keyword body text.")
-	embedder.CallsMu.Lock()
-	before := embedder.Calls
-	embedder.CallsMu.Unlock()
+	embedder.callsMu.Lock()
+	before := embedder.calls
+	embedder.callsMu.Unlock()
 
 	response := searchResponse(t, handler, "q=astrolabe")
 	if response.Degraded != contracts.SearchDegradedEmbedderUnavailable {
@@ -384,9 +445,9 @@ func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v, want the one keyword match for %q", response.Results, issue.Key)
 	}
-	embedder.CallsMu.Lock()
-	defer embedder.CallsMu.Unlock()
-	if embedder.Calls == before {
+	embedder.callsMu.Lock()
+	defer embedder.callsMu.Unlock()
+	if embedder.calls == before {
 		t.Error("the search never called the embedder; the fallback path should still try the query's embedding")
 	}
 }
@@ -416,12 +477,12 @@ func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
 // made after it answered are the search's.
 func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{}
+	embedder := &fakeEmbedder{}
 	handler, _, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "SKIP", "Astrolabe calibration guide", "Keyword body text.")
-	embedder.CallsMu.Lock()
-	before := embedder.Calls
-	embedder.CallsMu.Unlock()
+	embedder.callsMu.Lock()
+	before := embedder.calls
+	embedder.callsMu.Unlock()
 
 	response := searchResponse(t, handler, "q=the")
 	if len(response.Results) != 0 {
@@ -430,9 +491,9 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty - a stopword-only query never reaches the embedder at all", response.Degraded)
 	}
-	embedder.CallsMu.Lock()
-	defer embedder.CallsMu.Unlock()
-	if searchCalls := embedder.Calls - before; searchCalls != 0 {
+	embedder.callsMu.Lock()
+	defer embedder.callsMu.Unlock()
+	if searchCalls := embedder.calls - before; searchCalls != 0 {
 		t.Errorf("embedder calls by the search = %d, want 0 - the numnode check must short-circuit before embedQuery", searchCalls)
 	}
 }
@@ -453,10 +514,10 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	t.Parallel()
 	const bothTitle, bothSpec = "Harbor lantern inspection report", "Body text one."
 	const meaningOnlyTitle, meaningOnlySpec = "Unrelated maintenance budget request", "Body text two."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(bothTitle, bothSpec):               sqltest.AngledVector(0.9, 2),
-		issueEmbeddingText(meaningOnlyTitle, meaningOnlySpec): sqltest.AngledVector(0.4, 3),
-		"lantern inspection":                                  sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(bothTitle, bothSpec):               angledVector(0.9, 2),
+		issueEmbeddingText(meaningOnlyTitle, meaningOnlySpec): angledVector(0.4, 3),
+		"lantern inspection":                                  queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	both := createInteractionIssue(t, handler, "FUSE", bothTitle, bothSpec)
@@ -480,7 +541,7 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if !sawBoth || !sawMeaningOnly {
 		t.Fatalf("expected both issues in the results; got %+v", response.Results)
 	}
-	first, second := 1.0/(searchroutes.SearchFusionK+1), 1.0/(searchroutes.SearchFusionK+2)
+	first, second := 1.0/(searchFusionK+1), 1.0/(searchFusionK+2)
 	keywordAlone := first + first
 	meaningAlone := first
 	wantBoth := keywordAlone + meaningAlone
@@ -508,10 +569,10 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 func TestSearchNeverRanksAVectorOfAnotherIdentity(t *testing.T) {
 	t.Parallel()
 	const rightTitle, foreignTitle, spec = "Celestial navigation device maintenance", "Sextant mirror alignment checklist", "Routine upkeep notes."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		issueEmbeddingText(rightTitle, spec):   sqltest.AngledVector(0.5, 2),
-		issueEmbeddingText(foreignTitle, spec): sqltest.AngledVector(0.95, 3),
-		"wibbleflorp":                          sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(rightTitle, spec):   angledVector(0.5, 2),
+		issueEmbeddingText(foreignTitle, spec): angledVector(0.95, 3),
+		"wibbleflorp":                          queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	right := createInteractionIssue(t, handler, "RGHT", rightTitle, spec)
@@ -550,10 +611,10 @@ func TestSearchNeverRanksAVectorOfAnotherIdentity(t *testing.T) {
 // embedded again. A meaning-only match by another identity's vector, however close, is not a hit.
 func TestSearchOnAProcessWhoseEmbedderIsNotActiveAnswersItsTextMatches(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		"Astrolabe calibration guide": sqltest.AngledVector(0.3, 2),
-		"Celestial instrument upkeep": sqltest.AngledVector(0.95, 3),
-		"astrolabe":                   sqltest.QueryVector(),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		"Astrolabe calibration guide": angledVector(0.3, 2),
+		"Celestial instrument upkeep": angledVector(0.95, 3),
+		"astrolabe":                   queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	keyword := createInteractionIssue(t, handler, "INAC", "Astrolabe calibration guide", "Routine upkeep notes.")
@@ -573,7 +634,7 @@ func TestSearchOnAProcessWhoseEmbedderIsNotActiveAnswersItsTextMatches(t *testin
 }
 
 type recordingEmbedder struct {
-	*sqltest.FakeEmbedder
+	*fakeEmbedder
 	mu    sync.Mutex
 	texts []string
 }
@@ -582,7 +643,7 @@ func (r *recordingEmbedder) Embed(ctx context.Context, texts []string, inputType
 	r.mu.Lock()
 	r.texts = append(r.texts, texts...)
 	r.mu.Unlock()
-	return r.FakeEmbedder.Embed(ctx, texts, inputType)
+	return r.fakeEmbedder.Embed(ctx, texts, inputType)
 }
 
 func maxBlock(word string) string {
@@ -600,7 +661,7 @@ func maxBlock(word string) string {
 // agree; a block past either bound had no vector for its tail at all, which is what windows fix.
 func TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole(t *testing.T) {
 	t.Parallel()
-	embedder := &recordingEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{}}
+	embedder := &recordingEmbedder{fakeEmbedder: &fakeEmbedder{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "LONG", "Longest bodies", "Body text.")
 	commentBody, messageBody := maxBlock("astrolabe"), maxBlock("sextant")
@@ -684,12 +745,12 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		}
 		data := make([]item, len(request.Input))
 		for i, text := range request.Input {
-			vector := sqltest.DefaultVector()
+			vector := defaultVector()
 			switch {
 			case strings.Contains(text, messageBody):
-				vector = sqltest.AngledVector(0.9, 2)
+				vector = angledVector(0.9, 2)
 			case text == "wibbleflorp":
-				vector = sqltest.QueryVector()
+				vector = queryVector()
 			}
 			data[i] = item{Index: i, Embedding: vector}
 		}
@@ -789,7 +850,7 @@ func requireNoKeywordHit(t *testing.T, handler http.Handler, query string) {
 func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{query: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BEST", "Survey gear", "Body text.")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -799,7 +860,7 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	if len(windows) != 1 || windows["b1"] == "" {
 		t.Fatalf("the message's windows = %v, want one window named for its first block", windows)
 	}
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, sqltest.AngledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
@@ -823,7 +884,7 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
 	const line = "Routine survey notes repeated at length. "
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "TAIL", "Long block", "Body text.")
 	body := strings.Repeat(line, (contracts.DispatchBlockUnits-len(tail))/len(line)) + tail
@@ -843,14 +904,14 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	}
 }
 
-func embedLongBlocksTail(t *testing.T, database *store.Store, embedder *sqltest.FakeEmbedder, kind, ownerKey, tail string) string {
+func embedLongBlocksTail(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, ownerKey, tail string) string {
 	t.Helper()
 	windows := windowTexts(t, database, kind, ownerKey)
 	piece := ""
 	for suffix, held := range windows {
 		if strings.Contains(held, tail) {
 			piece = suffix
-			embedder.Vectors[held] = sqltest.AngledVector(0.9, 2)
+			embedder.vectors[held] = angledVector(0.9, 2)
 		}
 	}
 	if piece == "" || strings.HasSuffix(piece, "/p1") || !strings.Contains(piece, "/p") {
@@ -866,7 +927,7 @@ func embedLongBlocksTail(t *testing.T, database *store.Store, embedder *sqltest.
 func TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion(t *testing.T) {
 	t.Parallel()
 	const query = "graphite powder"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{query: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "OPTS", "Lubricant choice", "Body text.")
 	askID := createSearchAsk(t, handler, issue.Key, "Which lubricant for the bearings?", "Clock oil", "Graphite powder")
@@ -875,7 +936,7 @@ func TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion(t *testing.T) {
 	if len(windows) != 1 || windows[question] == "" {
 		t.Fatalf("the ask's windows = %v, want one window named for its question part %q", windows, question)
 	}
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+askID, sqltest.AngledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+askID, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 
 	response := searchResponse(t, handler, "q="+url.QueryEscape(query))
@@ -913,7 +974,7 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 // decides which items survive.
 func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "CROWD", "Crowded windows", "Body text.")
 	const windowChars = 1200
@@ -931,10 +992,10 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 		t.Fatalf("the long message holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
 	}
 	for index, id := range slices.Sorted(maps.Keys(windows)) {
-		embedder.Vectors[windows[id]] = sqltest.AngledVector(0.9-float64(index)*0.0001, 10+index)
+		embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
 	}
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+short.ID, sqltest.AngledVector(0.5, 3))
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, sqltest.AngledVector(0.5, 4))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+short.ID, angledVector(0.5, 3))
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.5, 4))
 	processAllPending(t, database, embedder)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
@@ -978,7 +1039,7 @@ func TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabe
 
 func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 	t.Helper()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	loud := createInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
 	mine := createInteractionIssue(t, handler, "MINE", "This project's issue", "Body text.")
@@ -988,13 +1049,13 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 		message := createIssueMessage(t, handler, mine.Key,
 			map[string]any{"body": fmt.Sprintf("Message %d this project wants back.", index)}, "alice")
 		own = append(own, message.ID)
-		embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, sqltest.AngledVector(0.5, 2+index))
+		embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.5, 2+index))
 	}
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "A message of another project."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), "LOUD",
-		searchroutes.SearchWindowCandidates+1, sqltest.AngledVector(0.9, 1))
+		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	sqltest.RecordEmbeddingProjectKeyFill(t, database, filled)
+	recordEmbeddingProjectKeyFill(t, database, filled)
 	if done := embeddingProjectKeyFillIsDone(t, database); done != filled {
 		t.Fatalf("the progress row reads done=%t, want %t, so this fixture is not the state it is written for", done, filled)
 	}
@@ -1013,7 +1074,7 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 	for _, result := range unscoped.Results {
 		if result.Kind == "message" && slices.Contains(own, result.ID) {
 			t.Fatalf("the unscoped search returned %s, so the crowd of %d windows does not fill the arm's %d candidates and this test proves nothing",
-				result.ID, searchroutes.SearchWindowCandidates+1, searchroutes.SearchWindowCandidates)
+				result.ID, searchWindowCandidates+1, searchWindowCandidates)
 		}
 	}
 }
@@ -1044,7 +1105,7 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	loud := createInteractionIssue(t, handler, project, "The issue every filter cuts", "Body text.")
 	crowd := createIssueMessage(t, handler, loud.Key,
@@ -1062,11 +1123,11 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	mine := createSearchIssue(t, handler, project, "The issue every filter keeps", "Body text.")
 	kept := createIssueMessage(t, handler, mine,
 		map[string]any{"body": "A message this search wants back."}, "alice")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+kept.ID, sqltest.AngledVector(0.5, 2))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+kept.ID, angledVector(0.5, 2))
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), project,
-		searchroutes.SearchWindowCandidates+1, sqltest.AngledVector(0.9, 1))
+		searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	sqltest.RecordEmbeddingProjectKeyFill(t, database, true)
+	recordEmbeddingProjectKeyFill(t, database, true)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	scopes := []struct{ name, project string }{{"unscoped", ""}, {"scoped", project}}
@@ -1079,7 +1140,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 		searchHit(t, unfiltered, "message", crowd.ID)
 		if hit := searchResultOf(unfiltered, "message", kept.ID); hit != nil {
 			t.Fatalf("the unfiltered %s search found the message %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
-				scope.name, kept.ID, searchroutes.SearchWindowCandidates+1, searchroutes.SearchWindowCandidates)
+				scope.name, kept.ID, searchWindowCandidates+1, searchWindowCandidates)
 		}
 	}
 	for _, filter := range []struct{ name, value string }{
@@ -1113,10 +1174,18 @@ func crowdOneItemsWindows(
 		select $6, $5 || '#c' || n, 'another window of one item',
 		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, sqltest.SearchMeaningArmKinds[kind])
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind])
 		return err
 	}); err != nil {
 		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)
+	}
+}
+
+func recordEmbeddingProjectKeyFill(t *testing.T, database *store.Store, done bool) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		"update embeddings_project_key_backfill set done = $1", done); err != nil {
+		t.Fatalf("record the embeddings project_key fill as done=%v: %v", done, err)
 	}
 }
 
@@ -1179,9 +1248,9 @@ func searchResultKeys(results []displaymodel.SearchResult) []string {
 func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNFL", "An unlabelled subject", "Body text."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		"wibbleflorp":                   sqltest.QueryVector(),
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		"wibbleflorp":                   queryVector(),
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, title, spec)
@@ -1190,10 +1259,10 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	ask := createIssueAsk(t, handler, issue.Key, "A question to find?")
 	document := uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to find.\n")
 	windowOwedOwners(t, deps)
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, sqltest.AngledVector(0.9, 3))
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, sqltest.AngledVector(0.9, 4))
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, sqltest.AngledVector(0.9, 5))
-	embedWindowsAs(t, database, embedder, "document_block", document.ID, sqltest.AngledVector(0.9, 6))
+	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 3))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 4))
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.9, 5))
+	embedWindowsAs(t, database, embedder, "document_block", document.ID, angledVector(0.9, 6))
 	processAllPending(t, database, embedder)
 
 	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
@@ -1252,14 +1321,14 @@ func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.St
 func unlabelledFillWindowLoggingTo(t *testing.T, project string, logger *slog.Logger) (http.Handler, *store.Store, Deps, string, string) {
 	t.Helper()
 	const title, spec = "A subject no fill has labelled", "Body text."
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
-		"wibbleflorp":                   sqltest.QueryVector(),
-		issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		"wibbleflorp":                   queryVector(),
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, logger: logger})
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, sqltest.AngledVector(0.9, 3))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
 	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
 		t.Fatalf("unlabel the stored rows: %v", err)
@@ -1321,8 +1390,8 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	}
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response, err := served.runSearch(withHeldViewer(context.Background(), sqltest.EveryProjectViewer), directSearchOrigin(),
-		searchroutes.SearchParameters{Text: "wibbleflorp", Project: project, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer})
+	response, err := served.runSearch(withHeldViewer(context.Background(), everyProjectViewer), directSearchOrigin(),
+		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer})
 	served.detached.Wait()
 	if err != nil {
 		t.Fatalf("the first scoped search on the connection holding that plan: %v, want the joined statement's page", err)
@@ -1472,16 +1541,16 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	}{
 		{"meaning search of the present", present, present, func(ctx context.Context) (pgx.Tx, error) {
 			bound, _ := served.searchBounds(ctx)
-			return served.beginMeaningRead(ctx, searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}, bound)
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
 		}},
 		{"meaning search at a cut", atCut, atCut, func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer,
-				Versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
 		}},
 		{"related-item check", present, present, func(ctx context.Context) (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
 		{"a cut transaction read with a present context", atCut, present, func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer,
-				Versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
 		}},
 	} {
 		for _, read := range []struct {
@@ -1496,7 +1565,7 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 		} {
 			// Not parallel: the subtests share this test's one progress row and its lock.
 			t.Run(caller.name+"/"+read.name, func(t *testing.T) {
-				sqltest.RecordEmbeddingProjectKeyFill(t, database, read.done)
+				recordEmbeddingProjectKeyFill(t, database, read.done)
 				if read.locked {
 					defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
 				}
@@ -1565,7 +1634,7 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 	cut := databaseCut(t, database)
 	atCut := asof.WithCut(present, cut)
 	list := embeddingProjectKeysFilledUndo + "; " + embeddingProjectKeysFilledRelease
-	sqltest.RecordEmbeddingProjectKeyFill(t, database, true)
+	recordEmbeddingProjectKeyFill(t, database, true)
 	for _, row := range []struct {
 		name     string
 		ctx      context.Context
@@ -1584,8 +1653,8 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
 			}
 			bound, _ := served.searchBounds(row.ctx)
-			read, err := served.beginMeaningRead(row.ctx, searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer,
-				Versions: row.versions}, bound)
+			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: row.versions}, bound)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
@@ -1597,7 +1666,7 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
 					filled, err, row.ended)
 			}
-			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), searchroutes.ErrSearchTimedOut) {
+			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
 				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
 					err)
 			}

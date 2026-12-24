@@ -7,8 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -23,13 +21,13 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 		`update asks set kind = 'question', state = 'answered', answer = '{"text":"A settled answer."}'`); err != nil {
 		t.Fatal(err)
 	}
-	walkSettings := append(searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound), searchPlanSettings...)
+	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	exactSettings := append(searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
-	arguments := relatedOtherProjectsArguments(fixture.embedder.Vectors["quokka"], "OTHER", fixture.embedder.Identity(), sqltest.EveryProjectViewer)
+	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(), everyProjectViewer)
 	var raw []byte
-	sqltest.RunSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+relatedOtherProjectsSQL, arguments, walkSettings,
+	runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+relatedOtherProjectsSQL, arguments, walkSettings,
 		func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 	countMeaningDistanceReads(t, nodes)
@@ -45,7 +43,7 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 
 	countAsks := func(settings []string) int {
 		n := 0
-		sqltest.RunSearchStatement(t, ctx, fixture.database, relatedOtherProjectsSQL, arguments, settings,
+		runSearchStatement(t, ctx, fixture.database, relatedOtherProjectsSQL, arguments, settings,
 			func(row pgx.CollectableRow) error { n++; return nil })
 		return n
 	}

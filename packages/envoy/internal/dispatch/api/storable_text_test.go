@@ -14,7 +14,6 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -227,7 +226,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.request.method + " " + row.request.target
 			response := row.request.send(t, handler)
-			apitest.AssertRefusal(t, request, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
+			assertRefusal(t, request, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
 			after := databaseFingerprint(t, database)
 			assertUnchanged(t, request, before, after)
 			before = after
@@ -252,7 +251,7 @@ func TestAReadRefusesANulInItsParameters(t *testing.T) {
 	} {
 		t.Run(row.target, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "alice")
-			apitest.AssertRefusal(t, "GET "+row.target, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
+			assertRefusal(t, "GET "+row.target, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
 		})
 	}
 }
@@ -285,7 +284,7 @@ func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 			request := row.request.method + " " + row.request.target
 			before := databaseFingerprint(t, database)
 			response := row.request.send(t, handler)
-			apitest.AssertRefusal(t, request, response.Code, response.Body.Bytes(), "INVALID_UTF8", row.field)
+			assertRefusal(t, request, response.Code, response.Body.Bytes(), "INVALID_UTF8", row.field)
 			assertUnchanged(t, request, before, databaseFingerprint(t, database))
 		})
 	}
@@ -329,7 +328,7 @@ func TestARefusalSendsBackNoNul(t *testing.T) {
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	apitest.AssertRefusal(t, "upload with a field named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `x\u0000y`)
+	assertRefusal(t, "upload with a field named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `x\u0000y`)
 }
 
 // A credential decision's or lookup's typed code is relayed to the secrets broker, which reads it
@@ -347,7 +346,7 @@ func TestTheCredentialRelayRefusesANulBeforeTheBroker(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			before := rig.calls
 			response := dispatchRequest(t, handler, http.MethodPost, target, map[string]any{"code": nulText}, "alice")
-			apitest.AssertRefusal(t, "POST "+target, response.Code, response.Body.Bytes(), "NUL_CHARACTER", "code")
+			assertRefusal(t, "POST "+target, response.Code, response.Body.Bytes(), "NUL_CHARACTER", "code")
 			if rig.calls != before {
 				t.Errorf("POST %s relayed the code to the broker", target)
 			}

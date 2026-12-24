@@ -182,7 +182,7 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true,
 	}
 	numbers := legionBoardTelemetry{
-		State:    telemetry.StatusConfigured,
+		State:    telemetryConfigured,
 		Window:   delivery.DeliveryWindowView{From: at.AddDate(0, 0, -legionBoardTelemetryDays), To: at},
 		Segments: segments,
 		Stages: []telemetry.IssueStage{{

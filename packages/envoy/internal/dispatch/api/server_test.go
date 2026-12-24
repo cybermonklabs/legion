@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"log"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,10 +72,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the API fixture. The Dispatch database harness waits for
-// databases to drop and removes the templates this binary made. The NATS
-// harness removes the shared server used by the CI verification route tests.
-// Each merge-window harness's origin is a copy of
+const apiTestParallelism = 8
+
+// TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+// a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// waits for their databases to drop and drops the templates the binary made for itself (Open's,
+// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
+// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
@@ -80,7 +86,14 @@ import (
 // binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
-	code := apitest.Run(func() int { return testnats.Main(m) }, storetest.Run, mergewindowtest.Run)
+	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	if err := sendDefaultLoggerToFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -117,6 +130,16 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
+}
+
+func sendDefaultLoggerToFile() error {
+	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
+	if err != nil {
+		return fmt.Errorf("make the default logger's file: %w", err)
+	}
+	log.SetOutput(file)
+	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
+	return nil
 }
 
 func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
@@ -530,10 +553,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := registerWithMapWalkLimit(routeCounting{mux}, lifetime, registered, options.issueMapWalkLimit)
+	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
+	if options.issueMapWalkLimit > 0 {
+		served.issueMapWalkLimit = options.issueMapWalkLimit
+	}
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
@@ -713,17 +739,61 @@ func awaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *h
 
 func dispatchRequest(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, method, target, body, login)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, newDispatchRequest(t, method, target, body, login))
+	return response
 }
 
 func newDispatchRequest(t testing.TB, method, target string, body any, login string) *http.Request {
 	t.Helper()
-	return apitest.NewDispatchRequest(t, method, target, body, login)
+	if strings.HasSuffix(target, "/answer") {
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode answer request body: %v", err)
+		}
+		input := map[string]any{}
+		if string(data) != "null" {
+			if err := json.Unmarshal(data, &input); err != nil {
+				t.Fatalf("decode answer request body: %v", err)
+			}
+		}
+		if _, provided := input["expected_edited_at"]; !provided {
+			input["expected_edited_at"] = nil
+		}
+		body = input
+	}
+	var reader *bytes.Reader
+	if body == nil {
+		reader = bytes.NewReader(nil)
+	} else {
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode request body: %v", err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	request := httptest.NewRequest(method, target, reader)
+	request.Header.Set("Content-Type", "application/json")
+	if login != "" {
+		request.Header.Set("X-Dispatch-User", login)
+	}
+	return request
 }
 
 func multipartRequest(t *testing.T, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.MultipartRequest(t, handler, target, fields, filename, contentType, content, login)
+	body, bodyType, err := apitest.MultipartUpload(fields, filename, contentType, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, target, body)
+	request.Header.Set("Content-Type", bodyType)
+	if login != "" {
+		request.Header.Set("X-Dispatch-User", login)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
@@ -800,9 +870,25 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 	testwait.Receive(t, "the server's detached work to end", idle)
 }
 
+func assertRefusal(t *testing.T, request string, status int, body []byte, code, field string) {
+	t.Helper()
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &refusal)
+	if status != http.StatusBadRequest || refusal.Code != code || !strings.HasPrefix(refusal.Error, field+" holds a ") {
+		t.Errorf("%s = %d %s %q, want 400 %s naming %s", request, status, refusal.Code, refusal.Error, code, field)
+	}
+}
+
 func decodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 	t.Helper()
-	return apitest.DecodeBody[T](t, response)
+	var value T
+	if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
+		t.Fatalf("decode response body %q: %v", response.Body.String(), err)
+	}
+	return value
 }
 
 func overCapCases(limit int) map[string]struct {
@@ -1410,7 +1496,16 @@ func TestArtifactVersions(t *testing.T) {
 
 func agentRequest(t *testing.T, handler http.Handler, method, target string, body any, token string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.AgentRequest(t, handler, method, target, body, token)
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode agent request body: %v", err)
+	}
+	request := httptest.NewRequest(method, target, bytes.NewReader(data))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 // If this test fails because it is brittle, delete it.

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,7 +39,7 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 
 func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{}
+	embedder := &fakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
@@ -160,7 +159,7 @@ func seedNotIndexedKinds(t *testing.T, database *store.Store, corpus searchCorpu
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{}
+	embedder := &fakeEmbedder{}
 	documentClock := clocktest.New(time.Now())
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, documentClock: documentClock})
 	corpus := seedSearchCorpus(t, handler)

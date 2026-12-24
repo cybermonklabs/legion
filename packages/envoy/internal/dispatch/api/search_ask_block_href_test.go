@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -16,7 +15,7 @@ import (
 func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 	t.Parallel()
 	const server = "https://dispatch.example"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "TEST", "Ask block links", "Context paragraph.\n")
 	long := randomBlockID(t, 3200)
@@ -73,7 +72,7 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 	for index, ask := range asks {
 		tag, err := database.Pool.Exec(context.Background(),
 			`update embeddings set embedding = $2::vector, model = $3 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`,
-			ask.id, embed.Literal(sqltest.AngledVector(0.9-0.05*float64(index), 2+index)), embedder.Identity())
+			ask.id, embed.Literal(angledVector(0.9-0.05*float64(index), 2+index)), embedder.Identity())
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("embed the window of the ask %q: %v (%d rows)", ask.question, err, tag.RowsAffected())
 		}
@@ -129,7 +128,7 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 		}
 	})
 	t.Run("keyword only", func(t *testing.T) {
-		embedder.Err = errors.New("embedder unavailable")
+		embedder.err = errors.New("embedder unavailable")
 		for index, ask := range asks {
 			response := searchResponse(t, handler, "q="+ask.word)
 			if response.Degraded == "" {

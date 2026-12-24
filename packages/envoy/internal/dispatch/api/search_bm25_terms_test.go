@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -54,7 +52,7 @@ type termsScore struct{ counts, text *float64 }
 func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string]termsScore {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `with `+probe+`
-		select c.id, `+searchroutes.SearchBM25TermsScore("c.kind", "c.id")+`, `+searchroutes.SearchBM25TextScore(searchroutes.SearchBM25Index)+`
+		select c.id, `+searchBM25TermsScore("c.kind", "c.id")+`, `+searchBM25TextScore(searchBM25Index)+`
 		  from (select s.kind, s.id, s.ctid as item from search_items s where s.kind = 'comment') c`, termsQuery)
 	if err != nil {
 		t.Fatalf("score the comments: %v", err)
@@ -113,7 +111,7 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 		t.Fatalf("write a comment of %d bytes: %v", len(chunked), err)
 	}
 	long := append(slices.Clone(w.long), "chunked")
-	probe := searchroutes.SearchBM25Probe()
+	probe := searchBM25Probe()
 	scores := termsScores(t, ctx, w.database, probe)
 	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, long)
 	for _, id := range []string{w.stale, w.missing, w.short} {
@@ -176,7 +174,7 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 			}
 		}
 	}
-	probe := searchroutes.SearchBM25Probe()
+	probe := searchBM25Probe()
 	requireTextOnly(t, "the probe", termsScores(t, ctx, w.database, probe))
 	check := "case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end"
 	unchecked := strings.Replace(probe, check, "search_items_bm25_fingerprint(probe_config.config)", 1)
@@ -200,37 +198,37 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
 	comments, _ := parseSearchKinds([]string{"comment"})
-	parameters := searchroutes.SearchParameters{Text: "releases embedding", Kinds: comments, Limit: searchroutes.SearchDefaultLimit,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
-	narrow := bm25ReadOn(parameters, searchroutes.SearchBM25Narrow)
-	loops := bm25TextReadLoops(t, explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchroutes.SearchBM25Narrow, parameters))
-	withTerms := map[searchroutes.SearchBM25Path][]string{}
-	for _, path := range []searchroutes.SearchBM25Path{searchroutes.SearchBM25Narrow, searchroutes.SearchBM25Wide} {
+	parameters := searchParameters{text: "releases embedding", kinds: comments, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	narrow := bm25ReadOn(parameters, searchBM25Narrow)
+	loops := bm25TextReadLoops(t, explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchBM25Narrow, parameters))
+	withTerms := map[searchBM25Path][]string{}
+	for _, path := range []searchBM25Path{searchBM25Narrow, searchBM25Wide} {
 		withTerms[path] = bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, bm25ReadOn(parameters, path), path, parameters))
 	}
-	if len(withTerms[searchroutes.SearchBM25Narrow]) != 7 || loops != 3 {
-		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[searchroutes.SearchBM25Narrow], loops)
+	if len(withTerms[searchBM25Narrow]) != 7 || loops != 3 {
+		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[searchBM25Narrow], loops)
 	}
-	noFallback := strings.Replace(narrow, ", "+searchroutes.SearchBM25TextScore(searchroutes.SearchBM25Index)+")", ")", 1)
+	noFallback := strings.Replace(narrow, ", "+searchBM25TextScore(searchBM25Index)+")", ")", 1)
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")
 	}
-	broken := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, noFallback, searchroutes.SearchBM25Narrow, parameters))
+	broken := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, noFallback, searchBM25Narrow, parameters))
 
 	if _, err := w.database.Pool.Exec(ctx, `delete from search_items_bm25_terms`); err != nil {
 		t.Fatal(err)
 	}
-	textLoops := bm25TextReadLoops(t, explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchroutes.SearchBM25Narrow, parameters))
+	textLoops := bm25TextReadLoops(t, explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchBM25Narrow, parameters))
 	if textLoops != 7 {
 		t.Fatalf("control: with the counts deleted the narrow read reads %v texts, want all seven", textLoops)
 	}
-	for _, path := range []searchroutes.SearchBM25Path{searchroutes.SearchBM25Narrow, searchroutes.SearchBM25Wide} {
+	for _, path := range []searchBM25Path{searchBM25Narrow, searchBM25Wide} {
 		fromText := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, bm25ReadOn(parameters, path), path, parameters))
 		if !slices.Equal(withTerms[path], fromText) {
 			t.Errorf("path %d answers %v with the counts and %v from every text, want the same", path, withTerms[path], fromText)
 		}
 	}
-	if slices.Equal(broken, withTerms[searchroutes.SearchBM25Narrow]) {
+	if slices.Equal(broken, withTerms[searchBM25Narrow]) {
 		t.Errorf("control: the read without its text fallback answers %v, the same order, so the order check cannot see a missing score", broken)
 	}
 }

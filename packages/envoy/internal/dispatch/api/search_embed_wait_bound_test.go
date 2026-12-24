@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -115,7 +114,7 @@ func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, r
 	if why := boundLeftBetween(seen, countAt, pageAt, searchCountName); why != "" {
 		t.Errorf("%s: %s", what, why)
 	}
-	read, wait := stepUS(t, what, record, searchroutes.SearchStepBM25Read), stepUS(t, what, record, searchroutes.SearchStepEmbedWait)
+	read, wait := stepUS(t, what, record, searchStepBM25Read), stepUS(t, what, record, searchStepEmbedWait)
 	left := lastBoundBefore(t, seen, countAt, pageAt)
 	if limit := (bound.Microseconds()-read-wait)/1000 + 1; left > limit {
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
@@ -126,7 +125,7 @@ func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, r
 // If this test fails because it is brittle, delete it.
 func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithinTheBound(t *testing.T) {
 	t.Parallel()
-	bound := searchroutes.SearchEmbedWaitReserve + 500*time.Millisecond
+	bound := searchEmbedWaitReserve + 500*time.Millisecond
 	got := heldEmbeddingSearch(t, -1, bound)
 	answer := decodeBody[displaymodel.SearchResponse](t, got.response)
 	if answer.Degraded != contracts.SearchDegradedEmbedderUnavailable || len(answer.Results) == 0 {
@@ -147,11 +146,11 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	if !slices.Equal(ids(answer), ids(got.keywords)) {
 		t.Errorf("the search answered %v, want the keyword-only search's hits %v: the read's rows", ids(answer), ids(got.keywords))
 	}
-	if got.record.Shape != searchShapeKeywordDegraded || deref(got.record.FallbackReason) != searchroutes.SearchFallbackEmbedTimeout {
+	if got.record.Shape != searchShapeKeywordDegraded || deref(got.record.FallbackReason) != searchFallbackEmbedTimeout {
 		t.Errorf("the record's shape is %q and fallback %q, want %q and %q",
-			got.record.Shape, deref(got.record.FallbackReason), searchShapeKeywordDegraded, searchroutes.SearchFallbackEmbedTimeout)
+			got.record.Shape, deref(got.record.FallbackReason), searchShapeKeywordDegraded, searchFallbackEmbedTimeout)
 	}
-	if waitAt := slices.Index(searchStepNames(got.record.Steps), searchroutes.SearchStepEmbedWait); waitAt < 0 || got.record.Steps[waitAt].Outcome != searchroutes.SearchOutcomeTimedOut {
+	if waitAt := slices.Index(searchStepNames(got.record.Steps), searchStepEmbedWait); waitAt < 0 || got.record.Steps[waitAt].Outcome != searchOutcomeTimedOut {
 		t.Errorf("the record's steps are %+v, want an embed_wait step that timed out", got.record.Steps)
 	}
 	if got.took > bound+time.Second {
@@ -168,8 +167,8 @@ func TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft(t *t
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("the search answered %d hits degraded %q, want its hits by meaning, unmarked", len(answer.Results), answer.Degraded)
 	}
-	waitAt := slices.Index(searchStepNames(got.record.Steps), searchroutes.SearchStepEmbedWait)
-	if waitAt < 0 || got.record.Steps[waitAt].Outcome != searchroutes.SearchOutcomeOK || got.record.Steps[waitAt].US < held.Microseconds()/2 {
+	waitAt := slices.Index(searchStepNames(got.record.Steps), searchStepEmbedWait)
+	if waitAt < 0 || got.record.Steps[waitAt].Outcome != searchOutcomeOK || got.record.Steps[waitAt].US < held.Microseconds()/2 {
 		t.Fatalf("the record's steps are %+v, want an embed_wait step of at least half the %s the embedding was held after the count", got.record.Steps, held)
 	}
 	requireWithinTheBound(t, "a search that waited for its embedding", got.seen, got.record, SearchStatementBound)

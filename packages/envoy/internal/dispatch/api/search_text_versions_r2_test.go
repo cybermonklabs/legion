@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -79,7 +78,7 @@ func TestAnEditedIssueMessageStartsAKeywordVersion(t *testing.T) {
 	message := w.message(t, "The tern count is due.")
 	w.edit(t, "/api/v1/messages/"+message, "The plover count is due.")
 	w.settle(t)
-	sqltest.FillTextVersions(t, w.database)
+	fillTextVersions(t, w.database)
 
 	versions := keywordVersions(t, w.database, "message", message)
 	requireVersions(t, versions, "message", message,
@@ -107,7 +106,7 @@ func TestALongEditedIssueMessageKeepsItsWholeEarlierBody(t *testing.T) {
 	w.edit(t, "/api/v1/messages/"+message, long)
 	w.edit(t, "/api/v1/messages/"+message, "The curlew count is due.")
 	w.settle(t)
-	sqltest.FillTextVersions(t, w.database)
+	fillTextVersions(t, w.database)
 
 	versions := keywordVersions(t, w.database, "message", message)
 	requireVersions(t, versions, "message", message, [2]string{"message.created", "The tern count is due."},
@@ -128,7 +127,7 @@ func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+posts["comment"], nil, "alice")
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+posts["message"], nil, "alice")
 	w.settle(t)
-	sqltest.FillTextVersions(t, w.database)
+	fillTextVersions(t, w.database)
 
 	for kind, id := range posts {
 		versions := keywordVersions(t, w.database, kind, id)
@@ -161,7 +160,7 @@ func TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete(t *testing
 	w.edit(t, "/api/v1/comments/"+posts["comment"], "A note on the zebrafinch survey, corrected.")
 	w.edit(t, "/api/v1/messages/"+posts["message"], "The kingfisher count is due on Friday.")
 	w.settle(t)
-	sqltest.FillTextVersions(t, w.database)
+	fillTextVersions(t, w.database)
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+posts["comment"], nil, "alice")
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+posts["message"], nil, "alice")
 

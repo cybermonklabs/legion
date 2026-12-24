@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,7 +23,7 @@ var embeddingProjectKinds = []string{"comment_block", "document_block", "message
 func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	t.Parallel()
 	const project = "LABL"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, "A labelled issue", "Body text.")
 	createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to window."}, "alice")
@@ -80,7 +79,7 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	t.Parallel()
 	const project = "FILL"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, "A fill subject", "Body text.")
 	createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to label."}, "alice")
@@ -142,7 +141,7 @@ func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
 func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolderDies(t *testing.T) {
 	t.Parallel()
 	const project = "LEAS"
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, "A leased fill", "Body text.")
 	createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to label."}, "alice")

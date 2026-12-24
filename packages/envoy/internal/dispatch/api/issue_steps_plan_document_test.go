@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 )
 
 type stepsDocument struct {
@@ -60,13 +58,13 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 			"source": "owner", "artifact_id": artifact, "version": version, "tasks": tasks})
 	}
 	beforePlan := databaseClock(t, database)
-	sqltest.AwaitDatabasePast(t, database, beforePlan)
+	awaitDatabasePast(t, database, beforePlan)
 	plan(firstPlan, 1, 3, "t1")
 	firstAt := databaseClock(t, database)
 	first := startRun(t, handler, "LEG", issue, "t1", "implementer", 1, 1, firstAt)
 	unplanned := startRun(t, handler, "LEG", issue, "removed", "implementer", 1, 1, firstAt)
 	early := startRun(t, handler, "LEG", issue, "t1", "implementer", 1, 1, beforePlan)
-	sqltest.AwaitDatabasePast(t, database, firstAt)
+	awaitDatabasePast(t, database, firstAt)
 	plan(firstPlan, 1, 5, "t1")
 	secondAt := databaseClock(t, database)
 	second := startRun(t, handler, "LEG", issue, "t1", "implementer", 1, 1, secondAt)
@@ -135,7 +133,7 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	requireStepsDocument(t, "default run plan_document", defaultTasks[0].Steps[0].PlanDocument, nil)
 
 	t.Run("default run after owner plan", func(t *testing.T) {
-		sqltest.AwaitDatabasePast(t, database, defaultAt)
+		awaitDatabasePast(t, database, defaultAt)
 		putPlanRecordOK(t, handler, defaults, defaultPlanID, map[string]any{"actor": daemon, "generation": 1,
 			"source": "owner", "artifact_id": artifact, "version": 1,
 			"tasks": []map[string]any{{"id": "t1", "steps": []string{"implementer"}}}})

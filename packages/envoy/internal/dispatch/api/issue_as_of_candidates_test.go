@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -176,7 +175,7 @@ func cutAfterSettling(t *testing.T, database *store.Store, settle func()) asof.C
 	t.Helper()
 	settle()
 	cut := databaseCut(t, database)
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	return cut
 }
 

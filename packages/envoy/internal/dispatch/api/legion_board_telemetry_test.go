@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 // TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigured: a deployment
@@ -68,7 +67,7 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 			t.Errorf("%s board: the implementing column holds %v, want %s", version, keys, key)
 		}
 		numbers := board.Telemetry
-		if numbers.State != telemetry.StatusNotConfigured || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
+		if numbers.State != telemetryNotConfigured || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
 			t.Errorf("%s board: telemetry state %q note %v, want not_configured and \"telemetry not configured\"", version, numbers.State, numbers.Note)
 		}
 		if len(numbers.Segments)+len(numbers.Stages)+len(numbers.StageStats)+len(numbers.TypeSummaries) != 0 {

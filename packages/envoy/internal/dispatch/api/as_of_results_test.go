@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -554,7 +553,7 @@ func settledResultsCut(t *testing.T, database *store.Store, served *server) asof
 	settlePendingDocuments(t, database, served)
 	settleServed(t, served)
 	cut := databaseCut(t, database)
-	sqltest.AwaitDatabasePast(t, database, cut.Time())
+	awaitDatabasePast(t, database, cut.Time())
 	return cut
 }
 

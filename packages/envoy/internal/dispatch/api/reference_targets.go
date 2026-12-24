@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -164,7 +163,7 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
 	var unread map[refs.Target]bool
 	for target, name := range names {
-		if name.Project == "" || access.ViewerReads(viewer, name.Project) {
+		if name.Project == "" || viewerReads(viewer, name.Project) {
 			continue
 		}
 		if unread == nil {

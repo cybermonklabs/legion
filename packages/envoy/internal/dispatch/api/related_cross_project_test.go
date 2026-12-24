@@ -16,8 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -44,14 +42,14 @@ func crossProjectQueryTexts() []string {
 }
 
 type crossProjectEmbedder struct {
-	*sqltest.FakeEmbedder
+	*fakeEmbedder
 	mu     sync.Mutex
 	held   chan struct{}
 	called chan struct{}
 }
 
 func newCrossProjectEmbedder() *crossProjectEmbedder {
-	return &crossProjectEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}}
+	return &crossProjectEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}}
 }
 
 func (e *crossProjectEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
@@ -69,7 +67,7 @@ func (e *crossProjectEmbedder) Embed(ctx context.Context, texts []string, inputT
 			return nil, ctx.Err()
 		}
 	}
-	return e.FakeEmbedder.Embed(ctx, texts, inputType)
+	return e.fakeEmbedder.Embed(ctx, texts, inputType)
 }
 
 func (e *crossProjectEmbedder) hold() (called <-chan struct{}, release func()) {
@@ -103,7 +101,7 @@ func crossProjectAsker(
 	t.Helper()
 	createSuggestionProject(t, handler, project)
 	const targetTitle, targetSpec = "Harbour crane rota drifts", "The crane rota slips by one shift each month."
-	embedder.Vectors[issueEmbeddingText(targetTitle, targetSpec)] = sqltest.AngledVector(0.85, 9)
+	embedder.vectors[issueEmbeddingText(targetTitle, targetSpec)] = angledVector(0.85, 9)
 	target = createSearchIssue(t, handler, project, targetTitle, targetSpec)
 	own = createSearchIssue(t, handler, project, "Our own settled questions", "Questions this project settled itself.")
 	seedAnsweredQuestion(t, handler, database, embedder, own,
@@ -126,18 +124,18 @@ func seedAnsweredQuestion(
 			`update asks set question = $2 where id = $1::uuid`, id, question)
 	}
 	answerSearchAsk(t, handler, id, map[string]any{"text": answer})
-	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+id, sqltest.AngledVector(similarity, axis))
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+id, angledVector(similarity, axis))
 	return id
 }
 
 func crossProjectInput(project string) relatedInput {
-	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true, viewer: fixedRelatedViewer(sqltest.EveryProjectViewer)}
+	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true, viewer: fixedRelatedViewer(everyProjectViewer)}
 }
 
 func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheck(withHeldViewer(ctx, sqltest.EveryProjectViewer), crossProjectInput(project))
+		answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), crossProjectInput(project))
 	}()
 	return answered
 }
@@ -239,7 +237,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, own, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, "XASK")
@@ -351,7 +349,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XQUAL")
@@ -360,15 +358,15 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	owner := createAdviceIssue(t, handler, "XANS", "Backlog drain notes", &spec)
 
 	unanswered := createSearchAsk(t, handler, owner.Key, "Which queue do we drain first at peak?", "Yes", "No")
-	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+unanswered, sqltest.AngledVector(0.95, 2))
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+unanswered, angledVector(0.95, 2))
 
 	optionOnly := createSearchAsk(t, handler, owner.Key, "Do we drain the queue nightly?", "Yes", "No")
 	answerSearchAsk(t, handler, optionOnly, map[string]any{"selected": []string{"Yes"}})
-	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+optionOnly, sqltest.AngledVector(0.94, 3))
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+optionOnly, angledVector(0.94, 3))
 
 	blankText := createSearchAsk(t, handler, owner.Key, "Do we drain the queue each morning?", "Yes", "No")
 	answerSearchAsk(t, handler, blankText, map[string]any{"selected": []string{"Yes"}, "text": "   "})
-	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+blankText, sqltest.AngledVector(0.93, 4))
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+blankText, angledVector(0.93, 4))
 
 	resolved := seedAnsweredQuestion(t, handler, database, embedder, owner.Key,
 		"Which buffer do we flush when the backlog grows?",
@@ -400,7 +398,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the approval request: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+approval, sqltest.AngledVector(0.91, 6))
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+approval, angledVector(0.91, 6))
 
 	belowFloor := seedAnsweredQuestion(t, handler, database, embedder, owner.Key,
 		"Which log do we trim when the disk fills?",
@@ -448,7 +446,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	t.Logf("measured: of seven asks of XANS, each carrying an embedded window, only %s (cosine 0.50) was offered; "+
 		"the unanswered (0.95), option-only (0.94), blank-text (0.93), resolved (0.92) and approval (0.91) asks all "+
 		"stood nearer and were left out, and the answered question at cosine 0.10 is under the %.2f floor",
-		keeper, searchroutes.SearchMeaningFloor)
+		keeper, searchMeaningFloor)
 }
 
 // An ask whose question and whose answer both match is offered once. Its parts are longer than
@@ -460,7 +458,7 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XTWO")
@@ -499,7 +497,7 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XPAIR")
@@ -536,7 +534,7 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XBEST")
@@ -579,7 +577,7 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	crossProjectAsker(t, handler, database, embedder, "XONCE")
@@ -591,9 +589,9 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	refreshTermStats(t, database, "XONCE")
 	processAllPending(t, database, embedder)
 
-	before := embedderCalls(embedder.FakeEmbedder)
+	before := embedderCalls(embedder.fakeEmbedder)
 	suggestions := crossProjectCheckHeld(t, deps, "XONCE")
-	calls := embedderCalls(embedder.FakeEmbedder) - before
+	calls := embedderCalls(embedder.fakeEmbedder) - before
 	if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v, want %s: a check that offered nothing would say nothing about the call count", ids, offered)
 	}
@@ -618,7 +616,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "XQUIET")
@@ -650,7 +648,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	}
 	answered := make(chan checked, 1)
 	go func() {
-		suggestions, record := silent.runRelatedCheck(withHeldViewer(context.Background(), sqltest.EveryProjectViewer), crossProjectInput("XQUIET"), checkStart)
+		suggestions, record := silent.runRelatedCheck(withHeldViewer(context.Background(), everyProjectViewer), crossProjectInput("XQUIET"), checkStart)
 		answered <- checked{suggestions: suggestions, record: record}
 	}()
 	testwait.Receive(t, "the check's call of the embedder", called)
@@ -691,7 +689,7 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	clock := clocktest.New(checkStart)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clock})
@@ -754,7 +752,7 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	failing := &failingCrossProjectRead{}
@@ -834,7 +832,7 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	held := newHeldCrossProjectRead(t)
@@ -893,17 +891,17 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.Vectors[text] = sqltest.QueryVector()
+		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XDEPTH")
 	createSuggestionProject(t, handler, "XABOVE")
 	owner := createSearchIssue(t, handler, "XABOVE", "Backlog runbook", "What to do when the backlog grows.")
 	nearer := createSearchAsk(t, handler, owner, "Which queue do we drain first at peak?", "Yes", "No")
-	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+nearer, sqltest.AngledVector(0.95, 2))
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+nearer, angledVector(0.95, 2))
 	textFree := createSearchAsk(t, handler, owner, "Do we drain the queue nightly?", "Yes", "No")
 	answerSearchAsk(t, handler, textFree, map[string]any{"selected": []string{"Yes"}})
-	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+textFree, sqltest.AngledVector(0.94, 3))
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+textFree, angledVector(0.94, 3))
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.4, 4)

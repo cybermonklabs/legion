@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -345,7 +344,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	})
 
 	t.Run("a search for a word of the undone wording leaves out the ask hit's snippet", func(t *testing.T) {
-		sqltest.FillTextVersionsPast(t, database, afterRestore)
+		fillTextVersionsPast(t, database, afterRestore)
 		search := "/api/v1/search/results?" + keywords("tuesday").Encode()
 		for _, trees := range []bool{false, true} {
 			read := world.readAt

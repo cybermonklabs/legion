@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -41,7 +39,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	t.Parallel()
 	const question = "when is the lighthouse lit?"
 	answerer := &scriptedAnswerer{searches: map[string][]string{question: {"lighthouse keeper"}}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &sqltest.FakeEmbedder{}, answerer: answerer})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, answerer: answerer})
 	createInteractionIssue(t, handler, "CALLERS", "Lighthouse keeper roster", "The keeper lights the lamp at dusk.")
 	awaitBackgroundWrites(t, served)
 	personal := personalTokenHolding(t, database)
@@ -94,9 +92,9 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v1/going/requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := served.runSearch(withHeldViewer(context.Background(), sqltest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), searchroutes.SearchParameters{
-		Text: "lighthouse keeper", Project: "CALLERS", Limit: searchroutes.SearchDefaultLimit, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
-		Viewer: sqltest.EveryProjectViewer,
+	if _, err := served.runSearch(withHeldViewer(context.Background(), everyProjectViewer), searchorigin.ForAnswerRun(asking), searchParameters{
+		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
+		viewer: everyProjectViewer,
 	}); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}
@@ -106,7 +104,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
-	to := from.Add(searchroutes.SearchRecordsWindowMax)
+	to := from.Add(searchRecordsWindowMax)
 	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
 		t.Helper()
 		query := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}
@@ -139,7 +137,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
 			lessEmbed := stored.TotalUS
-			if wait := slices.IndexFunc(stored.Steps, func(step searchroutes.SearchStep) bool { return step.Name == searchroutes.SearchStepEmbedWait }); wait >= 0 {
+			if wait := slices.IndexFunc(stored.Steps, func(step searchStep) bool { return step.Name == searchStepEmbedWait }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US
 			} else if stored.EmbedUS != nil {
 				lessEmbed -= *stored.EmbedUS

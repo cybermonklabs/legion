@@ -6,24 +6,22 @@ import (
 	"strings"
 	"testing"
 
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type snippetWordEmbedder struct {
-	sqltest.FakeEmbedder
+	fakeEmbedder
 	word string
 }
 
 func (e *snippetWordEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
 	out := make([][]float32, len(texts))
 	for index, text := range texts {
-		out[index] = sqltest.DefaultVector()
+		out[index] = defaultVector()
 		if strings.Contains(text, e.word) {
-			out[index] = sqltest.QueryVector()
+			out[index] = queryVector()
 		}
 	}
 	return out, nil
@@ -44,11 +42,11 @@ func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) 
 
 func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	t.Parallel()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{"search": sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"search": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SNAG", "Snippet angles", "")
 	message := searchIssueMessage(t, handler, issue.Key, "alice", "Clone <org/repo> and read search.go now.")
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, sqltest.AngledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	body := searchResponse(t, handler, url.Values{"q": {"search"}}.Encode())
 	if got, want := snippetOf(t, body, "message", message), "Clone &lt;org/repo&gt; and read search.go now."; got != want {
@@ -65,11 +63,11 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 	} {
 		t.Run(row.shape, func(t *testing.T) {
 			t.Parallel()
-			embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{row.word: sqltest.QueryVector()}}
+			embedder := &fakeEmbedder{vectors: map[string][]float32{row.word: queryVector()}}
 			handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 			issue := createInteractionIssue(t, handler, "SNIP", "Snippet parts", "")
 			message := searchIssueMessage(t, handler, issue.Key, "alice", row.body)
-			embedWindowsAs(t, database, embedder, "message_block", "message/"+message, sqltest.AngledVector(0.9, 2))
+			embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
 			processAllPending(t, database, embedder)
 			body := searchResponse(t, handler, url.Values{"q": {row.word}}.Encode())
 			if snippet := snippetOf(t, body, "message", message); !strings.Contains(snippet, row.want) {
@@ -122,7 +120,7 @@ func TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery(t *testing.T) {
 		var admitted bool
 		if err := database.Pool.QueryRow(ctx, `
 			with q as (select websearch_to_tsquery('english', $2) as tsq)
-			select `+searchroutes.SearchPartsGateSQL+`
+			select `+searchPartsGateSQL+`
 			  from (select $1::text as text, true as is_free, ''::text as headline, 'S'::text as start_sel) p`,
 			row.text, row.query).Scan(&admitted); err != nil {
 			t.Fatalf("read the gate for %q and %q: %v", row.text, row.query, err)

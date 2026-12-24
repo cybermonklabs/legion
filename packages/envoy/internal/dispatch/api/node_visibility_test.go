@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -135,7 +134,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	}
 
 	cut := databaseCut(t, held.database)
-	sqltest.FillTextVersionsPast(t, held.database, cut)
+	fillTextVersionsPast(t, held.database, cut)
 	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
 	past := map[string]*displaymodel.SearchResult{}
 	for _, who := range []string{"bob", "alice"} {
@@ -613,7 +612,7 @@ func dispatchReferences(t *testing.T, handler http.Handler, reference, login str
 func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()
-	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{privateNodePhrase: sqltest.QueryVector()}}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{privateNodePhrase: queryVector()}}
 	database := storetest.Open(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, embedder: embedder})
 	handler := rig.handler
@@ -659,7 +658,7 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	if err := windows.Commit(ctx); err != nil {
 		t.Fatalf("commit the document's windows: %v", err)
 	}
-	embedWindowsAs(t, database, embedder, "document_block", fixture.specID, sqltest.AngledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "document_block", fixture.specID, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	if !private {
 		return fixture

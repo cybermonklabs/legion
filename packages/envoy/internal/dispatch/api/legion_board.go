@@ -230,7 +230,7 @@ func (p *legionBoardPopulation) readTelemetry(ctx context.Context, reader *telem
 	if reader == nil || err != nil {
 		numbers.Segments, numbers.Stages, numbers.StageStats, numbers.TypeSummaries = nil, nil, nil, nil
 	}
-	status := telemetry.StatusOf(reader, err)
+	status := telemetryStatusOf(reader, err)
 	numbers.State, numbers.Note = status.State, status.Note
 	numbers.Segments = nonNil(numbers.Segments)
 	numbers.Stages = nonNil(numbers.Stages)

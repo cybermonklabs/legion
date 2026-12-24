@@ -20,10 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -94,7 +91,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 	}
 	counter := &statementCounter{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: counter, settle: time.Hour})
-	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
+	database.TextVersionsReachMargin = asOfReachMargin
 	var records []searchTaskOriginRecord
 	seen := make(map[string]bool)
 	for index, fixture := range fixtures {
@@ -120,7 +117,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				after := searchTaskOriginRead(t, fixture.After)
 				record.AfterSHA256 = searchTaskOriginSHA(after)
 				searchTaskOriginVersion(t, database, id, searchTaskOriginMarkdown(t, fixture.After, after))
-				sqltest.FillTextVersionsPast(t, database, cut)
+				fillTextVersionsPast(t, database, cut)
 				record.AsOf = cut.String()
 			}
 			var stored string
@@ -187,7 +184,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					reworded, model.NewAskEditPrevious(ask), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 			}
 			var authored string
-			if err := database.Pool.QueryRow(t.Context(), `select `+inboxsql.AskSearchTextOf("k")+`,
+			if err := database.Pool.QueryRow(t.Context(), `select `+askSearchTextOf("k")+`,
 				jsonb_build_object('question', k.question, 'options', k.options, 'answer', `+asks.NodeAnswerJSONOf("k")+`)::text
 				from asks k where k.id = $1`, id).Scan(&record.RawSource, &authored); err != nil {
 				t.Fatal(err)
@@ -206,7 +203,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				awaitBackgroundWrites(t, served)
 				safeHorizon(t, served)
 				cut := databaseCut(t, database)
-				sqltest.FillTextVersionsPast(t, database, cut)
+				fillTextVersionsPast(t, database, cut)
 				record.AsOf, record.SourceUnknown = cut.String(), true
 			}
 		case "comment", "message":
@@ -223,7 +220,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			t.Fatalf("%s: unsupported search kind %q", fixture.Name, fixture.Kind)
 		}
 		target := "/api/v1/search/results?" + url.Values{
-			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchroutes.SearchMaxLimit)},
+			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchMaxLimit)},
 		}.Encode()
 		if record.AsOf != "" {
 			target += "&as_of=" + url.QueryEscape(record.AsOf)
@@ -294,7 +291,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			source = ""
 		}
 		record.MarkedMarkdown = pmdoc.SearchSnippet(record.Headline, source, record.StartSel, record.StopSel, mode).Markdown
-		record.StatementSnippet = searchroutes.MarkSnippet(record.MarkedMarkdown, record.StartSel, record.StopSel)
+		record.StatementSnippet = markSnippet(record.MarkedMarkdown, record.StartSel, record.StopSel)
 		if record.Snippet != nil && record.StatementSnippet != *record.Snippet {
 			t.Fatalf("%s: SearchSnippet differs from the real scanner's snippet", fixture.Name)
 		}
@@ -399,7 +396,7 @@ func searchTaskOriginColumns(t *testing.T, database *store.Store, statement sent
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range searchroutes.SearchScanSettings(searchKeywordScan, time.Minute) {
+	for _, setting := range searchScanSettings(searchKeywordScan, time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)
 		}

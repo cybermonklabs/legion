@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -503,7 +502,7 @@ func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
 
 func newAsOfRigOn(t *testing.T, database *store.Store, serving testServerOptions) *asOfRig {
 	t.Helper()
-	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
+	database.TextVersionsReachMargin = asOfReachMargin
 	serving.store = database
 	serving.envoyURL = newAsOfListener(t)
 	serving.testHooks = true
@@ -596,6 +595,18 @@ func databaseCut(t *testing.T, database *store.Store) asof.Cut {
 func databaseClock(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	return databaseCut(t, database).Time()
+}
+
+func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
+		var clock time.Time
+		var past bool
+		if err := database.Pool.QueryRow(t.Context(), `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return clock, past
+	})
 }
 
 func awaitGoClockPast(t *testing.T, reader string, at time.Time) {
@@ -699,11 +710,11 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		}
 	}
 	cut := rig.cut(t)
-	sqltest.AwaitDatabasePast(t, rig.database, cut.Time())
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
-	sqltest.FillTextVersionsPast(t, rig.database, cut)
-	sqltest.AwaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
+	fillTextVersionsPast(t, rig.database, cut)
+	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
 	cutCaller := rig.cutCaller(t, cut)
 	untied := rig.untiedCaller(t)
 	first := asOfEqualityRows[0].reads(world)[0]
@@ -1415,7 +1426,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
 	past := cut.Time().Add(time.Second)
-	sqltest.AwaitDatabasePast(t, database, past)
+	awaitDatabasePast(t, database, past)
 	awaitGoClockPast(t, "the answers read", past)
 	send("Sent after the cut.")
 	awaitBackgroundWrites(t, served)
