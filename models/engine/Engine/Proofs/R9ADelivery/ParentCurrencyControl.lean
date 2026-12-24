@@ -1374,7 +1374,7 @@ private theorem parentSetupInputFacts (n : Nat) (lower : 18 ≤ n) (bound : n < 
   rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
   all_goals first | omega | constructor
   all_goals simp [parentReopeningEvent, parentReopeningOwner, parentTapeInput, nativeInputAt,
-    Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent, DispatchCommand]
+    Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand]
   all_goals intro i native equal; cases equal; cases native
 
 private theorem parentDrainInputFacts (n : Nat) (lower : 27 ≤ n) (bound : n < 36) : ParentTapeFacts n := by
@@ -1392,6 +1392,7 @@ private theorem parentA1InputFacts (merge : OpaqueMerge.State) (n : Nat) :
   let agrees := parentReopeningTailAgrees merge
   by_cases early : n < 36
   · obtain ⟨owner, event, _⟩ := (p.joinBefore t rfl agrees rfl).2 n early
+    unfold parentA1Run
     rw [owner, event]
     by_cases boot : n < 8
     · exact parentBootInputFacts n boot
@@ -1401,7 +1402,9 @@ private theorem parentA1InputFacts (merge : OpaqueMerge.State) (n : Nat) :
     · exact parentSetupInputFacts n (by omega) setup
     exact parentDrainInputFacts n (by omega) early
   · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ n by omega)
-    rw [p.joinOwnerAtTail t rfl agrees rfl offset, parentA1EventAfter]
+    have owner : (parentA1Run merge).owner (36 + offset) = .daemon :=
+      p.joinOwnerAtTail t rfl agrees rfl offset
+    rw [owner, parentA1EventAfter]
     change ParentInputFacts _ .daemon (.fleet .tick)
     constructor <;> simp [parentTapeInput, nativeInputAt, Input.isNativeIntake, timedEvent,
       RuleRunner.Event.capturedFleet, DispatchCommand]
