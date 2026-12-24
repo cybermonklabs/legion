@@ -63,7 +63,7 @@ import { RepoControl } from "../issue/RepoControl";
 import { UnreachableRouteMarker, UnresponsiveRouteMarker } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { IssuePriorityLine, PRIORITY_TRIGGER_AFTER_CHIP } from "../priorities/IssuePriorityLine";
+import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
