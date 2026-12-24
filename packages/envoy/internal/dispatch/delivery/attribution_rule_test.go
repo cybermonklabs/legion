@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// TestARaisedRuleOffersAnOpenRowOnce holds that a raised AttributionRuleVersion reaches an open
-// row as it reaches a merged one. No timer reads an open row a read has stamped again, so the
-// rule arm offers it, once. A row an older rule judged that a write has also left unread is the
-// unread arm's, and the rule arm leaves it out, so one pass does not read it twice; a row the
-// current rule judged is in neither.
 func TestARaisedRuleOffersAnOpenRowOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -51,18 +46,10 @@ func TestARaisedRuleOffersAnOpenRowOnce(t *testing.T) {
 	}
 }
 
-// TestARaisedRuleOffersOpenRowsBeforeTheMergedBacklog holds that the rule half of a pass offers an
-// open row an older rule judged before any merged one. An open row's own events stamped it a
-// moment ago and a merged row was read long since, so ordered by read time alone the open row
-// would wait behind a backlog of RejudgedHeadsPerPass+10 merged rows and miss the first pass.
-//
-// The negative control is the order by read time alone: the batch is then 50 merged rows.
 func TestARaisedRuleOffersOpenRowsBeforeTheMergedBacklog(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 95)
-	// One reading, and the two stamps made from it: the open row's read a minute back, the merged
-	// rows' thirty days back.
 	now := time.Now()
 	longAgo, recently := now.Add(-30*24*time.Hour), now.Add(-time.Minute)
 	const firstMerged, open = 700, 800

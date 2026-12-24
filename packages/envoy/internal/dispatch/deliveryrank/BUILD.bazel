@@ -19,7 +19,6 @@ go_library(
 
 go_test(
     name = "deliveryrank_test",
-    size = "medium",  # keep
     srcs = [
         "explain_test.go",
         "export_test.go",
@@ -28,9 +27,7 @@ go_test(
         "stack_lending_test.go",
         "writers_test.go",
     ],
-    deadline = 270,  # keep
     embed = [":deliveryrank"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/api",

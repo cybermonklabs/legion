@@ -41,10 +41,6 @@ func TestReadableByUsesTheExactVisibleProjects(t *testing.T) {
 	}
 }
 
-// TestLoad reads a chain of CORE whose link to the done CORE-4 ends it, and two CORE issues that
-// an issue of another project, public and private, is blocked by. Each read takes its inputs only
-// from the projects its Readable names. The priorities would order the line the other way round;
-// they do not order it.
 func TestLoad(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `
@@ -94,7 +90,6 @@ func TestLoad(t *testing.T) {
 			if got.Own.Issue != tc.key || got.Effective.Issue != tc.source {
 				t.Fatalf("%s ranks %+v, want its own rank and the effective rank of %s", tc.key, got, tc.source)
 			}
-			// Only PRIV is private here, and the load marks each rank of it so, whoever reads.
 			if got.Own.Private || got.Effective.Private != strings.HasPrefix(tc.source, "PRIV-") {
 				t.Fatalf("%s ranks %+v, want only a rank of PRIV marked private", tc.key, got)
 			}
@@ -122,8 +117,6 @@ func TestLoad(t *testing.T) {
 		}
 	})
 	t.Run("priority does not order the line", func(t *testing.T) {
-		// CORE-7 is P0 and CORE-6 P3. CORE-6 inherits PUB-1's place d, above the place e that
-		// CORE-7 inherits from PRIV-1.
 		starting, holding := []string{"CORE-7", "CORE-6"}, []string{"CORE-7"}
 		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, holding, every)
 		if err != nil || loaded.Unread != nil {
@@ -164,12 +157,6 @@ func TestLoad(t *testing.T) {
 	})
 }
 
-// TestLoadAcross reads issues of the projects AA, BB and CC and of the private project HH. In the
-// one board order AA-1 sits between BB-1 and BB-2. AA-2 and BB-3 share one board rank string, and
-// BB-3 was made first, though AA-2's key sorts first. BB-4, at the top, is blocked by AA-3, which is
-// blocked by CC-1, which is blocked by AA-4, three links down. BB-5 is blocked by the done AA-5,
-// which is blocked by CC-2. HH-1, above BB-1, is blocked by BB-7, below AA-1. BB-8, near the top, is
-// blocked by HH-2, which is blocked by AA-6, below AA-1.
 func TestLoadAcross(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `
@@ -297,10 +284,6 @@ func TestLoadAcross(t *testing.T) {
 	})
 }
 
-// TestLoadEach reads the rank of each key on its own. PP-1, at the top, is blocked by QQ-1, which
-// is blocked by PP-2, so both inherit PP-1's rank across projects. The done QQ-2, high on the
-// board, is blocked by PP-3 and lends it nothing. QQ-3 and PP-4 block each other: a cycle, which
-// Dispatch's writes refuse but a row can still hold. HH-1 is of the private project HH.
 func TestLoadEach(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `
@@ -319,8 +302,6 @@ func TestLoadEach(t *testing.T) {
 		  ('PP-1', 'blocked_by', 'QQ-1'), ('QQ-1', 'blocked_by', 'PP-2'), ('QQ-2', 'blocked_by', 'PP-3'),
 		  ('QQ-3', 'blocked_by', 'PP-4'), ('PP-4', 'blocked_by', 'QQ-3'), ('HH-1', 'blocked_by', 'PP-3');
 	`)
-	// requireRanks fails the test unless each holds exactly the keys of sources, each at its own
-	// rank and the effective rank of its source, and exactly the unread keys of codes.
 	requireRanks := func(t *testing.T, each Each, sources, codes map[string]string) {
 		t.Helper()
 		if len(each.Ranked) != len(sources) || len(each.Unread) != len(codes) {
@@ -356,8 +337,6 @@ func TestLoadEach(t *testing.T) {
 		requireRanks(t, each, map[string]string{"HH-1": "HH-1"}, nil)
 	})
 	t.Run("a closure past the bound leaves only its own key unread", func(t *testing.T) {
-		// Together the two keys' closure holds QQ-1 and PP-1; PP-2's own closure holds both, and
-		// QQ-1's only PP-1.
 		tx := snapshot(t, db)
 		keys := []string{"PP-2", "QQ-1"}
 		atLimit, err := loadEach(t.Context(), tx, keys, nil, 2)
@@ -381,8 +360,6 @@ func TestLoadEach(t *testing.T) {
 	})
 }
 
-// TestLoadLongDependencyPathsAndCycles reads a chain of 40 links, whose last dependent is the
-// highest issue, and the same chain closed into a cycle.
 func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 	const links = 40
 	db := storetest.Open(t)
@@ -442,9 +419,6 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 }
 
 func TestLoadDependencyClosureBeyondLimit(t *testing.T) {
-	// One root has 5,001 unfinished dependents, one past the public limit.
-	// A binary tree reaches that count in 13 rounds. The separate chain test
-	// checks rank inheritance and cycle detection over 40 links.
 	const dependents = 5001
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
@@ -511,8 +485,6 @@ func snapshot(t *testing.T, db *store.Store) pgx.Tx {
 	return tx
 }
 
-// walkFixture is the walk's projects and issues: REV-1 waits under its parent REV-3, and REV-5,
-// above REV-2 on the board, waits on REV-2, lending its rank to it.
 const walkFixture = `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice'), ('OTH', 'Other', 'alice');
 	insert into project_rank_orders (project_key, rank_order) values ('REV', 'priority_first');
 	insert into issues (key, project_key, number, title, created_by, rank, priority, status) values
@@ -525,28 +497,16 @@ const walkFixture = `insert into projects (key, name, default_assignee) values (
 	update issues set parent_key = 'REV-3' where key = 'REV-1';
 	insert into issue_links (issue_key, kind, target_key) values ('REV-5', 'blocked_by', 'REV-2')`
 
-// walkRankColumns walks every column of the tables the load reads: the issues, the projects and
-// the rank setting (TestEveryRankInputAdvancesItsRevision). It changes each column on a fixture
-// and loads the decision's inputs before and after. A change that moves what the load orders by
-// must advance the revision of the issue or the project it changed. A blocked_by link added and
-// removed, from each of its two issues, must advance its dependent's. The walk must see rank,
-// status and visibility move the inputs, so a walk that changes nothing fails. Priority, parent_key
-// and the rank setting move no input of this release, which orders by board rank alone, and still
-// advance the revision of what they changed (keptRevisionInputs).
 func walkRankColumns(t *testing.T, db *store.Store) {
 	seed(t, db, walkFixture)
 	ctx := t.Context()
-	// Each table's row the walk changes, and the revision key that row's change must advance.
 	where := map[string]string{"issues": "key = 'REV-1'", "projects": "key = 'REV'", "project_rank_orders": "project_key = 'REV'"}
 	owner := map[string]string{"issues": "issue REV-1", "projects": "project REV", "project_rank_orders": "project REV"}
 	type change struct{ set, where, owner string }
-	// A change the load must see, or one its constraints accept: a value the fixture reads, and
-	// columns its constraints tie together changed together.
 	claim := change{set: `claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now()`}
 	tasks := change{set: "tasks_done = 1, tasks_total = 2, tasks_version = 1"}
 	changes := map[string]change{
 		"issues.parent_key": {set: "parent_key = 'REV-4'"}, "issues.priority": {set: "priority = 0"}, "issues.rank": {set: "rank = 'a0'"},
-		// A blocker's status moves the inputs: a finished blocker takes no rank from its dependents.
 		"issues.status": {set: "status = 'done'", where: "key = 'REV-2'", owner: "issue REV-2"},
 		"issues.number": {set: "number = 1000"}, "issues.created_by": {set: `created_by = '{"kind":"user","id":"bob"}'`},
 		"issues.search":     {set: "search = to_tsvector('simple', 'walk')"},
@@ -556,7 +516,6 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 		"projects.slack_channels":        {set: "slack_channels = array['C0ABCDEF1']"},
 		"project_rank_orders.rank_order": {set: "rank_order = 'board_rank_alone'"},
 	}
-	// A column the walk cannot change on its own, with the reason.
 	unchangeable := map[string]string{
 		"issues.key":                      "the issue's identity; a new key is another issue",
 		"issues.project_key":              "moving an issue between projects is not a write Dispatch makes",
@@ -609,7 +568,6 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 					}
 					return
 				}
-				// A change that moves no input must not make a current decision stale.
 				if len(advanced) != 0 {
 					t.Errorf("a change of %s moved none of the load's inputs and advanced the revisions of %v", name, advanced)
 				}
@@ -627,7 +585,6 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 			t.Errorf("the walk did not see %s move the load's inputs", name)
 		}
 	}
-	// The subject, at b, lends its rank to REV-4, at e; OTH-1, at a, lends its rank to the subject.
 	for _, link := range []struct{ dependent, blocker string }{{"REV-1", "REV-4"}, {"OTH-1", "REV-1"}} {
 		name := link.dependent + " blocked_by " + link.blocker
 		func() {
@@ -658,12 +615,6 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 	}
 }
 
-// walkStatuses moves REV-2, which the load reads and which blocks REV-5, which it also reads,
-// through the statuses Dispatch writes, one after another (TestEveryRankInputAdvancesItsRevision).
-// The load reads of a status only whether it is done (readClosure, the prerequisites, the
-// lenders): a move between two unfinished statuses moves no input and advances no revision, and a
-// move into or out of done moves the inputs, since a finished blocker takes no rank from its
-// dependents, and advances REV-2's revision alone.
 func walkStatuses(t *testing.T, db *store.Store) {
 	seed(t, db, walkFixture)
 	ctx := t.Context()
@@ -692,8 +643,6 @@ func walkStatuses(t *testing.T, db *store.Store) {
 	}
 }
 
-// readRankInputs is the load's inputs for starting in project, with the read set and the
-// revisions the answer carries cleared, and the revision of every issue and every project.
 func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) (Loaded, map[string]int64) {
 	t.Helper()
 	ctx := t.Context()
@@ -722,9 +671,6 @@ func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) 
 	return loaded, revisions
 }
 
-// advancedKeys is every key, "issue <key>" or "project <key>", whose revision is greater in after
-// than in before, sorted: a change must advance the revision of the issue or project it changed
-// (of its dependent for a link change) and of no other, and a change that moves no input none.
 func advancedKeys(before, after map[string]int64) []string {
 	var advanced []string
 	for key, revision := range after {
@@ -736,10 +682,6 @@ func advancedKeys(before, after map[string]int64) []string {
 	return advanced
 }
 
-// keptRevisionInputs is each column whose change advances the revision of what it changed though
-// it moves no input of this release: the release before the one board order ranks by it, and its
-// processes serve beside this release until the delivery-rank cutover, so the triggers of
-// migrations 20261212070505 and 20261212070554 keep advancing on it.
 var keptRevisionInputs = map[string]struct{}{
 	"issues.priority": {}, "issues.parent_key": {}, "project_rank_orders.rank_order": {},
 }
@@ -749,7 +691,6 @@ type rankTableColumn struct {
 	generated         bool
 }
 
-// rankTableColumns is every column information_schema names for the tables the load reads.
 func rankTableColumns(t *testing.T, db *store.Store) []rankTableColumn {
 	t.Helper()
 	rows, err := db.Pool.Query(t.Context(), `select table_name, column_name, udt_name, is_generated = 'ALWAYS'
@@ -773,7 +714,6 @@ func rankTableColumns(t *testing.T, db *store.Store) []rankTableColumn {
 	return columns
 }
 
-// changeOf is a change of a column by its type alone.
 func changeOf(column rankTableColumn) (string, bool) {
 	name := pgx.Identifier{column.name}.Sanitize()
 	switch column.kind {
@@ -795,11 +735,6 @@ func changeOf(column rankTableColumn) (string, bool) {
 	return "", false
 }
 
-// Under the one board order an ancestor's priority is no rank input: a subject with no priority
-// of its own under a parent and a grandparent with priorities reads neither of them, and the
-// decision carries the subject's revision alone. A priority change on the chain still advances the
-// revision of the issue it changed, for the release before the one board order, which ranks by it,
-// and moves neither the subject's rank nor any revision the decision carries; nor does a title.
 func TestAnAncestorsPriorityIsNoRankInput(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice')`)
@@ -840,8 +775,6 @@ func TestAnAncestorsPriorityIsNoRankInput(t *testing.T) {
 	}
 }
 
-// A readable, unfinished issue of another project that waits on the subject is read as its
-// dependent. The decision keys its revision by issue, and each project's by project.
 func TestADecisionKeysRevisionsByIssueAndProject(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('INF', 'Infra', 'alice'), ('OTH', 'Other', 'alice');
@@ -872,7 +805,6 @@ func TestADecisionKeysRevisionsByIssueAndProject(t *testing.T) {
 	}
 }
 
-// The answer keeps the sequences the base answered in its read set; the revisions sit beside them.
 func TestTheAnswerKeepsItsSequencesBesideTheRevisions(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee, last_seq) values ('REV', 'Revision', 'alice', 40);
@@ -892,13 +824,8 @@ func TestTheAnswerKeepsItsSequencesBesideTheRevisions(t *testing.T) {
 	}
 }
 
-// An issue or a project whose rank inputs never changed has no row in the revision tables, and
-// the decision carries it at revision 0, present beside its sequence: two candidates and their
-// project, none with a row.
 func TestAnInputWithNoRevisionRowReadsRevisionZero(t *testing.T) {
 	db := storetest.Open(t)
-	// Rows written by inserts alone: no update of a rank input runs, so no trigger advances a
-	// revision.
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('NOR', 'No rows', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank, priority) values
 		  ('NOR-1', 'NOR', 1, 'one', '{"kind":"user","id":"alice"}', 'a', 1),
