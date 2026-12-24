@@ -6,6 +6,31 @@ namespace Engine.V7.Contracts.Proofs.R9BDrain
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
 
+private theorem nativeFenceChangesOwner {s t : NativeDrain.State} {f g p issue target owner}
+    (step : NativeDrain.Step s f p (.fence issue target) t g)
+    (prior : (s.ledger f issue).phase = .active owner) : target ≠ owner := by
+  cases step
+  expose_names
+  have same := OpaqueModeDrain.Phase.active.inj (active.symm.trans prior)
+  subst owner
+  exact different
+
+private theorem attachedFenceChangesOwner {rules : Rules} {s t : RuleRunner.State} {p issue limits target owner}
+    (step : RuleRunner.Step rules s p (.mode (.fence target)) t)
+    (attached : s.modeIssue = some issue) (configured : s.native.limits = some limits)
+    (prior : (s.native.drain.ledger s.fleet issue).phase = .active owner) : target ≠ owner := by
+  have agree := step.attachedControlAgreesAtPhaseEdge configured attached rfl
+  have phase := agree.1.symm.trans prior
+  cases step
+  expose_names
+  have sameIssue := Option.some.inj (bound.symm.trans attached)
+  subst issue
+  cases move
+  expose_names
+  have same := OpaqueModeDrain.Phase.active.inj (active.symm.trans phase)
+  subst owner
+  exact different
+
 private theorem nativeFenceTargetsLegacy (r : Runner Original) (limits : Limits) (m issue epoch : Nat)
     (configured : (r.state m).native.limits = some limits) (target : Mode)
     (fenced : IssueFenceAt r issue epoch m .a2 target) : target = .a1 := by
@@ -14,20 +39,9 @@ private theorem nativeFenceTargetsLegacy (r : Runner Original) (limits : Limits)
   | a2 =>
     rcases fenced.2.2 with actual | ⟨bound, label⟩
     · have step := (r.nativeStepAt m _ actual (by intro _ bad; cases bad)).drainEffect
-      cases step
-      expose_names
-      have same := OpaqueModeDrain.Phase.active.inj (active.symm.trans fenced.1)
-      subst old
-      exact (different rfl).elim
+      exact (nativeFenceChangesOwner step fenced.1 rfl).elim
     · have step := r.nativeStepAt m _ label (by intro _ bad; cases bad)
-      have agree := step.attachedControlAgreesAtPhaseEdge configured bound rfl
-      have phase := agree.1.symm.trans fenced.1
-      cases step
-      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-      expose_names
-      have same := OpaqueModeDrain.Phase.active.inj (active.symm.trans phase)
-      subst old
-      exact (different rfl).elim
+      exact (attachedFenceChangesOwner step bound configured fenced.1 rfl).elim
 
 /-- Coverage and exact carry already close a finish and an idle abort.
 The remaining case has one identified stale reader, not an arbitrary gap
