@@ -4,10 +4,11 @@
 // never creates, then runs the scan arm (internal/fanout/scan), which contends for each partition of
 // the partition count that no live owner holds and runs each it acquires. Health reports where the
 // replica is, Handler serves that report on /healthz and /readyz with the service's metrics on
-// /metrics, and Drain ends it. Each of its hooks (RegisterStandingMark, RegisterMoveBack and
-// RegisterRetireEnd) is registered once per replica, before the arm runs, so no partition runs on a
-// built-in answer the registration replaces: a second registration, or one after that, fails the
-// service's start or stops it, and never replaces a hook a partition runs with.
+// /metrics, and Drain ends it. Each of its hooks (RegisterStandingMark, RegisterMoveBack,
+// RegisterRetireEnd and RegisterBatchBoundReached) is registered once per replica, before the arm
+// runs, so no partition runs on a built-in answer the registration replaces: a second
+// registration, or one after that, fails the service's start or stops it, and never replaces a
+// hook a partition runs with.
 package service
 
 import (
@@ -116,8 +117,8 @@ var omit func(subject string, seq uint64) bool
 // bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
 // and each project's visibility from Dispatch's membership answer, as the projected token each
 // token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; the omitted-source fault's hook, omit; and the replica's retire-end hook, retireEnd.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, retireEnd func(context.Context, string) (bool, error)) scan.Config {
+// unreadable; the omitted-source fault's hook, omit; and the replica's hooks, h.
+func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, h *hooks) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -148,7 +149,8 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		Unreadable:        unreadable,
 		Omit:              omit,
 		HoldHooks:         o.HoldHooks,
-		RetireEnd:         retireEnd,
+		RetireEnd:         h.retire,
+		BatchBoundReached: h.batchBoundReached,
 	}
 }
 
@@ -190,8 +192,8 @@ type Service struct {
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
 // (store.RegisterUnreadableSeries) from its start. Its hooks (RegisterStandingMark,
-// RegisterMoveBack, RegisterRetireEnd) register between Run's return and the arm's run: a
-// registration that fails stops the service, which Err then names.
+// RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
+// the arm's run: a registration that fails stops the service, which Err then names.
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	if err := opts.check(); err != nil {
 		return nil, err
@@ -209,7 +211,7 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
-	if s.arm, err = scan.New(conn, opts.armConfig(js, logger, unreadable, s.hooks.retire)); err != nil {
+	if s.arm, err = scan.New(conn, opts.armConfig(js, logger, unreadable, &s.hooks)); err != nil {
 		return nil, err
 	}
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)

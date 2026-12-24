@@ -59,9 +59,10 @@
 // digest, and reads its scope and texts again from the bucket. The epoch of the bucket's source the
 // adapter knows is the one ENVOY_NOTIFICATIONS' source names, by catch-up's rule
 // (store.ReadContextEpoch), which the owner reads at its activation and again at each recovery in
-// place. A registration the core would apply with no position is confirmed first. A head of a
-// session of the partition whose reads the bucket does not answer yet, or whose confirmation the
-// head key does not settle yet, holds its session (below), not the partition.
+// place. A registration the core would apply with no position is confirmed first; a confirmation
+// the head key does not settle yet holds its source, and the partition with it, until it is
+// stored, since it is no head the resolver cannot resolve. A head of a session of the partition
+// whose reads the bucket does not answer yet holds its session (below), not the partition.
 //
 // # Session holds
 //
@@ -276,6 +277,10 @@ type Config struct {
 	// goroutine with the session once its heads view holds the session's contexts retired
 	// (Partition.Retire); nil answers done.
 	RetireEnd func(ctx context.Context, sid string) (bool, error)
+	// BatchBoundReached is the replica's batch-bound hook, which each owner calls on its goroutine
+	// with each pending session (Partition.SetPending) whose mark's source the batch bound lets its
+	// checkpoint pass before EndPending, once for each pending view; nil does nothing.
+	BatchBoundReached func(sid string)
 	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
 	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
 	LagReadEvery time.Duration

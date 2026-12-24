@@ -1461,11 +1461,11 @@ func changesState(class protocol.Class) bool {
 // where src may change the core's state while an earlier source is unsettled, src may itself be
 // left unsettled or a pending view holds the checkpoint below it, the state before it first, which
 // a checkpoint at the source before it carries. A head of a session of this partition whose reads
-// the bucket does not answer yet or whose confirmation is not settled holds its session from it
-// (the session hold), and a head of a held session is decided by its hold; a source the core holds
-// for a read is held until resolve resolves it; every other is queued with the copies and markers
-// it owes, but those of a held session. A source Config.Omit selects skips the core and the
-// decision hook and is queued with nothing owed.
+// the bucket does not answer yet holds its session from it (the session hold), and a head of a
+// held session is decided by its hold; a registration whose confirmation is not settled, and a
+// source the core holds for a read, are held until resolve resolves them; every other is queued
+// with the copies and markers it owes, but those of a held session. A source Config.Omit selects
+// skips the core and the decision hook and is queued with nothing owed.
 func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
 		p.enqueue(&owed{src: src})
@@ -1500,7 +1500,9 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 					if stop := p.stopped(ctx); stop != nil {
 						return stop
 					}
-					return p.holdHead(ctx, src, cls, err)
+					p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
+					p.held = &heldSource{src: src, head: true}
+					return nil
 				}
 				rec = confirmed
 			}

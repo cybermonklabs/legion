@@ -4,16 +4,13 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -232,9 +232,10 @@
- 	if p.uncommitted() < p.batch() {
- 		return false
- 	}
--	for _, v := range p.pending {
-+	for sid, v := range p.pending {
- 		if v.pos.Seq <= seq {
+@@ -239,7 +239,8 @@
+ 	var reached []string
+ 	for sid, v := range p.pending {
+ 		if !v.passed && v.pos.Seq <= seq {
 -			v.passed = true
 +			// Control pending-ends-at-bound: the bound ends the pending view.
 +			delete(p.pending, sid)
+ 			reached = append(reached, sid)
  		}
  	}
- 	return true

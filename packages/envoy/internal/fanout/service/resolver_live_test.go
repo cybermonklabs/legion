@@ -792,12 +792,15 @@ func drainWaitsOnAFullStream(t *testing.T) {
 // A pending session's absence retirements wait while it is pending, not its retire step's: with
 // Batch at 4, the checkpoint stays below the mark's source while fewer than four sources sit above
 // it, and a copy for the session is stored meanwhile; at the batch bound the checkpoint passes the
-// mark while the session stays pending and its absence retirements still wait; EndPending
-// publishes them. A restart brings the session back not pending, its absence retirement published
-// again, until SetPending makes it pending with the same effects. Its retire step publishes its
-// retirement requests while it is pending, and once the heads view holds them calls the retire-end
-// hook: a hook that answers not done leaves retire not done, and one that calls EndPending and
-// answers done makes retire done and ends the pending view.
+// mark while the session stays pending and its absence retirements still wait, and the replica's
+// batch-bound hook (RegisterBatchBoundReached) is called with the session once, never before;
+// EndPending publishes them. A restart brings the session back not pending, its absence retirement
+// published again, until SetPending makes it pending with the same effects; a SetPending at a
+// source the checkpoint has passed, or at a source of another identity of the stream, holds no
+// checkpoint. Its retire step publishes its retirement requests while it is pending, and once the
+// heads view holds them calls the retire-end hook: a hook that answers not done leaves retire not
+// done, and one that calls EndPending and answers done makes retire done and ends the pending view
+// below the bound, with no call of the batch-bound hook.
 func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(t *testing.T) {
 	w := startHoldWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_pending", 0)
@@ -818,6 +821,17 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	var mu sync.Mutex
 	var ends int
 	var answer func(context.Context, string) (bool, error)
+	var reached []string
+	atBound := func(s string) {
+		mu.Lock()
+		reached = append(reached, s)
+		mu.Unlock()
+	}
+	boundCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(reached)
+	}
 	opts := w.options("replica-a")
 	opts.Clock = fake
 	opts.CheckpointEvery = 100 * time.Millisecond
@@ -837,6 +851,9 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	r := w.run(t, 0, opts, nil)
 	if err := r.RegisterRetireEnd(end); err != nil {
 		t.Fatalf("register the test's retire-end hook: %v", err)
+	}
+	if err := r.RegisterBatchBoundReached(atBound); err != nil {
+		t.Fatalf("register the test's batch-bound hook: %v", err)
 	}
 	w.awaitOwned(t, r.Service, "the replica to run partition 0")
 	context1 := w.headsOf(t, sid, ctxN(1))
@@ -862,12 +879,18 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	if got := w.checkpoint(t, 0); got >= mark {
 		t.Fatalf("partition 0's checkpoint is at %d while the session is pending below the bound, want below the mark %d", got, mark)
 	}
+	if got := boundCalls(); len(got) != 0 {
+		t.Fatalf("below the bound the batch-bound hook was called with %v, want no call", got)
+	}
 
 	var bound uint64
 	for range 4 {
 		bound = w.topic(t, charlie)
 	}
 	w.awaitCheckpoint(t, 0, bound)
+	if got := boundCalls(); !slices.Equal(got, []string{sid}) {
+		t.Fatalf("once the bound let the checkpoint pass the mark the batch-bound hook was called with %v, want [%s]", got, sid)
+	}
 	for range 2 {
 		fake.Advance(time.Hour)
 		caller.call(t, func(context.Context, *scan.Partition) {})
@@ -890,12 +913,22 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	if err := restarted.RegisterRetireEnd(end); err != nil {
 		t.Fatalf("register the test's retire-end hook again: %v", err)
 	}
+	if err := restarted.RegisterBatchBoundReached(atBound); err != nil {
+		t.Fatalf("register the test's batch-bound hook again: %v", err)
+	}
 	w.awaitOwned(t, restarted.Service, "the restarted replica to run partition 0")
 	testwait.Until(t, "the restarted owner to request the absent context's retirement, the session not pending", func() (int, bool) {
 		fake.Advance(time.Minute)
 		n := requests()
 		return n, n > before
 	})
+	passed := func(pos protocol.Position) {
+		t.Helper()
+		restartCaller.call(t, func(_ context.Context, p *scan.Partition) { p.SetPending(sid, pos) })
+		w.awaitCheckpoint(t, 0, w.topic(t, charlie))
+	}
+	passed(protocol.Position{StreamID: w.notifications, Seq: mark})
+	passed(protocol.Position{StreamID: "an-earlier-identity", Seq: w.lastSeq(t) + 1})
 	again := w.lastSeq(t) + 1
 	restartCaller.call(t, func(_ context.Context, p *scan.Partition) {
 		p.SetPending(sid, protocol.Position{StreamID: w.notifications, Seq: again})
@@ -946,11 +979,14 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 		t.Fatalf("the retire step answered not done once the retire-end hook ends the view and answers done")
 	}
 	w.awaitCheckpoint(t, 0, again)
+	if got := boundCalls(); !slices.Equal(got, []string{sid}) {
+		t.Fatalf("the batch-bound hook was called with %v, want only the first view's [%s]", got, sid)
+	}
 }
 
 // A hook registered a second time fails the service's start with ErrHookRegistered, and one
 // registered after the replica's first partition activated stops the service with it, for each of
-// the three hooks, never replacing the hook the partitions run with; a service that registers each
+// the four hooks, never replacing the hook the partitions run with; a service that registers each
 // once starts and runs its partitions with them.
 func TestAHookRegisteredTwiceFailsTheServicesStart(t *testing.T) {
 	w := startHoldWorld(t, 1, fanouttest.Options{})
@@ -964,6 +1000,9 @@ func TestAHookRegisteredTwiceFailsTheServicesStart(t *testing.T) {
 		},
 		"RegisterRetireEnd": func(s *service.Service, name string) error {
 			return s.RegisterRetireEnd(func(context.Context, string) (bool, error) { called[name].Add(1); return true, nil })
+		},
+		"RegisterBatchBoundReached": func(s *service.Service, name string) error {
+			return s.RegisterBatchBoundReached(func(string) { called[name].Add(1) })
 		},
 	}
 	names := slices.Sorted(func(yield func(string) bool) {
@@ -1244,7 +1283,7 @@ func contextProjects(t *testing.T, n string) []string {
 
 func contextOf(t *testing.T, sid, n string) string {
 	t.Helper()
-	ctx, err := native.ContextID(sid, native.ProjectScopePerson, false, contextProjects(t, n))
+	ctx, err := native.ContextID(sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, n), "", 0))
 	if err != nil {
 		t.Fatalf("the id of %s's context %s: %v", sid, n, err)
 	}

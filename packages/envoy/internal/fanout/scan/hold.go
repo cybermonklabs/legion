@@ -199,14 +199,18 @@ func (p *Partition) HoldPosition(sid string) (protocol.Position, bool) {
 // SetPending makes session sid pending for a mark at source pos: until EndPending, its absence
 // retirement requests wait, while the retire step's (Retire) still publish, and the checkpoint
 // does not pass pos until the partition's window holds Config.Batch sources above its checkpoint,
-// where it passes pos and the session stays pending. A session already pending keeps the lower of
-// the two positions while the checkpoint has not passed it. The view is not stored. It runs on the
-// partition's goroutine, from within a hook the owner calls there too.
+// where it passes pos, calls Config.BatchBoundReached with sid, and the session stays pending. A
+// pos the checkpoint may pass already, at or below the partition's settled source or of another
+// identity of its stream, as a reconcile's write-back after the bound gives, holds no checkpoint
+// and calls no hook. A session already pending keeps the lower of the two positions while the
+// checkpoint has not passed it. The view is not stored. It runs on the partition's goroutine, from
+// within a hook the owner calls there too.
 func (p *Partition) SetPending(sid string, pos protocol.Position) {
-	if v, ok := p.pending[sid]; ok && !v.passed && v.pos.Seq <= pos.Seq {
+	passed := pos.StreamID != p.identity || pos.Seq <= p.settled
+	if v, ok := p.pending[sid]; ok && !v.passed && (passed || v.pos.Seq <= pos.Seq) {
 		return
 	}
-	p.pending[sid] = &pendingView{pos: pos}
+	p.pending[sid] = &pendingView{pos: pos, passed: passed}
 }
 
 // EndPending ends session sid's pending view: its absence retirement requests publish again from
@@ -232,9 +236,16 @@ func (p *Partition) settles(seq uint64) bool {
 	if p.uncommitted() < p.batch() {
 		return false
 	}
-	for _, v := range p.pending {
-		if v.pos.Seq <= seq {
+	var reached []string
+	for sid, v := range p.pending {
+		if !v.passed && v.pos.Seq <= seq {
 			v.passed = true
+			reached = append(reached, sid)
+		}
+	}
+	if bound := p.cfg.BatchBoundReached; bound != nil {
+		for _, sid := range slices.Sorted(slices.Values(reached)) {
+			bound(sid)
 		}
 	}
 	return true
@@ -270,6 +281,10 @@ func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
 	}
 	if !held || registered {
 		return !held, nil
+	}
+	if _, pending := p.pending[sid]; pending {
+		// Control pending-skips-retire-hook: no retire-end hook while the session is pending.
+		return false, nil
 	}
 	if end := p.cfg.RetireEnd; end != nil {
 		return end(ctx, sid)
