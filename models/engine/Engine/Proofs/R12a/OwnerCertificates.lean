@@ -1,13 +1,14 @@
 import Engine.Proofs.R9A.Certificate
 import Engine.Proofs.R9.R9BAssembly
 import Engine.Proofs.R9.NoStrandingLocal
+import Engine.Proofs.R9BSilent.SilentReplacement
 import Engine.Proofs.R12a.GrantCrash
 import Engine.Proofs.R12a.WakeFair
 import Engine.Proofs.R12a.Row06
 
 namespace Engine.V7.Contracts.Proofs.R12a
 
-/-- Silent replacement is the only missing owner certificate for R9B. -/
+/-- Combine the owner’s no-stranding proof with the parent timer property. -/
 theorem r9BWithSilent (silent : CertifiedOriginal Temporal SilentReplacement) : R9B := by
   intro r input boot causal service
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
@@ -30,9 +31,22 @@ theorem row06OfRemainingServices (live : CertifiedOriginal Temporal LiveDelivery
       r12_06_oldParent staleParentRules :=
   row06OfR9 (R9A.r9AOfLiveDelivery live) (r9BWithSilent silent)
 
+theorem row02 :
+    R9B ∧ r12_02_answerWithoutArchitect ∧
+      r12_02_replaceDuringWait { fleet := .replacesPersonWait } ∧
+      r12_02_dropWaitSlot { fleet := .releasesSlotOnRegisteredWait } :=
+  row02OfSilentReplacement R9BSilent.certifiedSilentReplacement
+
+theorem row06OfLiveDelivery (live : CertifiedOriginal Temporal LiveDelivery) :
+    CertifiedOriginal Temporal robustness ∧ r12_06_oldReport ∧ r12_06_oldRelease ∧
+      r12_06_oldParent staleParentRules :=
+  row06OfRemainingServices live R9BSilent.certifiedSilentReplacement
+
 #print axioms r9BWithSilent
 #print axioms row01OfLiveDelivery
 #print axioms row02OfSilentReplacement
 #print axioms row06OfRemainingServices
+#print axioms row02
+#print axioms row06OfLiveDelivery
 
 end Engine.V7.Contracts.Proofs.R12a
