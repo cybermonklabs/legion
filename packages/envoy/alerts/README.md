@@ -19,7 +19,7 @@ rules:
         reason: A session's next registration, about 103 s away, makes its consumer, so one still missing after 10 minutes is a fault.
 ```
 
-The file holds one list, `rules`, and each rule has every one of these fields:
+The file holds one list, `rules`, and each rule has every one of these fields but `owner`, which is optional:
 
 | Field | What it holds |
 | --- | --- |
@@ -28,16 +28,17 @@ The file holds one list, `rules`, and each rule has every one of these fields:
 | `expr` | A PromQL expression with a placeholder `${<parameter>}` for each threshold, where `<parameter>` is a key of the rule's `params`; any other `$`, a regular expression's `$` anchor or `label_replace`'s `$1`, stays as written |
 | `for` | How long the expression must hold before the alert fires, as a Prometheus duration; `0s` fires at the first evaluation that holds |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
+| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; left out where no owner is named, and never blank |
 
 The file is one YAML document.
-`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, or a parameter's `reason` is empty, and a file with anything after its one document.
+`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, a parameter's `reason` is empty, or an `owner` is present but blank, and a file with anything after its one document.
 
 Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
 A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
 
 ## The render
 
-`alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each placeholder replaced by its parameter's value, `for` its `for`, and `summary` an annotation.
+`alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each placeholder replaced by its parameter's value, `for` its `for`, `summary` an annotation, and `owner`, where the rule names one, an annotation too.
 It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
 It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's.
 The render with the production values is committed beside the file as `delivery.rules.rendered.yaml`.
