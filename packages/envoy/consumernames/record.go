@@ -22,6 +22,8 @@ const StreamIdentityMetadataKey = "envoy_stream_id"
 
 const NotificationStream = "ENVOY_NOTIFICATIONS"
 
+const DispatchCINotificationsDurable = "dispatch-ci-notifications"
+
 func StreamIdentity(info *jetstream.StreamInfo) string {
 	if info == nil {
 		return ""
