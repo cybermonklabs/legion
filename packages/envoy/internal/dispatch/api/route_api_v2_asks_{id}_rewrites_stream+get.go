@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			undeclaredKeyRefusal, rewriteAskIDRefusal,
 			{Condition: apicode.RewriteStreamAskMissing, Code: apicode.NotFound},
 		},
 	}

@@ -58,6 +58,7 @@
     "x-auth": "any",
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
+      "ASK_ID_INPUT": 400,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,

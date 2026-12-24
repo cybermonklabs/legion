@@ -246,6 +246,15 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
 		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
 	},
+	"POST /api/v2/asks/{id}/rewrites": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
+	"POST /api/v2/asks/{id}/instructed-rewrites": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
+	"GET /api/v2/asks/{id}/rewrites/stream": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
 }
 
 // If this test fails because it is brittle, delete it.
