@@ -206,7 +206,7 @@ func (s *Server) finishTermination(w *worker) {
 		}
 	}
 	for p, a := range w.signaled {
-		if a.proc == p && (a.record.Status.State == crashed || a.record.Status.State == deleting) {
+		if a.proc == p {
 			_ = a.stop()
 		}
 	}

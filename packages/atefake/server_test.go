@@ -576,38 +576,53 @@ func TestDeleteWorkerLeavesActorWithHeldSuspend(t *testing.T) {
 }
 
 func TestTerminationStopsProcessOfDeletedWorker(t *testing.T) {
-	s, c := fixture(t, Config{
-		TerminationBudget: 200 * time.Millisecond,
-		Templates: map[string]Template{"test": {Command: []string{
-			"sh", "-c", `trap '' TERM; n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
-		}}},
-	})
-	ref, uid := actor(t, c, nil)
-	_, err := resume(t.Context(), c, ref, uid)
-	must(t, err)
-	paths, err := s.Paths(ref)
-	must(t, err)
-	old := waitWriters(t, paths.Volume, 1, nil)
-	_, err = s.TerminateWorker("local")
-	must(t, err)
-	must(t, s.SetNodeError("local", status.Error(codes.Unavailable, "node stopped answering")))
-	_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "local"}})
-	must(t, err)
-	waitWriters(t, paths.Volume, 1, old)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		s.mu.Lock()
-		stopped := s.actors[refID(ref)].proc == nil
-		s.mu.Unlock()
-		if stopped {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("termination budget ended without stopping the deleted worker's process")
-		}
-		time.Sleep(5 * time.Millisecond)
+	for _, tc := range []struct {
+		name         string
+		failedRevert bool
+	}{
+		{name: "crashed"},
+		{name: "failed revert", failedRevert: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := fixture(t, Config{
+				TerminationBudget: 200 * time.Millisecond,
+				Templates: map[string]Template{"test": {Command: []string{
+					"sh", "-c", `trap '' TERM; n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
+				}}},
+			})
+			ref, uid := actor(t, c, nil)
+			_, err := resume(t.Context(), c, ref, uid)
+			must(t, err)
+			paths, err := s.Paths(ref)
+			must(t, err)
+			old := waitWriters(t, paths.Volume, 1, nil)
+			_, err = s.TerminateWorker("local")
+			must(t, err)
+			must(t, s.SetNodeError("local", status.Error(codes.Unavailable, "node stopped answering")))
+			_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "local"}})
+			must(t, err)
+			if tc.failedRevert {
+				if _, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref}); status.Code(err) != codes.Unavailable {
+					t.Fatalf("revert of a crashed actor on an unanswering node: got %v, want Unavailable", err)
+				}
+			}
+			waitWriters(t, paths.Volume, 1, old)
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				s.mu.Lock()
+				stopped := s.actors[refID(ref)].proc == nil
+				s.mu.Unlock()
+				if stopped {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("termination budget ended without stopping the deleted worker's process")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
+		})
 	}
-	assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
 }
 
 func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {
