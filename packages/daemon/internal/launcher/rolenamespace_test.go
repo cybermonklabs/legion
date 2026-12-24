@@ -113,6 +113,9 @@ func useRoleLayout(t *testing.T, home, homeMounts, fixed, temp string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	previousHome, previousMounts, previousFixed, previousTemp, previousLaunch := roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleInitLaunch
 	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir = home, homeMounts, fixed, temp
 	roleInitLaunch = roleInitHelperLaunch(t, self, roleInitOwnTemporariesEnv+"=1")

@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -32,10 +33,124 @@ import (
 const (
 	roleInitStageEnv = "LEGION_ROLE_INIT_TEST_STAGE"
 	roleInitAgentEnv = "LEGION_ROLE_INIT_TEST_AGENT"
+	coverLaterEnv    = "LEGION_COVER_LATER_TEST"
 )
 
 func init() {
-	helperChildVariables = append(helperChildVariables, roleInitStageEnv, roleInitAgentEnv, uncoverControlEnv, roleCheckEnv, roleDrainEnv)
+	helperChildVariables = append(helperChildVariables, roleInitStageEnv, roleInitAgentEnv, uncoverControlEnv, roleCheckEnv, roleDrainEnv, coverLaterEnv)
+}
+
+type coverLaterPlan struct {
+	Cover  RoleCover
+	System string
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestACoverMadeBeforeAnyRoleHelper(t *testing.T) {
+	raw := os.Getenv(coverLaterEnv)
+	if raw == "" {
+		return
+	}
+	var plan coverLaterPlan
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		fmt.Println("cover error=" + err.Error())
+		exitHelper(t)
+	}
+	roleSystemRoot = plan.System
+	if err := containCovered(plan.Cover, procContainer); err != nil {
+		fmt.Println("cover error=" + err.Error())
+		exitHelper(t)
+	}
+	fmt.Println("cover covered")
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		fmt.Println("cover error=" + err.Error())
+		exitHelper(t)
+	}
+	if entries, err := os.ReadDir(plan.Cover.TempDir); err != nil {
+		fmt.Println("cover temp-entries=unreadable: " + err.Error())
+	} else {
+		fmt.Println("cover temp-entries=" + strconv.Itoa(len(entries)))
+	}
+	exitHelper(t)
+}
+
+func TestANamespaceBuiltFromTheCoverBeforeAnyRoleStartedHidesTheRolesTemporariesMadeAfter(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	plan := coverLaterPlan{System: filepath.Join(dir, "system"), Cover: RoleCover{
+		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"), HomeMounts: filepath.Join(dir, "home-mounts"),
+		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"),
+	}}
+	for _, path := range []string{
+		plan.Cover.RolesDir, plan.Cover.Home, plan.Cover.HomeMounts,
+		filepath.Join(plan.Cover.FixedRoot, RoleGHDir), filepath.Join(plan.Cover.FixedRoot, RolePrivateDir), filepath.Join(plan.Cover.FixedRoot, RoleStateDir),
+		filepath.Join(plan.System, "tmp"), filepath.Join(plan.System, "var", "tmp"), filepath.Join(plan.System, "proc"),
+	} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	encoded, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestACoverMadeBeforeAnyRoleHelper")...)
+	helper.Env = append(os.Environ(), coverLaterEnv+"="+string(encoded))
+	helper.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+	}
+	stdin, err := helper.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := helper.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper.Stderr = os.Stderr
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(stdout)
+	var said []string
+	for lines.Scan() {
+		said = append(said, lines.Text())
+		if lines.Text() == "cover covered" {
+			break
+		}
+	}
+	if len(said) == 0 || said[len(said)-1] != "cover covered" {
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+		t.Fatalf("the helper did not cover its namespace: %q", said)
+	}
+	secret := filepath.Join(plan.Cover.TempDir, "sibling", "tmp", "secret")
+	if err := os.MkdirAll(filepath.Dir(secret), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("sibling"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	for lines.Scan() {
+		said = append(said, lines.Text())
+	}
+	if err := helper.Wait(); err != nil {
+		t.Fatalf("the helper: %v; it said %q", err, said)
+	}
+	if !slices.Contains(said, "cover temp-entries=0") {
+		t.Errorf("a namespace built from the cover before any role made %s sees %q there once a role writes %s: the watchman, the deleter, pack and the workspace read must cover it from their start, as a role's own namespace does",
+			plan.Cover.TempDir, said, secret)
+	}
 }
 
 type stagePlan struct {

@@ -27,7 +27,10 @@ flag="-Djava.io.tmpdir=$tmpdir"
 marker="-Dlegion.bazel-rc-test.marker=told-in-java-tool-options"
 
 startup=(--nosystem_rc --nohome_rc "--bazelrc=$rc" "--output_user_root=$work/root" --host_jvm_args=-Xmx256m)
-trap '"$bazel" "${startup[@]}" shutdown > /dev/null 2>&1 || true' EXIT
+shut_down() {
+  (cd "$work/workspace" && "$bazel" "${startup[@]}" shutdown > /dev/null 2>&1) || true
+}
+trap shut_down EXIT
 pid=$(cd "$work/workspace" && JAVA_TOOL_OPTIONS="$marker" "$bazel" "${startup[@]}" info server_pid 2> "$work/info.err") ||
   fail "the server did not start: $(cat "$work/info.err")"
 [[ $pid =~ ^[0-9]+$ ]] || fail "the server's pid is \"$pid\""
@@ -39,5 +42,9 @@ grep -qxF -- "$flag" "$work/jvm-args" ||
 if grep -qF -- "$marker" "$work/jvm-args" "$work/environ"; then
   fail "the server holds $marker, told only in JAVA_TOOL_OPTIONS, so its JVM reads that variable and the rc's line is not what moves its temporary files"
 fi
+
+shut_down
+timeout 10 tail --pid="$pid" -f /dev/null ||
+  fail "the server $pid still runs 10 s after its shutdown, so the shutdown named another server"
 
 echo "bazel-rc.test.sh: the rc's $flag reaches the server's JVM, and JAVA_TOOL_OPTIONS does not reach the server"

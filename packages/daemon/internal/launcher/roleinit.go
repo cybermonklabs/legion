@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -183,13 +184,31 @@ func (c RoleCover) replaced() []roleReplacement {
 		{path: systemPath("dev/pts"), kind: roleTerminals, optional: true},
 		{path: systemPath("dev/mqueue"), kind: roleQueues, optional: true},
 		{path: c.RolesDir, kind: roleHidden},
-		{path: c.TempDir, kind: roleHidden, optional: true},
+		{path: c.TempDir, kind: roleHidden},
 		{path: c.HomeMounts, kind: roleHidden},
 	}
 	if c.AdminDir != "" {
 		replaced = append(replaced, roleReplacement{path: c.AdminDir, kind: roleAdmin})
 	}
 	return append(replaced, roleReplacement{path: systemPath("proc"), kind: roleProc})
+}
+
+func makeUnlinked(root string, names ...string) error {
+	path := root
+	for _, name := range append([]string{""}, names...) {
+		path = filepath.Join(path, name)
+		if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is a %s, not a directory", path, rolefile.Kind(info.Mode()))
+		}
+	}
+	return nil
 }
 
 func eachReplaced(cover RoleCover, replace func(roleReplacement, string) error) error {

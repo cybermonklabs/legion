@@ -243,24 +243,6 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	})
 }
 
-func makeUnlinked(root string, names ...string) error {
-	path := root
-	for _, name := range append([]string{""}, names...) {
-		path = filepath.Join(path, name)
-		if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%s is a %s, not a directory", path, rolefile.Kind(info.Mode()))
-		}
-	}
-	return nil
-}
-
 const homeLayerDir = "home-layer"
 
 type homeLayer struct {
@@ -895,6 +877,9 @@ const (
 func containCovered(cover RoleCover, proc procCover) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold the deletions' mounts to themselves: %w", err)
+	}
+	if err := makeUnlinked(cover.TempDir); err != nil {
+		return fmt.Errorf("make the roles' temporary directory before covering it: %w", err)
 	}
 	if err := eachReplaced(cover, func(replaced roleReplacement, path string) error {
 		switch {

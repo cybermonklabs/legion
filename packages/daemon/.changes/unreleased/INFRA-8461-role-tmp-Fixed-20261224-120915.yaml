@@ -7,11 +7,13 @@ body: |-
     server did during a cold analysis, pushed the pod past its ephemeral-storage limit, and the
     kubelet evicted the pod with every role of the issue in it; the issue's volume does not count
     toward that limit. role-init refuses a temporary directory, or the directory above it, that is
-    a link. The worker image also gains `/etc/bazel.bazelrc`, whose startup line gives Bazel's
-    server `-Djava.io.tmpdir=/legion/scratch/tmp`, the `TMPDIR` every role is told: a JVM reads no
+    a link, and the launcher's deleter, workspace read, pack and watchman make `/legion/.role-tmp`
+    before they cover it, so a namespace made before any role started hides it too. The worker
+    image also gains `/etc/bazel.bazelrc`, whose startup line gives Bazel's server
+    `-Djava.io.tmpdir=/legion/scratch/tmp`, the `TMPDIR` every role is told: a JVM reads no
     `TMPDIR`, and Bazel's client unsets `JAVA_TOOL_OPTIONS` before it starts the server. The note
-    a role gets after a disk-limit eviction says the limit no longer counts its `/tmp` and
-    `/var/tmp`.
+    a role gets after a disk-limit eviction says the limit counts its `/tmp` and `/var/tmp` only
+    in a pod of a worker image from before this move.
 time: 2026-12-24T12:09:15Z
 custom:
     Issue: INFRA-8461
