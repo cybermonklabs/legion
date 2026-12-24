@@ -1075,7 +1075,8 @@ database measurements and establish no cause of the production coverage slowdown
 
 A run with STOP_AFTER set (a rehearsal, coverage-only, or c-v1-same's comparison alone with
 STOP_AFTER=v1same-head) builds no control: it never reaches control-load, and a head older than
-the access log control-delay.patch is written against (#6916's merge 2fce6370) could not take it.
+the access log control-delay.patch is written against (main's #6859 f87a4fd1, where serveLogged
+takes shares) could not take it.
 
 Head-load-only mode
 -------------------
