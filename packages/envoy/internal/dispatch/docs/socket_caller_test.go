@@ -53,6 +53,9 @@ func (c *countedLogins) Login(r *http.Request) (string, error) {
 	return c.Identity.Login(r)
 }
 
+// A document socket served with a caller in the request (WithSocketCaller) takes that caller,
+// even when the header names bob, a person the service's header identity would resolve. The identity
+// Controls: a resolveSocketCaller that asks the identity before it reads the handed caller registers bob
 func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 	t.Parallel()
 	newCountingService := func(t *testing.T) (*Service, string, *countedLogins) {

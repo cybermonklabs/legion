@@ -149,6 +149,8 @@ func WriteError(w http.ResponseWriter, err error) {
 	WriteErrorWithFields(w, err, nil)
 }
 
+// WriteErrorWithFields includes route-specific fields in the identity error response.
+// It takes ownership of fields so the refusal can reuse the same JSON object.
 func WriteErrorWithFields(w http.ResponseWriter, err error, fields map[string]any) {
 	if fields == nil {
 		fields = make(map[string]any, 2)

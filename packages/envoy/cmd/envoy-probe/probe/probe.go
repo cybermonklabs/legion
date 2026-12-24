@@ -1,3 +1,10 @@
+// Package probe is the envoy probe's logic: a program that holds a test session of its own on a
+// listener, as a session plugin does, sends that session a direct message and a role message every
+// interval as a second session of its own, and serves on /metrics, for each path, the time of its
+// last accepted send, the send time of its oldest message with no receipt, the count of messages
+// with no receipt the receipt bound after their send, and a send-to-receipt histogram, all on its
+// own clock (series.go). cmd/envoy-probe runs it; README.md there has its settings, its standard
+// output and the observation build's control routes, whose operations are control.go's.
 package probe
 
 import (
@@ -56,6 +63,7 @@ func retryDelay() time.Duration {
 	return retryMin + time.Duration(rand.Int64N(int64((retryMax-retryMin)/time.Millisecond)+1))*time.Millisecond
 }
 
+// Deps is what the probe takes from the program that runs it.
 type Deps struct {
 	Clock  clock.Clock
 	Getenv func(string) string
@@ -64,6 +72,7 @@ type Deps struct {
 	Log    *slog.Logger
 }
 
+// Probe is one run of the probe.
 type Probe struct {
 	settings  Settings
 	clock     clock.Clock
@@ -105,6 +114,9 @@ type registration struct {
 	retry  uint64
 }
 
+// New is a probe of settings: it registers its series and readies each session's credential, the
+// token file's bearer or, with none, a broker session credential traded for each session, whose
+// first trade it makes here. It dials nothing and serves nothing until Run.
 func New(settings Settings, deps Deps) (*Probe, error) {
 	heartbeat := contracts.SessionHeartbeat
 	if heartbeatBuild != "" {
@@ -205,6 +217,16 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.base.RoundTrip(presented)
 }
 
+// Run serves /metrics, dials the hub and subscribes the session's relay subject, registers both
+// sessions and claims the role, then sends each path every interval until ctx ends. The
+// registrations go on every heartbeat on the real clock, and a heartbeat that registers the
+// session reads its landed claim back and claims the role again at once where the listener lost
+// the claim (readBackClaim). A session whose registration the listener refuses or does not answer
+// registers again 20 to 40 s later, on the real clock and on top of the heartbeat, and again after
+// each retry that does not land, until one lands; a claim the listener refuses or does not answer
+// is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
+// registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
+// error.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
 	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
@@ -615,6 +637,8 @@ func (o *output) write(l line) {
 	_, _ = o.w.Write(append(raw, '\n'))
 }
 
+// ControlListening writes the line that names the observation build's control server's bound
+// address.
 func (p *Probe) ControlListening(addr string) {
 	p.out.write(line{Event: "listening", Server: "control", Addr: addr})
 }
