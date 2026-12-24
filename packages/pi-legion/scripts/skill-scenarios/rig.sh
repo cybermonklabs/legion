@@ -892,6 +892,12 @@ worker_omp_digest() {
   sed -n 's/^ARG OMP_SHA256=//p' "$1"
 }
 
+p0_phase() {
+  if [ "${SKILL_SCENARIOS_P0_PHASES:-}" = 1 ]; then
+    printf 'P0_PHASE %s %s\n' "$EPOCHREALTIME" "$1" >&3
+  fi
+}
+
 cmd_profile() {
   local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
   [ $# -ge 2 ] || fail "$usage"
@@ -939,10 +945,14 @@ cmd_profile() {
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
+  p0_phase envoy-install-enter
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
+  p0_phase envoy-install-exit
+  p0_phase legion-install-enter
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
+  p0_phase legion-install-exit
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent
     mkdir -p "$agent"
@@ -2648,7 +2658,9 @@ controller_launch() {
   "$bun_bin" "$here/controller-p0.ts" instructions "$1" "$R/instructions.md" ||
     fail "controller-p0.ts instructions failed"
   controller_launch_request "$1" "$2" | owner_only "$R/texts/launch-request.json"
+  p0_phase request-backed-launch-enter
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
+  p0_phase request-backed-launch-exit
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
@@ -4107,10 +4119,14 @@ cmd_batch_scored() {
   lock_services
   batch_scenario=$scenario
   on_exit stop_batch
+  p0_phase batch-services-enter
   services_up 1
+  p0_phase batch-services-exit
   for label in "$@"; do
     load_label "$label"
+    p0_phase label-build-enter
     build_label_texts
+    p0_phase label-build-exit
     if [ "$label_features" = yes ]; then
       read_label_features "$co" "$P/features.json" "label $label features" \
         "cannot read label $label's features; see $P/label-features.log" "$P/label-features.log"

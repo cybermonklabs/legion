@@ -29,6 +29,11 @@ import {
   RunRow,
 } from "./scored-runs-contracts";
 
+function p0Phase(name: string) {
+  console.error(`P0_PHASE ${Date.now()} ${name}`);
+}
+
+p0Phase("module-enter");
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
 const rig = path.join(here, "rig.sh");
@@ -36,11 +41,13 @@ const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
 const nats = process.env.LEGION_TEST_NATS_URLS?.split(",")[0] || process.env.LEGION_TEST_NATS_URL;
 const docker = Bun.which("docker");
+p0Phase("service-probe-enter");
 const services = controllerP0Services(
   postgres,
   nats,
   postgres && nats ? await hasJetStream(nats) : false
 );
+p0Phase("service-probe-exit");
 const podServices = services.SKILL_SCENARIOS_POSTGRES_URL !== undefined;
 const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
@@ -76,12 +83,14 @@ const prebuilt = Object.fromEntries(
 );
 
 function treeKey(): string {
+  p0Phase("tree-key-enter");
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
     cwd: root,
     env: process.env,
     stdout: "pipe",
     stderr: "pipe",
   });
+  p0Phase("tree-key-exit");
   if (result.exitCode !== 0)
     throw new Error(`cannot key the prebuilt rig programs: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
@@ -212,7 +221,7 @@ exit "$status"
   );
   const result = Bun.spawnSync(["bash", ...args], {
     cwd: root,
-    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdio: [input === undefined ? "ignore" : new TextEncoder().encode(input), "pipe", "pipe", 2],
     env: {
       ...process.env,
       ...prebuilt,
@@ -222,6 +231,7 @@ exit "$status"
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
       SKILL_SCENARIOS_WORK: work,
+      SKILL_SCENARIOS_P0_PHASES: "1",
       ...services,
       SKILL_SCENARIOS_OMP: omp,
       SKILL_SCENARIOS_FAMILY: "claude",
@@ -309,13 +319,17 @@ test.skipIf(skip)(
     }
     const work = path.join(workRoot, "kept-tick");
     try {
+      p0Phase("profile-enter");
       runShell(work, [rig, "profile", "tick", root]);
+      p0Phase("profile-exit");
+      p0Phase("batch-enter");
       const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
         env: {
           SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS,
           ...(process.env.TEST_SRCDIR ? { SKILL_SCENARIOS_LABEL_TEXTS_COMPILE_ONLY: "1" } : {}),
         },
       });
+      p0Phase("batch-exit");
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
