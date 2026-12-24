@@ -1207,7 +1207,6 @@ describe("hand-off order", () => {
       expect(seqs(handed)).toEqual([1]);
 
       first.resolve();
-      // `settled` waits through the shared wait, which reads performance.now for its deadline.
       now.mockRestore();
       await settled();
 
