@@ -536,8 +536,9 @@ func WatchRefusal(command []string) error {
 	}
 	return errors.New("`gh run watch` reads the run and its jobs from GitHub again and again until the run ends, so it sends nothing. " +
 		"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.workflow.<file>.completed for a run with no pull request, " +
-		"or to notifications.github.<owner>.<repo>.ci.workflow_run.completed for any run, and match the event's run id and attempt " +
-		"(write each dot in the owner, the repository and the file name as _), then read the run once with `gh run view <run_id> -R <owner>/<repo>`")
+		"or, where the listener publishes CI copies, to notifications.github.<owner>.<repo>.ci.workflow_run.completed for any run, and match the event's run id and attempt; " +
+		"for a pull request's run with neither, notifications.github.<owner>.<repo>.pr.<n>.checks fires once the head's checks have all finished " +
+		"(write each dot in the owner, the repository and the file name as _), then read the run once with `gh run view <run_id> --attempt <attempt> -R <owner>/<repo>`")
 }
 
 var refusedCommands = map[string]string{
