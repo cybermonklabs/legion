@@ -212,9 +212,6 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 	}
 }
 
-// serveSharedParentPull serves the parent's pull request of number, whose head lives in the fork
-// at head, and counts its reads: the pull request a row keyed under the fork whose url names it
-// would be read from if a read followed the url.
 func serveSharedParentPull(t *testing.T, fake *windowTestGitHub, number int, head string) *atomic.Int32 {
 	t.Helper()
 	var reads atomic.Int32

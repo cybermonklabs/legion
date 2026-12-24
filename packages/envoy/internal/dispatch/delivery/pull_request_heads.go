@@ -488,12 +488,6 @@ func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int)
 	return repo, nil
 }
 
-// pullRequestReadVia reads, in one query, the repository the row was learned through (read_via)
-// and the repository its url names where that is another one than the row's key, with the row's
-// own number, and the row has no read_via: a parent's pull request a fork's commit read keyed
-// under the fork, where the App is installed on the parent (readThroughRowKey), by the rule the
-// parent pull requests move reads such a row by (pull_request_heads_moves_to). Each is "" where
-// the row has none, or no row is stored.
 func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, number int) (readVia, own string, err error) {
 	err = db.QueryRow(ctx, `
 		select coalesce(read_via, ''), coalesce(pull_request_heads_moves_to(repo, number, url, read_via), '')
@@ -2084,10 +2078,6 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 	return base
 }
 
-// readThroughRowKey answers the key of payload's row in a read of repoFull's commit, the repository
-// it is read via, and, for a parent's pull request of a repository the App is installed on (keyed
-// under repoFull), that repository and its installation token: the pull request's own, from which
-// its commits are paged.
 func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia, ownRepo, ownToken string, skip bool, err error) {
 	base := crossRepositoryBase(payload, repoFull)
 	if base == "" {
@@ -2137,10 +2127,6 @@ func mergeCommitOf(payload pullRequestPayload) string {
 	return *payload.MergeCommitSHA
 }
 
-// attributePayload attributes payload, the pull request keyed under pullRepo, held to heldTo. Its
-// commit messages are paged from commitsRepo's `/pulls/{n}/commits` with token: the pull request's
-// own repository, which is pullRepo but for a parent's pull request keyed under the fork
-// (readThroughRowKey, readOwnRepository).
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, heldTo, pullRepo, commitsRepo string, payload pullRequestPayload) (headAttributionResult, error) {
 	headRepo := heldHeadRepository(payload, heldTo, pullRepo)
 	attributed, err := a.attributeHead(ctx, waits, slog.Default(), pool, client, func() (string, error) { return token, nil },
@@ -2262,11 +2248,6 @@ type headRefresh struct {
 	refusal  error
 }
 
-// headReadMode is how a caller reads a row. ownPullRequest marks a caller that names the
-// repository's own pull request of the number (the merge window's list of the repository, a link
-// to it, the close step): its read never follows the row's url to a parent's pull request keyed
-// under the fork (readOwnRepository), which would answer another pull request than the one the
-// caller acts on. forClose implies it, since the close step closes repoFull's own pull request.
 type headReadMode struct {
 	owedRead       bool
 	forClose       bool
@@ -2351,9 +2332,6 @@ func (a *Attributor) readPullRequestHead(
 	}
 	commitsRepo, commitsToken := repoFull, token
 	var payload pullRequestPayload
-	// A caller that acts on repoFull's own pull request of the number (the close step closes it,
-	// the merge window repairs it: headReadMode.ownPullRequest) must read that pull request, never
-	// the parent's the row's url may name.
 	if ownRepo != "" && readVia == "" && !ownPullRequest {
 		own, ownPayload, ownToken, err := a.readOwnRepository(ctx, waits, client, repoFull, ownRepo, number)
 		if err != nil {
@@ -2409,15 +2387,6 @@ func (a *Attributor) readPullRequestHead(
 	}, false, nil
 }
 
-// readOwnRepository reads a parent's pull request a fork's commit read keyed under the fork
-// (repoFull), where the App is installed on the parent (readThroughRowKey), from own, the
-// repository the row's url names (pullRequestReadVia), with that repository's installation token:
-// the fork's pull request of the same number is another pull request. It answers own, the pull
-// request and the token, or "" where the App cannot read own, or own's pull request of the number
-// is not one of another repository whose head lives in repoFull (crossRepositoryBase: a fork's
-// rename or a transfer names another head repository; a parent's rename keeps the head in
-// repoFull and is read). The refresh then reads repoFull as for any other row. A rate limit, or a
-// read that failed, is answered as the error.
 func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, client *githubapp.Client, repoFull, own string, number int) (string, pullRequestPayload, string, error) {
 	owner, repo, err := refs.SplitGitHubRepo(own)
 	if err != nil {
