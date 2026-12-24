@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -240,25 +239,6 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 	}
 }
 
-// registerProjectController records project's controller as the daemon does at
-// `legion controller start`, under the project token, so the give-ups below are counted in a
-// notice (record.Postgres.ControllerSession).
-func registerProjectController(t *testing.T, store *Store, project string) {
-	t.Helper()
-	ctx := t.Context()
-	token, err := claim.ProjectToken(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	generation, err := store.MintController(ctx, token, []byte("capability"))
-	if err != nil {
-		t.Fatalf("mint the controller of %s: %v", project, err)
-	}
-	if ok, err := store.RegisterController(ctx, token, generation, "ses-"+project, []byte("secret"), time.Now(), 0); err != nil || !ok {
-		t.Fatalf("register the controller of %s = %t, %v", project, ok, err)
-	}
-}
-
 // intakeMessage is a decoded message of project's Dispatch consumer at stream sequence seq.
 func intakeMessage(project string, seq uint64) record.IntakeMessage {
 	return record.IntakeMessage{
@@ -274,10 +254,6 @@ func intakeMessage(project string, seq uint64) record.IntakeMessage {
 	}
 }
 
-// intakeRecords is the records one project's daemon leaves at the moment it stops for the
-// rollback, written by this release's own statements: an open failure, a give-up the notice
-// counts and that waits for its replay, a give-up a replay closed, a discarded one, and a message
-// that did not decode. It answers the ids of the open failure and of the given-up records.
 func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (open int64, givenUp []int64) {
 	t.Helper()
 	ctx := t.Context()
@@ -309,7 +285,19 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 		}
 		undecodable, _, err := records.RecordUndecodable(ctx, tx, intakeMessage(project, 45), 1, "Envoy envelope payload is not JSON", at)
 		givenUp = append(givenUp, undecodable.ID)
-		return err
+		if err != nil {
+			return err
+		}
+		batch := record.ControllerNotice{Kind: record.IntakeGaveUpNotice, Count: len(givenUp)}
+		for i, id := range givenUp {
+			message := intakeMessage(project, 42+uint64(i))
+			batch.GiveUps = append(batch.GiveUps, record.NoticeGiveUp{ID: id, Consumer: message.Consumer, Subject: message.Subject})
+		}
+		row, err := record.NewOutboxRow(project, batch, at)
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
 	}); err != nil {
 		t.Fatalf("write %s's intake records: %v", project, err)
 	}
@@ -383,7 +371,6 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	registerProjectController(t, store, "LEGION")
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	tick, err := record.NewOutboxRow("LEGION", record.ControllerNotice{Kind: record.TickNotice}, at)
 	if err != nil {
@@ -499,7 +486,6 @@ func TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack(t *te
 			t.Fatalf("migrate: %v", err)
 		}
 		for _, project := range []string{"LEGION", "OTHER"} {
-			registerProjectController(t, store, project)
 			intakeRecords(t, store, project, at)
 		}
 		if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
