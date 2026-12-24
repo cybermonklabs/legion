@@ -51,10 +51,7 @@ def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [])
     )
 
 def web_test_shards(name, files, srcs, small = []):
-    """Each file runs once; keep source-tree scans apart from their directory's other tests.
-
-    Each directory in small runs as a small test; the others are medium.
-    """
+    """Each file runs once; keep source-tree scans apart from their directory's other tests."""
     wide = sorted(WEB_WIDE_READS.keys())
     unknown = [file for file in wide if file not in files]
     if unknown:

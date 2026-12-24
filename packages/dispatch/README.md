@@ -351,8 +351,6 @@ From the repository root, `bazel test //packages/dispatch:bun_test` runs the web
 Bazel groups most tests by directory and gives each group only its imported files and the
 paths it reads from `web/test-reads.bzl`. For example, run
 `//packages/dispatch:bun_test_web_main_features_refs` for `web/src/features/refs`.
-A directory group is a medium test unless `web_test_shards`'s `small` names its directory; name
-each new directory there, since CONTRIBUTING.md asks every new test to be small.
 The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` and
 `bun_test_web_inbox_send`). Run the sign-out case separately with
 `//packages/dispatch:bun_test_web_sign_out`.
