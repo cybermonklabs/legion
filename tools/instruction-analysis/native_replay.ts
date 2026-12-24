@@ -15,8 +15,6 @@ type Job = {
   headers: Record<string, string>;
   body: Data;
   proof: { prompt_sha256: string; loaded_passages: string[]; prompt_digest?: string };
-  // Opt-in, recorded on each case: carry a history that holds credential-shaped text (the caller
-  // redacts known patterns), and rebuild another provider's history as an Anthropic request.
   allow_sensitive?: boolean;
   transplant?: boolean;
 };
@@ -314,8 +312,6 @@ function retained(path: Entry[]) {
   return { entries: [summaryEntry, ...path.slice(cut + 1)], summary };
 }
 
-// A transplant carries another provider's recorded history to Anthropic: provider-only fields are
-// dropped and tool call IDs are mapped to the Anthropic alphabet on both the call and its result.
 const anthropicId = (value: unknown) =>
   typeof value === "string" ? value.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) : value;
 
