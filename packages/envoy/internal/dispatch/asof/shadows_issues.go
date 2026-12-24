@@ -88,7 +88,15 @@ func issuesShadow(cut string) string {
 		(s.payload->>'due_date')::date as due_date,
 		coalesce((s.payload->>'run_epoch')::bigint, 1) as run_epoch,
 		coalesce(s.payload->>'mode', 'a1') as mode,
-		coalesce((s.payload->>'mode_epoch')::bigint, 1) as mode_epoch
+		coalesce((s.payload->>'mode_epoch')::bigint, 1) as mode_epoch,
+		(select (r.result->>'authority_epoch')::bigint
+			from public.engine_requests r join public.events e
+				on e.issue_key = r.issue_key and e.seq = r.current_revision and e.type = 'request.answered'
+			where r.issue_key = i.key and r.kind = 'architect_authority' and r.answer = 'committed'
+				and e.created_at <= ` + cut + `
+			order by e.seq desc limit 1) as architect_authority_epoch,
+		null::uuid as architect_session_attempt,
+		coalesce(s.payload->>'mode_state', 'active') as mode_state
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }

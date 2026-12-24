@@ -148,3 +148,29 @@ func TestEngineSnapshotKeepsLaterEligibilityGoalAndPlanSectionsEmpty(t *testing.
 		t.Fatalf("snapshot treated later-slice facts as current data or lost the case-folded label: %+v", got)
 	}
 }
+
+func TestEngineSnapshotReadsTheStoredModeState(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	project := brokerTestProject
+	issue := rig.issue(t, project, "Default and draining mode states", nil)
+	readModeState := func() string {
+		t.Helper()
+		reply := rig.send(t, "daemon-"+project, http.MethodGet, "/api/v2/engine/snapshot?project="+project, nil)
+		requireWorkEngineStatus(t, reply, http.StatusOK)
+		view := decodeBody[engineevent.EngineSnapshot](t, reply)
+		if len(view.Issues) != 1 || view.Issues[0].IssueKey != issue.Key {
+			t.Fatalf("snapshot did not include exactly %s: %s", issue.Key, reply.Body)
+		}
+		return view.Issues[0].ModeState
+	}
+	if got := readModeState(); got != "active" {
+		t.Fatalf("new issue mode state = %q, want active", got)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode_state='draining' where key=$1`, issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	if got := readModeState(); got != "draining" {
+		t.Fatalf("snapshot mode state = %q, want the stored draining state", got)
+	}
+}
