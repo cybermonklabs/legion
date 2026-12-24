@@ -545,4 +545,22 @@ theorem terminalReceiptOfMatchedTemporal (original : CertifiedOriginal Temporal 
 
 #print axioms terminalReceiptOfMatchedTemporal
 
+private theorem terminalPrefixNoReleaseCarry (merge : OpaqueMerge.State) (faulty : Bool) :
+    (terminalMatchedPrefix merge faulty).ReleaseCarry := by
+  intro n before episode active _
+  cases faulty <;> terminal_cases n <;> first | omega | cases active
+
+theorem terminalReceiptOfDurableLife (original : CertifiedOriginal Temporal DurableLife) :
+    r12_19_intentReceipt (terminalRules true) := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  refine terminalReceiptOfMatchedTemporal original merge ?_ ?_
+  · exact (terminalMatchedPrefix merge false).temporalJoin (terminalAnsweredRunTail merge) rfl
+      (terminalMatchedPrefixEnds merge false).1.symm (terminalMatchedPrefixEnds merge false).2.symm
+      (terminalPrefixNoReleaseCarry merge false) (terminalAnsweredTailTemporal merge)
+  · exact (terminalMatchedPrefix merge true).temporalJoin (terminalUnansweredRunTail merge) rfl
+      (terminalMatchedPrefixEnds merge true).1.symm (terminalMatchedPrefixEnds merge true).2.symm
+      (terminalPrefixNoReleaseCarry merge true) (terminalUnansweredTailTemporal merge)
+
+#print axioms terminalReceiptOfDurableLife
+
 end Engine.V7.Proofs.R12b.RecoveredDecision

@@ -896,7 +896,7 @@ private theorem terminalNoFreshWorker {merge n} {key : EscalationKey} {req : V3.
   change (if key.issue = 0 then put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩ (some ⟨1, 9⟩)
     else fun _ => none) req = some payload at committed
   by_cases same : key.issue = 0
-  · rw [if_pos same] at committed
+  · rw [ite_eq_left same] at committed
     have request : req = ⟨0, 1⟩ := by
       by_cases exactKey : req = ⟨0, 1⟩
       · exact exactKey
@@ -1006,7 +1006,6 @@ private theorem terminalDaemonTimedOffer {merge n e t event}
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
       | exact terminalDaemonTimedQuiet (by assumption) selected
       | contradiction
-  case gap => contradiction
   case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case gapDropChildFailureDuty => contradiction
   case acceptReady => cases label; exact selected
@@ -1056,7 +1055,10 @@ private theorem terminalDroppedDaemon {merge n e t}
     all_goals cases Option.some.inj tracked
     all_goals cases move
     all_goals expose_names
-    all_goals first | cases sent | cases allowed.1
+    · rcases allowed with ⟨⟨unseen, _, _⟩, _⟩ | ⟨fault, _⟩
+      · cases unseen
+      · cases fault
+    · cases sent
   case queueExpired => cases step; exact terminalNoPending (merge := merge) (n := n) (by assumption)
   case workerClock event =>
     cases event <;> try (change False at localEvent; contradiction)
@@ -1111,7 +1113,8 @@ private theorem terminalDispatchBase {merge n action next}
       expose_names
       have exactId := onlyTerminalRow sent
       subst_vars
-      cases fresh
+      have missing : (fleet (terminalDroppedAt merge n)).grantReplies 3 = none := by assumption
+      cases missing
     case work event =>
       cases event <;> try cases handler
       cases step
@@ -1143,6 +1146,7 @@ private theorem terminalDispatchBase {merge n action next}
     subst id
     cases fresh
 
+set_option maxHeartbeats 1800000 in
 private theorem terminalDispatchTimedOffer {merge n e t event}
     (edge : RuleRunner.Step (terminalRules true) (terminalDroppedAt merge n) .dispatch e t)
     (label : timedEvent e = some event) (selected : terminalDispatchTimed event) :
@@ -1194,7 +1198,7 @@ private theorem terminalDroppedDispatch {merge n e t}
     cases Option.some.inj tracked
     cases move
     expose_names
-    cases fresh
+    cases unseen
   case duties event =>
     cases event <;> try (change False at localEvent; contradiction)
     case session =>
