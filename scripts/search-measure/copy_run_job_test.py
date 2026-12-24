@@ -1023,6 +1023,79 @@ class ScriptRedactionTest(JobFixture):
         self.assertEqual(record["output"], "an item snippet\nanother line\n")
 
 
+class SnapshotJobTest(JobFixture):
+    name = "dispatch-eval-copy-2026-01-02-12345678-1234-1234-1234-123456789abc"
+
+    def setUp(self):
+        super().setUp()
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02", "snapshot": self.name}
+        self.corpus = self.scratch / "corpus"
+        self.corpus.mkdir()
+        self.record = {
+            "version": 1, "snapshot": self.name, "export_night": "2026-01-02", "main_commit": self.commit,
+            "restored_search_items": {"fill": [True], "items": {"issue": 1},
+                                      "sources": dict.fromkeys(SEARCH_KINDS, 0) | {"issue": 1}},
+            "restored_coverage": {"items": 1, "current": 1, "not_current": 0},
+            "restore": [{"kind": "night", "status": "selected", "night": "2026-01-02"}],
+            "restore_seconds": 600, "skewed_items": {
+                "items": ["issue:ACME-1"], "count": 1, "window_start": "2026-01-01T23:00:00+00:00"},
+        }
+
+    def test_clone_starts_durable_postgres_without_restoring_or_initializing(self):
+        (self.corpus / "copy-refresh.json").write_text(json.dumps(self.record))
+        run = self.job()
+        with patch.object(run, "command", return_value=(0, "")) as command:
+            run.start_snapshot(self.corpus)
+        [start] = [call.args[0] for call in command.call_args_list]
+        self.assertEqual(Path(start[0]).name, "pg_ctl")
+        self.assertIn("start", start)
+        self.assertNotIn("fsync=off", " ".join(map(str, start)))
+        self.assertEqual(json.loads(run.skew_file.read_text()), self.record["skewed_items"])
+        [frame] = [row for row in self.records() if row["kind"] == "snapshot_record"]
+        self.assertEqual(frame["record"], self.record)
+
+    def test_clone_refuses_bad_refresh_record_before_starting_postgres(self):
+        for wrong in (
+            {"snapshot": self.name + "-wrong"},
+            {"export_night": "2026-01-01"},
+            {"restored_search_items": self.record["restored_search_items"] | {"fill": [False]}},
+            {"restored_search_items": self.record["restored_search_items"] | {"items": {}}},
+        ):
+            with self.subTest(wrong=wrong):
+                (self.corpus / "copy-refresh.json").write_text(json.dumps(self.record | wrong))
+                run = self.job()
+                with patch.object(run, "command") as command:
+                    with self.assertRaises(job.JobError):
+                        run.start_snapshot(self.corpus)
+                commands = [Path(call.args[0][0]).name for call in command.call_args_list]
+                self.assertNotIn("pg_ctl", commands)
+
+    def test_snapshot_waits_for_clean_stop_before_create_and_then_replaces_the_old_disk(self):
+        run = self.job()
+        pg = self.corpus / "pg"
+        old = self.name.replace("2026-01-02", "2026-01-01")
+        calls = []
+
+        def command(arguments, **_options):
+            calls.append(list(map(str, arguments)))
+            if "get" in arguments and self.name in arguments:
+                return 0, json.dumps({"status": {"readyToUse": len(calls) == 4}})
+            if "get" in arguments:
+                return 0, json.dumps({"items": [{"metadata": {"name": old, "creationTimestamp": "2026-01-01T00:00:00Z"}}]})
+            return 0, ""
+
+        with (patch.object(run, "command", side_effect=command),
+              patch.object(job.subprocess, "run", side_effect=lambda args, **opts:
+                           subprocess.CompletedProcess(args, 0, stdout=command(args, **opts)[1])),
+              patch.object(job.time, "sleep")):
+            run.snapshot_disk(pg, self.record, "example-pod", "example-copy", "builds")
+        operations = [(Path(call[0]).name, next(word for word in call if word in ("stop", "create", "get", "delete")))
+                      for call in calls]
+        self.assertEqual(operations, [("pg_ctl", "stop"), ("kubectl", "create"), ("kubectl", "get"),
+                                     ("kubectl", "get"), ("kubectl", "get"), ("kubectl", "delete")])
+        self.assertEqual(json.loads((pg.parent / "copy-refresh.json").read_text()), self.record)
+
+
 class RestoreTest(JobFixture):
     def test_export_restore_uses_the_tools_script_and_mains_migrations(self):
         self.plan["source"] = {"kind": "export", "night": "2026-01-02"}

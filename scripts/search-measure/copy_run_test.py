@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -113,6 +114,8 @@ class Runner:
         self.pod_status = {"phase": "Running", "containerStatuses": [
             {"name": copy_run.CONTAINER, "state": {"running": {}}},
         ]}
+        self.snapshots = []
+        self.snapshot_status = 0
 
     def completed_job(self):
         manifest = self.manifests[-1]
@@ -174,7 +177,8 @@ class Runner:
             prefix = WORKER_KUBECTL if on_worker else self.manager
             assert argv[:len(prefix)] == prefix, argv
             operation = argv[len(prefix):]
-            assert on_worker == (operation[:2] in (["get", "pod"], ["get", "pods"])), argv
+            assert on_worker == (operation[:2] in (
+                ["get", "pod"], ["get", "pods"], ["get", "volumesnapshots.snapshot.storage.k8s.io"])), argv
             self.kube.append(operation)
             if not on_worker and operation[0] == "get" and (reads := self.manager_reads.get(operation[1])):
                 result = reads.pop(0)
@@ -188,6 +192,8 @@ class Runner:
                 else:
                     assert operation == ["create", "-f", "-", "-o", "jsonpath={.metadata.name} {.metadata.uid}"], argv
                     output = f"example-copy-run-abcde {JOB_UID}\n"
+            elif operation[:2] == ["get", "volumesnapshots.snapshot.storage.k8s.io"]:
+                status, output = self.snapshot_status, json.dumps({"items": self.snapshots})
             elif operation[:2] == ["get", "pods"]:
                 items = []
                 if self.empty_pod_lists:
@@ -343,6 +349,47 @@ class CommandTest(unittest.TestCase):
                                  entry_path=self.entry_path, publish=self.publish)
         self.assertEqual(str(refusal.exception), reason)
         self.assertFalse(self.runner.kube)
+
+
+class SnapshotCommandTest(CommandTest):
+    def setUp(self):
+        super().setUp()
+        self.profile["snapshot_class"] = "example-copy"
+
+    def snapshot(self, night, age, *, ready=True, deleting=False):
+        name = f"dispatch-eval-copy-{night}-12345678-1234-1234-1234-123456789abc"
+        created = datetime.now(timezone.utc) - timedelta(hours=age)
+        metadata = {"name": name, "creationTimestamp": created.isoformat()}
+        if deleting:
+            metadata["deletionTimestamp"] = datetime.now(timezone.utc).isoformat()
+        self.runner.snapshots.append({"metadata": metadata, "spec": {"volumeSnapshotClassName": "example-copy"},
+                                      "status": {"readyToUse": ready}})
+        return name
+
+    def claim(self, manifest):
+        return pod(manifest)["volumes"][0]["ephemeral"]["volumeClaimTemplate"]["spec"]
+
+    def test_newest_ready_live_snapshot_is_the_claim_source(self):
+        self.snapshot("2026-01-01", 2)
+        wanted = self.snapshot("2026-01-02", 3)
+        self.snapshot("2026-01-03", 1, ready=False)
+        self.snapshot("2026-01-04", 1, deleting=True)
+        self.snapshot("2026-01-05", 36)
+        manifest = self.manifest(spec("export"))
+        self.assertEqual(self.claim(manifest)["dataSource"],
+                         {"apiGroup": "snapshot.storage.k8s.io", "kind": "VolumeSnapshot", "name": wanted})
+
+    def test_no_snapshot_for_requested_night_uses_empty_claim(self):
+        self.snapshot("2026-01-02", 1)
+        manifest = self.manifest(spec("export", source={"kind": "export", "night": "2026-01-01"}))
+        self.assertNotIn("dataSource", self.claim(manifest))
+        self.assertEqual(copy_run.decode_run_plan(container(manifest)["args"][0])["source"]["night"], "2026-01-01")
+
+    def test_failed_snapshot_list_does_not_start_a_restore(self):
+        self.runner.snapshot_status = 1
+        self.assertEqual(self.invoke(spec("export")), 1)
+        self.assertFalse(self.runner.manifests)
+        self.assertIn("snapshot", self.error)
 
 
 class ManifestTest(CommandTest):
