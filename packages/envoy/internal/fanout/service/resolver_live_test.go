@@ -1033,7 +1033,8 @@ func TestAHookRegisteredTwiceFailsTheServicesStart(t *testing.T) {
 		r.drain(t)
 	}
 	sid := w.sessionIn(t, "ses_hooks", 0)
-	w.register(t, sid, ctxN(1), alpha)
+	head := w.headsOf(t, sid, ctxN(1))
+	head.Register(alpha)
 	for _, name := range names {
 		r := w.run(t, 0, w.options("replica-a"), nil)
 		w.awaitOwned(t, r.Service, "the replica to run partition 0 before the late "+name)
@@ -1059,7 +1060,7 @@ func TestAHookRegisteredTwiceFailsTheServicesStart(t *testing.T) {
 	}
 	w.awaitOwned(t, r.Service, "the replica that registered each hook once to run partition 0")
 	w.awaitItems(t, "the registration", sid, ctxN(1), registration)
-	w.headsOf(t, sid, ctxN(1)).Retire()
+	head.Retire()
 	testwait.Until(t, "the registered retire-end hook to be called by the retire step", func() (int64, bool) {
 		caller.call(t, func(ctx context.Context, p *scan.Partition) {
 			if _, err := p.Retire(ctx, sid); err != nil {
