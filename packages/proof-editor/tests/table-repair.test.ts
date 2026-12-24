@@ -111,7 +111,6 @@ test("T4: a comment-only reader does not repair a header-only table or write to 
       pick(room.alice, 1, 0, "delete-row");
       pick(room.bob, 2, 0, "delete-row");
       room.sync();
-      // The editable views have appended their local repairs, but the queued Yjs writes haven't run.
       expect(documentTable(room.alice.state.doc).childCount).toBeGreaterThan(1);
       expect(documentTable(reader.view.state.doc).childCount).toBe(1);
       expect(yDocToProsemirrorJSON(reader.doc).content[1].type).toBe("table");

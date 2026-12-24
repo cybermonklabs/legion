@@ -15,30 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The way back of the release whose look report gives its look id, the last paragraph of the
-// header of lookIDVersion (20261127171352_production_check_look_id, migrations.WayBack), run for
-// LEGION (LEGION in place of rollingBackProject) with every daemon stopped, leaves each queued row
-// and each production check of LEGION as the release before can take it, and each of another
-// project as this release left it:
-//
-//   - lookId and lookReissue go off each supervise row that carries them (the release before
-//     decodes a payload strictly, DisallowUnknownFields), and every other key of the row stays.
-//   - Each retire_look row goes (the release before knows no such op), and a row of another op, and
-//     a row of another kind that carries a lookId key, stay.
-//   - The open check of a child that runs again closes not_run, its look closed: the release
-//     before closes a child's check at its re-entry, never at a later leave, so under it that check
-//     would start looks again after the child's next leave. The open check of a root in the
-//     workflow, of a done child and of a parked child stays open, and a check that closed already
-//     keeps its close.
-//   - opened_generation goes null on each check, which the release before's upsert of a new check
-//     would leave in place.
-//   - Every look id stays, with the look and the check instance it was made for, on each check,
-//     open or closed: a root's in the workflow, a done issue's and a parked one's among them. The
-//     guide's section "Rolling back the release whose look report gives its look id" says why, and
-//     workflow.Engine.RepairOpenChecks which open look the roll forward's boot gives a new look id.
-//
-// OTHER's rows, of the same shapes, stay as they are. A second run changes nothing. The control is
-// the state before the block, which the same reads hold to the fixtures.
 func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,27 +27,14 @@ func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t
 		status             string
 		closed             bool
 	}{
-		// A root re-admitted after its check's merge, which keeps its check as the release before does,
-		// and keeps its look id, which its checking role can still report with while the root runs.
 		{"LEGION-300", "LEGION", "LEGION-300", phase.Planning, "in_progress", false},
-		// A child that runs again: set back to todo after its check opened. Its check closes with its
-		// look id.
 		{"LEGION-301", "LEGION", "LEGION-300", phase.Implementing, "in_progress", false},
-		// A done child, which keeps its look id.
 		{"LEGION-302", "LEGION", "LEGION-300", phase.Done, "done", false},
-		// A parked child: its status takes it out of the workflow whatever its phase. It keeps its
-		// look id.
 		{"LEGION-303", "LEGION", "LEGION-300", phase.Implementing, "backlog", false},
-		// A child that runs again whose check closed already, which keeps its look id.
 		{"LEGION-304", "LEGION", "LEGION-300", phase.Testing, "testing", true},
-		// A done root whose check is open, which keeps its look id: a person can re-admit the root
-		// before the roll forward, and its checking role then reports with that id.
 		{"LEGION-305", "LEGION", "LEGION-305", phase.Done, "done", false},
-		// A done root whose check closed: a closed check keeps its look id.
 		{"LEGION-306", "LEGION", "LEGION-306", phase.Done, "done", true},
-		// Another project's done root whose check is open, which keeps its look id.
 		{"OTHER-300", "OTHER", "OTHER-300", phase.Done, "done", false},
-		// Another project's child that runs again.
 		{"OTHER-301", "OTHER", "OTHER-300", phase.Implementing, "in_progress", false},
 	} {
 		issue := record.Issue{Key: fixture.key, Project: fixture.project, Tree: fixture.tree, Repo: "acme/widgets",

@@ -1,12 +1,3 @@
-/** The Inbox's one list as the **View** menu and the **Filter** bar describe it (INFRA-450):
- *  the eleven rows the fields are read over, what each value is called, the order each field
- *  puts them in, how a band folds, how the reading pane is sized, and the controls a row opens.
- *  Shared by `inbox-view.e2e.ts`, by the rows of that family which run against a recording
- *  (`inbox-view.stub.e2e.ts`), and by `inbox-threads.stub.e2e.ts`, which reads the same bar.
- *
- *  Everything here is made up: this repository is public, so nothing names a real person, host
- *  or project.
- */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow, IssuePriority } from "../web/src/api/types";
 import { newestTimeFirst } from "../web/src/lib/timestamps";
@@ -37,11 +28,8 @@ import {
 } from "./inbox-threads";
 import { setExpanded } from "./settled";
 
-/** The list this file reads: every row, whoever holds it, so the fields have something to say. */
 export const INBOX = "/?assignee=everyone";
 
-/** One seeded row, as the five fields describe it. The expectations are computed from this
- *  table, so a count, a band and an order all mean the same thing by the same row. */
 export interface ViewRow {
   readonly assignee: string;
   readonly id: string;
@@ -67,7 +55,6 @@ const decisionSpec = [
   "",
 ].join("\n");
 
-/** The Inbox row `match` names, once the server has indexed the block that carries it. */
 async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> {
   await expect.poll(async () => (await getInbox()).some(match)).toBe(true);
   const row = (await getInbox()).find(match);
@@ -75,22 +62,12 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
   return row;
 }
 
-/**
- * Eleven rows covering every kind, every priority and none, every urgency and none, two
- * projects and none, and three holders - the last of them a thread the reader has already read,
- * which the Inbox lists like any other, drawn as read, since a thread stays until it is
- * dismissed. Every row is held by somebody: whom a question reaches is three steps resolved
- * (`coalesce(a.asked_of, i.assignee, p.default_assignee)`) and every project names a default
- * assignee, so no row of a list this server answers is nobody's.
- */
 export async function seedEveryField(): Promise<{
   read: string;
   rows: readonly ViewRow[];
 }> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
-  // MIRROR names carol, which is how she is a person who has signed in and so a person an
-  // issue below may be handed to; the issue this file makes in MIRROR is alice's own.
   await createProject({ key: "MIRROR", name: "Mirror" }, { login: "carol" });
   const rows: ViewRow[] = [];
 
@@ -115,8 +92,6 @@ export async function seedEveryField(): Promise<{
       priority: priority === null ? "none" : `P${priority}`,
       project: "CORE",
       type: "question",
-      // An ask whose author names no urgency is asked at `med` (the server's asks.go), so
-      // only a thread row ever has none at all.
       urgency: urgency ?? "med",
     });
     return issue.key;
@@ -124,8 +99,6 @@ export async function seedEveryField(): Promise<{
 
   await question("Ledger rollout", 0, "blocking", "alice");
   await question("Mirror retries", 1, "high", "alice");
-  // Bob's question, which a clarification hands back to the session: the one row under Waiting
-  // on agents, so that banding has more than one band to show.
   const handed = await question("Lease handover", 2, "low", "bob");
   const handedAsk = rows[rows.length - 1];
   await createComment(
@@ -134,8 +107,6 @@ export async function seedEveryField(): Promise<{
     asSession()
   );
   await question("Clock drift", 3, "med", "alice");
-  // Carol's question: the third holder, and the row that was nobody's before every project
-  // named a default assignee.
   await question("Replay budget", null, undefined, "carol");
 
   const decisionIssue = await createIssue({
@@ -171,7 +142,6 @@ export async function seedEveryField(): Promise<{
     assignee: "alice",
     id: approval.ask.id,
     issueKey: approvalIssue.key,
-    // A review request is asked at `high` (the server's reviews.go), which no caller sets.
     priority: "P2",
     project: "CORE",
     type: "approval",
@@ -222,7 +192,6 @@ export async function seedEveryField(): Promise<{
     urgency: "none",
   });
 
-  // One thread the reader has already read: a row of the list like any other, drawn as read.
   const readIssue = await createIssue({ project: "CORE", title: "Retired note" });
   const read = await seedCommentThread(
     readIssue.key,
@@ -246,7 +215,6 @@ export async function seedEveryField(): Promise<{
   return { read: replyRowId(read), rows };
 }
 
-/** When each row was last written in, as the two reads answer it: what `newest` orders by. */
 export async function lastActivity(): Promise<ReadonlyMap<string, string>> {
   const at = new Map<string, string>();
   for (const ask of await getInbox()) {
@@ -262,37 +230,30 @@ export async function lastActivity(): Promise<ReadonlyMap<string, string>> {
   return at;
 }
 
-/** Where a value sits among its own field's, as `valueRank` orders them. */
 const VALUE_ORDER: Record<string, readonly string[]> = {
   assignee: [],
   priority: ["P0", "P1", "P2", "P3"],
   project: [],
-  type: ["question", "decision", "approval", "comment", "message", "agent"],
+  type: ["question", "decision", "approval", "reply"],
   urgency: ["blocking", "high", "med", "low"],
 };
 
-/** What each value is called where the reader reads it: a Filter row and a filter token. */
 const VALUE_LABELS: Record<string, string> = {
-  agent: "Agent message",
   approval: "Approval",
   blocking: "Blocking",
-  comment: "Comment",
   decision: "Decision",
   high: "High",
   low: "Low",
   med: "Medium",
-  message: "Message",
   question: "Question",
+  reply: "Threads",
 };
 
-/** The plural each Type band is headed by. */
 const TYPE_BANDS: Record<string, string> = {
-  agent: "Agent messages",
   approval: "Approvals",
-  comment: "Comments",
   decision: "Decisions",
-  message: "Messages",
   question: "Questions",
+  reply: "Threads",
 };
 
 export function valueLabel(field: string, value: string): string {
@@ -309,10 +270,14 @@ export function bandLabel(field: string, value: string): string {
   return valueLabel(field, value);
 }
 
-/** The values of `field` the seed holds, in the order the control and the bands list them. */
+export function filterValueOf(row: ViewRow, field: keyof ViewRow): string {
+  if (field === "type" && ["comment", "message", "agent"].includes(row.type)) return "reply";
+  return String(row[field]);
+}
+
 export function valuesOf(rows: readonly ViewRow[], field: keyof ViewRow): string[] {
   const fixed = VALUE_ORDER[field] ?? [];
-  const seen = [...new Set(rows.map((row) => String(row[field])))];
+  const seen = [...new Set(rows.map((row) => filterValueOf(row, field)))];
   const ranked = (value: string) =>
     value === "none" ? Number.MAX_SAFE_INTEGER : fixed.length === 0 ? 0 : fixed.indexOf(value);
   return seen.sort((left, right) => ranked(left) - ranked(right) || left.localeCompare(right));
@@ -321,15 +286,12 @@ export function valuesOf(rows: readonly ViewRow[], field: keyof ViewRow): string
 export function countsOf(rows: readonly ViewRow[], field: keyof ViewRow): Map<string, number> {
   const counts = new Map<string, number>();
   for (const row of rows) {
-    const value = String(row[field]);
+    const value = filterValueOf(row, field);
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   return counts;
 }
 
-/** The row ids in the order `sort` puts them under **Group by None**: the field's own order,
- *  `none` last, ties newest first by the instant each time names (`newestTimeFirst`, never as
- *  text), a row with no time last, and the row id breaking a tie that reaches it. */
 export function sortedIds(
   rows: readonly ViewRow[],
   field: keyof ViewRow | "newest",
@@ -339,7 +301,8 @@ export function sortedIds(
   return [...rows]
     .sort((left, right) => {
       if (field !== "newest") {
-        const byField = order.indexOf(String(left[field])) - order.indexOf(String(right[field]));
+        const byField =
+          order.indexOf(filterValueOf(left, field)) - order.indexOf(filterValueOf(right, field));
         if (byField !== 0) return byField;
       }
       const byTime = newestTimeFirst(at.get(left.id) ?? "", at.get(right.id) ?? "");
@@ -349,23 +312,18 @@ export function sortedIds(
     .map((row) => row.id);
 }
 
-/** The ids the list inside `within` is drawing, top to bottom: the page's, or a drawer's own,
- *  never the page's under it. */
 export async function drawnIds(within: Page | Locator): Promise<string[]> {
   return within
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
 }
 
-/** Every band heading the list inside `within` - the page, or a drawer - is drawing, top to
- *  bottom, with its count. */
 export async function bandHeadings(within: Page | Locator): Promise<string[]> {
   return inboxList(within)
     .locator("h2 button")
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
 }
 
-/** Opens one field's popover and hands back its listbox, shutting whichever was open. */
 export async function openField(page: Page, field: string): Promise<Locator> {
   const fields = await openFilterFields(page);
   const trigger = fields.getByRole("button", { name: `Filter by ${field}` });
@@ -376,8 +334,6 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   return options;
 }
 
-/** Picks one choice of one **View** section (`chooseDisplay`). On a phone the menu is under the
- *  bar's Inbox options, which this opens first. */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
   await showPhoneOptions(page);
   await chooseDisplay(page, section, value);

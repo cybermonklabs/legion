@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// TestEnrollPodNeverPrintsTheOutDirectory: the directory --out (or AGENT_SECRETS_KEY_DIR) names
-// holds key.pem, a file that holds a credential, so -h keeps its value out (enroll.go) and
-// outKeyFile names key.pem by the flag. A refusal about the directory itself, one that cannot be
-// made or a lock that cannot be opened in it, names it the same way.
-// Control: an --out holding the secret that is made fine, with the refusal elsewhere (the token
-// file is missing), prints no part of it.
 func TestEnrollPodNeverPrintsTheOutDirectory(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -44,10 +38,6 @@ func TestEnrollPodNeverPrintsTheOutDirectory(t *testing.T) {
 	}
 }
 
-// TestEnrollHelperNeverPrintsTheKeyDirectory: enroll --helper keeps key.pem's enrollment in the
-// directory AGENT_SECRETS_KEY_DIR names, so a directory that cannot be made is named by that
-// variable and the system's reason, never by its path. Control: the same run with a directory it
-// can make goes on to ask the helper, and fails there instead, naming no directory.
 func TestEnrollHelperNeverPrintsTheKeyDirectory(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -69,9 +59,6 @@ func TestEnrollHelperNeverPrintsTheKeyDirectory(t *testing.T) {
 	}
 }
 
-// TestAnArgumentAFormDoesNotTakeIsNotEchoed: an argument a form refuses is where a credential
-// pasted in the wrong place shows up, so enroll, unenroll and the machine forms refuse it without
-// printing it. Control: the refusal still says what was wrong, and exits as a usage error.
 func TestAnArgumentAFormDoesNotTakeIsNotEchoed(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -91,10 +78,6 @@ func TestAnArgumentAFormDoesNotTakeIsNotEchoed(t *testing.T) {
 	}
 }
 
-// TestAProjectsListThatIsNoListIsNotEchoed: --projects is the flag form of AGENT_SECRETS_PROJECTS,
-// and a value it cannot hold is where a credential pasted in the wrong place shows up, so enroll
-// --helper and register refuse it naming the flag and the rule, and never the value, as
-// cipherclient.TradeProjects does for the variable (whose own test holds that).
 func TestAProjectsListThatIsNoListIsNotEchoed(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

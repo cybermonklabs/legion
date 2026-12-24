@@ -23,25 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The xmax hole, scripted with the counterexample the package documentation names. T2 took
-// transaction id 100, T took 101 and drew event 7, then T2 drew event 8 and committed. The first
-// observation's snapshot sees 8 and lists nothing in progress -- 101 is not below its xmax, so it
-// is not in xip -- which is exactly the case where a rule trusting one snapshot's in-progress
-// list would publish 8 while 7 can still commit. Its read of the event writers finds T, holding
-// 101, below its own transaction id, and only a later read that finds no event writer below that
-// id proves it.
-//
-// Gap tells the reader what each step waits for: the first observation alone is unproven, so
-// the reader observes again at once; the second finds T still running below the first observer's
-// id, so the gap is held until T ends; the third proves both and is unproven itself; the fourth
-// proves it and leaves nothing above H.
 func TestHorizonProvesAnObservationOnlyFromALaterSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := &scriptedHorizonDB{script: []scriptedObservation{
 		{newest: 8, writer: 101, xid: 102},
-		{newest: 8, writer: 101, xid: 103}, // T is still open
-		{newest: 9, writer: 104, xid: 104}, // T has ended, and so have both observers
+		{newest: 8, writer: 101, xid: 103},
+		{newest: 9, writer: 104, xid: 104},
 		{newest: 9, writer: 105, xid: 105},
 	}}
 	horizon := NewHorizon(db)
@@ -64,13 +52,6 @@ func TestHorizonProvesAnObservationOnlyFromALaterSnapshot(t *testing.T) {
 	}
 }
 
-// HeldBack is whether a reader that read the log up to the safe it was answered may have left an
-// event above it. Scripted: the first observation sees 8 and proves nothing; the second proves it
-// and sees nothing above it; the third sees 9 while an event writer below its own transaction id
-// is still open; the fourth proves 9. A reader is held back while an observed id stands above H (a
-// Gap other than GapNone), and also once H has been proven past the safe it read, which is how a
-// reader whose held-back id another reader of the one Horizon proved meanwhile still asks to read
-// it.
 func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -82,9 +63,7 @@ func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
 	}}
 	horizon := NewHorizon(db)
 	for step, want := range []struct {
-		safe int64
-		// heldBack is HeldBack of the safe this step's Safe answered, and earlier of the one the
-		// step before it answered, which a reader that started then still holds.
+		safe              int64
 		heldBack, earlier bool
 	}{
 		{safe: 0, heldBack: true, earlier: true},
@@ -109,10 +88,6 @@ func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
 	}
 }
 
-// A reader's read that leaves only its own observation unproven observes again at once, and that
-// second observation proves the first whenever no older event writer is still open: the gap closes
-// on two observations with no wait between. One held by an older event writer stays held for as
-// long as that writer is open, however often the reader observes.
 func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -138,18 +113,13 @@ func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
 	}
 }
 
-// horizonTestStart is where a horizon test's fake clock (Horizon.clock) stands until the test
-// moves it.
 var horizonTestStart = time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
 
-// awaitedHorizon is what an Await a test started (startAwait) answered.
 type awaitedHorizon struct {
 	safe int64
 	err  error
 }
 
-// startAwait runs horizon.Await(ctx) on a goroutine of its own and answers the channel its answer
-// comes on, so the test can move the Horizon's clock through the waits Await arms meanwhile.
 func startAwait(ctx context.Context, horizon *Horizon) <-chan awaitedHorizon {
 	awaited := make(chan awaitedHorizon, 1)
 	go func() {
@@ -159,9 +129,6 @@ func startAwait(ctx context.Context, horizon *Horizon) <-chan awaitedHorizon {
 	return awaited
 }
 
-// moveThroughAwaitsWaits moves fake to the end of each wait that the Await answering on awaited
-// arms on it, one at a time, until that Await answers, and returns each wait it moved through, from
-// the fake's moment to the deadline armed, with the answer.
 func moveThroughAwaitsWaits(t *testing.T, fake *clocktest.Fake, awaited <-chan awaitedHorizon) ([]time.Duration, awaitedHorizon) {
 	t.Helper()
 	var waits []time.Duration
@@ -184,8 +151,6 @@ func moveThroughAwaitsWaits(t *testing.T, fake *clocktest.Fake, awaited <-chan a
 	}
 }
 
-// nextAwaitsWait waits until a wait of Await's (awaitsWait) is armed on fake and answers its end.
-// what names the wait in a failure.
 func nextAwaitsWait(t *testing.T, fake *clocktest.Fake, what string) time.Time {
 	t.Helper()
 	at, _ := awaitsWait(fake, fake.AwaitArmedWhere(t, what, func(armed []time.Time) bool {
@@ -195,10 +160,6 @@ func nextAwaitsWait(t *testing.T, fake *clocktest.Fake, what string) time.Time {
 	return at
 }
 
-// awaitsWait is the earliest of armed, the deadlines pending on fake, that is a wait of Await's, if
-// one is. An Await and the observations it takes are all that arm anything on fake: Await waits at
-// most horizonBackoffMax, and an observation arms its bound (horizonObservationBound), far past
-// that, while it runs.
 func awaitsWait(fake *clocktest.Fake, armed []time.Time) (time.Time, bool) {
 	now := fake.Now()
 	for _, at := range armed {
@@ -209,14 +170,6 @@ func awaitsWait(fake *clocktest.Fake, armed []time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// Await shares the readers' cadence: while only its own observation is unproven it observes again
-// at once, so with no older event write open it returns after two observations and arms no wait on
-// its clock; and it backs off only while an older event writer holds its observation, on the
-// Horizon's clock (a fake the test moves): 10, 20, 40, 80, 160, 250 and 250 ms (horizonBackoff),
-// then 250 ms after each later observation for as long as the writer holds it, past the 10 s that
-// end a run of failed observations (horizonAwaitFailFor), since a held observation succeeded. A
-// writer's end wakes no wait: the observation that proves the horizon comes once the wait armed
-// then has ended, and Await answers it.
 func TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -228,7 +181,6 @@ func TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt(t *testing.T) {
 		horizon := NewHorizon(db)
 		fake := clocktest.New(horizonTestStart)
 		horizon.clock = fake
-		// The fake never moves, so a wait Await armed would hold it until the receive gives up.
 		answer := testwait.Receive(t, "Await to answer with no backoff, its clock never moved", startAwait(ctx, horizon))
 		if answer.err != nil || answer.safe != 8 {
 			t.Fatalf("Await = %d, %v; want 8", answer.safe, answer.err)
@@ -241,10 +193,6 @@ func TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt(t *testing.T) {
 		}
 	})
 	t.Run("an older event writer held past the failure bound", func(t *testing.T) {
-		// Every observation sees id 8 and takes a transaction id above the one before. While the
-		// older event writer, transaction 90, holds it, each read of the event writers finds 90,
-		// below every observer; once it has ended, the read finds the observer's own id, above every
-		// pending observer's, which proves them all.
 		var released atomic.Bool
 		db := &scriptedHorizonDB{}
 		xid := uint64(100)
@@ -259,7 +207,7 @@ func TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt(t *testing.T) {
 		horizon := NewHorizon(db)
 		fake := clocktest.New(horizonTestStart)
 		horizon.clock = fake
-		horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
+		horizon.stallAfter = 24 * time.Hour
 		awaited := startAwait(ctx, horizon)
 		nextWait := func(what string) time.Time {
 			t.Helper()
@@ -301,16 +249,6 @@ func TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt(t *testing.T) {
 	})
 }
 
-// Writes that overlap without a break keep every observation unproven for as long as the open
-// transactions it overlaps. Scripted: observation i takes transaction id 1000+10i and sees id i,
-// and the oldest event writer its read finds holds observation i-window's transaction id plus one,
-// so it proves the observations up to i-window and no later one. Observations are 10 ms apart. H
-// must then follow i-window closely after every observation, however many observations the window
-// holds, and the pending list must stay within its bound. A window shorter than the bound keeps
-// every observation, so H is exactly i-window. A longer one is thinned: thinning keeps neighbours at
-// most step = ceil(4·span/horizonPendingLimit) apart, and span < window·10 ms, so neighbours are
-// at most 4·window/horizonPendingLimit observations apart and H trails i-window by fewer than
-// that: lagBound = 4·window/horizonPendingLimit (0 for the short window, 12 for the long one).
 func TestHorizonFollowsContinuouslyOverlappingWrites(t *testing.T) {
 	t.Parallel()
 	for _, window := range []int{200, 3 * horizonPendingLimit} {
@@ -321,11 +259,11 @@ func TestHorizonFollowsContinuouslyOverlappingWrites(t *testing.T) {
 			horizon := NewHorizon(db)
 			fake := clocktest.New(horizonTestStart)
 			horizon.clock = fake
-			horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
+			horizon.stallAfter = 24 * time.Hour
 			xid := func(i int) uint64 { return uint64(1000 + 10*i) }
 			for i := range window + 4000 {
 				fake.Advance(10 * time.Millisecond)
-				writer := xid(0) // proves nothing
+				writer := xid(0)
 				if i >= window {
 					writer = xid(i-window) + 1
 				}
@@ -347,9 +285,6 @@ func TestHorizonFollowsContinuouslyOverlappingWrites(t *testing.T) {
 	}
 }
 
-// A writer held open across more observations than the pending list holds must cost no memory
-// past the list's bound, and once it ends the horizon must reach the newest id observed, not the
-// newest one that happened to fit in the list.
 func TestHorizonReachesTheNewestIDAfterAStallLongerThanThePendingList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -362,7 +297,7 @@ func TestHorizonReachesTheNewestIDAfterAStallLongerThanThePendingList(t *testing
 	horizon := NewHorizon(db)
 	fake := clocktest.New(horizonTestStart)
 	horizon.clock = fake
-	horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
+	horizon.stallAfter = 24 * time.Hour
 	for range stuck {
 		fake.Advance(10 * time.Millisecond)
 		if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
@@ -377,8 +312,6 @@ func TestHorizonReachesTheNewestIDAfterAStallLongerThanThePendingList(t *testing
 	}
 }
 
-// A stall must name what causes it, at most once every warnEvery, and a diagnosis that fails
-// must still leave the reader its horizon.
 func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -426,19 +359,9 @@ func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 	}
 }
 
-// The stall diagnosis reads the event writers on h.db, which for a server is the horizon pool:
-// the two connections the horizon's own observations use. One diagnosis is bounded by
-// horizonDiagnosisTimeout, so at the production warnEvery of 30 s it can never meet the next
-// one; a test process runs warnEvery an order of magnitude below that bound, where every
-// observation taken while a transaction stands would otherwise spawn a diagnosis of its own,
-// several at once would queue for those two connections, and the observation the waiting reader
-// needs would queue behind them. So one diagnosis is in flight at a time, and the next is due
-// once it has ended.
 func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The diagnosis hands over and then holds: it is in flight from the send until release
-	// closes.
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	letDiagnosisEnd := sync.OnceFunc(func() { close(release) })
@@ -458,16 +381,9 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
 	horizon.clock = fake
-	// Thresholds a test process runs: every observation here is a stall old enough to warn
-	// about, and none is held back by the rate limit, so only the diagnosis in flight can
-	// suppress a warning.
 	horizon.stallAfter = 0
 	horizon.warnEvery = 0
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
-	// scheduled reports whether the observation the last Safe made scheduled a stall diagnosis:
-	// stalled marks one it schedules by setting warnedAt to that observation's time and diagnosing,
-	// under horizon.mu, before Safe returns. Each step moves the clock, so a warnedAt still at an
-	// earlier step's time is an observation that scheduled none.
 	scheduled := func() bool {
 		horizon.mu.Lock()
 		defer horizon.mu.Unlock()
@@ -495,16 +411,12 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 	if got := waitForStallWarnings(t, logged, 1); got != 1 {
 		t.Fatalf("stall warnings once the first diagnosis ended = %d, want 1; log:\n%s", got, logged.String())
 	}
-	// The flag is cleared in warnStall's defer, after the line is logged, so the next
-	// observation waits on the flag rather than on the log.
 	testwait.Until(t, "the first stall diagnosis to clear its flag after logging its warning", func() (bool, bool) {
 		horizon.mu.Lock()
 		diagnosing := horizon.diagnosing
 		horizon.mu.Unlock()
 		return diagnosing, !diagnosing
 	})
-	// Suppression while one stands, not one warning for the whole stall: the next observation
-	// diagnoses again.
 	fake.Advance(time.Second)
 	if safe, err := horizon.Safe(ctx); err != nil || safe != 0 {
 		t.Fatalf("Safe once the first diagnosis ended = %d, %v; want 0 and no error", safe, err)
@@ -521,14 +433,6 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 	}
 }
 
-// A long-lived Await (the event relay, at the start of each generation of it) waits on a
-// lifetime, so an observation that fails every time (a horizon pool that cannot dial) must reach
-// its caller as an error to log and retry on once observations have failed for
-// horizonAwaitFailFor, not only when ctx ends. One success between failures restarts the bound:
-// a database that fails now and then is one an Await rides out. The Horizon's clock is a fake the
-// test moves through each wait Await arms on it: five failures, one success that proves nothing,
-// then failures, of which Await must return the one that comes horizonAwaitFailFor of its clock's
-// time after the first since the success, forty waits of 250 ms later.
 func TestHorizonAwaitReturnsAnObservationErrorThatPersists(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -547,7 +451,7 @@ func TestHorizonAwaitReturnsAnObservationErrorThatPersists(t *testing.T) {
 	db.observed = func() { observedAt = append(observedAt, fake.Now()) }
 	horizon := NewHorizon(db)
 	horizon.clock = fake
-	horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
+	horizon.stallAfter = 24 * time.Hour
 	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	_, answer := moveThroughAwaitsWaits(t, fake, startAwait(ctx, horizon))
@@ -563,11 +467,6 @@ func TestHorizonAwaitReturnsAnObservationErrorThatPersists(t *testing.T) {
 	}
 }
 
-// An observation that fails must say so in the log, since a long-lived Await otherwise waits
-// horizonAwaitFailFor with nothing to show why. It is logged at most once every warnEvery, since
-// Await re-observes every 250 ms, and also when the caller that started it has left: no caller's
-// cancellation reaches an observation, so its failure is never the caller's own doing. Each Safe
-// below returns only once its observation's warning, if any, is in the log.
 func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("horizon pool: dial refused")
@@ -580,7 +479,6 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 	warnings := func() int { return strings.Count(logged.String(), "event horizon observation failed") }
 
-	// At 0 s the caller leaves while its observation is held, and the observation then fails.
 	leave := startLeaving(t.Context(), t, "the Safe of the caller that left while its observation ran", func(ctx context.Context) error {
 		_, err := horizon.Safe(ctx)
 		return err
@@ -593,8 +491,6 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 		return got, got > 0
 	})
 
-	// At 0, 1, 11, 29, 30 and 31 s: the first warning, the left observation's at 0 s, holds the
-	// next back until 30 s, warnEvery after it.
 	for step, advance := range []time.Duration{0, time.Second, 10 * time.Second, 18 * time.Second, time.Second, time.Second} {
 		fake.Advance(advance)
 		db.script = []scriptedObservation{{err: refused}}
@@ -610,9 +506,6 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	}
 }
 
-// A write that drew a lower id and is still open keeps the horizon below it however often a reader
-// asks, while a higher id beside it has committed; once it commits, Await reaches past both.
-//
 //nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonStaysBelowAnOpenLowerWrite(t *testing.T) {
 	database := storetest.Open(t)
@@ -643,13 +536,6 @@ func TestHorizonStaysBelowAnOpenLowerWrite(t *testing.T) {
 	}
 }
 
-// Only a transaction of Dispatch's own database that writes its event log can hold an event id, so
-// a transaction that writes no event holds no reader back: one in another database on the
-// instance, as another service's job, an operator's psql session or a test database's drop is, and
-// one in Dispatch's own database that holds a transaction id and writes another table. An event
-// committed while both stay open is final at once: one observation proves it, and Await answers it
-// well inside the time a stall takes to be reported.
-//
 //nolint:paralleltest // Await must answer within horizonStallAfter (5 s), the time a stall takes to be reported, which is the subject.
 func TestHorizonIsNotHeldByATransactionThatWritesNoEvent(t *testing.T) {
 	database := storetest.Open(t)
@@ -672,12 +558,6 @@ func TestHorizonIsNotHeldByATransactionThatWritesNoEvent(t *testing.T) {
 	}
 }
 
-// With no event write open in Dispatch's database, one observation proves itself: its read of the
-// event writers finds none below its own transaction id, so the id its snapshot saw is final at
-// once. H must then reach a freshly committed event after a single Safe, with no gap left open and
-// nothing to observe again for. Only an event writer of this database takes that away, and the
-// test's database has none but the test's own, so one attempt is the whole test: a transaction of
-// another package's test, in its own database on the shared Postgres, holds nothing here.
 func TestHorizonProvesItsOwnObservationWithNoEventWriteOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -693,12 +573,6 @@ func TestHorizonProvesItsOwnObservationWithNoEventWriteOpen(t *testing.T) {
 	}
 }
 
-// An open event write takes the shortcut away: the observer's read of the event writers finds it
-// below the observer's own transaction id, so the observation does not prove its own A however
-// quiet the log is, and an event that committed before that write even drew its id waits for it,
-// since the read cannot tell which ids a writer holds. H moves once the write ends and a later
-// observation runs.
-//
 //nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.T) {
 	database := storetest.Open(t)
@@ -726,11 +600,6 @@ func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.
 	}
 }
 
-// A session that took a transaction id below an event writer's and has written no event holds no
-// event id: an observation of that writer's committed event proves itself beside it. Once the
-// session inserts an event it is an event writer, holding a transaction id below every later
-// observer's, and the next event committed beside it waits for it.
-//
 //nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonIsHeldByASessionOnlyOnceItWritesAnEvent(t *testing.T) {
 	database := storetest.Open(t)
@@ -764,13 +633,6 @@ func TestHorizonIsHeldByASessionOnlyOnceItWritesAnEvent(t *testing.T) {
 	}
 }
 
-// An observation reads the event writers after the mark, in the same transaction: an event write
-// that opens between the two reads takes its transaction id after the observer's, and so draws
-// its event id after the mark's snapshot, above the mark's newest id. Read the other way round,
-// the writers' read would find no writer, and the mark would then see an event committed above
-// the write's open id and prove it at once, so a reader would pass the open id for good. Here the
-// observation waits between its two reads on an advisory lock the test holds, while the test opens
-// an event write and commits a higher event; the horizon must stay below the open id.
 func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -802,20 +664,6 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	}
 }
 
-// An event writer that prepares its transaction (PREPARE TRANSACTION) leaves its backend: Postgres
-// lists it in pg_prepared_xacts, then moves its locks to the prepared transaction, which pg_locks
-// shows with no pid. eventWritersFrom takes one copy of pg_locks, where the preparing backend and
-// its prepared transaction share virtualtransaction throughout the transfer. Thus a writer that
-// prepares between the read's first step and its copy of pg_locks stays dated.
-// Here the writer takes its transaction id and inserts an event, a higher event commits, and the
-// observation then waits inside its read of the event writers, after its first step and before pg_locks
-// (pausedHorizonDB.withinWriters), on an advisory lock the test holds, while the writer prepares.
-// The horizon must stay below the writer's event until it commits. The server must allow
-// prepared transactions (max_prepared_transactions above 0). An event insert notifies
-// dispatch_events (the events_notify trigger), and Postgres refuses to prepare a transaction that
-// has notified, so only an event write that bypassed that trigger can prepare: the writer here
-// bypasses it as a logical replication apply worker does (session_replication_role = replica).
-//
 //nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) {
 	database := storetest.Open(t)
@@ -856,8 +704,6 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
-	// A prepared transaction's name is the server's, not the database's, and so is a transaction
-	// id: a name made from the writer's id is one no other test's prepared transaction has.
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
 	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
@@ -880,14 +726,11 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	}
 }
 
-// observationAnswer is what Safe answered on the goroutine safeInBackground ran it on.
 type observationAnswer struct {
 	safe int64
 	err  error
 }
 
-// safeInBackground runs horizon.Safe on a goroutine of its own and sends its answer on the channel
-// it returns.
 func safeInBackground(ctx context.Context, horizon *Horizon) <-chan observationAnswer {
 	answered := make(chan observationAnswer, 1)
 	go func() {
@@ -897,23 +740,16 @@ func safeInBackground(ctx context.Context, horizon *Horizon) <-chan observationA
 	return answered
 }
 
-// observeAnswer is what an observe that observeInto ran answered: the observation's number and its
-// error.
 type observeAnswer struct {
 	number uint64
 	err    error
 }
 
-// observeInto runs horizon.observe for an observation numbered above after and sends its answer on
-// answers.
 func observeInto(ctx context.Context, horizon *Horizon, after uint64, answers chan<- observeAnswer) {
 	number, _, err := horizon.observe(ctx, after, &ownRuns{})
 	answers <- observeAnswer{number, err}
 }
 
-// startLeaving runs call on a goroutine of its own, on a context of its own, and returns leave,
-// which ends that context and requires call to return that context's own cancellation: a caller
-// that leaves has it at once, whatever it waited on. what names the caller in a failure.
 func startLeaving(ctx context.Context, t *testing.T, what string, call func(ctx context.Context) error) (leave func()) {
 	t.Helper()
 	leaving, cancel := context.WithCancel(ctx)
@@ -929,8 +765,6 @@ func startLeaving(ctx context.Context, t *testing.T, what string, call func(ctx 
 	}
 }
 
-// holdObservationGate takes the advisory lock pausedObservationLock in a transaction of its own and
-// returns that transaction: a pausedHorizonDB's observation waits on the lock until it ends.
 func holdObservationGate(ctx context.Context, t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	gate, err := database.Pool.Begin(ctx)
@@ -944,13 +778,6 @@ func holdObservationGate(ctx context.Context, t *testing.T, database *store.Stor
 	return gate
 }
 
-// awaitObservationAtGate waits until a backend of this database waits on the gate's lock
-// (holdObservationGate): the paused observation has reached the gate. where names the place the
-// observation waits at, for the failure.
-//
-// The wait is for this database's waiter on the gate's own key: a waiter on an advisory lock in
-// another database of the shared server would end it before the observation reached the gate, and
-// the test would then pass with the order it checks broken.
 func awaitObservationAtGate(ctx context.Context, t *testing.T, database *store.Store, where string) {
 	t.Helper()
 	testwait.Until(t, "the observation to reach the gate "+where, func() (bool, bool) {
@@ -967,24 +794,12 @@ func awaitObservationAtGate(ctx context.Context, t *testing.T, database *store.S
 	})
 }
 
-// pausedObservationLock is the advisory lock key a pausedHorizonDB's observation waits on.
 const pausedObservationLock = 4913
 
-// observerXactIDCall is the call oldestEventWriterSQL makes between its two steps, for the
-// observer's own transaction id.
 const observerXactIDCall = "pg_current_xact_id_if_assigned()"
 
-// pausedXactIDFunction names the function a pausedHorizonDB with withinWriters set calls in place
-// of observerXactIDCall: it waits on pausedObservationLock, then answers that call. The test that
-// sets withinWriters creates it in its database.
 const pausedXactIDFunction = "horizon_test_paused_xact_id"
 
-// pausedHorizonDB, once armed, holds the next observation on the advisory lock
-// pausedObservationLock and passes every other batch through. It holds the observation between
-// its two reads, with one statement added there that waits on the lock, or, with withinWriters
-// set, inside its read of the event writers (oldestEventWriterSQL), which then calls
-// pausedXactIDFunction in place of observerXactIDCall: after the read's first step has read the
-// backends and the prepared transactions, and before its second reads pg_locks.
 type pausedHorizonDB struct {
 	*store.Pool
 	armed         atomic.Bool
@@ -1016,9 +831,6 @@ func (db *pausedHorizonDB) send(ctx context.Context, conn HorizonConn, batch *pg
 	return &pausedResults{BatchResults: conn.SendBatch(ctx, paused)}
 }
 
-// poolConn is a connection of the test database's pool whose batches go through send: a test's
-// HorizonDB that rewrites, holds or counts what an observation or a mark sends hands one out
-// (Acquire), so it sees each such batch on the connection the Horizon waited for.
 type poolConn struct {
 	HorizonConn
 	send func(ctx context.Context, conn HorizonConn, batch *pgx.Batch) pgx.BatchResults
@@ -1028,7 +840,6 @@ func (c poolConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 	return c.send(ctx, c.HorizonConn, batch)
 }
 
-// acquirePoolConn acquires a connection of pool on ctx whose batches go through send.
 func acquirePoolConn(ctx context.Context, pool *store.Pool, send func(context.Context, HorizonConn, *pgx.Batch) pgx.BatchResults) (poolConn, error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -1037,7 +848,6 @@ func acquirePoolConn(ctx context.Context, pool *store.Pool, send func(context.Co
 	return poolConn{HorizonConn: conn, send: send}, nil
 }
 
-// pausedResults reads past the added statement's result before the observation's fourth.
 type pausedResults struct {
 	pgx.BatchResults
 	read int
@@ -1059,19 +869,6 @@ func (r *pausedResults) QueryRow() pgx.Row {
 	return r.BatchResults.QueryRow()
 }
 
-// The xmax hole on a real Postgres. T2 takes its transaction id first; T takes a higher one
-// and draws the lower event id; T2 draws the higher id and commits. A snapshot taken then has its
-// xmax one past T2's id, the newest completed one, so T's id is not below it and T is missing
-// from its in-progress list although T is open and holds a lower id than the snapshot sees: a
-// rule that trusted that one snapshot would publish T2's id. The horizon must stay below T's id
-// until T commits.
-//
-// The snapshot is instance-wide: a transaction elsewhere on the instance (another test's, or this
-// process's background database drops) that completes with a higher id in between moves xmax past
-// T and closes the hole. So the scenario is built again, up to a bound, until a snapshot shows the
-// hole, and the test logs whether it did. The horizon must stay below T's id either way: its read
-// of the event writers finds T, whatever the snapshot lists.
-//
 //nolint:paralleltest // the xmax hole it builds shows only while no other transaction on the instance ends between T2's commit and the snapshot read; the parallel tests' writes would close it on most attempts, and the row would then test only the case without the hole.
 func TestHorizonDoesNotPassAWriterAboveTheSnapshotXmax(t *testing.T) {
 	database := storetest.Open(t)
@@ -1103,8 +900,6 @@ func TestHorizonDoesNotPassAWriterAboveTheSnapshotXmax(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse snapshot xmax %q: %v", xmaxText, err)
 		}
-		// A snapshot lists in-progress ids only below its xmax, so an id at or above it is not
-		// listed: T is open, yet missing from the snapshot's in-progress list.
 		hole := writerXid >= xmax && visible >= higherID
 		if !hole && attempt < attempts {
 			if err := writer.Commit(ctx); err != nil {
@@ -1115,9 +910,6 @@ func TestHorizonDoesNotPassAWriterAboveTheSnapshotXmax(t *testing.T) {
 		t.Logf("xmax hole reproduced: %v on attempt %d (snapshot xmax %d sees id %d; T holds xid %d and id %d)",
 			hole, attempt, xmax, visible, writerXid, lowerID)
 
-		// The hole is why no snapshot alone proves anything: the observer's read of the event
-		// writers finds T below the observer's own transaction id, whether the snapshot lists T in
-		// progress or hides it above xmax.
 		observation := takeOne(ctx, t, horizon)
 		if observation.selfProven {
 			t.Fatalf("an observation proved itself while T, holding id %d and transaction id %d, is open", lowerID, writerXid)
@@ -1133,9 +925,6 @@ func TestHorizonDoesNotPassAWriterAboveTheSnapshotXmax(t *testing.T) {
 	}
 }
 
-// Await must cover every id committed before it was called, so it may not settle for an
-// observation taken before the call: on a quiet log each Await after a commit returns exactly
-// the new head.
 func TestHorizonAwaitCoversEveryIDCommittedBeforeTheCall(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1150,8 +939,6 @@ func TestHorizonAwaitCoversEveryIDCommittedBeforeTheCall(t *testing.T) {
 	}
 }
 
-// A reset log (truncate events restart identity) hands out ids from 1 again, so a horizon that
-// kept its old H would tell a reader that ids it has not yet seen are final, and skip them.
 func TestHorizonResetForgetsTheOldLog(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1171,9 +958,6 @@ func TestHorizonResetForgetsTheOldLog(t *testing.T) {
 	if gap := horizon.Gap(); gap != GapNone {
 		t.Fatalf("Gap right after Reset = %d, want GapNone", gap)
 	}
-	// The first observation after Reset answers the new log alone: it reaches the new head when
-	// its own read of the event writers proves it, and 0 when it does not, never the old log's
-	// horizon.
 	if safe, err := horizon.Safe(ctx); err != nil || safe > head {
 		t.Fatalf("Safe right after Reset = %d, %v; want no more than the new log's head %d", safe, err, head)
 	}
@@ -1182,8 +966,6 @@ func TestHorizonResetForgetsTheOldLog(t *testing.T) {
 	}
 }
 
-// An observation of the old log that is still in flight when Reset runs must not be recorded
-// after it: a later observation would prove it safe and raise H back to the old log's head.
 func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1204,7 +986,7 @@ func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 		_, err := horizon.Safe(ctx)
 		done <- err
 	}()
-	<-gated.observed // the observation has read the old log and committed
+	<-gated.observed
 	resetEventLog(ctx, t, database)
 	head := commitHorizonEvent(ctx, t, database)
 	horizon.Reset()
@@ -1217,12 +999,6 @@ func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 	}
 }
 
-// Safe must not settle for an observation already in flight when it is called: that one's
-// snapshot can predate an event committed just before the call, and with its A at or below H it
-// leaves no gap (Gap), so a reader would arm no re-read and the event would wait for the next
-// notification however long that takes. Whatever Safe returns, an event committed before the call
-// must be at or below H or keep a gap open. The test lets the observation in flight end only once
-// the call has parked on it, so the call always finds it in flight, however slowly it gets there.
 func TestHorizonSafeWaitsOutAnObservationInFlightBeforeTheCall(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1235,7 +1011,6 @@ func TestHorizonSafeWaitsOutAnObservationInFlightBeforeTheCall(t *testing.T) {
 		t.Fatalf("Await on a quiet log = %d, %v; want %d", safe, err, first)
 	}
 
-	// The stale observation's caller runs it, so only the call below parks.
 	parked := make(chan struct{}, 1)
 	horizon.afterObservationParked = func() {
 		select {
@@ -1280,9 +1055,6 @@ func TestHorizonSafeWaitsOutAnObservationInFlightBeforeTheCall(t *testing.T) {
 	}
 }
 
-// Every reader of a process calls Safe; concurrent calls must share observations, since each one
-// costs a round trip and a transaction id. Callers that arrive while one is in flight wait it out
-// and share the next, whether they reach it while it runs or only after it has ended.
 func TestHorizonConcurrentSafeCallsShareAnObservation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1291,12 +1063,6 @@ func TestHorizonConcurrentSafeCallsShareAnObservation(t *testing.T) {
 	horizon := newHeldHorizon(counting)
 
 	const callers = 8
-	// The first caller's observation is held in flight, and every other caller calls only once it
-	// is, so each of them must wait it out and take the next. The test waits for all of them to
-	// be parked on it before it lets it end: a caller that called only after the next one had
-	// ended would rightly run a third. Waiting on the parking itself is what the run's own
-	// machinery reports; a sleep long enough on an idle machine is not long enough on a loaded
-	// one.
 	parked := make(chan struct{}, callers)
 	horizon.afterObservationParked = func() { parked <- struct{}{} }
 	errs := make(chan error, callers)
@@ -1318,24 +1084,17 @@ func TestHorizonConcurrentSafeCallsShareAnObservation(t *testing.T) {
 			t.Fatalf("concurrent Safe: %v", err)
 		}
 	}
-	// The held observation, and one more that the late callers share: the first of them to reach
-	// the lock again runs it, and each of the others joins it in flight or, when it has already
-	// ended, takes it as it stands, in whatever order the scheduler wakes them.
 	if observations := counting.batches.Load(); observations != 2 {
 		t.Fatalf("%d concurrent Safe calls ran %d observations, want 2: the one in flight when %d of them called, and the next, which those %d share", callers, observations, callers-1, callers-1)
 	}
 }
 
-// heldScriptedHorizonDB is a scriptedHorizonDB that counts the observations it is asked for and
-// holds the first, once entered closes, until release closes.
 func heldScriptedHorizonDB(script ...scriptedObservation) (db *scriptedHorizonDB, observations *atomic.Int32, entered, release chan struct{}) {
 	first := newObservationHold()
 	db, observations = holdingScriptedHorizonDB(map[int32]observationHold{1: first}, script...)
 	return db, observations, first.entered, first.release
 }
 
-// observationHold holds one observation of a scriptedHorizonDB where it reaches the database:
-// entered closes once it has, and it waits there until release closes.
 type observationHold struct {
 	entered, release chan struct{}
 }
@@ -1344,8 +1103,6 @@ func newObservationHold() observationHold {
 	return observationHold{entered: make(chan struct{}), release: make(chan struct{})}
 }
 
-// holdingScriptedHorizonDB is a scriptedHorizonDB that counts the observations it is asked for and
-// holds each one whose number, counted from 1, holds names, with the hold it names.
 func holdingScriptedHorizonDB(holds map[int32]observationHold, script ...scriptedObservation) (*scriptedHorizonDB, *atomic.Int32) {
 	observations := &atomic.Int32{}
 	db := &scriptedHorizonDB{script: script, observed: func() {
@@ -1357,26 +1114,18 @@ func holdingScriptedHorizonDB(holds map[int32]observationHold, script ...scripte
 	return db, observations
 }
 
-// newHeldHorizon is a Horizon on db whose clock is a clocktest.Fake the test never moves, for a
-// test that holds an observation or a mark: however long the hold takes, no observation runs past
-// horizonObservationBound, after which its callers would pass it over and start another, so no
-// verdict depends on the wall clock.
 func newHeldHorizon[C HorizonConn](db HorizonDB[C]) *Horizon {
 	horizon := NewHorizon(db)
 	horizon.clock = clocktest.New(horizonTestStart)
 	return horizon
 }
 
-// recordingHorizonDB is a scriptedHorizonDB that records each batch sent on it: sent receives the
-// context each batch is sent on, before the batch reaches the script, and closed receives once
-// each batch's results are closed.
 type recordingHorizonDB struct {
 	*scriptedHorizonDB
 	sent   chan context.Context
 	closed chan struct{}
 }
 
-// newRecordingHorizonDB wraps db, with room in sent and closed for batches batches.
 func newRecordingHorizonDB(db *scriptedHorizonDB, batches int) *recordingHorizonDB {
 	return &recordingHorizonDB{scriptedHorizonDB: db, sent: make(chan context.Context, batches), closed: make(chan struct{}, batches)}
 }
@@ -1393,7 +1142,6 @@ func (db *recordingHorizonDB) SendBatch(ctx context.Context, batch *pgx.Batch) p
 	return &closeRecordingResults{BatchResults: db.scriptedHorizonDB.SendBatch(ctx, batch), closed: db.closed}
 }
 
-// closeRecordingResults sends on closed once its results are closed.
 type closeRecordingResults struct {
 	pgx.BatchResults
 	closed chan<- struct{}
@@ -1405,9 +1153,6 @@ func (r *closeRecordingResults) Close() error {
 	return err
 }
 
-// waitForEndedObservation waits until horizon's highest numbered ended observation (h.ended) is
-// the one numbered number: an observation whose caller left has no caller to report its end, so
-// the test reads the state its end writes.
 func waitForEndedObservation(t *testing.T, horizon *Horizon, number uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("observation %d to end", number), func() (uint64, bool) {
@@ -1420,11 +1165,6 @@ func waitForEndedObservation(t *testing.T, horizon *Horizon, number uint64) {
 	})
 }
 
-// A caller that waited out an observation and wakes only after the next one has ended takes that
-// one as it ended, since it started after the call, and runs none of its own. The test holds six
-// of the seven late callers in the parking hook, before they wait on the observation in flight,
-// until the seventh has run the next observation to its end, so each of the six wakes to find it
-// ended, however the scheduler wakes them.
 func TestHorizonCallersThatWakeAfterTheNextObservationEndedTakeIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1435,8 +1175,6 @@ func TestHorizonCallersThatWakeAfterTheNextObservationEndedTakeIt(t *testing.T) 
 	}
 	db, observations, entered, release := heldScriptedHorizonDB(script...)
 	horizon := newHeldHorizon(db)
-	// A caller that wakes late and runs an observation of its own can park on another's, so the
-	// hook may run more than once per caller; parked holds every such call.
 	parked := make(chan struct{}, 2*callers)
 	late := make(chan struct{})
 	var parks atomic.Int32
@@ -1460,8 +1198,6 @@ func TestHorizonCallersThatWakeAfterTheNextObservationEndedTakeIt(t *testing.T) 
 		receiveBeforeTheDeadline(t, fmt.Sprintf("Safe call %d of the %d later ones to park on the held observation", i+1, callers-1), parked)
 	}
 	close(release)
-	// The first caller's answer, and that of the late caller the hook let through, which ran the
-	// next observation: once both are in, that observation has ended.
 	for i := range 2 {
 		if err := receiveBeforeTheDeadline(t, fmt.Sprintf("answer %d of 2 before the held callers wake: the first caller's and the next observation's runner's", i+1), errs); err != nil {
 			t.Fatalf("Safe: %v", err)
@@ -1478,10 +1214,6 @@ func TestHorizonCallersThatWakeAfterTheNextObservationEndedTakeIt(t *testing.T) 
 	}
 }
 
-// A caller that leaves while the observation it started runs has its own cancellation at once,
-// and the observation runs on to its end: a caller that woke late takes that one's answer, since
-// it started after its call, and neither a cancellation that is not its own nor an observation of
-// its own. A caller whose context had already ended starts no observation at all.
 func TestHorizonACallerThatWokeLateTakesNoOtherCallersCancellation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1538,11 +1270,6 @@ func TestHorizonACallerThatWokeLateTakesNoOtherCallersCancellation(t *testing.T)
 	}
 }
 
-// The caller that started an observation and leaves while others wait on it has its own
-// cancellation at once, and its cancellation never reaches the observation's statements: their
-// batch was sent on a context that no caller's cancellation ends, the observation runs on to its
-// end, and the callers waiting on it share its answer, even one that wakes only after it has
-// ended, so no other observation runs.
 func TestHorizonCallersShareTheObservationACallerLeft(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1557,7 +1284,6 @@ func TestHorizonCallersShareTheObservationACallerLeft(t *testing.T) {
 	})
 	sent := testwait.Receive(t, "the leaving caller's observation to be sent", db.sent)
 	testwait.Receive(t, "the leaving caller's observation to reach the database", entered)
-	// The second caller to park is held before it waits, until the observation has ended.
 	parked := make(chan struct{}, 2)
 	late := make(chan struct{})
 	var parks atomic.Int32
@@ -1591,11 +1317,6 @@ func TestHorizonCallersShareTheObservationACallerLeft(t *testing.T) {
 	}
 }
 
-// An observation waits for its connection on the context of the caller that started it. A starter
-// that leaves while every connection of the pool is held ends that wait, and the observation ends
-// with nothing sent; a caller that joined it, whose own context is live, then starts another and
-// takes that one's answer, never the starter's cancellation. The test's pool holds the first
-// acquire until the context it waits on ends.
 func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsAnother(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1630,10 +1351,6 @@ func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsA
 	}
 }
 
-// A Safe call that read the count while an observation was in flight, and looks for one only
-// after another caller has run the next one to its end, takes that one, since it started after the
-// call, and runs none of its own. The test holds the call in the boundary hook, after it read the
-// count, until the other caller has its answer.
 func TestHorizonACallerThatLooksLateAfterItsBoundaryTakesTheObservationThatEndedMeanwhile(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1687,28 +1404,14 @@ func TestHorizonACallerThatLooksLateAfterItsBoundaryTakesTheObservationThatEnded
 	}
 }
 
-// A Safe call answers from an observation recorded in the generation it returns H of, never from
-// one a Reset discarded: that one's record is gone, so its answer is the H of 0 that the Reset
-// left, with no gap open, and an event of the new log committed before the call is neither at or
-// below H nor kept above it by a gap, so its reader would arm no re-read for it. The old log was
-// observed through event 8, then the log was reset and its new event 1 committed before the calls.
-// The test holds one call after its boundary while another runs the next observation, which sees
-// the new event 1, and runs the Reset once that call has its answer, or while its observation is
-// in flight. The run with no Reset is the control: the held call takes the observation that ended
-// meanwhile and runs none of its own.
 func TestHorizonACallerAcrossAResetAnswersFromAnObservationOfTheNewGeneration(t *testing.T) {
 	t.Parallel()
 	const newEvent = 1
 	for _, c := range []struct {
-		name string
-		// reset is whether the Reset runs, and inFlight whether it runs while the other call's
-		// observation is in flight rather than once that call has its answer.
+		name            string
 		reset, inFlight bool
-		// other and held are the H the other call and the held call answer. observations is how
-		// many observations run in all, and the number of the newest the current generation
-		// recorded: the old log's, the other call's and, after a Reset, one of the new generation.
-		other, held  int64
-		observations int32
+		other, held     int64
+		observations    int32
 	}{
 		{name: "no Reset", other: 8, held: 8, observations: 2},
 		{name: "Reset after the other call has its answer", reset: true, other: 8, held: newEvent, observations: 3},
@@ -1720,7 +1423,7 @@ func TestHorizonACallerAcrossAResetAnswersFromAnObservationOfTheNewGeneration(t 
 			entered, release := make(chan struct{}), make(chan struct{})
 			db := &scriptedHorizonDB{
 				script: []scriptedObservation{
-					{newest: 8, xid: 101, selfProves: true}, // the old log
+					{newest: 8, xid: 101, selfProves: true},
 					{newest: newEvent, xid: 102, selfProves: true},
 					{newest: newEvent, xid: 103, selfProves: true},
 				},
@@ -1752,7 +1455,6 @@ func TestHorizonACallerAcrossAResetAnswersFromAnObservationOfTheNewGeneration(t 
 				safe, err := horizon.Safe(ctx)
 				answers <- answer{safe, horizon.Gap(), err}
 			}
-			// check reports a call's answer and goes on, so a run shows each call's.
 			check := func(who string, got answer, want int64) {
 				t.Helper()
 				switch {
@@ -1792,21 +1494,11 @@ func TestHorizonACallerAcrossAResetAnswersFromAnObservationOfTheNewGeneration(t 
 	}
 }
 
-// A caller after a Reset takes no ended observation whose record the Reset discarded: Reset
-// forgets the one that ended before it, and one in flight across it does not stand as the newest
-// ended observation once it ends, so the caller runs one of the new generation instead. Were
-// either kept, a caller would be handed an observation whose record is gone, which Safe would
-// discard before it looked again. The run with no Reset is the control: the caller takes the
-// observation that ended and runs none of its own.
 func TestHorizonACallerAfterAResetTakesNoObservationTheResetDiscarded(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// reset is whether the Reset runs, and inFlight whether it runs while the first
-		// observation is in flight rather than once it has ended.
-		reset, inFlight bool
-		// number and generation are the observation the later caller answers, and observations
-		// how many ran in all.
+		name               string
+		reset, inFlight    bool
 		number, generation uint64
 		observations       int32
 	}{
@@ -1845,8 +1537,6 @@ func TestHorizonACallerAfterAResetTakesNoObservationTheResetDiscarded(t *testing
 				horizon.Reset()
 				close(release)
 			}
-			// The first observation answers the generation it started in, which a Reset while it
-			// was in flight has since left: that is what tells Safe to discard it.
 			if got := receiveBeforeTheDeadline(t, "the first observation to end", first); got.err != nil || got.number != 1 || got.generation != 0 {
 				t.Fatalf("observe of the first observation = observation %d of generation %d, %v; want observation 1 of generation 0", got.number, got.generation, got.err)
 			}
@@ -1864,11 +1554,6 @@ func TestHorizonACallerAfterAResetTakesNoObservationTheResetDiscarded(t *testing
 	}
 }
 
-// A caller that waited out an observation takes the newest that ended after its call, even one
-// whose caller left while it ran: that one ran on to its end with an answer, and h.ended holds it
-// in place of the one before it. The test holds the second of two late callers in the parking hook
-// until the first has run the next observation and a third caller has started another, left it,
-// and that one has ended.
 func TestHorizonALateCallerTakesTheNewestObservationThatEndedEvenOneItsCallerLeft(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1925,24 +1610,11 @@ func TestHorizonALateCallerTakesTheNewestObservationThatEndedEvenOneItsCallerLef
 	}
 }
 
-// An observation whose statements stop answering holds no caller past horizonObservationBound,
-// measured on the Horizon's clock from their send, and what it observes when it ends is dropped:
-// its statements can run after a newer observation's read of the event writers, which then proves
-// nothing of it. The caller that started it passes it over once it is past its bound, logs its
-// number and how long its statements had run, and starts another in its place; that caller, one
-// that waited on the hung one and one that comes after the hung one ended all take the answer of
-// the one started in its place. The test holds the first observation's statement, moves the
-// Horizon's clock to its bound once its timer is armed, and lets the first end while the second's
-// statement is held: the first's answer proves itself with an A and an X above the second's, so
-// recorded it would raise H to 9 and stand as the newest ended observation. The caller that waited
-// on the first is held in the parking hook until the first has ended, so it then finds it both
-// ended and overdue.
 func TestHorizonCallersPassOverAnObservationPastItsBound(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	hung, second := newObservationHold(), newObservationHold()
 	woken := make(chan struct{})
-	// Each observation takes the next scripted answer once it is let go: the hung one first.
 	rig := startPassOver(ctx, t, map[int32]observationHold{1: hung, 2: second}, func() { <-woken },
 		scriptedObservation{newest: 9, xid: 103, selfProves: true},
 		scriptedObservation{newest: 8, xid: 102, selfProves: true},
@@ -1985,21 +1657,12 @@ func TestHorizonCallersPassOverAnObservationPastItsBound(t *testing.T) {
 	}
 }
 
-// The bound frees the callers of an observation that stays hung: once the Horizon's clock reaches
-// it, the caller that started the hung one, a caller already waiting on it and a caller that comes
-// after the bound all take the answer of the one started in its place, which is recorded, while
-// the hung one's statement is still held. When the hung one ends at last, its answer, an A above
-// the newer one's that proves itself, replaces nothing: the newer one stays the newest ended and
-// the newest recorded, H stays at its A, and no observation is left in flight. The caller waiting
-// on the hung one leaves the parking hook at once, so it waits on it in observe's select.
 func TestHorizonCallersTakeAnAnswerPastAnObservationThatStaysHung(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	hung := newObservationHold()
 	release := sync.OnceFunc(func() { close(hung.release) })
 	t.Cleanup(release)
-	// The hung observation takes its answer only once it is let go, so the one started in its
-	// place takes the first.
 	rig := startPassOver(ctx, t, map[int32]observationHold{1: hung}, func() {},
 		scriptedObservation{newest: 8, xid: 102, selfProves: true},
 		scriptedObservation{newest: 9, xid: 103, selfProves: true},
@@ -2031,10 +1694,6 @@ func TestHorizonCallersTakeAnAnswerPastAnObservationThatStaysHung(t *testing.T) 
 	}
 }
 
-// The caller that passes over a hung observation starts the one it puts in its place before it
-// logs the pass-over: a log that blocks then holds up that caller alone, while the new observation
-// runs and arms its bound for the callers that join it. The test's log holds the warning until the
-// new observation's statement has reached the database, which only that observation's run sends.
 func TestHorizonACallerThatPassesOverStartsTheNewObservationBeforeItWarns(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2062,23 +1721,10 @@ func TestHorizonACallerThatPassesOverStartsTheNewObservationBeforeItWarns(t *tes
 	}
 }
 
-// A caller that passes over an observation logs a lag line (LagMeasurement) for it, marked
-// passed_over=true, beside the head and the horizon as they stand: the passed-over observation
-// records nothing, so it moves neither, and it never becomes the newest ended. Its lag_ms keeps an
-// ended observation's meaning, how long the horizon has been held, so it runs from the oldest
-// unproven observation where that is older than the passed-over one's send: in each case the
-// observation before the passed-over one ends unproven (an event writer below its observer is
-// open) with newest 5 at the start, the passed-over one is sent a gap later and passed over at its
-// bound, and lag_ms is the gap and the bound, where a lag measured from its own send would read the
-// bound alone. Before the first proven horizon, newest less an H of 0 is an event id, not a lag, so
-// the line leaves lag_ids and safe_horizon out. The observation started in the passed-over one's
-// place is held too, so nothing records between the pass-over and the test's read. The two held
-// observations are let go one at a time, since each takes the next answer of the script.
 func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// before is the observations that end before the passed-over one, which the script answers first.
+		name   string
 		before []scriptedObservation
 		gap    time.Duration
 		fields string
@@ -2104,11 +1750,6 @@ func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 			passed, next := newObservationHold(), newObservationHold()
 			releasePassed := sync.OnceFunc(func() { close(passed.release) })
 			releaseNext := sync.OnceFunc(func() { close(next.release) })
-			// Each held observation takes the next answer of the script once let go, so the one
-			// started in the passed-over one's place ends before the passed-over one is let go, on
-			// a failure too (cleanups run last registered first). The cleanup waits on it with a
-			// plain receive: a scripted observation ends at once when let go, and a testwait give-up
-			// at the binary's deadline would let go of both at once.
 			var replacement *horizonFlight
 			t.Cleanup(releasePassed)
 			t.Cleanup(func() {
@@ -2178,8 +1819,6 @@ func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 	}
 }
 
-// heldLog is a slog handler that holds each record in Handle until until closes, or ended does,
-// and then hands it to the handler it wraps.
 type heldLog struct {
 	slog.Handler
 	until, ended <-chan struct{}
@@ -2193,9 +1832,6 @@ func (h heldLog) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
-// passOverRig is a Horizon whose first observation hangs at its statement: the caller that
-// started it and one that parked on it answer on answers, first is its flight and fake the
-// Horizon's clock. logged holds the Horizon's warnings, and batches counts the batches sent.
 type passOverRig struct {
 	horizon *Horizon
 	fake    *clocktest.Fake
@@ -2205,9 +1841,6 @@ type passOverRig struct {
 	batches *atomic.Int32
 }
 
-// startPassOver holds each observation of a scripted Horizon that holds names, the first among
-// them, and starts the caller that runs the first and one that parks on it, which runs
-// firstParked in the parking hook before it waits on it.
 func startPassOver(ctx context.Context, t *testing.T, holds map[int32]observationHold, firstParked func(), script ...scriptedObservation) passOverRig {
 	t.Helper()
 	db, batches := holdingScriptedHorizonDB(holds, script...)
@@ -2235,8 +1868,6 @@ func startPassOver(ctx context.Context, t *testing.T, holds map[int32]observatio
 	return rig
 }
 
-// passTheBound moves the Horizon's fake clock to the first observation's bound once its timer is
-// armed, so the first is overdue when it returns.
 func (rig passOverRig) passTheBound(t *testing.T) {
 	t.Helper()
 	bound := horizonTestStart.Add(horizonObservationBound)
@@ -2244,8 +1875,6 @@ func (rig passOverRig) passTheBound(t *testing.T) {
 	rig.fake.Set(bound)
 }
 
-// flightState reads, under h.mu, the number of the observation in flight and of the newest one
-// ended, 0 for none, H and the number of the newest observation recorded.
 func flightState(horizon *Horizon) (inFlight, ended uint64, safe int64, recorded uint64) {
 	horizon.mu.Lock()
 	defer horizon.mu.Unlock()
@@ -2258,15 +1887,6 @@ func flightState(horizon *Horizon) (inFlight, ended uint64, safe int64, recorded
 	return inFlight, ended, horizon.safe, horizon.recorded
 }
 
-// A caller's cancellation never reaches the statements of the observation it started, on the
-// database itself: pgx answers a context that ends mid-statement by sending Postgres a
-// CancelRequest, which would end a statement that the other callers share or wait on. Here the
-// observation waits on the database, between its two reads, on an advisory lock the test holds
-// (pausedHorizonDB), while the caller that started it leaves and another caller waits on it. The
-// caller that left has its own cancellation at once; once the test lets the lock go, the
-// observation commits with its answer, which the other caller takes as observation 1. Had the
-// cancellation reached the statement, the observation would have failed and the other caller
-// would have needed one of its own.
 func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2294,9 +1914,6 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 	}
 }
 
-// A Mark whose caller leaves while its batch runs returns the caller's own cancellation at once,
-// and the batch runs on to its end on a context no caller's cancellation ends, so it never
-// reaches markSQL: the batch was sent on such a context, and its results are closed once it ends.
 func TestHorizonAMarkWhoseCallerLeavesRunsItsBatchToItsEnd(t *testing.T) {
 	t.Parallel()
 	scripted, _, entered, release := heldScriptedHorizonDB(scriptedObservation{newest: 8, xid: 101})
@@ -2316,10 +1933,6 @@ func TestHorizonAMarkWhoseCallerLeavesRunsItsBatchToItsEnd(t *testing.T) {
 	testwait.Receive(t, "the results of the mark whose caller left to be closed", db.closed)
 }
 
-// A Mark waits for its connection on its caller's context, so a caller that leaves while every
-// connection of the pool is held has its own cancellation at once, has sent nothing, and leaves
-// nothing waiting for a connection. The test's pool holds each acquire until the context it waits
-// on ends, and reports that end.
 func TestHorizonAMarkWhoseCallerLeavesBeforeItHasAConnectionSendsNothing(t *testing.T) {
 	t.Parallel()
 	db, batches := holdingScriptedHorizonDB(nil, scriptedObservation{newest: 8, xid: 101})
@@ -2345,20 +1958,12 @@ func TestHorizonAMarkWhoseCallerLeavesBeforeItHasAConnectionSendsNothing(t *test
 	}
 }
 
-// Await looks next for an observation numbered above every one that had ended when it last read
-// the gap. One its gap check already counted tells it nothing new: taking it after a backoff
-// would only leave the gap as it was and cost a second backoff before the observation that can
-// prove anything. The test has Await join the first observation, numbered above its count, and
-// holds it in the parking hook, before it waits on that one, until another caller has run the
-// next to its end. An older transaction holds both, so Await's gap check reads both, held, and it
-// backs off once, on its clock, which the test moves through every wait Await arms on it; the
-// third observation then proves them.
 func TestHorizonAwaitBacksOffOnceForObservationsItsGapCheckRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db, observations, entered, release := heldScriptedHorizonDB(
 		scriptedObservation{newest: 8, writer: 100, xid: 101},
-		scriptedObservation{newest: 8, writer: 100, xid: 102}, // event writer 100 is still open
+		scriptedObservation{newest: 8, writer: 100, xid: 102},
 		scriptedObservation{newest: 8, xid: 103, selfProves: true},
 	)
 	horizon := NewHorizon(db)
@@ -2381,7 +1986,7 @@ func TestHorizonAwaitBacksOffOnceForObservationsItsGapCheckRead(t *testing.T) {
 		}
 	}
 	awaited := startAwait(ctx, horizon)
-	receiveBeforeTheDeadline(t, "Await to read the count at its boundary", counted) // 0: it looks only once the first observation is in flight
+	receiveBeforeTheDeadline(t, "Await to read the count at its boundary", counted)
 	first := make(chan error, 1)
 	go func() {
 		_, err := horizon.Safe(ctx)
@@ -2410,9 +2015,6 @@ func TestHorizonAwaitBacksOffOnceForObservationsItsGapCheckRead(t *testing.T) {
 	}
 }
 
-// The stall warning's diagnosis query must run on a real Postgres and name the event writer that
-// holds the horizon: an open insert of this database's event log, not an older transaction in
-// another database on the instance, which holds no event id.
 func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2441,8 +2043,6 @@ func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 	t.Log(strings.TrimSpace(warning))
 }
 
-// waitForStallWarnings waits for logged to hold at least want stall warnings, which a Horizon logs
-// on a goroutine of its own, and returns how many it holds then.
 func waitForStallWarnings(t *testing.T, logged *storetest.LockedLog, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d stall warnings in the log", want), func() (int, bool) {
@@ -2451,8 +2051,6 @@ func waitForStallWarnings(t *testing.T, logged *storetest.LockedLog, want int) i
 	})
 }
 
-// requireHorizonBelow asserts that Safe stays below id however often it is asked, and that Await
-// does not return within a short wait, while the write holding id is open.
 func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id int64) {
 	t.Helper()
 	for range 10 {
@@ -2474,8 +2072,6 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 	}
 }
 
-// openEventWriter begins a transaction and takes its transaction id before anything else, as
-// Broker.Append does before it draws an event id (the writer invariant).
 func openEventWriter(ctx context.Context, t *testing.T, database *store.Store) (pgx.Tx, uint64) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -2494,7 +2090,6 @@ func openEventWriter(ctx context.Context, t *testing.T, database *store.Store) (
 	return tx, xid
 }
 
-// insertHorizonEvent inserts one ownerless event row in tx and returns its id.
 func insertHorizonEvent(ctx context.Context, t *testing.T, tx pgx.Tx) int64 {
 	t.Helper()
 	var id int64
@@ -2508,7 +2103,6 @@ func insertHorizonEvent(ctx context.Context, t *testing.T, tx pgx.Tx) int64 {
 	return id
 }
 
-// commitHorizonEvent inserts one event row in a transaction of its own and returns its id.
 func commitHorizonEvent(ctx context.Context, t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	tx, _ := openEventWriter(ctx, t, database)
@@ -2519,7 +2113,6 @@ func commitHorizonEvent(ctx context.Context, t *testing.T, database *store.Store
 	return id
 }
 
-// takeOne takes one observation of horizon on a connection it acquires, and records nothing.
 func takeOne(ctx context.Context, t *testing.T, horizon *Horizon) horizonObservation {
 	t.Helper()
 	conn, err := horizon.acquire(ctx)
@@ -2533,8 +2126,6 @@ func takeOne(ctx context.Context, t *testing.T, horizon *Horizon) horizonObserva
 	return observation
 }
 
-// holdTransactionIDWithoutAnEvent opens a transaction in Dispatch's own database that takes a
-// transaction id and writes a table other than events, and holds it open until the test ends.
 func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
 	holder, _ := openEventWriter(ctx, t, database)
@@ -2546,8 +2137,6 @@ func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database
 	}
 }
 
-// resetEventLog empties the event log and restarts its ids, as e2e/reset.ts's reset does: with every
-// table that references events (project_access_changes), which a truncate of events alone refuses.
 func resetEventLog(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
@@ -2555,11 +2144,6 @@ func resetEventLog(ctx context.Context, t *testing.T, database *store.Store) {
 	}
 }
 
-// scriptedHorizonDB answers each observation with the next scripted row (or its scripted
-// failure) and the stall diagnosis with holder. It is its own connection: Acquire hands it out,
-// and its batches are sent on it. acquiring, when set, runs as each connection is asked for, on
-// the context the Horizon asks on, and an error it returns fails that acquire. observed, when
-// set, runs as each observation starts.
 type scriptedHorizonDB struct {
 	script    []scriptedObservation
 	holder    func(dest ...any) error
@@ -2567,12 +2151,6 @@ type scriptedHorizonDB struct {
 	observed  func()
 }
 
-// scriptedObservation is one observation's answer: the newest id it sees, its observer's
-// transaction id, and writer, the oldest transaction id an event writer holds as its read finds
-// it. selfProves is a read that finds no event writer open at all, which is what makes an
-// observation prove itself; without it the script alone decides which observation proves which,
-// since every script here has writer at or below xid. newestAt is the created_at of the event at
-// newest, none when it is zero.
 type scriptedObservation struct {
 	newest     int64
 	newestAt   time.Time
@@ -2612,8 +2190,6 @@ func (db *scriptedHorizonDB) QueryRow(context.Context, string, ...any) pgx.Row {
 	return scanRow(db.holder)
 }
 
-// scriptedResults answers an observation's batch: its first row is the mark's (A, its created_at
-// and X), its second the event writers' read.
 type scriptedResults struct {
 	observation scriptedObservation
 	err         error
@@ -2655,7 +2231,6 @@ type scanRow func(dest ...any) error
 
 func (s scanRow) Scan(dest ...any) error { return s(dest...) }
 
-// countingHorizonDB counts observations and holds the first until release closes.
 type countingHorizonDB struct {
 	*store.Pool
 	batches atomic.Int32
@@ -2675,8 +2250,6 @@ func (db *countingHorizonDB) send(ctx context.Context, conn HorizonConn, batch *
 	return conn.SendBatch(ctx, batch)
 }
 
-// gatedHorizonDB, once armed, lets one observation run to its commit and then holds it, before
-// the Horizon sees its result, until release closes.
 type gatedHorizonDB struct {
 	*store.Pool
 	armed    atomic.Bool
@@ -2708,11 +2281,6 @@ func (r *gatedResults) Close() error {
 	return err
 }
 
-// WriterFloor bounds the ids a writer can still hold open by the newest mark older than every
-// transaction that holds a write lock on events: an event insert open since before a mark may hold
-// an id below its Newest, drawn before the mark's snapshot. An insert open since before the newer
-// mark leaves only the older one, and once it ends the newer one counts again; with no mark older
-// than it, the floor is H alone.
 func TestWriterFloorTakesTheNewestMarkOlderThanEveryEventInsert(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2747,9 +2315,6 @@ func TestWriterFloorTakesTheNewestMarkOlderThanEveryEventInsert(t *testing.T) {
 	}
 }
 
-// Only a transaction in Dispatch's own database can write its event log, so one holding a
-// transaction id in another database on the instance holds no event id: it holds back neither H
-// (TestHorizonIsNotHeldByATransactionThatWritesNoEvent) nor any mark, and leaves every mark good.
 func TestWriterFloorIgnoresATransactionInAnotherDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2769,10 +2334,6 @@ func TestWriterFloorIgnoresATransactionInAnotherDatabase(t *testing.T) {
 	}
 }
 
-// A mark counts only while the log it saw stands. A reset restarts the ids at 1, so a writer of the
-// new log draws ids at or below an old mark's Newest after that mark: once the new log has climbed
-// past it, the mark would vouch for ids still open. WriterFloor passes over a mark whose newest row
-// is gone or carries another created_at.
 func TestWriterFloorPassesOverAMarkFromBeforeAReset(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2800,10 +2361,6 @@ func TestWriterFloorPassesOverAMarkFromBeforeAReset(t *testing.T) {
 	}
 }
 
-// A transaction that holds a transaction id but has inserted no event holds no event id: any it
-// draws later it draws after every mark taken meanwhile, above their Newest. So it keeps no mark
-// from counting, in Dispatch's own database as in another (a read in a transaction, a write to
-// another table, an operator's open session).
 func TestWriterFloorIgnoresATransactionThatHasInsertedNoEvent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2820,15 +2377,11 @@ func TestWriterFloorIgnoresATransactionThatHasInsertedNoEvent(t *testing.T) {
 	if floor, ok, err := horizon.WriterFloor(ctx, mark); err != nil || !ok || floor != newest {
 		t.Fatalf("WriterFloor with a transaction id held and no event inserted = %d, %t, %v; want the mark's %d", floor, ok, err, newest)
 	}
-	// Once it inserts, its event id stands above the mark.
 	if id := insertHorizonEvent(ctx, t, holder); id <= mark.Newest {
 		t.Fatalf("the holder's insert drew id %d, not above the mark's newest %d", id, mark.Newest)
 	}
 }
 
-// A Horizon that persists writes its H to event_horizon once it advances, and another Horizon (a
-// later process) reads it: every event at or below it is final, whichever process proved it. A
-// value of a log since reset is not read: its event is gone, or carries another created_at.
 func TestAPersistedHorizonIsReadByALaterProcessAndNotAcrossAReset(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2862,8 +2415,6 @@ func TestAPersistedHorizonIsReadByALaterProcessAndNotAcrossAReset(t *testing.T) 
 	}
 }
 
-// persistCountingDB counts the persist writes (persistHorizonSQL) sent through it, and refuses
-// each while fail is set; every other batch and read goes to the test database's pool.
 type persistCountingDB struct {
 	*store.Pool
 	fail     bool
@@ -2880,18 +2431,10 @@ func (db *persistCountingDB) SendBatch(ctx context.Context, batch *pgx.Batch) pg
 	return db.Pool.SendBatch(ctx, batch)
 }
 
-// isPersistBatch reports whether batch is a persist write: the one statement persistHorizonSQL,
-// as writePersisted sends it.
 func isPersistBatch(batch *pgx.Batch) bool {
 	return len(batch.QueuedQueries) == 1 && batch.QueuedQueries[0].SQL == persistHorizonSQL
 }
 
-// A persist write the database refuses is tried again only once horizonPersistEvery has passed,
-// not by every observation that finds H above what was last written: each try runs for up to
-// horizonPersistTimeout on a connection beside the horizon's observations, so a refusing database
-// would otherwise cost a write and a connection at every observation. The caller that starts an
-// observation returns only once the try it decided has ended (finished), and the test's calls run
-// one at a time, so no try is in flight when the test observes again, counts or moves the clock.
 func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2927,8 +2470,6 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	}
 }
 
-// heldPersistDB holds each persist write (persistHorizonSQL) sent through it until release closes;
-// every other batch and read goes to the test database's pool.
 type heldPersistDB struct {
 	*store.Pool
 	release chan struct{}
@@ -2941,13 +2482,6 @@ func (db *heldPersistDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.Ba
 	return db.Pool.SendBatch(ctx, batch)
 }
 
-// The caller that starts an observation of a Horizon that persists returns only once that
-// observation's run has ended, its persist write included, so event_horizon holds the H that Safe
-// answers as soon as Safe returns: the write a call causes ends within that call (observe). The
-// test holds the write until the caller that started the observation waits for the whole of its
-// run (afterObservationStarted) and releases it there, so a caller that waited only for the
-// observation's end, as each caller that joins an observation does, would return while the write
-// was still held and read no row.
 func TestHorizonACallerThatStartsAnObservationReturnsOnlyAfterItsPersistWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2977,10 +2511,6 @@ func TestHorizonACallerThatStartsAnObservationReturnsOnlyAfterItsPersistWrite(t 
 	}
 }
 
-// scriptHoldingPersistDB is a scriptedHorizonDB whose persist write, the one batch a Horizon sends
-// on its database rather than on a connection, is held: it closes entered and waits for release,
-// then answers as written. The observations go to the script through the connection Acquire hands
-// out.
 type scriptHoldingPersistDB struct {
 	*scriptedHorizonDB
 	entered, release chan struct{}
@@ -2992,11 +2522,6 @@ func (db *scriptHoldingPersistDB) SendBatch(context.Context, *pgx.Batch) pgx.Bat
 	return &scriptedResults{}
 }
 
-// persistHeldHorizon is a Horizon that persists (PersistProven), on a scriptHoldingPersistDB whose
-// observations take script's answers in turn and hold the one each of holds names, with a fake
-// clock the test moves. persistEntered closes once a persist write has reached the database,
-// releasePersist lets it end, and awaited receives each time a caller about to answer waits for the
-// run of an observation it started (beforeOwnRunAwaited).
 type persistHeldHorizon struct {
 	horizon        *Horizon
 	fake           *clocktest.Fake
@@ -3023,9 +2548,6 @@ func newPersistHeldHorizon(t *testing.T, holds map[int32]observationHold, script
 	return rig
 }
 
-// waitsForItsRun requires the caller that answers on answers to wait for the run of an observation
-// it started (rig.awaited) rather than answer while that run's persist write is held. answered
-// reads an answer for the failure, and what names the caller.
 func waitsForItsRun[A any](t *testing.T, rig persistHeldHorizon, answers <-chan A, answered func(A) string, what string) {
 	t.Helper()
 	early := testwait.Until(t, what+" to wait for the run of an observation it started, or to answer", func() (string, bool) {
@@ -3043,22 +2565,12 @@ func waitsForItsRun[A any](t *testing.T, rig persistHeldHorizon, answers <-chan 
 	}
 }
 
-// overdueStarter is a caller that started observation 1 of a persistHeldHorizon, held in
-// afterObservationStarted before it waits on it, while that observation went past its bound and
-// then ended: run recorded it, since no caller had passed it over, and holds its persist write.
-// The hook holds only the first caller to enter it, and the starter enters it only after it has
-// started observation 1's run, so the rig waits for the starter there before it returns: a caller
-// that the test starts later would otherwise be first in, and wait on the hold itself.
-// answers receives the caller's answer, and release lets the caller go on to wait, which wakes it
-// on the observation's overdue.
 type overdueStarter struct {
 	persistHeldHorizon
 	answers chan observeAnswer
 	release func()
 }
 
-// startOverdueStarter starts the caller of an overdueStarter on a Horizon whose observations take
-// script's answers in turn, the first once its bound has passed.
 func startOverdueStarter(ctx context.Context, t *testing.T, script ...scriptedObservation) overdueStarter {
 	t.Helper()
 	hold := newObservationHold()
@@ -3092,7 +2604,6 @@ func startOverdueStarter(ctx context.Context, t *testing.T, script ...scriptedOb
 	return rig
 }
 
-// waitsForTheRun is waitsForItsRun of rig's caller: answer says which observation it would answer.
 func (rig overdueStarter) waitsForTheRun(t *testing.T, answer string) {
 	t.Helper()
 	waitsForItsRun(t, rig.persistHeldHorizon, rig.answers, func(got observeAnswer) string {
@@ -3100,15 +2611,6 @@ func (rig overdueStarter) waitsForTheRun(t *testing.T, answer string) {
 	}, "the caller that started observation 1")
 }
 
-// A caller that the bound of the observation it started wakes still returns only once that
-// observation's run has ended, its persist write included (observe). Woken on overdue, it looks
-// again; here run has taken h.mu first, and since no caller passed the observation over it was
-// recorded as the newest ended, which the caller then finds and returns. The test holds the caller
-// before it waits (afterObservationStarted) until the observation has gone overdue, ended and
-// reached its persist write, which the test holds, and then lets it go.
-//
-// Control: the caller returning an ended observation without waiting for the run of the one it
-// started returns observation 1 while its persist write is held, and the test fails there.
 func TestHorizonAStarterWokenByItsObservationsBoundReturnsOnlyAfterItsPersistWrite(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3121,13 +2623,6 @@ func TestHorizonAStarterWokenByItsObservationsBoundReturnsOnlyAfterItsPersistWri
 	}
 }
 
-// The same holds when a newer observation has ended by the time the woken caller looks again: the
-// caller returns the newer one, and still only once the run of the one it started has ended. Here
-// another caller, which needs an observation above 1, starts observation 2 once observation 1 is
-// recorded, and returns it, while observation 1's persist write is held.
-//
-// Control: the caller returning the newest ended observation without waiting for the run of the one
-// it started returns observation 2 while observation 1's persist write is held.
 func TestHorizonAStarterWokenByItsObservationsBoundWaitsForItsPersistWriteWhenANewerObservationEnded(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3148,16 +2643,6 @@ func TestHorizonAStarterWokenByItsObservationsBoundWaitsForItsPersistWriteWhenAN
 	}
 }
 
-// A call that bounds its wait for H with a context of its own (AwaitWithin, as a since read
-// bounds it by referencesSinceWait) answers only once the persist write of the observation that
-// its bounded wait started has ended, though that wait ended first and the call then took H from
-// an observation started after it. Observation 1 proves itself and holds its persist write. The
-// bounded wait ends while the write is held, with the call's own context live, so the call starts
-// observation 2, which persists nothing while observation 1's write runs and ends, and the call
-// waits for observation 1's run before it answers H from observation 2.
-//
-// Control: the call made of two calls, Await on the bounded context and then Safe on its own,
-// answers H while observation 1's write is held.
 func TestHorizonAwaitWithinAnswersOnlyAfterThePersistWriteItsBoundedWaitStarted(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3183,13 +2668,6 @@ func TestHorizonAwaitWithinAnswersOnlyAfterThePersistWriteItsBoundedWaitStarted(
 	}
 }
 
-// AwaitWithin answers its caller's own cancellation once its context has ended, whatever the end
-// of its bounded wait left: here the bounded wait's deadline passed and then the caller left, both
-// before the call, so the call starts no observation and answers context.Canceled, which the
-// caller's log reads as a client that left rather than as the deadline's failure.
-//
-// Control: AwaitWithin answering the bounded wait's error once its context has ended answers
-// context.DeadlineExceeded.
 func TestHorizonAwaitWithinAnswersItsCallersCancellation(t *testing.T) {
 	t.Parallel()
 	horizon := newHeldHorizon(&scriptedHorizonDB{})
@@ -3202,16 +2680,6 @@ func TestHorizonAwaitWithinAnswersItsCallersCancellation(t *testing.T) {
 	}
 }
 
-// One Await that an older event writer holds back for many observations keeps none of those it has
-// answered past as its own (ownRuns): each observe that answers has seen the run of each one it
-// started end and drops them, so the list it reads under h.mu at each observation stays as short
-// as the observe in progress. The test runs Await's loop (awaitOf) on an ownRuns of its own and
-// reads it under h.mu once Await waits in its backoff, between observations. Every observation
-// sees id 8, and transaction 90, below each observer, holds them all, as in
-// TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt.
-//
-// Control: ownRunsEnded keeping the observations it has seen settled keeps every observation the
-// Await started.
 func TestHorizonAwaitKeepsNoObservationItHasAnsweredPastAsItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -3225,7 +2693,7 @@ func TestHorizonAwaitKeepsNoObservationItHasAnsweredPastAsItsOwn(t *testing.T) {
 	horizon := NewHorizon(db)
 	fake := clocktest.New(horizonTestStart)
 	horizon.clock = fake
-	horizon.stallAfter = 24 * time.Hour // the stall warning is not under test
+	horizon.stallAfter = 24 * time.Hour
 	own := &ownRuns{}
 	returned := make(chan struct{})
 	go func() {
@@ -3250,8 +2718,6 @@ func TestHorizonAwaitKeepsNoObservationItHasAnsweredPastAsItsOwn(t *testing.T) {
 	testwait.Receive(t, "Await to return once its context ended", returned)
 }
 
-// A persist write decided before a Reset sends nothing once the Reset has moved the generation:
-// the H it carries is the old log's.
 func TestAPersistDecidedBeforeAResetWritesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3283,10 +2749,6 @@ func TestAPersistDecidedBeforeAResetWritesNothing(t *testing.T) {
 	}
 }
 
-// A persist write that reaches the database after a reset of the log, with the Horizon not yet
-// Reset, writes nothing: the event now at H's id is the new log's, which does not carry the
-// created_at H was observed with, so the old log's H is never stamped as a value of the new log
-// that a later process would trust (Persisted).
 func TestAPersistOfAnOldLogsHorizonWritesNothingAfterTheLogIsReset(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3324,8 +2786,6 @@ func TestAPersistOfAnOldLogsHorizonWritesNothingAfterTheLogIsReset(t *testing.T)
 	}
 }
 
-// safeAfterTwoObservations answers H after two observations: a held first observation must be
-// proven by the second once no older event writer is open.
 func safeAfterTwoObservations(ctx context.Context, t *testing.T, horizon *Horizon) int64 {
 	t.Helper()
 	var safe int64
@@ -3338,8 +2798,6 @@ func safeAfterTwoObservations(ctx context.Context, t *testing.T, horizon *Horizo
 	return safe
 }
 
-// An event write of another database can hold a table of the same oid, but no event id of this
-// log. The database predicate, not the relation oid alone, must tell the two writers apart.
 func TestHorizonDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3358,8 +2816,6 @@ func TestHorizonDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
 	storetest.HoldTransactionIDInThePostgresDatabase(ctx, t)
 	otherWriter, _ := openEventWriter(ctx, t, other)
 	insertHorizonEvent(ctx, t, otherWriter)
-	// A transaction id held here keeps the first step's backend-xid floor from answering, so the
-	// read goes on to pg_locks.
 	holdTransactionIDWithoutAnEvent(ctx, t, database)
 	id := commitHorizonEvent(ctx, t, database)
 	if safe := safeAfterTwoObservations(ctx, t, NewHorizon(database.Pool)); safe != id {
@@ -3367,9 +2823,6 @@ func TestHorizonDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
 	}
 }
 
-// An undated write lock proves nothing when the lock table is read. The first step's backend-xid
-// floor may pass one by the writer invariant; a dated non-event transaction here forces the
-// lock-table path.
 func TestAWriteLockWithNoTransactionIDHoldsTheHorizonBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3396,8 +2849,6 @@ func TestAWriteLockWithNoTransactionIDHoldsTheHorizonBack(t *testing.T) {
 	}
 }
 
-// Another lock mode alone draws no event id, with or without a transaction id: maintenance's
-// ShareUpdateExclusiveLock is not the RowExclusiveLock every insert holds.
 func TestALockOfAnotherModeHoldsNoEventID(t *testing.T) {
 	t.Parallel()
 	for _, dated := range []bool{false, true} {
@@ -3427,8 +2878,6 @@ func TestALockOfAnotherModeHoldsNoEventID(t *testing.T) {
 	}
 }
 
-// An insert still holds RowExclusiveLock under a stronger lock, so narrowing the mode predicate
-// must not lose it when its lock has left the fast-path lock table.
 func TestAnInsertUnderAStrongerLockIsStillAnEventWriter(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3475,14 +2924,10 @@ func lockEventsWithNoTransactionID(ctx context.Context, t *testing.T, database *
 	return locker
 }
 
-// oldestEventWriterSelect answers, as text, the oldest of eventWritersFrom's writers, as
-// oldestEventWriterSQL's second step reads it (oldestWriter).
 const oldestEventWriterSelect = `
 	select (` + oldestWriter + `)::text from writers
 `
 
-// Run the epoch-boundary cases over lock rows of the test's own: no test server stands
-// at a multiple of 2^32, and a subtransaction's low bits can be below its parent's.
 func TestTheOldestEventWriterIsDatedAcrossAnEpochBoundary(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3527,9 +2972,6 @@ func TestTheOldestEventWriterIsDatedAcrossAnEpochBoundary(t *testing.T) {
 	}
 }
 
-// A prepared transaction is a writer only if it holds the event insert's lock. Hold a real event
-// writer beside an older prepared non-event transaction: diagnosis must name the real writer,
-// and its commit must let the horizon and the marks pass while the prepared transaction stays.
 func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

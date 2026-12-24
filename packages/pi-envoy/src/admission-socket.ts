@@ -10,6 +10,10 @@ export interface AdmissionStatus {
   readonly mailbox_attached: boolean;
 }
 
+// The answer when the host cannot say whether the actor is busy. It carries none of the status
+// fields, so a reader that needs them cannot take it for idle, and `close` does not close.
+export const UNAVAILABLE = `${JSON.stringify({ error: "status_unavailable" })}\n`;
+
 export class AdmissionGate {
   #opening: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
 
@@ -91,7 +95,7 @@ export async function serveAdmissionSocket(
         onError(error);
       }
       if (snapshot === undefined) {
-        socket.end();
+        socket.end(UNAVAILABLE);
         return;
       }
       if (close) admission.close();

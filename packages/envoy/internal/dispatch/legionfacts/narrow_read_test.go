@@ -13,20 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole: a pass that computes some issues
-// reads Legion phase work only for the issues its computation can place (metrics.ReadIssues'
-// placedKeys), not over the whole log. A filing is the one place it asks the tree rule about an
-// issue outside its scope: a filer of the scope files an issue into another tree, and the filing
-// stores that issue's root as it stands now (metrics.ProjectFilings). The root is placed by the
-// placement walk (legion.TreeChain), which climbs to a parent only while the parent is a Legion
-// issue, so a filing under a parent the daemon reports nothing of, whose only Legion standing is
-// phase work, holds that parent as its root only if the pass read the parent's phase work.
-//
-// The history is the rig's with three rows added: a tracking issue no tree holds and the daemon
-// reports nothing of, a planner's event on it, which is its one Legion standing, and an issue an
-// implementer of the first tree filed under it. The filing is computed as a pass that read the
-// implementer's session computes it, its filer's issue the key and the filed issue named, and
-// compared field by field with the filing the project computed whole.
 func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T) {
 	run := newConsumer(t, 3)
 	project := run.fixture.Project
@@ -51,8 +37,6 @@ func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T)
 	if !held {
 		t.Fatalf("the project computed whole holds no filing of %s, so this history states nothing", filed)
 	}
-	// The parent's phase work has to have placed the filing under it, or the history asks the
-	// placement walk nothing a pass could answer otherwise.
 	if want.Root != parent {
 		t.Fatalf("the project computed whole roots %s at %q, want %s, the parent whose phase work makes it a Legion issue",
 			filed, want.Root, parent)
@@ -78,24 +62,8 @@ func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T)
 		filed, filer, parent, filer, showFiling(got), showFiling(want))
 }
 
-// eventLogStatement matches a statement that reads the event log.
 var eventLogStatement = regexp.MustCompile(`\bevents\b`)
 
-// TestANarrowPassReadsTheEventLogOnlyByIssueOrByItsPage: a pass after an event reads the event
-// log only through what bounds it, never whole. The computation reads it by the issues it computes,
-// the phase work among them: the whole log's read of phase work (legion.PhaseWorkKeys) cost every
-// pass about 730 ms a call at ten times INFRA's rate, and a narrow pass reads it for the issues its
-// computation can place alone (legion.PhaseWorkOf). The page reads the events after its cursor by
-// id, the events of the sessions it names, and each such session's title before the page.
-//
-// The pass's statements are recorded on a traced pool with their arguments, and each that reads
-// the event log is planned again with those values and sequential scans off
-// (explaintest.AnalyzedPlan): a statement no index can bound still plans a scan of the table,
-// which fails. A statement the planner reads through an index under no index condition is logged
-// and not failed: at the rig's few hundred events the planner reads metrics' read of a page's
-// filings (`issue_key = any(…)` and a session actor) through the whole of
-// events_session_actor_created_at_idx, the partial index its actor matches, which is no plan of
-// a log of INFRA's size.
 func TestANarrowPassReadsTheEventLogOnlyByIssueOrByItsPage(t *testing.T) {
 	run := newConsumer(t, 3)
 	run.pass(t)

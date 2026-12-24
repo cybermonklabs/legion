@@ -1,6 +1,3 @@
-// `legion controller start` bringing up a project's controller, and the daemon recording it. One
-// cast, `legion-operator/controller.cast`, which `legion-operator/record-casts.sh` records against
-// the same daemon `legion-state`'s cast reads; the narration was written to its measured clip.
 import type { Walkthrough } from "../recording";
 
 const legionController: Walkthrough<never> = {
@@ -10,7 +7,6 @@ const legionController: Walkthrough<never> = {
     {
       id: "controller",
       cast: "legion-operator/controller.cast",
-      // The whole session but the detach.
       window: [0.9, 17],
       narration: [
         { at: 2.9, text: "It checks the controller's Oh My Pi," },

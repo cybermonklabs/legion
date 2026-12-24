@@ -1,23 +1,15 @@
-// The checkout of a commit production Dispatch served, which a served parser is built in outside
-// Bazel (dispatch-fixtures.ts servedParser), and where served-parsers.ts puts its builds of that
-// commit (servedBuilds) and of this checkout (repositoryBuilds) for dispatch-fixtures.ts to read.
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { gitEnvironment } from "./case-patch";
 import { ENVOY_MODULE } from "./dispatch-blocks";
 
-/** What served-parsers.ts builds of one served commit, where dispatch-fixtures.ts reads it: the
- *  commit's Dispatch parser (buildDispatchBlocks), the captured-ask tests' oracle (buildAskOracle,
- *  its `attributes` form) and a checkout that holds, of the envoy module, its go.mod and the Go
- *  sources of the packages the glues read. */
 export interface ServedBuilds {
   readonly parser: string;
   readonly askOracle: string;
   readonly checkout: string;
 }
 
-/** Where the builds of `commit` are under `out`, served-parsers.ts's output directory. */
 export function servedBuilds(out: string, commit: string): ServedBuilds {
   const builds = path.join(out, commit);
   return {
@@ -27,21 +19,13 @@ export function servedBuilds(out: string, commit: string): ServedBuilds {
   };
 }
 
-/** The commit Bazel's builds of this checkout name (`dispatch-blocks built`): none, Git's null
- *  id. The checkout's commit is no input of //packages/pi-legion:repository_parsers, since a
- *  stamp of it would build the parsers again, and run again every test that holds them, at every
- *  commit; a build outside Bazel names the commit it was built at (dispatch-fixtures.ts). */
 export const REPOSITORY_BUILD = "0".repeat(40);
 
-/** What served-parsers.ts builds of this checkout's envoy module, where dispatch-fixtures.ts reads
- *  it: the tests' Dispatch parser (buildDispatchBlocks with the forms selectParserBuild chooses)
- *  and the captured-ask tests' oracle in its `nodes` form (buildAskOracle). */
 export interface RepositoryBuilds {
   readonly parser: string;
   readonly askOracleNodes: string;
 }
 
-/** Where the builds of this checkout are under `out`, served-parsers.ts's output directory. */
 export function repositoryBuilds(out: string): RepositoryBuilds {
   const builds = path.join(out, "repository");
   return {
@@ -50,12 +34,6 @@ export function repositoryBuilds(out: string): RepositoryBuilds {
   };
 }
 
-/** A detached checkout of a served commit from this repository, which must hold it: no test reaches
- * the network. A checkout that does not (CI's depth-1 checkout) reads the commit's builds that
- * //packages/pi-legion:served_parsers made from the commit's declared source, and a commit it does
- * not name is refused, naming where to declare it. The repository is injectable so shallow-checkout
- * tests need no network. The caller owns directory. Synchronous git keeps the checkout inside a kept
- * build's lock. */
 export function checkoutServed(
   commit: string,
   directory: string,

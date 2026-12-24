@@ -10,12 +10,6 @@ import { AgentName } from "../refs/AgentName";
 
 import { unreadRepliesLabel } from "./unread";
 
-/**
- * Sessions that answered the viewer and are no longer in the live list. The unread count sums
- * every session that replied, and a session often answers and then exits, so each of them keeps
- * a row here whose name links to its live view, where its replies are read: the badge is always
- * one the viewer can clear, and a reply is never lost because its session ended.
- */
 export function EndedAgentsWithReplies({ live }: { live: readonly Agent[] }): ReactNode {
   const states = useQuery(userAgentStateQuery()).data ?? {};
   const ended = Object.entries(states)

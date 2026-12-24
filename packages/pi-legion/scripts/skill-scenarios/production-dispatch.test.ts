@@ -13,9 +13,6 @@ import {
 } from "./production-dispatch";
 import { fileRowLimit } from "./test-limit";
 
-// Each row reads and writes its files in this process, against a fake Dispatch, which a loaded
-// machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
-// what they wait for.
 setDefaultTimeout(fileRowLimit());
 
 const scratch = temporaryDirectory("production-dispatch");
@@ -31,7 +28,6 @@ interface Sent {
   readonly init: RequestInit;
 }
 
-/** A fake Dispatch: `answer` gives the response for each request, and every request is kept. */
 function fakeFetch(answer: (url: URL) => Response): { fetch: Fetch; sent: Sent[] } {
   const sent: Sent[] = [];
   return {
@@ -51,8 +47,6 @@ function json(value: unknown, status = 200): Response {
   });
 }
 
-/** The Dispatch token every test hands the client: random, as a real one is, since the client
- * holds it (`@legion/contracts/held-secrets`). */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 const credentials: DispatchCredentials = {
   url: "http://dispatch.test",
@@ -107,8 +101,6 @@ test("a redirect is refused once without sending a request to its destination", 
   }
 });
 
-// An outage (`@legion/contracts/http-status`: a 5xx, a 408 or a 429) is no answer about the read:
-// Dispatch, or a hop in front of it, may answer the same read the next time.
 test.each([408])("a read answered %i is read again", async (status) => {
   let reads = 0;
   const { fetch, sent } = fakeFetch(() =>

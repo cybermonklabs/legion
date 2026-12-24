@@ -176,7 +176,7 @@ The prompt control among them reads source at the pre-raise checkout rather than
 - Refuse the stored form on read: let `parseStoredTypedAttributeValue` trim no `m`, so it reads a `minutes` value as `parseTypedAttributeValue` does.
   The read of `stored-plan.md`, which version 16 stored with `size="90m"`, must fail.
 
-- Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
+- Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/blockwire/blockwire.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
 - Make size creatable at version 16, below the reader's 18:

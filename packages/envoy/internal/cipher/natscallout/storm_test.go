@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sessionOption is a session's credential as natscred.Session presents it, on a token source of
-// the test's own: each CONNECT takes the token current answers once, signs the nonce the server
-// sent that connection for it, and sends that same token.
 func sessionOption(key *ecdsa.PrivateKey, current func() string) nats.Option {
 	var mu sync.Mutex
 	presented := ""
@@ -125,85 +122,106 @@ func TestQueuedConnectionsAreReadmittedAfterAHubRestart(t *testing.T) {
 	require.Zero(t, droppedFor(t, registry, dropPastBounds))
 }
 
-// A connection already open stays open while the auth service is stopped, and receives on its
-// own channel, until the user it was admitted as expires; the server then closes it. Once the
-// service answers again it reconnects with the live token its client holds by then, and receives
-// again.
 func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
-	url := testnats.StartWithCallout(t, keys, static)
+	server, url := testnats.StartWithCalloutServer(t, keys, static)
 	a := newSession(t, "ses_a", 15*time.Minute)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
-	read := introspector(a, &renewed)
-	armed := make(chan struct{})
+	b := newSession(t, "ses_b", 15*time.Minute)
+	read := introspector(b, &renewed)
+	var expiry atomic.Int64
 	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		<-armed
-		return read(ctx, token)
+		if token != a.token {
+			return read(ctx, token)
+		}
+		expiry.CompareAndSwap(0, unixAtOrAfter(time.Now().Add(2*time.Second)))
+		answer := a.answer
+		answer.ExpiresAt = expiry.Load()
+		answer.Active = time.Now().Before(time.Unix(answer.ExpiresAt, 0))
+		return answer, nil
 	}}
 	service := startService(t, url, keys, deps, Decide)
 	pub, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
 	defer pub.Close()
 
+	var farDisconnected atomic.Int64
+	far, err := nats.Connect(url, sessionOption(b.key, func() string { return b.token }), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect(),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { farDisconnected.Add(1) }))
+	require.NoError(t, err)
+	defer far.Close()
+	farOwn, err := far.SubscribeSync(bus.DeliverSubject(b.id))
+	require.NoError(t, err)
+	require.NoError(t, far.FlushWithContext(testnats.Context(t)))
+
 	var current atomic.Value
 	current.Store(a.token)
 	option := sessionOption(a.key, func() string { return current.Load().(string) })
-	var disconnected, reconnected atomic.Int64
-	a.answer.ExpiresAt = time.Now().Add(2 * time.Second).Unix()
-	close(armed)
-	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
+	var disconnectedAt, reconnected atomic.Int64
+	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(testwait.UntilGiveUp(t)), nats.MaxReconnects(-1),
 		nats.ReconnectWait(200*time.Millisecond),
-		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnectedAt.CompareAndSwap(0, time.Now().UnixNano()) }),
 		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
 	require.NoError(t, err)
 	defer nc.Close()
+	first, err := nc.GetClientID()
+	require.NoError(t, err)
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
-	require.NoError(t, nc.Flush())
-	receives := func(payload string) {
-		t.Helper()
-		require.NoError(t, nc.Flush())
-		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
-		require.NoError(t, pub.Flush())
-		msg, err := own.NextMsgWithContext(testwait.Context(t))
-		require.NoError(t, err, "ses_a received nothing on its own channel")
-		require.Equal(t, payload, string(msg.Data))
-	}
 
 	service.Close()
-	receives("while the service is stopped")
-	require.True(t, nc.IsConnected())
-	require.Zero(t, disconnected.Load(), "the open connection was dropped when the service stopped")
+	receive(t, pub, far, farOwn, b.id, "while the service is stopped")
 
 	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
-		return disconnected.Load() > 0
+		return disconnectedAt.Load() != 0
 	})
 	require.False(t, nc.IsConnected(), "the connection outlived its user")
+	if closed, expires := time.Unix(0, disconnectedAt.Load()), time.Unix(expiry.Load(), 0); closed.Before(expires) {
+		t.Fatalf("ses_a's connection closed at %s, before its user's expiry at %s", closed.Format(time.RFC3339Nano), expires.Format(time.RFC3339))
+	}
+	require.True(t, far.IsConnected(), "ses_b's connection, whose user lives ten minutes, closed while the service was stopped")
+	require.Zero(t, farDisconnected.Load(), "ses_b's connection, whose user lives ten minutes, was dropped while the service was stopped")
 
 	current.Store(renewed.token)
 	startService(t, url, keys, deps, Decide)
 	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
 		return reconnected.Load() > 0 && nc.IsConnected()
 	})
-	receives("after the service is back")
+	receive(t, pub, nc, own, a.id, "after the service is back")
+	var expired []uint64
+	for _, conn := range server.Connections(t) {
+		if conn.Reason == "Authentication Expired" {
+			expired = append(expired, conn.Cid)
+		}
+	}
+	require.Equal(t, []uint64{first}, expired, "the connections the server closed because their user expired; want ses_a's first connection alone")
 }
 
-// hubGaveUp is what nats-server logs, at debug level only, for an authorization request no service
-// answered inside its authorization timeout (server/auth_callout.go:462-463). The server then
-// refuses that client itself, and an answer arriving after it is read by no one.
+func receive(t *testing.T, pub, conn *nats.Conn, own *nats.Subscription, id, payload string) {
+	t.Helper()
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, pub.Publish(bus.DeliverSubject(id), []byte(payload)))
+	require.NoError(t, pub.FlushWithContext(testnats.Context(t)))
+	msg, err := own.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err, "%s received nothing on its own channel", id)
+	require.Equal(t, payload, string(msg.Data))
+}
+
+func unixAtOrAfter(at time.Time) int64 {
+	seconds := at.Unix()
+	if at.After(time.Unix(seconds, 0)) {
+		seconds++
+	}
+	return seconds
+}
+
 const hubGaveUp = "not received in time"
 
-// hubReadLine is how nats-server writes the refusal it read from the auth service, at every log
-// level, with no client id (server/auth_callout.go, v2.15.1): the hub read the service's answer
-// inside its authorization timeout, so its timer for that request ended.
 const hubReadLine = "[WRN] Auth callout service returned an error: "
 
-// hubReadRefusals is how many refusals whose reason begins with reason server's log says it read
-// from the auth service. The line can reach the log after the client has heard its refusal, so a
-// test waits for the count to rise (testwait.Until) rather than reading it once.
 func hubReadRefusals(server *testnats.Server, reason string) int {
 	return hubReadRefusalsIn(server.Log(), reason)
 }
@@ -212,8 +230,6 @@ func hubReadRefusalsIn(log, reason string) int {
 	return linesWithPrefix(log, hubReadLine+reason)
 }
 
-// hubGaveUps is how many requests server's log says it gave up on (hubGaveUp), which a debug hub
-// alone writes.
 func hubGaveUps(server *testnats.Server) int { return hubGaveUpsIn(server.Log()) }
 
 func hubGaveUpsIn(log string) int {
@@ -231,9 +247,6 @@ func linesWithPrefix(log, prefix string) int {
 	return count
 }
 
-// debugCalloutConfig is testnats.CalloutConfig with nats-server's debug log on, so that hubGaveUp
-// reaches Server.Log: without it a test that reads the server's log for one reads nothing,
-// whatever the service does.
 func debugCalloutConfig(keys testnats.CalloutKeys) string {
 	return withDebug(testnats.CalloutConfig(keys))
 }
@@ -242,8 +255,6 @@ func withDebug(config string) string {
 	return config + "\ndebug: true\n"
 }
 
-// startDebugCalloutServer is testnats.StartWithCalloutServer with the server's debug log on: the
-// fixture names no debug, so the server is restarted with the same configuration and debug added.
 func startDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.StartWithCalloutServer(t, keys)
@@ -251,9 +262,6 @@ func startDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats
 	return server, url
 }
 
-// startQuickCalloutServer is testnats.StartWithCalloutServer with the server's authorization
-// timeout at controlHubTimeout: the fixture names the deployed hub's, so the server is restarted at
-// once with quickCalloutConfig (restartQuickCalloutServer).
 func startQuickCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.StartWithCalloutServer(t, keys)
@@ -261,7 +269,6 @@ func startQuickCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats
 	return server, url
 }
 
-// startQuickDebugCalloutServer also enables debug so the hub logs when it gives up on a request.
 func startQuickDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.StartWithCalloutServer(t, keys)
@@ -270,8 +277,6 @@ func startQuickDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*tes
 	return server, url
 }
 
-// restartQuickCalloutServer restarts server with quickCalloutConfig, and fails the test unless its
-// /varz then reports controlHubTimeout as its authorization timeout (hubAuthTimeout).
 func restartQuickCalloutServer(t *testing.T, server *testnats.Server, keys testnats.CalloutKeys) {
 	t.Helper()
 	server.Restart(t, quickCalloutConfig(t, keys))
@@ -283,22 +288,13 @@ func requireQuickCalloutTimeout(t *testing.T, server *testnats.Server) {
 	require.Equal(t, controlHubTimeout.Seconds(), hubAuthTimeout(t, server), "the hub's /varz auth_timeout")
 }
 
-// controlHubTimeout is the authorization timeout of a test hub whose requests go unanswered by
-// design (quickCalloutConfig), a quarter of the deployed hub's two seconds. These tests need the
-// hub to refuse the client when the timeout passes, not to wait the deployed two seconds.
 const controlHubTimeout = 500 * time.Millisecond
 
-// quickCalloutConfig is testnats.CalloutConfig with the server's authorization timeout at
-// controlHubTimeout, "timeout: 0.5" (calloutConfigWithTimeout).
 func quickCalloutConfig(t *testing.T, keys testnats.CalloutKeys) string {
 	t.Helper()
 	return calloutConfigWithTimeout(t, keys, controlHubTimeout)
 }
 
-// calloutConfigWithTimeout is testnats.CalloutConfig with the server's authorization timeout at
-// timeout: its one line "timeout: 2" (testnats.CalloutAuthTimeout) put as that many seconds. It
-// fails the test if that line does not appear exactly once, since then the hub would not use
-// timeout.
 func calloutConfigWithTimeout(t *testing.T, keys testnats.CalloutKeys, timeout time.Duration) string {
 	t.Helper()
 	config := testnats.CalloutConfig(keys)
@@ -309,14 +305,11 @@ func calloutConfigWithTimeout(t *testing.T, keys testnats.CalloutKeys, timeout t
 	return strings.Replace(config, line, "\n  timeout: "+strconv.FormatFloat(timeout.Seconds(), 'f', -1, 64)+"\n", 1)
 }
 
-// hubVarz is what the tests here read of the hub's /varz: total_connections (hubConnects) and
-// auth_timeout (hubAuthTimeout), each nil where /varz does not name it.
 type hubVarz struct {
 	TotalConnections *int64   `json:"total_connections"`
 	AuthTimeout      *float64 `json:"auth_timeout"`
 }
 
-// readHubVarz reads server's /varz, which must answer 200 with a JSON body.
 func readHubVarz(t *testing.T, server *testnats.Server) hubVarz {
 	t.Helper()
 	resp, err := http.Get(server.MonitorURL() + "/varz")
@@ -328,9 +321,6 @@ func readHubVarz(t *testing.T, server *testnats.Server) hubVarz {
 	return varz
 }
 
-// hubAuthTimeout is how long server waits for the auth service's answer before it refuses the
-// client, as its /varz reports it: auth_timeout, a JSON number of seconds (2 at
-// testnats.CalloutConfig, 0.5 at quickCalloutConfig).
 func hubAuthTimeout(t *testing.T, server *testnats.Server) float64 {
 	t.Helper()
 	varz := readHubVarz(t, server)
@@ -338,7 +328,6 @@ func hubAuthTimeout(t *testing.T, server *testnats.Server) float64 {
 	return *varz.AuthTimeout
 }
 
-// refusedFor is how many connections registry counts refused under label, of every kind.
 func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
 	t.Helper()
 	return countedFor(t, registry, func(line string) bool {
@@ -346,7 +335,6 @@ func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
 	})
 }
 
-// droppedFor is how many requests registry counts dropped under the given drop reason.
 func droppedFor(t *testing.T, registry *metrics.Registry, reason int) int {
 	t.Helper()
 	prefix := `broker_nats_callout_dropped_total{reason="` + dropLabels[reason] + `"} `
@@ -355,14 +343,6 @@ func droppedFor(t *testing.T, registry *metrics.Registry, reason int) int {
 	})
 }
 
-// decisionCounts is every line of registry's decision and drop counters, joined on one line, for a
-// failure that says why a client was refused. A client refused under load was refused because the
-// decision or the hub ran out of a budget, and these counts say which: a hold read past the
-// decision's budget is refused hold_unknown, a decision past its own budget is refused budget, a
-// request the replica dropped unanswered, which the hub refuses at its own timeout, is counted
-// dropped, and an answer the hub got past that timeout is counted admitted although its client
-// was refused. The replica counts each request after it acts on it, so the counts are read at
-// once and can miss the request the failure is about.
 func decisionCounts(t *testing.T, registry *metrics.Registry) string {
 	t.Helper()
 	var lines []string
@@ -374,7 +354,6 @@ func decisionCounts(t *testing.T, registry *metrics.Registry) string {
 	return strings.Join(lines, "; ")
 }
 
-// countedFor is the sum of registry's counter lines that counts says to count.
 func countedFor(t *testing.T, registry *metrics.Registry, counts func(line string) bool) int {
 	t.Helper()
 	total := 0

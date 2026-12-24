@@ -19,6 +19,7 @@ const base = loadCapture("base");
 
 describe("a document whose kind Dispatch left out at the cut", () => {
   for (const shape of ["bytes", "picture"] as const) {
+    // If this test fails because it is brittle, delete it.
     test(`a ${shape} picture line names its kind left out in words, and a file's kind as before`, async () => {
       const scenario = producer.scenarios[shape];
       const recorded = replay(producer);
@@ -45,6 +46,7 @@ describe("a document whose kind Dispatch left out at the cut", () => {
     });
   }
 
+  // If this test fails because it is brittle, delete it.
   test("the current server's picture cases print the base CLI's actual picture-result lines", async () => {
     const scenario = base.scenarios.picture;
     const recorded = replay(base, "picture-issue");
@@ -73,6 +75,7 @@ describe("the current server's answers keep the base reader's output", () => {
     expect(READER_CASES.filter((name) => !BASE_SERVED_CASES.includes(name))).toEqual(["inbox"]);
   });
   for (const name of BASE_SERVED_CASES) {
+    // If this test fails because it is brittle, delete it.
     test(`${name}: stdout, stderr and exit match the real base dispatch.js`, async () => {
       const result = await runCapturedCli(base, name, makeDirectory());
       const expected = base.runs[name];

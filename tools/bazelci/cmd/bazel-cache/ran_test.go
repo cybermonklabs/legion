@@ -64,11 +64,6 @@ func onRunner(t *testing.T, shape string) string {
 	return dir
 }
 
-// The reader prints, for each target an invocation requested, ran, served or local: a test target
-// served by a remote cache (cachedRemotely) is served, one Bazel's persistent action cache served
-// (cachedLocally) is local, and any other ran; a build-only target (//:gen) ran where a spawn of it
-// executed. It reads a results directory, and the two native files as a runner holds them, whose
-// executed test's Playwright report it reads where the build events name it.
 func TestRanReadsServedAndRan(t *testing.T) {
 	targets := []string{"//:gen", "//:pass_test", "//:reports_test", "@@ext+//:ext_test"}
 	cold := runRan(t, onRunner(t, "cold"))
@@ -100,9 +95,6 @@ func TestRanReadsServedAndRan(t *testing.T) {
 	runRan(t, t.TempDir()).require(t, 1, "bep.json")
 }
 
-// A browser row that failed and passed on its Playwright retry, inside one Bazel try that exited
-// 0 and that Bazel records as PASSED, is a failure to ran: failed outranks ran and is no served
-// target.
 func TestRanTakesAPlaywrightRetryAsAFailure(t *testing.T) {
 	r := runRan(t, testdata("uploads", "browser-retry", "results"))
 	r.require(t, 0)
@@ -116,9 +108,6 @@ func TestRanTakesAPlaywrightRetryAsAFailure(t *testing.T) {
 	runRan(t, "--compare", list, testdata("uploads", "browser-retry", "results")).require(t, 0, "the targets that ran are the list's 1")
 }
 
-// A job's downloaded bazel-results-* artifact stands for each invocation directory in it, beside
-// the job's request record, which is no invocation: the served invocation's targets read served
-// and the browser retry's failed, as each invocation's own directory reads.
 func TestRanReadsAJobsResultsArtifact(t *testing.T) {
 	j := newJob(t, "shard-x64-0", 1)
 	served := j.add(t, "artifacts", "served", 1)
@@ -138,8 +127,6 @@ func TestRanReadsAJobsResultsArtifact(t *testing.T) {
 	}
 }
 
-// An invocation whose compact log is cut short, or whose two files are of two invocations, is
-// refused, named: the build-only targets after a cut would read as served.
 func TestRanRefusesACutLogAndTwoInvocations(t *testing.T) {
 	dir := t.TempDir()
 	cut, two := filepath.Join(dir, "cut"), filepath.Join(dir, "two")
@@ -153,8 +140,6 @@ func TestRanRefusesACutLogAndTwoInvocations(t *testing.T) {
 	runRan(t, two).require(t, 1, two, "they are two invocations")
 }
 
-// The comparison with a drill's list names each listed target that was served (or not requested)
-// as missing and each target that ran off the list as unexpected, and fails on either.
 func TestRanCompareNamesMissingAndUnexpected(t *testing.T) {
 	dir := t.TempDir()
 	list := filepath.Join(dir, "list.txt")
