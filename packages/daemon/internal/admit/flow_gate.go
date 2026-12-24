@@ -244,12 +244,12 @@ func (a *Admission) deferFlowRoot(ctx context.Context, tx pgx.Tx, gate *flowPass
 }
 
 func (a *Admission) returnUntargetedRestarts(ctx context.Context, tx pgx.Tx, line []record.LineEntry, issues []record.Issue,
-	facts record.LineFacts, gate *flowPassGate,
+	facts record.LineFacts, gate *flowPassGate, held func(string) bool,
 ) (bool, error) {
 	wrote := false
 	for _, entry := range line {
 		owed := entry.Kind == record.LineMemberRestart || (entry.Kind == record.LineFirstPhase && entry.Issue.FlowRestartOwed)
-		if !owed || gate.targets(entry.Issue) {
+		if !owed || gate.targets(entry.Issue) || held(entry.Issue.Tree) {
 			continue
 		}
 		wrote = true
