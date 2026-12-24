@@ -9,7 +9,7 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 - `session_environment_names` prints the exported names of an Oh My Pi session's own environment that a rig's processes must not inherit: `PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs (`LEGION_E2E_*`, `LEGION_OMP_PATH`), `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST` and `GIT_CONFIG_*`.
   `single-node-acceptance.sh` keeps them in the driver for its proof human's `gh` and starts the daemon without them.
 
-- `start_docker_postgres` starts the run's Postgres as the container `pg_container` names, the pg_textsearch image CI's Postgres services run, with its data on a tmpfs, `--cpus 2 --memory 2g --shm-size 1g` and its password in an `--env-file`, and makes the daemon's database `legion` beside Dispatch's.
+- `start_docker_postgres` starts the run's Postgres as the container `pg_container` names, from the pinned pgvector-textsearch image, with its data on a tmpfs, `--cpus 2 --memory 2g --shm-size 1g` and its password in an `--env-file`, and makes the daemon's database `legion` beside Dispatch's.
   It sets `rig_postgres_creating` before the create and clears it once docker answers an id, which it keeps in `rig_postgres_id`, so a teardown knows a create docker answered no id for; then `pg_url`.
   The container runs on Docker's default bridge network and publishes no host port ([A container a test starts publishes no host port that Docker chooses](../../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md)).
   `pg_url` names the container's address there (`docker inspect`) and Postgres's own port, 5432, which the run's clients, all processes of this machine, dial.

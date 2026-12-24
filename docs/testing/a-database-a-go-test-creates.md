@@ -8,7 +8,7 @@ A file copy writes a few hundred bytes.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:
-Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https://cloud.google.com/sql/docs/postgres/features, "Unsupported features"), and CI's Postgres image runs with `jit = on`.
+Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https://cloud.google.com/sql/docs/postgres/features, "Unsupported features"), and CI's Postgres, `//bazel/postgres:server`, leaves `jit` at PostgreSQL's default, on.
 Under it a statement whose estimate passes `jit_above_cost` compiles before it runs:
 in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-564 ms run compiling, 200 times a run.
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.

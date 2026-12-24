@@ -77,7 +77,7 @@ Then:
   Reading a TOAST table still takes owning its table: the grant reads no row of another role's table, makes no superuser, reads no file and runs no program.
   The image build's toolchain step checks it in a database made from `template1`, so a script without the grant fails the build.
 
-- The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
+- The server runs with `max_prepared_transactions=10`, as CI's Postgres does (`bazel/postgres/pg_server.sh`).
   Four tests prepare transactions.
   `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` skips on a server that allows none, which is Postgres's default, and `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` in the same package fails there.
   `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `packages/envoy/internal/dispatch/store` skip there.
