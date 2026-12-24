@@ -244,7 +244,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	statement := `select ` + inboxsql.CommentColumns + `
+	statement = `select ` + inboxsql.CommentColumns + `
   from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
    and issue_key = $2 and ask_id is null
   order by created_at, id`
