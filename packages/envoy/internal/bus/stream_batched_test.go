@@ -193,6 +193,14 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			if _, err := js.AddStream(&before); err != nil {
 				t.Fatalf("make the stream as the generation before wrote it: %v", err)
 			}
+			previous := retentionDurableName(streamConfigGeneration - 1)
+			if row.retention == nats.InterestPolicy {
+				durable := RetentionDurableConfig()
+				durable.Durable = previous
+				if _, err := js.AddConsumer(Stream, &durable); err != nil {
+					t.Fatalf("make the generation before's retention durable %s: %v", previous, err)
+				}
+			}
 			setStreamAllowsBatches(t, conn, true)
 			made := deployedStream(t, js).Config
 			written := func(after string) {
@@ -222,6 +230,11 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			})
 			firstKeeperPass(t, client, keeps)
 			written("a keeper pass alone")
+			if row.retention == nats.InterestPolicy {
+				if _, err := js.ConsumerInfo(Stream, previous); !errors.Is(err, nats.ErrConsumerNotFound) {
+					t.Fatalf("after the start and a keeper pass the generation before's retention durable %s reads %v, want it deleted", previous, err)
+				}
+			}
 		})
 	}
 }

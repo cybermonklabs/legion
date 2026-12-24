@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -298,28 +299,79 @@ func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 
 func TestAFastBatchThatStopsLeavesNoSubscription(t *testing.T) {
 	t.Parallel()
-	for _, deadline := range []bool{false, true} {
-		t.Run(fmt.Sprint("deadline: ", deadline), func(t *testing.T) {
+	for _, stop := range []string{"refused midway", "deadline", "connection lost between messages"} {
+		t.Run(stop, func(t *testing.T) {
 			_, url := testnats.Start(t)
-			client := batchClient(t, url)
+			proxy := testnats.StartProxy(t, url)
+			client := batchClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond))
 			items := batchItems(20)
 			var until func() time.Time
-			if deadline {
-				until = stopAfterThird(t, client, nil)
-			} else {
+			var cut func()
+			switch stop {
+			case "refused midway":
 				items[4].Item.Payload = strings.Repeat("p", 4096)
 				bustest.SetStreamMaxMsgSize(t, client.Conn, 2048)
+			case "deadline":
+				until = stopAfterThird(t, client, nil)
+			default:
+				reached, resume := make(chan struct{}), make(chan struct{})
+				resumed := sync.OnceFunc(func() { close(resume) })
+				t.Cleanup(resumed)
+				var firstAnswered atomic.Bool
+				client.ObserveAcknowledgedSends(func(time.Duration) { firstAnswered.Store(true) })
+				var checked atomic.Int32
+				until = func() time.Time {
+					if firstAnswered.Load() && checked.Add(1) == 3 {
+						close(reached)
+						<-resume
+					}
+					return time.Now().Add(time.Hour)
+				}
+				cut = func() {
+					testwait.Receive(t, "the third check after the first answer", reached)
+					proxy.Cut()
+					testwait.Until(t, "the client to see its connection lost", func() (bool, bool) {
+						up := client.Connected()
+						return up, !up
+					})
+					resumed()
+				}
 			}
 			before := client.Conn.NumSubscriptions()
-			outcome := testwait.Receive(t, "stopped batch", client.WindowUntil(until).PublishBatchAsync(t.Context(), items))
+			answer := client.WindowUntil(until).PublishBatchAsync(t.Context(), items)
+			if cut != nil {
+				cut()
+			}
+			outcome := testwait.Receive(t, "stopped batch", answer)
 			if outcome.Err == nil {
 				t.Fatal("batch did not stop")
+			}
+			if cut != nil {
+				proxy.Restore()
+				testwait.Until(t, "the subscriptions once reconnected", func() (int, bool) {
+					after := client.Conn.NumSubscriptions()
+					return after, client.Connected() && after == before
+				})
+				return
 			}
 			if after := client.Conn.NumSubscriptions(); after != before {
 				t.Fatalf("stopped batch left subscriptions %d, want %d", after, before)
 			}
 		})
 	}
+}
+
+func TestAFastBatchTakesAtMostMaxBatchMessages(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	client := batchClient(t, url)
+	items := batchItems(bus.MaxBatchMessages + 1)
+	w := client.WindowUntil(nil)
+	outcome := testwait.Receive(t, "an overlong batch", w.PublishBatchAsync(t.Context(), items))
+	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || outcome.Sent != 0 {
+		t.Fatalf("batch of %d = %+v, want an unsent stop", len(items), outcome)
+	}
+	requireBatchCovered(t, testwait.Receive(t, "a batch of the most messages", w.PublishBatchAsync(t.Context(), items[:bus.MaxBatchMessages])), bus.MaxBatchMessages)
 }
 
 func TestAFastBatchWhoseCommitAnswerIsLostAnswersNotAcknowledged(t *testing.T) {

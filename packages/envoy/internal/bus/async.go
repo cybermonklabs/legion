@@ -123,8 +123,9 @@ type RequestOptions struct {
 // (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before the wait
 // for a connection: a Request with no message id, a subject NATS does not take, a topic the stream
 // does not capture (PublishAsync, PublishStoredAsync), and last a message past the max payload,
-// headers included, that the window read at its first size check and holds each later send to
-// (window.checkSend). Its first send waits for a connection no later
+// headers included: the client's limit until the window pins its connection, then the limit the
+// window read on that connection, to which it holds each later send (window.checkSend). Its first
+// send waits for a connection no later
 // than the deadline, and every send checks it again once pinned, the last act before the write; a
 // send that finds it passed at any of these answers ErrWindowDeadline, in the channel when the send
 // returns, and sends nothing. A nil deadline is none. A Probe sends no envelope and does not check
@@ -152,7 +153,7 @@ type window struct {
 	payloadMax            int64
 	batchGateMu           sync.Mutex
 	batchGateSet          bool
-	batchAllowed          bool
+	batchGateErr          error
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so

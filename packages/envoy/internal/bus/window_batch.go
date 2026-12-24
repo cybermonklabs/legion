@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
+// MaxBatchMessages is the most items PublishBatchAsync sends as one fast batch: a longer run is
+// answered with a *BatchStopError before anything is sent.
+const MaxBatchMessages = 1000
+
 // BatchItem is one message of a fast batch.
 type BatchItem struct {
 	Item  contracts.Envelope
@@ -59,14 +63,12 @@ func (w *window) payloadLimit() int64 {
 	if w.payloadKnown {
 		return w.payloadMax
 	}
-	limit, answered := readPayloadLimit(context.Background(), w.client.Connection())
-	if !answered {
-		limit = w.client.maxPayload.Load()
+	life := w.lifeEnded()
+	if life == nil || !lifeCurrent(life) {
+		return w.client.payloadLimit()
 	}
-	if cap := w.client.maxPayloadCap; cap > 0 && limit > cap {
-		limit = cap
-	}
-	if answered && limit > 0 {
+	limit, answered := w.client.payloadLimitOf(w.conn)
+	if answered && limit > 0 && lifeCurrent(life) {
 		w.payloadMax, w.payloadKnown = limit, true
 	}
 	return limit
@@ -131,8 +133,8 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) <-cha
 	if err := w.expired(); err != nil {
 		return refuse(err)
 	}
-	if len(items) < 2 || len(items) > 1000 {
-		return refuse(&BatchStopError{Cause: errors.New("a fast batch needs between 2 and 1000 messages")})
+	if len(items) < 2 || len(items) > MaxBatchMessages {
+		return refuse(&BatchStopError{Cause: fmt.Errorf("a fast batch needs between 2 and %d messages", MaxBatchMessages)})
 	}
 	messages := make([]*nats.Msg, len(items))
 	limit := w.payloadLimit()
@@ -148,6 +150,13 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) <-cha
 	}
 	if err := w.pinToSend(); err != nil {
 		return refuse(err)
+	}
+	if pinned := w.payloadLimit(); pinned != limit {
+		for _, msg := range messages {
+			if err := payloadTooLarge(int64(MessageBytes(msg)), pinned); err != nil {
+				return refuse(&BatchStopError{Cause: err})
+			}
+		}
 	}
 	go func() { outcome <- w.publishBatch(ctx, messages) }()
 	return outcome
@@ -171,7 +180,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 				signal = w.client.refusalSignal()
 				for _, msg := range messages {
 					if denied := w.client.deniedPublish(msg.Subject, sentAt); denied != nil {
-						cancel(denied)
+						cancel(&BatchStopError{Cause: denied})
 						return
 					}
 				}
@@ -212,7 +221,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 	var reportedMu sync.Mutex
 	var reported error
 	publisher, err := jetstreamext.NewFastPublisher(js,
-		jetstreamext.FastPublishFlowControl{AckTimeout: wait, MaxOutstandingAcks: uint16(len(messages))},
+		jetstreamext.FastPublishFlowControl{AckTimeout: wait + time.Second, MaxOutstandingAcks: uint16(len(messages))},
 		jetstreamext.WithFastPublisherErrorHandler(func(err error) {
 			reportedMu.Lock()
 			defer reportedMu.Unlock()
@@ -225,19 +234,21 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 		return outcome
 	}
 	defer func() {
-		if outcome.Err == nil || publisher.IsClosed() {
+		if outcome.Err == nil || outcome.Sent == 0 || publisher.IsClosed() {
 			return
 		}
-		if !w.current() {
-			w.client.log().Warn("bus: a lost connection keeps a fast batch's acknowledgement subscription until it closes", "sent", outcome.Sent, "stored", outcome.Stored, "error", outcome.Err)
-			return
+		if w.current() {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), wait)
+			ack, _ := publisher.Close(closeCtx)
+			closeCancel()
+			if ack != nil {
+				outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
+			}
+			if publisher.IsClosed() {
+				return
+			}
 		}
-		closeCtx, closeCancel := context.WithTimeout(context.Background(), wait)
-		defer closeCancel()
-		ack, _ := publisher.Close(closeCtx)
-		if ack != nil {
-			outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
-		}
+		go w.closeOnNextLife(publisher, wait)
 	}()
 	for i, msg := range messages {
 		if err := check(); err != nil {
@@ -273,8 +284,6 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 			}
 		}
 		if err != nil {
-			// Before its first publish, orbit.go can fail Subscribe and leave the publisher open.
-			// A later first-message error closes it; refused writes have only these text wrappers.
 			if (i == 0 && !publisher.IsClosed()) || errors.Is(err, jetstreamext.ErrBatchClosed) ||
 				strings.Contains(err.Error(), "publish failed:") || strings.Contains(err.Error(), "commit failed:") {
 				outcome.Sent--
@@ -300,7 +309,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 		w.client.log().Warn("bus: the stream reported a fast batch error", "sent", outcome.Sent, "stored", outcome.Stored, "error", cause)
 	}
 	if errors.Is(err, nats.ErrMaxPayload) {
-		cause = w.unsent(err, messages[max(0, outcome.Sent)])
+		cause = w.unsent(err, messages[min(outcome.Sent, len(messages)-1)])
 	} else if unsent := w.unsent(err, messages[0]); errors.Is(unsent, ErrUnavailable) {
 		outcome.Err = unsent
 		return outcome
@@ -311,7 +320,6 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 	if cause == nil {
 		cause = err
 	}
-	// orbit.go v0.4.0 answers its acknowledgement timeouts as unexported, unwrapped errors.
 	if errors.Is(err, jetstreamext.ErrFastBatchUnknownID) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, context.DeadlineExceeded) || (err != nil && strings.Contains(err.Error(), "ack timeout")) {
 		outcome.Err = fmt.Errorf("bus: %w: %v", ErrNotAcknowledged, err)
 	} else {
@@ -320,13 +328,24 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 	return outcome
 }
 
-// batchAckContext bounds a commit's wait by the client's acknowledgement clock where a test set one;
-// the publisher's own AckTimeout bounds every wait on the wall clock.
+func (w *window) closeOnNextLife(publisher jetstreamext.FastPublisher, wait time.Duration) {
+	_ = waitWhileConnecting(context.Background(), w.conn)
+	if w.conn.IsClosed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	_, _ = publisher.Close(ctx)
+}
+
+// batchAckContext bounds a commit's wait on the client's acknowledgement clock where a test set one,
+// and on the wall clock otherwise. publishBatch sets the publisher's AckTimeout past it, so a lost
+// commit answer ends on this deadline rather than on orbit.go's unexported timeout.
 func (w *window) batchAckContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if w.client.customAcknowledgementClock() {
 		return w.client.publishAcknowledgementClock.WithTimeout(ctx, publishAcknowledgementTimeout)
 	}
-	return context.WithCancel(ctx)
+	return context.WithTimeout(ctx, publishAcknowledgementTimeout)
 }
 
 func (w *window) batchGate(ctx context.Context, wait time.Duration) error {
@@ -364,31 +383,19 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) error {
 	w.batchGateMu.Lock()
 	defer w.batchGateMu.Unlock()
 	if !w.batchGateSet {
-		requestCtx, cancel := context.WithTimeout(ctx, wait)
-		defer cancel()
-		msg, err := w.conn.RequestWithContext(requestCtx, jsAPI("STREAM.INFO", Stream), nil)
-		if err != nil {
+		readCtx, cancel := context.WithTimeout(ctx, wait)
+		served, err := readStreamServed(readCtx, w.conn, Stream)
+		cancel()
+		if err != nil && ctx.Err() != nil {
 			return err
 		}
-		var reply struct {
-			Config *struct {
-				AllowBatched bool `json:"allow_batched"`
-			} `json:"config"`
-			Error *nats.APIError `json:"error"`
+		switch {
+		case err != nil:
+			w.batchGateErr = err
+		case !served.settings.allowBatched:
+			w.batchGateErr = ErrStreamTakesNoBatch
 		}
-		if err := json.Unmarshal(msg.Data, &reply); err != nil {
-			return err
-		}
-		if reply.Error != nil {
-			return reply.Error
-		}
-		if reply.Config == nil {
-			return errors.New("stream info answered no configuration")
-		}
-		w.batchAllowed, w.batchGateSet = reply.Config.AllowBatched, true
+		w.batchGateSet = true
 	}
-	if !w.batchAllowed {
-		return ErrStreamTakesNoBatch
-	}
-	return nil
+	return w.batchGateErr
 }
