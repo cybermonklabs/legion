@@ -11,10 +11,10 @@ Where the digest is published:
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for the `sha-<12 hex of commit>` production tag, the Legion version tag, or a `test-` tag.
 
-The production worker job exports an image without registry write access.
-`worker-image.yaml` publishes the digest and attests it before adding the commit tag.
+The production worker build exports an image without registry write access.
+The publisher in `worker-image.yaml` publishes the npm packages first, then attests the worker digest and adds the commit tag.
 It reuses that tag only when the expected digest and source attestation match.
-`release.yaml` waits for the attested digest, then adds the Legion version tag and names the image in the release.
+The same job adds the Legion version tag, attests the Legion archives, and names the image in the release.
 It refuses to replace an existing tag with a different digest.
 
 Manual test builds do not add a production attestation.
@@ -46,3 +46,13 @@ A pull request run attests nothing.
 A pull request that edits the workflow to attest anyway gets `refs/pull/<n>/merge` in both the identity and the source ref, and a run dispatched from another branch gets `refs/heads/<branch>` in both, so the first two policy flags each refuse them.
 
 The attestation is separate from the image's own BuildKit provenance, which the build keeps off (`provenance: false`).
+
+To verify a Legion archive published by this workflow, use the same signer and source checks:
+
+```bash
+gh attestation verify <legion-archive.tar.gz> --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/worker-image.yaml@refs/heads/main \
+  --source-ref refs/heads/main --source-digest <release-commit> --deny-self-hosted-runners
+```
+
+Older Legion archives signed by the top-level publisher use `release.yaml` as their signer instead.

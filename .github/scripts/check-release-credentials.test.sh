@@ -250,10 +250,12 @@ jobs:
     needs: [pi_legion_publish]
     uses: ./.github/workflows/worker-image.yaml
     permissions:
-      contents: read
+      contents: write
       packages: write
       id-token: write
       attestations: write
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
   notes_names:
     runs-on: ubuntu-24.04
     environment:
@@ -440,6 +442,9 @@ YAML
 name: Sign the worker release
 on:
   workflow_call:
+    secrets:
+      PRIVATE_NAME_TERMS:
+        required: true
 jobs:
   attest:
     runs-on: ubuntu-24.04
@@ -1049,6 +1054,14 @@ mutate "$root/$RELEASE" "$listener_secrets" ''
 run_check "$root"
 check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
+
+echo "case: the worker publisher call adds an unrelated release secret"
+root=$(fixture worker-extra-secret)
+mutate "$root/$RELEASE" $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n  notes_names:' \
+  $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:'
+run_check "$root"
+check "rejects an unrelated worker secret" "$(is "$status" 1)"
+check "names the exact worker secret contract" "$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")"
 
 echo "case: another workflow calls the production signer"
 root=$(fixture signer-other-caller)

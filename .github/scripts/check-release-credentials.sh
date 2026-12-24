@@ -945,29 +945,29 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
 
 
 def check_production() -> None:
-    signers = {
-        LISTENER: {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"},
-        INFRA: {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"},
-        WORKER: {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"},
+    signer_secrets = {
+        LISTENER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
+        INFRA: (),
+        WORKER: ("PRIVATE_NAME_TERMS",),
     }
-    listener_secrets = {
-        name: f"${{{{ secrets.{name} }}}}" for name in ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")
-    }
-    for path, events in {RELEASE: {"push"}, **dict.fromkeys(signers, {"workflow_call"})}.items():
+    publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
+    signer_label = {LISTENER: "Listener", WORKER: "worker"}
+    for path, events in {RELEASE: {"push"}, **dict.fromkeys(signer_secrets, {"workflow_call"})}.items():
         if path not in loaded:
             continue
         doc, _ = loaded[path]
         if set(triggers_of(doc)) != events:
             problem(path, doc.lines.get("on", 1),
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
-        if path in signers and "concurrency" in doc:
+        if path in signer_secrets and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
-        if path == LISTENER:
+        if signer_secrets.get(path):
             on = doc.get("on", doc.get(True))
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
             declared = call.get("secrets") if isinstance(call, Mapping) else None
-            if declared != {name: {"required": True} for name in listener_secrets}:
-                problem(path, doc.lines.get("on", 1), "the Listener must require both named release secrets")
+            if declared != {name: {"required": True} for name in signer_secrets[path]}:
+                problem(path, doc.lines.get("on", 1),
+                        f"the {signer_label[path]} must require its named release secrets")
 
     if RELEASE in loaded:
         doc, _ = loaded[RELEASE]
@@ -993,17 +993,18 @@ def check_production() -> None:
             if not isinstance(job, Mapping):
                 continue
             uses = str(job.get("uses", "")).split("@", 1)[0]
-            for signer, permissions in signers.items():
+            for signer, names in signer_secrets.items():
                 if not uses.endswith(f"/{signer}"):
                     continue
                 callers = {RELEASE}
                 if signer == INFRA:
                     callers.add(Path(".github/workflows/aws-provider.yaml"))
-                if signer == LISTENER and job.get("secrets") != listener_secrets:
+                expected = {name: f"${{{{ secrets.{name} }}}}" for name in names}
+                if names and job.get("secrets") != expected:
                     problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
-                            f"job '{name}' must pass exactly the Listener release secrets by name")
-                if (path not in callers or uses != f"./{signer}" or (signer != LISTENER and "secrets" in job)
-                        or "concurrency" in job or job.get("permissions") != permissions):
+                            f"job '{name}' must pass exactly the {signer_label[signer]} release secrets by name")
+                if (path not in callers or uses != f"./{signer}" or (not names and "secrets" in job)
+                        or "concurrency" in job or job.get("permissions") != publishing_scopes):
                     problem(path, job.lines.get("uses", 1),
                             f"job '{name}' must call the signer from its production workflow with publishing scopes only")
 

@@ -204,7 +204,7 @@ import yaml
 
 workflows, work = map(Path, sys.argv[1:])
 for filename, step_name, directory, assets in (
-    ("release.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
+    ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
     ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
      "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
     ("release-envoy-infra.yaml", "Publish the Pulumi component",
@@ -228,98 +228,52 @@ def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
 
 
-def plugin_pair():
-    steps = publish_steps("release.yaml")
-    [pair] = [step for step in steps if step.get("id") == "legion_pair"]
-    [assets] = [step for step in steps if step.get("id") == "legion_assets"]
-    assert "steps.legion_pair.outcome == 'success'" in assets["if"]
+def combined_publication():
+    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
+    assert "worker_publish" not in jobs, "npm and the worker still wait on separate runners"
+    publish = jobs["publish"]
+    assert publish["uses"] == "./.github/workflows/worker-image.yaml"
+    assert set(publish["needs"]) == {"worker_image", "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build"}
+    assert "!cancelled()" in publish["if"], "a failed build must not skip unrelated npm publications"
+    worker = yaml.safe_load((workflows / "worker-image.yaml").read_text())["jobs"]["publish"]
+    assert worker["environment"]["name"] == "release"
+    steps = worker["steps"]
+    by_id = {step["id"]: step for step in steps if "id" in step}
+    order = [step.get("id") for step in steps]
+    for package in ("pi_envoy", "pi_legion", "claude", "codex"):
+        assert order.index(package) < order.index("worker_pair")
+        condition = by_id[package]["if"]
+        assert "!cancelled()" in condition and ".worker_image." not in condition and ".legion_build." not in condition, condition
+        if package.startswith("pi_"):
+            assert f"steps.{package}.outcome == 'success'" in by_id["worker_pair"]["if"]
+        else:
+            assert f"steps.{package}.outcome == 'success'" in by_id["claude_release"]["if"]
+    assert "steps.claude_release.outcome == 'success'" in by_id["worker_pair"]["if"]
+    for name in ("pi_envoy", "pi_legion"):
+        assert jobs[f"{name}_build"]["outputs"]["resolved_version"] == "${{ steps.version.outputs.version || steps.version.outputs.previous }}"
+    assert order.index("worker_pair") < order.index("worker_push") < order.index("worker_attest") < order.index("worker")
+    assert order.index("worker") < order.index("legion_pair") < order.index("legion_attest")
+    assert "steps.worker_pair.outcome == 'success'" in by_id["worker_registry"]["if"]
+    assert "steps.worker_archive.outcome == 'success'" in by_id["worker_push"]["if"]
+    assert "steps.worker_push.outcome == 'success'" in by_id["worker_attest"]["if"]
+    assert "steps.worker_attest.outcome == 'success'" in by_id["worker"]["if"]
+    assert "steps.worker.outcome == 'success'" in by_id["legion_pair"]["if"]
+    [release] = [step for step in steps if step.get("name") == "Publish Legion"]
+    assert "steps.legion_attest.outcome == 'success'" in release["if"]
+    assert not any("sleep " in step.get("run", "") or "wait_for_npm" in step.get("run", "") for step in steps)
+
     env = dict(os.environ, ACCEPTED_PI_ENVOY="1.0.1", ACCEPTED_PI_LEGION="2.0.1",
                LEGION_PI_ENVOY="1.0.1", LEGION_PI_LEGION="2.0.1",
                WORKER_PI_ENVOY="1.0.1", WORKER_PI_LEGION="2.0.1")
-    for key, name, want in (
-        ("WORKER_PI_ENVOY", "worker_image", "1.0.1"),
-        ("LEGION_PI_LEGION", "legion_build", "2.0.1"),
+    for step, key, name, want in (
+        ("worker_pair", "WORKER_PI_ENVOY", "worker_image", "1.0.1"),
+        ("legion_pair", "LEGION_PI_LEGION", "legion_build", "2.0.1"),
     ):
-        result = subprocess.run(["bash", "-e", "-c", pair["run"]], env=env | {key: "9.9.9"},
+        body = by_id[step]["run"]
+        result = subprocess.run(["bash", "-e", "-c", body], env=env | {key: "9.9.9"},
                                 capture_output=True, text=True)
         assert result.returncode and all(value in result.stderr for value in (name, want, "9.9.9")), result
-    subprocess.run(["bash", "-e", "-c", pair["run"]], env=env, check=True)
-
-def worker_publication():
-    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
-    root_steps = jobs["publish"]["steps"]
-    root_ids = [step.get("id") for step in root_steps]
-    assert root_ids.index("pi_envoy") < root_ids.index("worker")
-    assert root_ids.index("pi_legion") < root_ids.index("worker")
-    assert "worker_publish" not in jobs["publish"]["needs"]
-
-    steps = publish_steps("worker-image.yaml")
-    gate = next((step for step in steps if step.get("id") == "public_plugins"), None)
-    assert gate is not None, "the worker signer can publish without checking the embedded npm versions"
-    before = steps[:steps.index(gate)]
-    assert not any(step.get("uses", "").startswith(("docker/login-action@", "actions/attest-build-provenance@")) for step in before)
-    assert not any("skopeo" in step.get("run", "") or "imagetools create" in step.get("run", "") for step in before)
-    writes = [step for step in steps if step.get("uses", "").startswith("actions/attest-build-provenance@")
-              or "skopeo copy" in step.get("run", "") or "imagetools create" in step.get("run", "")]
-    # These conditions keep GitHub's implicit success() check. A gate failure must block all writes.
-    assert len(writes) == 3 and all(step["if"] == "steps.held.outputs.present != 'true'" for step in writes)
-    assert set(jobs["worker_publish"]["needs"]) == {"worker_image", "pi_envoy_build", "pi_legion_build"}
-    assert "if" not in jobs["worker_publish"], "worker publication must not depend on a changed package version"
-    for name in ("pi_envoy", "pi_legion"):
-        job = jobs[f"{name}_build"]
-        assert not job.get("if"), "the version planner must run even when the package does not change"
-        assert job["outputs"]["resolved_version"] == "${{ steps.version.outputs.version || steps.version.outputs.previous }}"
-        assert jobs["worker_publish"]["with"][name.replace("_", "-")] == "${{ needs." + name + "_build.outputs.resolved_version }}"
-        assert jobs["worker_publish"]["with"]["worker-" + name.replace("_", "-")] == (
-            "${{ needs.worker_image.outputs." + name + "_version }}")
-
-    bin_dir = work / "npm-bin"
-    bin_dir.mkdir()
-    curl = bin_dir / "curl"
-    curl.write_text("""#!/bin/bash
-set -eu
-[[ $1 == --silent && $2 == --show-error && $3 == --max-time && $4 -gt 0 && $4 -le 300 ]]
-echo "$9" >> "$HTTP_REQUESTS"
-case "$9" in
-  'https://registry.npmjs.org/@sjawhar%2fpi-envoy/1.0.1')
-    printf '%s' '{"name":"@sjawhar/pi-envoy","version":"1.0.1"}' > "$6" ;;
-  'https://registry.npmjs.org/@sjawhar%2fpi-legion/2.0.1')
-    if [[ $MODE == missing || ( $MODE == delayed && ! -e "$HTTP_REQUESTS.waited" ) ]]; then
-      printf 404; exit
-    fi
-    if [[ $MODE == wrong ]]; then
-      printf '%s' '{"name":"@sjawhar/pi-legion","version":"2.0.2"}' > "$6"
-    else
-      printf '%s' '{"name":"@sjawhar/pi-legion","version":"2.0.1"}' > "$6"
-    fi ;;
-  *) exit 2 ;;
-esac
-printf 200
-""")
-    curl.chmod(0o755)
-    bash_env = work / "simulate-registry-wait"
-    bash_env.write_text('sleep() { touch "$HTTP_REQUESTS.waited"; (( SECONDS += $1 )); }\n')
-    calls = work / "npm-http-requests"
-    env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"], BASH_ENV=str(bash_env),
-               HTTP_REQUESTS=str(calls), PI_ENVOY="1.0.1", PI_LEGION="2.0.1",
-               WORKER_PI_ENVOY="1.0.1", WORKER_PI_LEGION="2.0.1")
-    def run(mode, **overrides):
-        calls.write_text("")
-        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
-                              env=env | {"MODE": mode} | overrides, capture_output=True, text=True)
-
-    mismatch = run("public", WORKER_PI_ENVOY="1.0.2")
-    assert mismatch.returncode == 1 and "1.0.2" in mismatch.stderr and "1.0.1" in mismatch.stderr
-    assert not calls.read_text(), "a mismatched worker must not reach the registry"
-    missing = run("missing")
-    assert missing.returncode == 1 and "Timed out waiting for @sjawhar/pi-legion@2.0.1" in missing.stderr, missing
-    assert "https://registry.npmjs.org/@sjawhar%2fpi-legion/2.0.1" in calls.read_text()
-    wrong = run("wrong")
-    assert wrong.returncode == 1 and "@sjawhar/pi-legion@2.0.1" in wrong.stderr, wrong
-    for mode, reads in (("public", 2), ("delayed", 3)):
-        (work / "npm-http-requests.waited").unlink(missing_ok=True)
-        result = run(mode)
-        assert result.returncode == 0 and len(calls.read_text().splitlines()) == reads, (result, calls.read_text())
+        subprocess.run(["bash", "-e", "-c", body], env=env, check=True)
 
 
 
@@ -373,11 +327,11 @@ esac
 
 
 errors = []
-for check in (plugin_pair, worker_publication, latest_tag):
+for check in (combined_publication, latest_tag):
     try:
         check()
     except (AssertionError, ValueError) as error:
         errors.append((check.__name__, str(error)))
 assert not errors, errors
-print("PASS: the worker requires the public plugin pair, and an older Listener release cannot move latest")
+print("PASS: npm releases precede signing, and an older Listener release cannot move latest")
 PY

@@ -2,8 +2,8 @@
 
 Production builds run in `release.yaml` on pushes to `main`.
 The build exports an image archive without registry credentials.
-`worker-image.yaml` publishes and attests its digest, then assigns `sha-<first 12 hex of commit>`.
-The production publisher adds the version tag only after the plugin pair publishes and the expected worker digest is attested.
+The protected job in `worker-image.yaml` publishes the npm packages and then publishes and attests the worker digest.
+It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 
 For a test image, run `gh workflow run worker-image-build.yaml --ref <branch>`.
 It publishes `test-<full commit SHA>` without a production attestation.
