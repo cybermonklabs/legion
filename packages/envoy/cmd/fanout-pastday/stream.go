@@ -303,9 +303,22 @@ type rateControl struct {
 
 const lowestRate = 1
 
+// limiterBurst lets the limiter make up for a wake that comes late, which a sandboxed timer often
+// does by milliseconds; a burst of 1 then holds the copy well under its rate. Taking the burst off
+// the limit keeps any one second at or under the rate itself.
+const limiterBurst = 4
+
+func limiterFor(perSecond float64) (rate.Limit, int) {
+	if perSecond >= 2*limiterBurst {
+		return rate.Limit(perSecond - limiterBurst), limiterBurst
+	}
+	return rate.Limit(perSecond), 1
+}
+
 func newRateControl(ceiling float64, baselineFor, judgeEvery time.Duration, log *progressLog, now time.Time) *rateControl {
+	limit, burst := limiterFor(ceiling)
 	return &rateControl{
-		limiter: rate.NewLimiter(rate.Limit(ceiling), 1), log: log, ceiling: ceiling, current: ceiling,
+		limiter: rate.NewLimiter(limit, burst), log: log, ceiling: ceiling, current: ceiling,
 		started: now, baselineFor: baselineFor, judgeEvery: judgeEvery, lastJudge: now,
 	}
 }
@@ -320,7 +333,9 @@ func (r *rateControl) observe(latency time.Duration) {
 func (r *rateControl) set(next float64, now time.Time, cause string, windowP99 time.Duration) {
 	old := r.current
 	r.current = next
-	r.limiter.SetLimitAt(now, rate.Limit(next))
+	limit, burst := limiterFor(next)
+	r.limiter.SetLimitAt(now, limit)
+	r.limiter.SetBurstAt(now, burst)
 	r.log.event("rate", map[string]any{
 		"cause": cause, "old_rate": old, "new_rate": next, "ceiling": r.ceiling,
 		"baseline_p99_ms": ms(r.baseline), "window_p99_ms": ms(windowP99),

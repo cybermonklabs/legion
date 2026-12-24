@@ -96,7 +96,6 @@ type sessionLine struct {
 	at      time.Time
 	kind    int
 	session string
-	pod     string
 	topics  []string
 }
 
@@ -226,7 +225,6 @@ type match struct {
 //   - candidacies.jsonl: each session's candidacies over the log read (candidates);
 //   - epochs.jsonl: each topic set a candidacy held, with the filter the listener builds for it;
 //   - lines.jsonl: each session line from 72 hours before the day on, with its kind;
-//   - pods.jsonl: each pod's first and last session line in the log read;
 //   - subjects.jsonl: each subject the day's stream copy holds, with its family;
 //   - matches.jsonl: for each such subject, each epoch a candidacy in the day holds whose filter
 //     matches it, matched by nats-server's own subject list (gsl), and the classes of the filters
@@ -238,7 +236,6 @@ func prepare(run prepareRun, stderr io.Writer) error {
 	cutoff := run.from.Add(-72 * time.Hour)
 	c := newCandidates()
 	var recent []any
-	pods := map[string][2]time.Time{}
 	read := 0
 	err := eachSpan(run.logs, func(lines []sessionLine) {
 		for _, line := range lines {
@@ -246,16 +243,6 @@ func prepare(run prepareRun, stderr io.Writer) error {
 			c.apply(line)
 			if !line.at.Before(cutoff) {
 				recent = append(recent, map[string]any{"timestamp": line.at, "session_id": line.session, "kind": kindNames[line.kind]})
-			}
-			if line.pod != "" {
-				span, seen := pods[line.pod]
-				if !seen || line.at.Before(span[0]) {
-					span[0] = line.at
-				}
-				if line.at.After(span[1]) {
-					span[1] = line.at
-				}
-				pods[line.pod] = span
 			}
 		}
 	})
@@ -326,16 +313,6 @@ func prepare(run prepareRun, stderr io.Writer) error {
 			})
 		}
 	}
-	podRows := make([]any, 0, len(pods))
-	for _, pod := range slices.Sorted(func(yield func(string) bool) {
-		for pod := range pods {
-			if !yield(pod) {
-				return
-			}
-		}
-	}) {
-		podRows = append(podRows, map[string]any{"pod": pod, "first_line": pods[pod][0], "last_line": pods[pod][1]})
-	}
 	spanRows := make([]any, len(spans))
 	for i, span := range spans {
 		spanRows[i] = span
@@ -345,7 +322,7 @@ func prepare(run prepareRun, stderr io.Writer) error {
 		epochRows[i] = e
 	}
 	for name, rows := range map[string][]any{
-		"candidacies.jsonl": spanRows, "epochs.jsonl": epochRows, "lines.jsonl": recent, "pods.jsonl": podRows,
+		"candidacies.jsonl": spanRows, "epochs.jsonl": epochRows, "lines.jsonl": recent,
 		"subjects.jsonl": subjectRows, "matches.jsonl": matchRows,
 	} {
 		if err := writeRows(filepath.Join(run.out, name), rows); err != nil {
@@ -437,7 +414,6 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 			err := eachLine(path, func(data []byte) error {
 				var row struct {
 					Timestamp time.Time `json:"timestamp"`
-					Pod       string    `json:"pod"`
 					SessionID string    `json:"session_id"`
 					Topics    []string  `json:"topics"`
 				}
@@ -448,7 +424,7 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 					return nil
 				}
 				seen[string(data)] = true
-				lines = append(lines, sessionLine{at: row.Timestamp, kind: kind, session: row.SessionID, pod: row.Pod, topics: row.Topics})
+				lines = append(lines, sessionLine{at: row.Timestamp, kind: kind, session: row.SessionID, topics: row.Topics})
 				return nil
 			})
 			if err != nil {

@@ -112,14 +112,23 @@ func writeCopy(t *testing.T) copyFiles {
 		sessionRow(8*time.Minute+30*time.Second, pod2, "ses_g", "notifications.team.alpha"),
 	)
 	writeLines(t, filepath.Join(files.logs, "reaped-"+span), sessionRow(3*time.Minute, pod1, "ses_b"))
-	var masking []any
+	writeLines(t, filepath.Join(files.logs, "lifetime-"+span),
+		map[string]any{"timestamp": at(-30 * time.Hour), "namespace": "ns", "pod": pod1, "container": "listener"},
+		map[string]any{"timestamp": at(-time.Hour), "namespace": "ns", "pod": pod2, "container": "listener"},
+		map[string]any{"timestamp": at(-2 * time.Hour), "namespace": "ns", "pod": pod3, "container": "listener"},
+	)
+	// Pod 2's count at minute 2 is 0: it wrote no line then.
+	var entries []any
 	for minute := range 10 {
-		masking = append(masking, map[string]any{"timestamp": at(time.Duration(minute)*time.Minute + 10*time.Second), "pod": pod1})
-		if minute != 2 {
-			masking = append(masking, map[string]any{"timestamp": at(time.Duration(minute)*time.Minute + 20*time.Second), "pod": pod2})
+		lines := 100
+		if minute == 2 {
+			lines = 0
 		}
+		entries = append(entries,
+			entryRow{Minute: at(time.Duration(minute) * time.Minute), Namespace: "ns", Container: "listener", Pod: pod1, Lines: 500},
+			entryRow{Minute: at(time.Duration(minute) * time.Minute), Namespace: "ns", Container: "listener", Pod: pod2, Lines: float64(lines)})
 	}
-	writeLines(t, filepath.Join(files.logs, "masking-2026-12-23T00-00-00Z.jsonl"), masking...)
+	writeLines(t, filepath.Join(files.gauge, "entries-2026-12-23T00-00-00Z.jsonl"), entries...)
 	point := func(gauge string, minute int, pod string, value float64) any {
 		return gaugeRow{Gauge: gauge, Time: at(time.Duration(minute)*time.Minute + 15*time.Second), Value: value, Namespace: "ns", Pod: pod}
 	}
@@ -293,9 +302,9 @@ func knownAnswers(results map[string][]map[string]any) []string {
 	expect(absent, shortfall, "ratio", 400.0)
 	expect(absent, map[string]any{"part": "pod", "pod": pod1}, "minute", at(-30*time.Hour).Format("2006-01-02 15:04:05+00"))
 	expect(absent, map[string]any{"part": "pod", "pod": pod2}, "minute", at(-time.Hour).Format("2006-01-02 15:04:05+00"))
-	expect(absent, map[string]any{"part": "pod", "pod": pod3}, "note", "no session line in the log read: its start is before its first line of the day")
+	expect(absent, map[string]any{"part": "pod", "pod": pod3}, "minute", at(-2*time.Hour).Format("2006-01-02 15:04:05+00"))
 	expect(absent, map[string]any{"part": "oldest_pod"}, "pod", pod1)
-	expect(absent, map[string]any{"part": "oldest_pod"}, "note", "inside the 30 days the log keeps")
+	expect(absent, map[string]any{"part": "oldest_pod"}, "note", "every pod started inside the 30 days the log keeps")
 
 	expect(registrations, map[string]any{"part": "registrations"}, "full_lines", 6)
 	expect(registrations, map[string]any{"part": "registrations"}, "per_second", 6.0/259200)

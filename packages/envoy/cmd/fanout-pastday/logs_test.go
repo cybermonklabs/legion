@@ -16,7 +16,7 @@ import (
 // fakeGcloud is a gcloud that records each call's arguments and credential, fails the first call
 // whose arguments hold $FAKE_FAIL_ONCE, and prints, for a call over the first hour whose filter
 // names a read's message, that read's entries file: whole entries, more than the projection asks
-// for. A call over the first hour with no message is the masking read.
+// for.
 const fakeGcloud = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_DIR/calls"
 printf '%s\n' "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" >> "$FAKE_DIR/credentials"
@@ -27,8 +27,7 @@ esac
 case "$*" in
   *'jsonPayload.msg="listener subscribe"'*'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/subscribe.json" ;;
   *'jsonPayload.msg="listener unsubscribe"'*'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/unsubscribe.json" ;;
-  *jsonPayload.msg*) echo "[]" ;;
-  *'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/masking.json" ;;
+  *'jsonPayload.msg="session record lifetime resolved"'*'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/lifetime.json" ;;
   *) echo "[]" ;;
 esac
 `
@@ -46,10 +45,9 @@ const unsubscribeEntries = `[
   "resource":{"labels":{"namespace_name":"ns-a","container_name":"listener-a","pod_name":"listener-a-7d9-x1"}},"timestamp":"2026-12-01T00:30:00Z"}
 ]`
 
-const maskingEntries = `[
- {"jsonPayload":{"msg":"listener received","session_id":"ses_secret","payload_summary":"secret-summary"},
-  "resource":{"labels":{"namespace_name":"ns-a","container_name":"listener-a","pod_name":"listener-a-7d9-x1"}},"timestamp":"2026-12-01T00:00:01Z"},
- {"resource":{"labels":{"pod_name":"listener-b-5c4-y2"}},"timestamp":"2026-12-01T00:00:02Z"}
+const lifetimeEntries = `[
+ {"jsonPayload":{"msg":"session record lifetime resolved","lifetime":"secret-lifetime"},
+  "resource":{"labels":{"namespace_name":"ns-b","container_name":"listener-b","pod_name":"listener-b-5c4-y2"}},"timestamp":"2026-12-01T00:00:05Z"}
 ]`
 
 type gcloudRig struct {
@@ -65,7 +63,7 @@ func newGcloudRig(t *testing.T) *gcloudRig {
 		rig.gcloud:                             fakeGcloud,
 		filepath.Join(dir, "subscribe.json"):   subscribeEntries,
 		filepath.Join(dir, "unsubscribe.json"): unsubscribeEntries,
-		filepath.Join(dir, "masking.json"):     maskingEntries,
+		filepath.Join(dir, "lifetime.json"):    lifetimeEntries,
 	} {
 		if err := os.WriteFile(path, []byte(data), 0o700); err != nil {
 			t.Fatal(err)
@@ -84,17 +82,6 @@ func (r *gcloudRig) calls(t *testing.T) []string {
 	return slices.Collect(strings.Lines(string(data)))
 }
 
-func (r *gcloudRig) config() logCopy {
-	return logCopy{
-		gcloud: r.gcloud, project: "example-project", credentialFile: "/example/credential.json", out: filepath.Join(r.dir, "logs"),
-		containers: []container{{"ns-a", "listener-a"}, {"ns-b", "listener-b"}},
-		reads:      logReads,
-		from:       time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), to: time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC),
-		dayFrom: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), dayTo: time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC),
-		split: time.Hour, attempts: 3, retryPause: time.Millisecond,
-	}
-}
-
 func readFileRows(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -106,13 +93,19 @@ func readFileRows(t *testing.T, path string) string {
 
 // The logs command reads each kind of line one span at a time with gcloud logging read, over the
 // listener's containers named by namespace and container, keeps of each entry its time,
-// namespace, pod, container and session, and a subscribe line's topics, keeps of each line of the
-// masking read its time and pod alone, calls a failed span again, and on a second run reads no
-// span whose file is written.
+// namespace, pod and container, the session of a session line and the topics of a subscribe or
+// unsubscribe line, calls a failed span again, and on a second run reads no span whose file is
+// written.
 func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 	rig := newGcloudRig(t)
 	t.Setenv("FAKE_FAIL_ONCE", `jsonPayload.msg="listener subscribe" AND timestamp>="2026-12-01T00:00:00Z"`)
-	cfg := rig.config()
+	cfg := logCopy{
+		gcloud: rig.gcloud, project: "example-project", credentialFile: "/example/credential.json", out: filepath.Join(rig.dir, "logs"),
+		containers: []container{{"ns-a", "listener-a"}, {"ns-b", "listener-b"}},
+		reads:      logReads,
+		from:       time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), to: time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC),
+		split: time.Hour, attempts: 3, retryPause: time.Millisecond,
+	}
 	if err := copyLogs(testwait.Context(t), cfg, io.Discard); err != nil {
 		t.Fatalf("the read: %v", err)
 	}
@@ -123,8 +116,7 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 `,
 		"unsubscribe-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:30:00Z","namespace":"ns-a","pod":"listener-a-7d9-x1","container":"listener-a","session_id":"ses_a","topics":["notifications.github.acme.widgets.>"]}
 `,
-		"masking-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:00:01Z","pod":"listener-a-7d9-x1"}
-{"timestamp":"2026-12-01T00:00:02Z","pod":"listener-b-5c4-y2"}
+		"lifetime-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:00:05Z","namespace":"ns-b","pod":"listener-b-5c4-y2","container":"listener-b"}
 `,
 		"reaped-2026-12-01T01-00-00Z.jsonl": "",
 	} {
@@ -161,10 +153,6 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 			t.Errorf("the first call %q lacks %q", calls[0], part)
 		}
 	}
-	masking := calls[len(calls)-2]
-	if strings.Contains(masking, "jsonPayload.msg") || !strings.Contains(masking, "--format="+maskingProjection) {
-		t.Errorf("the masking call %q names a message or asks for more than the time and pod", masking)
-	}
 	credentials := readFileRows(t, filepath.Join(rig.dir, "credentials"))
 	for line := range strings.Lines(credentials) {
 		if strings.TrimSpace(line) != "/example/credential.json" {
@@ -177,29 +165,6 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 	}
 	if again := rig.calls(t); len(again) != len(calls) {
 		t.Errorf("the second read called gcloud again for spans already written: %q", again[len(calls):])
-	}
-}
-
-// The count mode reads the masking read's one hour, prints the count and the day's estimate, and
-// writes nothing.
-func TestTheMaskingCountReadsOneHourAndWritesNothing(t *testing.T) {
-	rig := newGcloudRig(t)
-	t.Setenv("FAKE_FAIL_ONCE", "never")
-	cfg := rig.config()
-	cfg.countHour = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	cfg.dayTo = cfg.dayFrom.Add(24 * time.Hour)
-	var out bytes.Buffer
-	if err := countMasking(testwait.Context(t), cfg, &out); err != nil {
-		t.Fatalf("the count: %v", err)
-	}
-	if !strings.Contains(out.String(), ": 2 entries in ") || !strings.Contains(out.String(), "about 48 entries") {
-		t.Errorf("the count printed %q, want 2 entries and about 48 for the day", out.String())
-	}
-	if calls := rig.calls(t); len(calls) != 1 || !strings.Contains(calls[0], `timestamp>="2026-12-01T00:00:00Z" AND timestamp<"2026-12-01T01:00:00Z"`) {
-		t.Errorf("the count made the calls %q, want one over the hour", calls)
-	}
-	if _, err := os.Stat(cfg.out); !os.IsNotExist(err) {
-		t.Errorf("the count wrote %s (%v)", cfg.out, err)
 	}
 }
 

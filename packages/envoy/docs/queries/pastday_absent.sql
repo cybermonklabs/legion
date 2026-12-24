@@ -1,17 +1,18 @@
 -- A of one past day, with the bounds beside it: C's overcount, the shortfall where the live
 -- gauge holds more interests than C, and each listener pod's start (cmd/fanout-pastday).
 --
--- Parameters: window_start and window_end, the day; candidacies, lines, pods, epochs and matches,
--- what `fanout-pastday prepare` wrote; masking, the log read's every listener line of the day;
--- gauge, the gauge read's files of envoy_active_sessions and envoy_active_interests; stream, the
--- stream copy.
+-- Parameters: window_start and window_end, the day; candidacies, lines, epochs and matches, what
+-- `fanout-pastday prepare` wrote; lifetime, the log read's lines a listener process writes at its
+-- start; entries, each listener pod's lines a minute, by Cloud Logging's count; gauge, the gauge
+-- read's files of envoy_active_sessions and envoy_active_interests; stream, the stream copy.
 -- C(m) is the candidates at the minute m, as pastday_fanout.sql reads them. S72(m) is the
 -- sessions with a subscribe, unsubscribe or reaper line in the 72 hours before m.
 -- A(m) = |S72(m) ∪ C(m)| - the smallest of the pods' envoy_active_sessions points in m; a minute
 -- with no point gives no value. A is the largest A(m) over the minutes no mask covers.
--- A pod counts at a minute while it runs: its first line of the day is at or before the minute
--- and its last at or after it, or it has a gauge point in the minute. A minute masks where a pod
--- that counts then writes no line in it; the reaper writes a line each minute it runs.
+-- A pod counts at a minute while it runs: its first minute with lines in the day is at or before
+-- the minute and its last at or after it, or it has a gauge point in the minute. A minute masks
+-- where a pod that counts then wrote no line (no count, or 0); the reaper writes a line each minute
+-- it runs.
 -- Parts: inputs, the rows each input holds; minute, each minute's counts; masked, each masked
 -- minute and its pod; a, A and its minute; overcount, the largest and the 99th percentile of
 -- |C(m)| over the largest envoy_active_interests point in m, beside the gone horizon and reap
@@ -19,8 +20,8 @@
 -- shortfall, the minutes where that point is above |C(m)|, each session beyond C counted as holding
 -- the day's most recipient-heavy topic set (the one whose filter matches the most of the day's
 -- messages), with the copies and bytes it adds; pod, each listener pod that served on the day and
--- its first line in the log read; oldest_pod, the oldest of those and whether it lies inside the
--- read. Where no envoy_active_interests point exists, overcount and shortfall read
+-- its first start line in the log read; oldest_pod, the oldest of those and whether every pod's
+-- start lies inside the read. Where no envoy_active_interests point exists, overcount and shortfall read
 -- envoy_active_sessions' largest point and say they are an estimate.
 --
 -- Cannot see:
@@ -28,7 +29,7 @@
 -- reaper line in the 72 hours;
 -- a session whose end line was lost, which stays in C;
 -- a gauge point of a pod whose scrape was missed: the other pods' points stand for it;
--- a pod's start before its first session line, which is the start printed;
+-- the start of a pod that started before the log read, which has no start line in it;
 -- a minute where every listener pod's lines were lost, which masks nothing.
 
 SET TimeZone = 'UTC';
@@ -101,13 +102,13 @@ interests_read AS (
     SELECT count(*) FILTER (WHERE gauge = 'envoy_active_interests') > 0 AS has_points FROM gauge
 ),
 
-masking AS (
-    SELECT timestamp AS ts, pod
-    FROM read_json(getvariable('masking'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', pod: 'VARCHAR'})
+entries AS (
+    SELECT minute, pod, lines
+    FROM read_json(getvariable('entries'), format = 'newline_delimited', columns = {minute: 'TIMESTAMPTZ', pod: 'VARCHAR', lines: 'DOUBLE'})
 ),
 
 written AS (
-    SELECT DISTINCT pod, date_trunc('minute', ts) AS minute FROM masking
+    SELECT DISTINCT pod, minute FROM entries WHERE lines > 0
 ),
 
 running AS (
@@ -195,15 +196,15 @@ shortfall AS (
     WHERE p.interests > p.candidates
 ),
 
-pods AS (
-    SELECT pod, first_line
-    FROM read_json(getvariable('pods'), format = 'newline_delimited', columns = {pod: 'VARCHAR', first_line: 'TIMESTAMPTZ'})
+lifetime AS (
+    SELECT timestamp AS ts, pod
+    FROM read_json(getvariable('lifetime'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', pod: 'VARCHAR'})
 ),
 
 served AS (
-    SELECT s.pod, least(p.first_line, s.first_today) AS started, p.first_line IS NULL AS no_session_line
-    FROM (SELECT pod, min(minute) AS first_today FROM running GROUP BY pod) s
-    LEFT JOIN pods p USING (pod)
+    SELECT s.pod, l.started
+    FROM (SELECT DISTINCT pod FROM running) s
+    LEFT JOIN (SELECT pod, min(ts) AS started FROM lifetime GROUP BY pod) l USING (pod)
 ),
 
 estimate AS (
@@ -217,7 +218,8 @@ SELECT 'inputs' AS part, NULL::TIMESTAMPTZ AS minute, input AS pod, rows AS seen
 FROM (
     SELECT 'candidacies' AS input, count(*) AS rows FROM candidacies
     UNION ALL SELECT 'lines', count(*) FROM lines
-    UNION ALL SELECT 'masking', count(*) FROM masking
+    UNION ALL SELECT 'entries', count(*) FROM entries
+    UNION ALL SELECT 'lifetime', count(*) FROM lifetime
     UNION ALL SELECT 'gauge', count(*) FROM gauge
     UNION ALL SELECT 'stream', count(*) FROM stored
 )
@@ -245,13 +247,13 @@ SELECT 'shortfall', NULL, (SELECT topic_set FROM heavy), count(*), sum(excess)::
 FROM shortfall
 UNION ALL
 SELECT 'pod', started, pod, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    CASE WHEN no_session_line THEN 'no session line in the log read: its start is before its first line of the day' END
+    CASE WHEN started IS NULL THEN 'no start line in the log read: it started before the read' END
 FROM served
 UNION ALL
 SELECT 'oldest_pod', min(s.started), arg_min(s.pod, s.started), NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    CASE WHEN min(s.started) >= any_value(window_end) - INTERVAL 30 DAY
-        THEN 'inside the 30 days the log keeps'
-        ELSE 'NOT inside the 30 days the log keeps'
+    CASE WHEN bool_and(s.started IS NOT NULL) AND min(s.started) >= any_value(window_end) - INTERVAL 30 DAY
+        THEN 'every pod started inside the 30 days the log keeps'
+        ELSE 'NOT every pod started inside the 30 days the log keeps'
     END
 FROM served s, window_bounds
 ORDER BY part, minute, pod;

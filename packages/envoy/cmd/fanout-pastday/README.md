@@ -51,23 +51,19 @@ The day's messages are deleted from the stream 72 hours after they were stored, 
 
 ```sh
 <bin>/fanout-pastday logs -project <project> -containers <namespace>/<container>,... -out <logs>
-<bin>/fanout-pastday logs -project <project> -containers <namespace>/<container>,... -count-hour 2026-12-23T12:00:00Z
-<bin>/fanout-pastday logs -project <project> -containers <namespace>/<container>,... -reads masking -out <logs>
 ```
 
 `-containers` names each listener workload that serves the shared session registry by its namespace and container, since a container elsewhere (a test's) writes the same lines.
-The read runs `gcloud logging read` on their standard error, one call for each `-split` (1 hour) of each read:
+The read runs `gcloud logging read` on their standard error, one call for each `-split` (1 hour) of each read, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z):
 
 - `subscribe`: `listener subscribe`, a registration answered 200 on its full path; an unchanged heartbeat writes its line at DEBUG, which the log does not keep;
 - `unsubscribe`: `listener unsubscribe`, a removal of the topics it names, of every topic where it names none;
 - `reaped`: `session reaper deleted the record of a session that reached the gone horizon with no clean stop`;
-- `masking`: every line, over the day alone (`-day-from`, `-day-to`), which shows the minutes a running pod wrote nothing.
+- `lifetime`: `session record lifetime resolved`, which a listener process writes at its start, so it dates each pod.
 
-The first three read from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z) and keep each entry's `timestamp`, `namespace`, `pod`, `container` and `session_id`, and the topics of a subscribe or unsubscribe line; `masking` keeps each entry's `timestamp` and `pod`.
-Each span goes to `<read>-<span start>.jsonl`.
+Each keeps an entry's `timestamp`, `namespace`, `pod` and `container`, the `session_id` of a session line, and the topics of a subscribe or unsubscribe line, in `<read>-<span start>.jsonl`.
 A span whose file exists is read already, so a read started again goes on from the first span it lacks; a failed call is made again after `-retry-pause`, doubled each time, up to `-attempts`.
 Cloud Logging answers at most 60 `entries.list` calls a minute for a project, each of at most 1,000 entries, so each call is held to `-page-pace` (1 second) for each 1,000 entries it read.
-`-count-hour` reads one hour of the masking read, prints its count and the day's estimate, and writes nothing.
 `-dry-run` prints each read's filter and first call and reads nothing.
 `-credential-file` sets the credential gcloud uses in place of its active account.
 
@@ -79,6 +75,16 @@ Cloud Logging answers at most 60 `entries.list` calls a minute for a project, ea
 
 The read asks Cloud Monitoring's `timeSeries.list` for the raw points of `prometheus.googleapis.com/<gauge>/gauge` for each of `-gauges` (`envoy_active_sessions`, `envoy_active_interests`) in `-namespaces`, from `-from` (2026-12-20T00:00:00Z) to `-to` (2026-12-24T00:00:00Z), with `gcloud auth print-access-token`'s token.
 It keeps each point's gauge, time, value, namespace and pod (the series' `pod` label, or its instance without the port), in `gauge-<gauge>-<day>.jsonl`; a file that exists is read already.
+
+## The entries read
+
+```sh
+<bin>/fanout-pastday entries -project <project> -namespaces <namespace>,... -containers <container>,... -out <gauge>
+```
+
+The mask needs the minutes each running pod wrote no line, and a read of every line is too large for `entries.list`.
+So this read asks `timeSeries.list` for Cloud Logging's own count, `logging.googleapis.com/log_entry_count`, of the `k8s_container` entries of `-containers` in `-namespaces`, summed over each minute (`ALIGN_SUM`) and over each pod's series (`REDUCE_SUM` by pod, namespace and container), over the day (`-from`, `-to`).
+It keeps each pod's lines in each minute, the 60 seconds that end at the point's end time, in `entries-<day>.jsonl`, beside the gauge files; a pod-minute with no point, or 0, is one in which that pod wrote no line.
 
 ## The queries
 

@@ -25,8 +25,9 @@ const usage = `usage: fanout-pastday <command> [flags]
 
 commands:
   stream   copy the stored messages of one day of the notification stream, keeping no body
-  logs     read the listener's subscribe, unsubscribe and reaper lines out of Cloud Logging
+  logs     read the listener's subscribe, unsubscribe, reaper and start lines out of Cloud Logging
   gauge    read each listener pod's live-session gauge out of Cloud Monitoring
+  entries  read each listener pod's lines a minute out of Cloud Monitoring, for the mask
   prepare  build each session's filter from its topics with the listener's code, and match it to the day's subjects
   query    run the past-day query files over the copies with DuckDB
 
@@ -43,6 +44,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runStream(ctx, args[1:], stderr)
 	case "logs":
 		return runLogs(ctx, args[1:], stderr)
+	case "entries":
+		return runEntries(ctx, args[1:], stderr)
 	case "gauge":
 		return runGauge(ctx, args[1:], stderr)
 	case "prepare":

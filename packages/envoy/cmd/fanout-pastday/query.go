@@ -93,11 +93,11 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 func (run queryRun) variables(empty string, stderr io.Writer) (map[string]string, error) {
 	inputs := []struct{ name, pattern string }{
 		{"stream", filepath.Join(run.stream, "stream-*.jsonl")},
-		{"masking", filepath.Join(run.logs, "masking-*.jsonl")},
+		{"entries", filepath.Join(run.gauge, "entries-*.jsonl")},
 		{"gauge", filepath.Join(run.gauge, "gauge-*.jsonl")},
 		{"candidacies", filepath.Join(run.prepared, "candidacies.jsonl")},
 		{"lines", filepath.Join(run.prepared, "lines.jsonl")},
-		{"pods", filepath.Join(run.prepared, "pods.jsonl")},
+		{"lifetime", filepath.Join(run.logs, "lifetime-*.jsonl")},
 		{"epochs", filepath.Join(run.prepared, "epochs.jsonl")},
 		{"subjects", filepath.Join(run.prepared, "subjects.jsonl")},
 		{"matches", filepath.Join(run.prepared, "matches.jsonl")},
