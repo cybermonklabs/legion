@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Project access reads by a limited member return only that member's and the owner's listed entries.
+  Groups, sign-in status and Slack channel details are not visible to limited members.
+time: 2026-12-22T21:06:21Z
+custom:
+    Issue: INFRA-7414
