@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"time"
@@ -48,7 +49,7 @@ func (r *flowLive) compareFlowReference(step string, flow *api.FlowAdmission, no
 		if reading.Delivered != len(wantDelivered) {
 			r.t.Fatalf("%s %s delivered: got %d, want %d (SQL run identities %v)", step, repo, reading.Delivered, len(wantDelivered), wantDelivered)
 		}
-		if (reading.Limit == nil) != (wantLimit == nil) || wantLimit != nil && *reading.Limit != *wantLimit {
+		if (reading.Limit == nil) != (wantLimit == nil) || wantLimit != nil && *reading.Limit != fmt.Sprint(*wantLimit) {
 			r.t.Fatalf("%s %s: got flow limit %v, want %v from SQL", step, repo, reading.Limit, wantLimit)
 		}
 		return

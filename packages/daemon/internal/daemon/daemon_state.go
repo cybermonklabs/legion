@@ -542,7 +542,7 @@ func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.F
 	}
 	for i := range snapshot.Readings {
 		reading := &snapshot.Readings[i]
-		reading.Holding = holds && len(reading.Reasons) == 0 && reading.Limit != nil && reading.InFlight >= *reading.Limit
+		reading.Holding = holds && len(reading.Reasons) == 0 && reading.AtLimit()
 		if at, ok := since[reading.Repo]; reading.Holding && ok {
 			reading.Since = &at
 		}

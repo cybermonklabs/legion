@@ -187,7 +187,7 @@ func printFlowLines(w io.Writer, flow *api.FlowAdmission) {
 			target = *reading.TargetHours + "h"
 		}
 		if reading.Limit != nil {
-			limit = strconv.Itoa(*reading.Limit)
+			limit = *reading.Limit
 		}
 		fmt.Fprintf(w, "flow %s: %d in flight, %d delivered in 24h, target %s, limit %s, ",
 			reading.Repo, reading.InFlight, reading.Delivered, target, limit)

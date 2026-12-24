@@ -370,7 +370,7 @@ func (r *flowLive) wantDelivered(step string, want ...int64) {
 		switch reading.Repo {
 		case liveRepo:
 			seenA = true
-			if reading.Limit == nil || *reading.Limit != wantLimit {
+			if reading.Limit == nil || *reading.Limit != fmt.Sprint(wantLimit) {
 				r.t.Fatalf("%s: flow limit for %s got %+v, want %d after verifying membership", step, liveRepo, reading, wantLimit)
 			}
 		case flowOtherRepo:

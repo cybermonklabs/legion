@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -44,9 +45,14 @@ type FlowReading struct {
 	Delivered   int        `json:"delivered"`
 	Reasons     []string   `json:"reasons"`
 	TargetHours *string    `json:"targetHours"`
-	Limit       *int       `json:"limit"`
+	Limit       *string    `json:"limit"`
 	Holding     bool       `json:"holding"`
 	Since       *time.Time `json:"since"`
+	limitCount  int
+}
+
+func (r FlowReading) AtLimit() bool {
+	return r.limitCount > 0 && r.InFlight >= r.limitCount
 }
 
 type FlowSnapshot struct {
@@ -62,8 +68,7 @@ func (s FlowSnapshot) Repository(repo string) string {
 	return repo
 }
 
-// FlowTargets places each configured target under the name the snapshot uses for its counts.
-func (s FlowSnapshot) FlowTargets(targets map[string]*big.Rat) map[string]*big.Rat {
+func (s FlowSnapshot) flowTargets(targets map[string]*big.Rat) map[string]*big.Rat {
 	if len(s.names) == 0 || len(targets) == 0 {
 		return targets
 	}
@@ -74,16 +79,21 @@ func (s FlowSnapshot) FlowTargets(targets map[string]*big.Rat) map[string]*big.R
 	return byCurrent
 }
 
-func (s FlowSnapshot) SetTargetHours(targets map[string]*big.Rat) {
-	targets = s.FlowTargets(targets)
+func (s FlowSnapshot) SetTargetHours(targets map[string]*big.Rat) map[string]*big.Rat {
+	targets = s.flowTargets(targets)
 	for i := range s.Readings {
 		r := &s.Readings[i]
 		if target := targets[strings.ToLower(r.Repo)]; target != nil {
 			digits, _ := target.FloatPrec()
 			r.TargetHours = new(target.FloatString(digits))
-			r.Limit = new(signals.FlowLimit(r.Delivered, target))
+			limit := signals.FlowLimit(r.Delivered, target)
+			r.Limit = new(limit.String())
+			if limit.IsInt64() && limit.Int64() <= math.MaxInt {
+				r.limitCount = int(limit.Int64())
+			}
 		}
 	}
+	return targets
 }
 
 // FlowReadingsTx uses one repository mapping for the run rows and the counts they explain.

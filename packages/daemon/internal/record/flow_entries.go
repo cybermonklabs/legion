@@ -21,7 +21,7 @@ type FlowEntry struct {
 	InFlight    int       `json:"inFlight"`
 	Delivered   int       `json:"delivered"`
 	TargetHours *string   `json:"targetHours"`
-	Limit       *int      `json:"limit"`
+	Limit       *string   `json:"limit"`
 	HoldsOn     bool      `json:"holdsOn"`
 	Known       bool      `json:"known"`
 	Reasons     []string  `json:"reasons"`

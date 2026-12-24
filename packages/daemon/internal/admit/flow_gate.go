@@ -2,7 +2,10 @@ package admit
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,7 +70,7 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 	if err != nil {
 		return nil, err
 	}
-	targets := snapshot.FlowTargets(a.flow.targets)
+	targets := snapshot.SetTargetHours(a.flow.targets)
 	var deadline time.Time
 	if a.flow.wake != nil {
 		for _, run := range snapshot.Runs {
@@ -82,7 +85,6 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 	}
 	gate := &flowPassGate{deadline: deadline, holds: holds, names: snapshot}
 	gate.readings = make(map[string]record.FlowReading, len(snapshot.Readings))
-	snapshot.SetTargetHours(a.flow.targets)
 	needsOpenings := false
 	for _, reading := range snapshot.Readings {
 		gate.readings[strings.ToLower(reading.Repo)] = reading
@@ -109,7 +111,7 @@ func (g *flowPassGate) hold(entry record.LineEntry, kind signals.PassKind) recor
 	if !g.holds || reading.Limit == nil || len(reading.Reasons) != 0 || !g.openings[entry.Issue.Key].Opens(entry.Issue, entry.Holds) {
 		return ""
 	}
-	if reading.InFlight >= *reading.Limit {
+	if reading.AtLimit() {
 		return record.PassedFlow
 	}
 	if kind == signals.PassTick {
@@ -225,6 +227,63 @@ func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
 	}
 	reading := g.readings[g.repository(issue.Repo)]
 	return g.holds && reading.Limit != nil && len(reading.Reasons) == 0 && g.openings[issue.Key].Opens(issue, false)
+}
+
+func (a *Admission) readRankedRestartOpenings(ctx context.Context, tx pgx.Tx, gate *flowPassGate, line []record.LineEntry) error {
+	if gate.openings != nil {
+		return nil
+	}
+	for _, entry := range line {
+		if entry.Kind == record.LineMemberRestart {
+			var err error
+			gate.openings, err = a.store.FlowOpeningsTx(ctx, tx, a.project)
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *flowPassGate) opensRankedRestart(entry record.LineEntry) bool {
+	return g != nil && entry.Kind == record.LineMemberRestart && g.openings[entry.Issue.Key].Opens(entry.Issue, entry.Holds)
+}
+
+func (a *operation) promoteFlowOpportunity(ctx context.Context, tx pgx.Tx, released []string, refusal *intake.Refusal) ([]string, error) {
+	if !record.TakeFlowOpportunity(ctx) || a.fact.pass != nil || refusal != nil {
+		return released, nil
+	}
+	_, more, err := a.promoteWritten(ctx, tx)
+	return append(released, more...), err
+}
+
+func (a *operation) wroteFlowEntries(ctx context.Context) bool {
+	return len(record.FlowEntriesWritten(ctx)) != 0
+}
+
+func (a *Admission) clearStaleFlowHolds(ctx context.Context, tx pgx.Tx, gate *flowPassGate) error {
+	return record.ClearFlowHoldsOutside(ctx, tx, a.project, slices.Collect(maps.Keys(gate.held)))
+}
+
+func (a *Admission) recordStartRefusal(ctx context.Context, tx pgx.Tx, gate passGate, held record.SlotHolders, issue record.Issue,
+	reason record.SlotPassedReason, now time.Time,
+) error {
+	switch reason {
+	case record.PassedFlow:
+		return a.recordFlowHold(ctx, tx, gate.flow, issue, now)
+	case record.PassedP0Bound:
+		a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
+			"other_holders", held.Capped, "cap", a.cap)
+	}
+	return nil
+}
+
+func (a *Admission) startRankedMember(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue,
+	issues []record.Issue, facts record.LineFacts, now time.Time,
+) error {
+	root, found := record.IssueInLineRead(issues, facts, issue.Tree)
+	if !found {
+		return fmt.Errorf("restart member %s: tree root %s is missing from the admission line's read", issue.Key, issue.Tree)
+	}
+	return a.startMidPhaseMembers(ctx, tx, root, []record.Issue{issue}, facts.OwedRows, false, now, memberReturnPolicy{gate: gate, ranked: true})
 }
 
 func (a *Admission) FlowPendingVersion() uint64 {

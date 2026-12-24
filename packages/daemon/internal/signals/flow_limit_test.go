@@ -1,7 +1,6 @@
 package signals
 
 import (
-	"math"
 	"math/big"
 	"testing"
 )
@@ -12,16 +11,16 @@ func TestFlowLimitRoundsDownWithFloorOne(t *testing.T) {
 		name      string
 		delivered int
 		target    string
-		want      int
+		want      string
 	}{
-		{"round down at a half", 47, "108", 211},
-		{"fractional target", 79, "85.5", 281},
-		{"six deliveries", 6, "85.5", 21},
-		{"one delivery", 1, "85.5", 3},
-		{"no deliveries", 0, "85.5", 1},
-		{"positive result below one", 1, "0.01", 1},
-		{"exact boundary", 3, "24.0", 3},
-		{"outside the range of int", 1, "1e30", math.MaxInt},
+		{"round down at a half", 47, "108", "211"},
+		{"fractional target", 79, "85.5", "281"},
+		{"six deliveries", 6, "85.5", "21"},
+		{"one delivery", 1, "85.5", "3"},
+		{"no deliveries", 0, "85.5", "1"},
+		{"positive result below one", 1, "0.01", "1"},
+		{"exact boundary", 3, "24.0", "3"},
+		{"outside the range of int", 1, "1e30", "41666666666666666666666666666"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -29,8 +28,8 @@ func TestFlowLimitRoundsDownWithFloorOne(t *testing.T) {
 			if !ok {
 				t.Fatalf("invalid test target %q", tc.target)
 			}
-			if got := FlowLimit(tc.delivered, target); got != tc.want {
-				t.Errorf("flow limit with %d delivered and T=%s: got %d, want %d", tc.delivered, tc.target, got, tc.want)
+			if got := FlowLimit(tc.delivered, target).String(); got != tc.want {
+				t.Errorf("flow limit with %d delivered and T=%s: got %s, want %s", tc.delivered, tc.target, got, tc.want)
 			}
 		})
 	}

@@ -805,6 +805,8 @@ const legionP0Bound = z.object({
     .optional(),
 });
 
+const legionFlowLimit = z.string().regex(/^[1-9][0-9]*$/).nullable();
+
 const legionFlowEntry = z.object({
   id: z.number().int().positive(),
   at: timestamp,
@@ -815,7 +817,7 @@ const legionFlowEntry = z.object({
   inFlight: z.number().int().nonnegative(),
   delivered: z.number().int().nonnegative(),
   targetHours: nonEmptyString.nullable(),
-  limit: z.number().int().positive().nullable(),
+  limit: legionFlowLimit,
   holdsOn: z.boolean(),
   known: z.boolean(),
   reasons: z.array(nonEmptyString),
@@ -838,7 +840,7 @@ const legionAdmission = z.object({
           delivered: z.number().int().nonnegative(),
           reasons: z.array(nonEmptyString),
           targetHours: nonEmptyString.nullable().optional(),
-          limit: z.number().int().positive().nullable().optional(),
+          limit: legionFlowLimit.optional(),
           holding: z.boolean().optional(),
           since: timestamp.nullable().optional(),
         })

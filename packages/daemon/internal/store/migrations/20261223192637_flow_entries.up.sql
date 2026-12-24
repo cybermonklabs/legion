@@ -15,7 +15,7 @@ create table admission_flow_entries (
   in_flight int not null check (in_flight >= 0),
   delivered int not null check (delivered >= 0),
   target_hours text,
-  flow_limit bigint check (flow_limit > 0),
+  flow_limit text check (flow_limit ~ '^[1-9][0-9]*$'),
   holds_on boolean not null,
   known boolean not null,
   reasons text[] not null,

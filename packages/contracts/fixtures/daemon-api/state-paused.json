@@ -33,7 +33,7 @@
             "repository-change-pending"
           ],
           "targetHours": "85.5",
-          "limit": 3,
+          "limit": "3",
           "holding": false,
           "since": null
         },
@@ -99,7 +99,7 @@
           "inFlight": 0,
           "delivered": 0,
           "targetHours": "85.5",
-          "limit": 1,
+          "limit": "1",
           "holdsOn": true,
           "known": false,
           "reasons": [

@@ -105,7 +105,7 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 	t.Parallel()
 	var state State
 	if err := json.Unmarshal([]byte(`{"admission":{"flow":{
-		"repositories":[{"repo":"acme/widgets","inFlight":1,"delivered":1,"reasons":["repository-unread"],"targetHours":"85.5","limit":3}],
+		"repositories":[{"repo":"acme/widgets","inFlight":1,"delivered":1,"reasons":["repository-unread"],"targetHours":"85.5","limit":"3"}],
 		"runs":[{"id":73,"issue":"LEGION-11","repo":"acme/widgets","admittedAt":"2026-12-23T06:38:23Z",
 		"endedAt":null,"deliveredAt":"2026-12-23T06:38:23Z","deliveryRepo":"acme/widgets"}]
 	}}}`), &state); err != nil {

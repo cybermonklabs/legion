@@ -19,7 +19,7 @@ type flowEntryProof struct {
 	Issue     string
 	InFlight  int
 	Delivered int
-	Limit     int
+	Limit     string
 }
 
 func TestFlowPublishedEntryKeepsTheDecisionsValues(t *testing.T) {
@@ -62,7 +62,7 @@ func TestFlowPublishedEntryKeepsTheDecisionsValues(t *testing.T) {
 	})
 	r.drain(t)
 	entries := publishedFlowEntries(t, r)
-	want := flowEntryProof{Kind: "hold", Issue: waiter, InFlight: 281, Delivered: 79, Limit: 281}
+	want := flowEntryProof{Kind: "hold", Issue: waiter, InFlight: 281, Delivered: 79, Limit: "281"}
 	if len(entries) != 1 || entries[0] != want {
 		t.Fatalf("published hold: got %+v, want %+v", entries, want)
 	}
@@ -78,7 +78,7 @@ func TestFlowPublishedEntryKeepsTheDecisionsValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	flow := state.Admission.Flow
-	if len(flow.Repositories) != 1 || flow.Repositories[0].InFlight != 280 || flow.Repositories[0].Limit == nil || *flow.Repositories[0].Limit != 284 {
+	if len(flow.Repositories) != 1 || flow.Repositories[0].InFlight != 280 || flow.Repositories[0].Limit == nil || *flow.Repositories[0].Limit != "284" {
 		t.Fatalf("current flow reading: got %+v, want in flight 280 and limit 284", flow.Repositories)
 	}
 	if len(flow.Entries) != 1 || flow.Entries[0] != want {

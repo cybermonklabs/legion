@@ -72,7 +72,7 @@ The periodic tick does not start a new run in a repository where the flow limit 
 - `holds` is the project's switch.
 
 - `repositories` gives `repo`, `inFlight`, `delivered`, `targetHours`, `limit`, `holding`, `since`, and `reasons`.
-  `targetHours` is an exact decimal string.
+  `targetHours` is an exact decimal string. `limit` is an exact integer string, with no upper bound.
   A null target and limit mean no target is configured for that repository.
   `holding` is the current flow decision.
   `since` is the first recorded hold in the current series of holds, or null if a pass has not recorded one.
@@ -87,6 +87,7 @@ The periodic tick does not start a new run in a repository where the flow limit 
   Each entry has its own `id`, the time (`at`), its `kind`, the `issue`, and the `repo`.
   A hold has a null `runId`, because the run has not started.
   The entry's counts, `targetHours`, `limit`, `holdsOn`, `known`, `reasons`, and `force` describe the decision, not the repository's current reading.
+  The entry also gives its `limit` as an exact integer string, or null if no target was configured.
   The daemon also logs these values as `admit: flow start` or `admit: flow hold`.
   Incremental admission events include the entries written since the previous published state.
 

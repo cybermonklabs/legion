@@ -182,14 +182,11 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.TakeFlowOpportunity(ctx) && op.fact.pass == nil && refusal == nil {
-		_, more, err := op.promoteWritten(ctx, tx)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		released = append(released, more...)
+	released, err = op.promoteFlowOpportunity(ctx, tx, released, refusal)
+	if err != nil {
+		return intake.Result{}, err
 	}
-	block := op.last != nil || len(record.FlowEntriesWritten(ctx)) != 0
+	block := op.last != nil || op.wroteFlowEntries(ctx)
 	switch fact.(type) {
 	case intake.ControllerTick, intake.LingerDeadline:
 		block = true
@@ -2011,7 +2008,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	a.reportFlowWake(ctx, gate.flow)
 	defer func() {
 		if err == nil {
-			err = record.ClearFlowHoldsOutside(ctx, tx, a.project, slices.Collect(maps.Keys(gate.flow.held)))
+			err = a.clearStaleFlowHolds(ctx, tx, gate.flow)
 		}
 	}()
 	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys, gate.flow)
@@ -2089,14 +2086,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			takes := slotFor(candidate, facts)
 			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
-				if reason == record.PassedFlow {
-					if err := a.recordFlowHold(ctx, tx, gate.flow, issue, now); err != nil {
-						return admitted, released, err
-					}
-				}
-				if reason == record.PassedP0Bound {
-					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
-						"other_holders", held.Capped, "cap", a.cap)
+				if err := a.recordStartRefusal(ctx, tx, gate, held, issue, reason, now); err != nil {
+					return admitted, released, err
 				}
 				moves.pass(candidate, place, reason)
 				continue
@@ -2214,12 +2205,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineMemberRestart:
-				root, found := record.IssueInLineRead(issues, facts, issue.Tree)
-				if !found {
-					return admitted, released, fmt.Errorf("restart member %s: tree root %s is missing from the admission line's read", issue.Key, issue.Tree)
-				}
-				if err := a.startMidPhaseMembers(ctx, tx, root, []record.Issue{issue}, facts.OwedRows, false, now,
-					memberReturnPolicy{gate: gate.flow, ranked: true}); err != nil {
+				if err := a.startRankedMember(ctx, tx, gate.flow, issue, issues, facts, now); err != nil {
 					return admitted, released, err
 				}
 			case record.LineFirstPhase:
