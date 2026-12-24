@@ -367,13 +367,10 @@ requires an approving review the merger waits and tells the architect which revi
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
 at its handoff in each round, and before each completion, its retro's included, answers and resolves each bot
 review thread still open, naming each one it declined to the architect. With no acceptance step,
-the last step passing starts the merger and the retro together, and the retro reports a requirement
-it finds unmet as a defect to the architect of the tree's root; a parent that gets there while
-something holds its acceptance is held before its merge and its retro, and its architect is told
-what holds it: an issue beneath it still in the workflow and not in `verifying`, a root of another
-tree whose design rests on its approval and is still in the workflow, or an open Dispatch child of
-it, one never released included. Legion starts the two together by itself once none of them holds
-it.
+the last step passing starts the merger and the retro together. The default integration task
+waits at that boundary if it still needs an open child's work. A child that is not a dependency
+does not delay another task. The retro reports an unmet requirement as a defect to the architect
+of the tree's root.
 `dispatch steps --issue <KEY>` prints each run of each step of an issue.
 
 ## Admission and the `legion` label
@@ -609,12 +606,8 @@ the controller answers it on its ask from the issue's record, or says that setti
 `todo` brings the architect back to answer. A reply an agent session writes on such an ask is no
 decision: it stays on the ask for the person who asked, and nothing wakes.
 
-A held root is not a parked one. Its work stopped because a worker's budget ran out
-([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
-hold: the issue returns to the phase it was held from and that phase's worker starts again, with
-no new run of the tree. A root you parked before it closed runs again when you set it to `todo`:
-where its record shows that its work merged, that is one next change of it ([the close](#the-close));
-where its record shows no merge, it is a new run of its tree.
+An agent failure does not park its issue. The workflow can restart the agent at its current step;
+see [Supervision](#supervision) for the restart limit and how to request a retry.
 
 ## The design gate
 
@@ -662,7 +655,8 @@ Its architect then registers the step on your approval of the ancestor's version
 Where that version still waits for your approval, the step opens when you approve it.
 With a Dispatch that sends a digest verdict, such a step follows Dispatch's verdict on the ancestor's spec, not on the root's own: it closes when Dispatch reports your approval of the ancestor's spec no longer standing for that spec's latest version.
 `legion state` shows such a step as `open_on_basis` or `pending_on_basis` ([Troubleshooting](/legion/legion/troubleshooting/#a-tree-waits-on-a-person)).
-The ancestor's own acceptance, and its root's close, wait until each root that rests on its approval is done or out of the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`) and until no Dispatch child of it is open (`SIGNOFF_CHILD_OPEN`), and the ancestor's architect is told when a root starts or stops resting on it (`resting-root`).
+Registering a design gate on another root's approval does not block that root's acceptance or
+close. A parent still cannot close while an included child remains open.
 
 ## Handoffs on the Dispatch issue
 
@@ -879,12 +873,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   writes the new plan with them.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a
+  or any other of the 44 moves a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
   beside the round count.
   A step of a role the issue's plan defines moves back from `step`, the phase it
   runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
   back to another is `step-step`.
+  A failed step with no implementation step before it runs again at its own place, and counts that
+  return as the pair of its phase with itself: `testing-testing`, `reviewing-reviewing`, `step-step`,
+  and `implementing-implementing` for an implementation step a failed attestation sends back to
+  itself. The `work_back` hook counts these returns as it counts every other.
   A move made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn raises no pair; a move at a head that only conflicts
   with its base raises its pair as any other.
@@ -1228,7 +1226,7 @@ Older rows and report facts have an unknown prefix, 0, and keep their unfenced t
 
 Pending and failed assessments preserve the change's unfinished work, including a planner at work or a wait for an open child.
 If the checking claim later takes a phase task, that task owns its failure; a remembered assessment does not.
-An assessment wake cannot retry a failed or held phase worker.
+An assessment wake cannot retry a failed phase worker.
 
 A final pending report closes the assessment as `not_run`, which also proves no recovery.
 A later recorded result can request another look of that assessment without ending the change first.
@@ -1265,8 +1263,8 @@ to take the running issues' links), the child stays held and the set-back says w
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
-A root held before any of its work ran — its task stopped, or its claim failed, before any worker
-of it began a turn — closes by its architect's `close_root`, as a root that started no phase does:
+A root held before any of its work ran — its task stopped before any worker of it began a turn —
+closes by its architect's `close_root`, as a root that started no phase does:
 no claim of the root but its architect's ever began a turn, no branch of its plan holds a commit
 its default branch lacks, and no pull request of it is open. Every other held root ends through
 its workflow or a person.
@@ -1535,19 +1533,11 @@ The daemon says why the claim failed rather than leaving that in its log alone. 
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
 was stale, its prompt retirements ran out, or a provider error ended its turn — with the sentence
 written beside that word, the moment, and the four counts against the limits above. The
-architect that owns the issue reads it on the claim, the controller reads it with the limits
-beside it, and the notice of the hold carries it as well, so the first reader of a hold already
-knows what ran out. The held issue names the phase the hold took it out of.
+architect that owns the issue reads it on the claim, and the controller reads it with the limits
+beside it.
 
-Four moves release a held issue. The architect's own retry puts it back in that phase. Setting a
-held root to `todo` releases the hold the same way, whether you move it in the Dispatch
-dashboard, the controller sets it, or an operator runs `legion issue status`: the issue returns to
-that phase and its worker starts again at the same generation, in the same pod and at the same place
-in the admission line. Where the pull request's head is red, the issue goes on to implementing
-instead, and a held review whose round is already decided goes where that decision sends it; the
-board then shows the phase the issue ends in. Starting the worker's claim in a fresh session
-does the same at the cost of that session. A restart, the root set to `backlog` and then to
-`todo` by a person or an operator, runs the whole tree over as a new generation where its work never
+A restart, the root set to `backlog` and then to `todo` by a person or an operator, runs the whole
+tree over as a new generation where its work never
 merged, which is the move for a tree that must start from its architect. Where its work merged, the
 same pair starts one next change of the root ([the close](#the-close)).
 

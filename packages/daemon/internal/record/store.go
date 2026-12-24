@@ -388,7 +388,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	}
 	issue.Generation = uint64(generation)
 	issue.ObservedStepRole = claim.Role(observedStepRole)
-	if standsAtStep(PlacedAt(issue)) {
+	if standsAtStep(StandsAt(issue)) {
 		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)

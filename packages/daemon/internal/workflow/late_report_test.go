@@ -123,31 +123,6 @@ func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T
 		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "late", reportOf(claim.RoleTester, tester, "test-1")), "HANDOFF_NOT_CURRENT_PHASE", held, "test-1", before)
 	})
 
-	t.Run("a failed step with no step to return to held the task", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
-			t.Fatalf("store the implementer step's type as review: %v", err)
-		}
-		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-		reviewRequestsChanges(t, pool, engine, root.Key)
-		if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
-		}
-		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
-
-		result := complete(t, pool, engine, "late", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-
-		assertLateReport(t, pool, engine, claim.RoleReviewer, result, "HANDOFF_NOT_CURRENT_PHASE",
-			"the reviewer does not run phase held of LEGION-208; this completion changed nothing",
-			"review-1", before)
-	})
-
 	t.Run("a task whose issue left the workflow is not current, and another run is stale", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -384,7 +385,7 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 					}
 				}
 				if tc == "a held task" {
-					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
+					if err := recordtest.SeedHeldTask(ctx, tx, task, record.HoldEscalated); err != nil {
 						t.Fatal(err)
 					}
 				}

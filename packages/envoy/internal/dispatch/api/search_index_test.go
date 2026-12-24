@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // A meaning transaction must override an inherited generic-plan policy even after a
@@ -206,12 +207,17 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				  where c.issue_key = 'CACHE-1'
 				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
 		} {
-			tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
-			if err != nil {
+			if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+				tag, err := tx.Exec(ctx, step.sql, step.args...)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != step.want {
+					return fmt.Errorf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+				}
+				return nil
+			}); err != nil {
 				t.Fatal(err)
-			}
-			if tag.RowsAffected() != step.want {
-				t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
 			}
 		}
 		setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
@@ -304,7 +310,7 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 		t.Fatalf("begin the build of the HNSW indexes: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0"} {
+	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0", "set local statement_timeout = 0"} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -579,7 +585,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "Another project's message."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(context.Background(), "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 	const walk = "CTE meaning_message_walk"
