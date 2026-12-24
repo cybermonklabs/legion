@@ -381,13 +381,12 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 	item := contracts.Envelope{EventID: "evt-clock-options", Topic: "notifications.role.clock-options"}
 	for _, row := range []struct {
 		name    string
-		bounds  int
 		publish func(client *Client) error
 	}{
-		{name: "PublishCoreContext", bounds: 1, publish: func(client *Client) error {
+		{name: "PublishCoreContext", publish: func(client *Client) error {
 			return client.PublishCoreContext(context.Background(), item.Topic, item)
 		}},
-		{name: "PublishReportingDuplicate", bounds: 2, publish: func(client *Client) error {
+		{name: "PublishReportingDuplicate", publish: func(client *Client) error {
 			_, err := client.PublishReportingDuplicate(item)
 			return err
 		}},
@@ -403,7 +402,10 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
 			end := start.Add(publishBound)
-			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
+			// PublishReportingDuplicate's bound and the core publish's own bound under it are due
+			// together, and the fake arms no timer for a deadline that shares its parent's Done and is
+			// due with it, so each row arms one timer at the bound.
+			fake.AwaitArmedAt(t, "the publish's bound", end)
 			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
 			if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) {

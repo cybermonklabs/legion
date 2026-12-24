@@ -87,7 +87,9 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	published := make(chan error, 1)
 	go func() { published <- client.Publish(item) }()
 	deadline := start.Add(bus.PublishBound)
-	clock.AwaitArmedCountAt(t, "the publish's bounds", deadline, 2)
+	// The publish's own bound shares the Done of the bound Publish gives it and is due with it, and
+	// the fake arms no timer for such a deadline, so one timer stands for both.
+	clock.AwaitArmedAt(t, "the publish's bound", deadline)
 	clock.Set(deadline)
 	if err := testwait.Receive(t, "the publish while the server was away to end at its bound", published); err == nil {
 		t.Fatal("a core publish while the server was away reported success")

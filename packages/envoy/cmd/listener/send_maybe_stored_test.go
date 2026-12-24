@@ -97,9 +97,10 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
-			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
-			if len(armed) != 2 || !armed[0].Equal(deadline) || !armed[1].After(deadline) {
-				t.Fatalf("armed deadlines = %v, want the route deadline %v followed by the publish acknowledgement bound", armed, deadline)
+			// The publish acknowledgement bound shares the route budget's Done and is due after it, and
+			// the fake arms no timer for such a deadline, so the route budget is the one deadline armed.
+			if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
+				t.Fatalf("armed deadlines = %v, want the route deadline %v alone", armed, deadline)
 			}
 			fake.Set(deadline)
 		})

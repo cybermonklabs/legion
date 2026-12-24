@@ -54,9 +54,11 @@ func finishUnansweredPublish(t *testing.T, fake *clocktest.Fake, started time.Ti
 		t.Fatalf("the stamp ends at %s, want it to leave time to publish before %s", stampEnd, budgetEnd)
 	}
 	fake.Set(stampEnd)
-	armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound", 2)
-	if len(armed) != 2 || !armed[0].Equal(budgetEnd) || !armed[1].After(budgetEnd) {
-		t.Fatalf("armed deadlines = %v, want route budget %s followed by the publish acknowledgement bound", armed, budgetEnd)
+	// The publish acknowledgement bound shares the route budget's Done and is due after it, and the
+	// fake arms no timer for such a deadline, so the route budget is the one deadline left armed.
+	armed := fake.AwaitArmed(t, "the route budget", 1)
+	if len(armed) != 1 || !armed[0].Equal(budgetEnd) {
+		t.Fatalf("armed deadlines = %v, want the route budget %s alone", armed, budgetEnd)
 	}
 	fake.Set(budgetEnd)
 }

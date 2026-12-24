@@ -238,7 +238,9 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			}()
 
 			deadline := start.Add(bus.PublishBound)
-			clock.AwaitArmedCountAt(t, "the publish's bounds", deadline, 2)
+			// The publish's own bound shares the Done of the bound Publish gives it and is due with
+			// it, and the fake arms no timer for such a deadline, so one timer stands for both.
+			clock.AwaitArmedAt(t, "the publish's bound", deadline)
 			for wait := bus.ConnectRetryWait; wait < bus.PublishBound; wait += bus.ConnectRetryWait {
 				at := dialStart.Add(wait)
 				dialClock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s past the dial clock's moment once NATS was gone", wait), at)
