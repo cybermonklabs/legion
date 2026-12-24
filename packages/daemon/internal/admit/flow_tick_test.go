@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -48,4 +49,41 @@ func TestFlowPassReportsNextDeliveryExpiry(t *testing.T) {
 	if got := testwait.Receive(t, "the committed pass after the delivery ages out", reports); !got.IsZero() {
 		t.Fatalf("after age-out: got deadline %s, want none", got)
 	}
+}
+
+func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
+	t.Parallel()
+	const waiter = "ACME-200"
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	clock := clocktest.New(fixedNow)
+	a.UseClock(clock.Now)
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 3, 3)
+	if _, err := db.Exec(t.Context(), `update flow_runs set ended_at=$2, ended_by='done' where project=$1 and issue in ('FLOW-2','FLOW-3')`,
+		acmeProject, fixedNow.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `update flow_runs set delivered_at=$2 where project=$1 and issue='FLOW-1'`,
+		acmeProject, fixedNow.Add(-23*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	flowQueue(t, db, acmeProject, waiter, flowRepoA, "A")
+	reports := make(chan time.Time, 1)
+	a.UseFlowWake(func(_ uint64, due time.Time) {
+		select {
+		case reports <- due:
+		default:
+		}
+	})
+	tickThrough(t, db, a, "tick")
+	if got := flowStarts(t, db, waiter); len(got) != 0 {
+		t.Fatalf("tick with room under the flow limit: got starts %v, want none", got)
+	}
+	due := testwait.Receive(t, "the wake armed by the committed tick", reports)
+	if want := fixedNow.Add(time.Hour); !due.Equal(want) {
+		t.Fatalf("armed wake: got %s, want %s, when the oldest delivery turns 24 hours old", due, want)
+	}
+	clock.Set(due)
+	flowFactCommitsStart(t, db, a, intake.FlowDeadline{At: due}, waiter)
 }

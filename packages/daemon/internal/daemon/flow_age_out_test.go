@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
+func TestFlowAgeOutTimerArmsAtTheDeliveryDeadline(t *testing.T) {
 	t.Parallel()
 	const project, key = "FP", "FP-1"
 	cfg := workflowConfig(t, workflowNATS(t))
