@@ -1,30 +1,31 @@
 // -*- mode: Bluespec; -*-
-/// INFRA-3570's engine design: one issue whose plan is A and B (implement, in parallel), J (join,
-/// needs A and B), T and R (test and review, each needs J), and M (merge, needs T and R). The
-/// daemon owns task status and its agents; agents report to Dispatch; the daemon reads the current
-/// plan and reports from Dispatch and starts the agents that should exist. README.md names each
-/// rule (R1-R7), fault and property (P1-P4). RULES holds the rules in force: a mutant leaves one out.
+/// INFRA-3570's engine design: issue I, whose plan is A and B (implement, in parallel), J (join,
+/// needs A and B), T and R (test and review, each needs J), and M (merge, needs T and R); and issue
+/// X, whose plan is Y and its merge MX. A in I waits for task Y or for the whole issue X. The daemon
+/// owns task status and its agents; agents report to Dispatch; the daemon reads the current plans
+/// and reports from Dispatch and starts the agents that should exist. README.md names each rule,
+/// fault and property. RULES holds the rules in force: a mutant leaves one out.
 module task_graph {
   const RULES: Set[str]
   const MAX_FAULTS: int
 
   def on(rule: str): bool = RULES.contains(rule)
 
-  pure val TASK_LIST = ["A", "B", "J", "T", "R", "M"]
-  pure val ALL_TASKS = Set("A", "B", "J", "T", "R", "M")
+  pure val TASK_LIST = ["Y", "MX", "A", "B", "J", "T", "R", "M"]
+  pure val ALL_TASKS = Set("Y", "MX", "A", "B", "J", "T", "R", "M")
   pure val IMPLS = Set("A", "B")
   pure val CHECKS = Set("T", "R")
   pure val NO_TASKS: Set[str] = Set()
+  /// The issues, each named by itself in a need, and the merge task that finishes each.
+  pure val ISSUES = Set("I", "X")
+  pure def mergeOf(i: str): str = if (i == "I") "M" else "MX"
+  pure def issueOf(t: str): str = if (t == "Y" or t == "MX") "X" else "I"
 
-  /// Plan version 1, and the two edits of the fault "a plan edit removes a waiting task" (R).
-  pure val PLAN1: str -> Set[str] = Map("A" -> NO_TASKS, "B" -> NO_TASKS, "J" -> Set("A", "B"),
-    "T" -> Set("J"), "R" -> Set("J"), "M" -> Set("T", "R"))
-  /// Version 2 states its own needs: M needs T alone.
-  pure val PLAN2: str -> Set[str] = Map("A" -> NO_TASKS, "B" -> NO_TASKS, "J" -> Set("A", "B"),
-    "T" -> Set("J"), "M" -> Set("T"))
-  /// An invalid version 2: M still needs R, which is no task of the plan.
-  pure val PLAN_BAD: str -> Set[str] = Map("A" -> NO_TASKS, "B" -> NO_TASKS, "J" -> Set("A", "B"),
-    "T" -> Set("J"), "M" -> Set("T", "R"))
+  /// Version 1 of both plans, in one map from task to needs. ref is what A waits for: the task "Y"
+  /// or the issue "X".
+  pure def plan1(ref: str): str -> Set[str] = Map("Y" -> NO_TASKS, "MX" -> Set("Y"),
+    "A" -> Set(ref), "B" -> NO_TASKS, "J" -> Set("A", "B"), "T" -> Set("J"), "R" -> Set("J"),
+    "M" -> Set("T", "R"))
 
   type Key = (str, int)
   /// R1: a report names its task and round.
@@ -33,7 +34,7 @@ module task_graph {
 
   type State = {
     // Dispatch
-    needs: str -> Set[str],        // the current plan version: its tasks and their needs
+    needs: str -> Set[str],        // the current plan versions of I and X: their tasks and needs
     version: int,
     reports: Set[Report],          // the reports Dispatch keeps readable
     voided: Set[Key],              // passes Dispatch says no longer count (R4)
@@ -52,7 +53,8 @@ module task_graph {
     began: Key -> (str -> int),    // the true upstream rounds at each start
     sent: Set[Report],             // every report any agent sent
     accepted: Set[Report],         // reports Dispatch accepted for a current round of a planned task
-    merged: bool,
+    merged: bool,                  // I merged
+    notices: Set[(str, str)],      // (waiting task, removed task) its architect was told of (R5)
     mergeOk: bool,                 // at the merge, R6 held in its true sense
     faults: int,
   }
@@ -62,11 +64,12 @@ module task_graph {
   pure def getOr(m: a -> b, k: a, d: b): b = if (m.keys().contains(k)) m.get(k) else d
   pure def inPlan(st: State, t: str): bool = st.needs.keys().contains(t)
   pure def needsOf(st: State, t: str): Set[str] = getOr(st.needs, t, NO_TASKS)
-  /// The tasks upstream of t, to depth 3 (M -> T,R -> J -> A,B).
+  /// What t waits on, to depth 4 (M -> T,R -> J -> A,B -> Y or X).
   pure def ups(st: State, t: str): Set[str] = {
     val n1 = needsOf(st, t)
     val n2 = n1.union(n1.map(u => needsOf(st, u)).flatten())
-    n2.union(n2.map(u => needsOf(st, u)).flatten())
+    val n3 = n2.union(n2.map(u => needsOf(st, u)).flatten())
+    n3.union(n3.map(u => needsOf(st, u)).flatten())
   }
   pure def rnd(st: State, t: str): int = getOr(st.round, t, 0)
   pure def cur(st: State, t: str): Key = (t, rnd(st, t))
@@ -95,11 +98,16 @@ module task_graph {
     st.saved.keys().contains(cur(st, t)) and
     ups(st, t).exists(u => getOr(st.saved.get(cur(st, t)), u, -1) != rnd(st, u))
   def doneD(st: State, t: str): bool = passedD(st, t) and not(staleD(st, t))
-  /// R5: every need must name a task of the plan. R6: M starts only on fresh passes of T and R
-  /// (each began on the current rounds upstream); without R6 a pass of the latest round suffices.
+  /// An issue is done when its merge task merged.
+  def issueDone(st: State, i: str): bool = if (i == "I") st.merged else passedD(st, "MX")
+  /// A need is met by a done task of a plan or a done issue; a need on a task another issue's plan
+  /// dropped waits (TOLD).
+  /// R6: M starts only on fresh passes of T and R (each began on the current rounds upstream);
+  /// without R6 a pass of the latest round suffices.
   def readyD(st: State, t: str): bool =
-    needsOf(st, t).forall(n => inPlan(st, n) and
-      (if (not(on("R6")) and t == "M") passedD(st, n) else doneD(st, n)))
+    needsOf(st, t).forall(n =>
+      if (ISSUES.contains(n)) issueDone(st, n)
+      else inPlan(st, n) and (if (not(on("R6")) and t == "M") passedD(st, n) else doneD(st, n)))
 
   // ---- truth ----
 
@@ -112,7 +120,7 @@ module task_graph {
   /// R6 in its true sense: every task M needs, directly or not, passed its current round, which
   /// began after the current rounds upstream ended.
   pure def mergeIsSound(st: State): bool =
-    st.needs.keys().exclude(Set("M")).forall(t => truePass(st, t) and trueFresh(st, t))
+    ups(st, "M").filter(t => inPlan(st, t)).forall(t => truePass(st, t) and trueFresh(st, t))
 
   /// Dispatch stores a report. Without R1 it keeps one per task, the latest.
   def store(rs: Set[Report], r: Report): Set[Report] =
@@ -144,7 +152,7 @@ module task_graph {
   // ---- the daemon's and agents' own steps (no fault) ----
 
   type Move = { kind: str, task: str }
-  pure val KINDS = Set("boot", "read", "settle", "save", "saveAfter", "launch", "pass", "advance")
+  pure val KINDS = Set("boot", "read", "settle", "save", "saveAfter", "launch", "pass", "advance", "architect")
 
   def startable(st: State, t: str): bool =
     st.up and inPlan(st, t) and not(t == "M" and st.merged) and readyD(st, t) and
@@ -161,8 +169,10 @@ module task_graph {
     if (mv.kind == "boot") not(st.up) and t == "A"
     else if (mv.kind == "read") st.up and t == "A" and fresh(st) != Set()
     else if (mv.kind == "settle")
-      st.up and CHECKS.contains(t) and inPlan(st, t) and failsOf(st, t) != Set() and
-      not(st.settled.contains(cur(st, t)))
+      st.up and CHECKS.contains(t) and inPlan(st, t) and not(st.settled.contains(cur(st, t))) and
+      (if (on("R3")) roundChecks(st).forall(c => reported(st, c)) and
+                     roundChecks(st).exists(c => failsOf(st, c) != Set())
+       else failsOf(st, t) != Set())
     else if (mv.kind == "save") startable(st, t)
     else if (mv.kind == "saveAfter") st.up and not(on("R2")) and st.inflight.contains(cur(st, t))
     else if (mv.kind == "launch")
@@ -173,28 +183,45 @@ module task_graph {
     else if (mv.kind == "advance")
       st.up and inPlan(st, t) and not(t == "M" and st.merged) and reported(st, t) and
       (staleD(st, t) or (on("R4") and voidedNow(st, t)))
+    // R5: an architect told of a removed task its tasks wait for writes a new version without that wait.
+    else if (mv.kind == "architect") t == "A" and st.notices != Set()
     else false
   }
 
-  /// R3: the first failure of a check round that names a task reopens it at once; a later failure
-  /// of the same T/R round naming the same task goes to that task's reopened round and does not
-  /// reopen it again. Without R3 every failure reopens what it names.
+  /// The checks of the current plan: T, and R unless an edit removed it.
+  pure def roundChecks(st: State): Set[str] = CHECKS.filter(c => inPlan(st, c))
+
+  /// R3: when T or R fails, the daemon waits for the other's report on the same work, then reopens
+  /// each task the failures name once and gives its new round both reports. Without R3 the first
+  /// failure reopens what it names at once, and a later failure of the same round naming the same
+  /// task goes to that task's reopened round without reopening it again.
   /// R7: a dependent already started when its input reopens keeps running; it runs again later
   /// because its saved start no longer matches the upstream rounds. Without R7 the daemon tells it
   /// of the new round by moving its saved start onto the new rounds.
   def settle(st: State, c: str): State = {
-    val fs = failsOf(st, c)
-    val base = getOr(st.saved, cur(st, c), Map())
-    val named = fs.map(f => f.names).flatten()
-    val reopen = named.filter(x => not(on("R3")) or rnd(st, x) == getOr(base, x, -1))
-    val told = named.exclude(reopen)
-    val round2 = reopen.fold(st.round, (m, x) => m.set(x, m.get(x) + 1))
-    val briefs1 = reopen.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), fs))
-    val briefs2 = told.fold(briefs1, (m, x) => {
-      val k = (x, getOr(base, x, -1) + 1)
-      m.put(k, getOr(m, k, Set()).union(fs))
-    })
-    val st1 = { ...st, round: round2, briefs: briefs2, settled: st.settled.union(Set(cur(st, c))) }
+    val st1 = if (on("R3")) {
+      val cs = roundChecks(st)
+      val rs = cs.map(x => seen(st, x)).flatten()
+      val named = rs.filter(r => not(r.pass)).map(f => f.names).flatten()
+      { ...st,
+        round: named.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
+        briefs: named.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), rs)),
+        settled: st.settled.union(cs.map(x => cur(st, x))) }
+    } else {
+      val fs = failsOf(st, c)
+      val base = getOr(st.saved, cur(st, c), Map())
+      val named = fs.map(f => f.names).flatten()
+      val reopen = named.filter(x => rnd(st, x) == getOr(base, x, -1))
+      val told = named.exclude(reopen)
+      val briefs1 = reopen.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), fs))
+      { ...st,
+        round: reopen.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
+        briefs: told.fold(briefs1, (m, x) => {
+          val k = (x, getOr(base, x, -1) + 1)
+          m.put(k, getOr(m, k, Set()).union(fs))
+        }),
+        settled: st.settled.union(Set(cur(st, c))) }
+    }
     if (on("R7")) st1
     else {
       ...st1,
@@ -224,18 +251,26 @@ module task_graph {
       { ...st, procs: st.procs.union(Set({ task: t, round: rnd(st, t), id: st.nextId })), nextId: st.nextId + 1 }
     else if (mv.kind == "pass") finish(st, pick(procsOf(st, t)), true, NO_TASKS)
     else if (mv.kind == "advance") { ...st, round: st.round.set(t, rnd(st, t) + 1) }
+    else if (mv.kind == "architect") architectEdit(st)
     else st
+  }
+
+  /// The architect's new version: each told-of wait on a removed task is dropped (M needs T alone).
+  pure def architectEdit(st: State): State = {
+    val needs2 = st.needs.keys().mapBy(t =>
+      needsOf(st, t).exclude(st.notices.filter(w => w._1 == t).map(w => w._2)))
+    { ...st, needs: needs2, version: st.version + 1, notices: Set() }
   }
 
   // ---- P3: a pure bounded run with no more faults ----
 
   pure val MOVE_LIST: List[Move] =
-    [{ kind: "boot", task: "A" }, { kind: "read", task: "A" },
+    [{ kind: "architect", task: "A" }, { kind: "boot", task: "A" }, { kind: "read", task: "A" },
      { kind: "settle", task: "T" }, { kind: "settle", task: "R" }]
       .concat(TASK_LIST.foldl([], (acc, t) => acc.concat([
         { kind: "advance", task: t }, { kind: "saveAfter", task: t }, { kind: "save", task: t },
         { kind: "launch", task: t }, { kind: "pass", task: t }])))
-  pure val FINISH_STEPS = 60
+  pure val FINISH_STEPS = 70
 
   /// The first enabled move of MOVE_LIST; the state unchanged when none is.
   def nextNoFault(st: State): State =
@@ -277,25 +312,74 @@ module task_graph {
     all { rs != Set(), s' = { ...s, reports: store(s.reports, oldest(rs)), faults: s.faults + 1 } }
   }
 
-  /// R5: a plan edit removes the waiting task R. A version whose need names no task is rejected;
-  /// without R5 it is accepted. The removed task's agent ends.
+  /// R5, inside one plan: an edit of I's plan removes R, which M waits for. The valid version
+  /// states M's new needs (M needs T alone); a version in which M still needs R names no task of its
+  /// plan and is rejected. Without R5 it is accepted. The removed task's agent ends, and its report
+  /// counts for nothing.
   action editPlan = {
-    nondet bad = Set(false, true).oneOf()
+    nondet valid = Set(false, true).oneOf()
     all {
-      s.version == 1, not(s.merged), not(bad and on("R5")),
-      s' = { ...s, needs: if (bad) PLAN_BAD else PLAN2, version: 2,
-             procs: s.procs.filter(p => p.task != "R"), faults: s.faults + 1 },
+      inPlan(s, "R"), not(s.merged), valid or not(on("R5")),
+      s' = { ...s,
+        needs: s.needs.keys().exclude(Set("R")).mapBy(t =>
+          if (valid and t == "M") Set("T") else s.needs.get(t)),
+        version: s.version + 1,
+        procs: s.procs.filter(p => p.task != "R"),
+        faults: s.faults + 1 },
     }
   }
 
-  pure val INIT: State = {
-    needs: PLAN1, version: 1, reports: Set(), voided: Set(),
-    up: true, round: ALL_TASKS.mapBy(t => 0), saved: Map(), inflight: Set(), settled: Set(),
-    briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
-    began: Map(), sent: Set(), accepted: Set(), merged: false, mergeOk: true, faults: 0,
+  /// TOLD, across issues: an edit of X's plan drops Y (MX now needs nothing), and A in I waits for
+  /// Y. Dispatch accepts it: A keeps waiting, Y's agent ends, Y's report counts for nothing, and I's
+  /// architect is told. Without TOLD no one is told.
+  action dropCross = all {
+    inPlan(s, "Y"), not(s.merged),
+    s' = { ...s,
+      needs: s.needs.keys().exclude(Set("Y")).mapBy(t => if (t == "MX") NO_TASKS else s.needs.get(t)),
+      version: s.version + 1,
+      procs: s.procs.filter(p => p.task != "Y"),
+      notices: if (on("TOLD")) s.notices.union(crossWaitsOn(s, "Y")) else s.notices,
+      faults: s.faults + 1 },
   }
 
-  action init = s' = INIT
+  /// The tasks of the other issue that wait on task n: (waiter, n).
+  pure def crossWaitsOn(st: State, n: str): Set[(str, str)] =
+    st.needs.keys().filter(t => issueOf(t) != issueOf(n) and needsOf(st, t).contains(n)).map(t => (t, n))
+
+  /// What n waits on: a task waits on its needs, an issue on its merge task.
+  pure def deps(needs: str -> Set[str], n: str): Set[str] =
+    if (ISSUES.contains(n)) Set(mergeOf(n)) else getOr(needs, n, NO_TASKS)
+  /// Whether the waits of these plans form a loop (paths up to 12 waits long).
+  pure def hasLoop(needs: str -> Set[str]): bool =
+    needs.keys().exists(t => {
+      val reach = range(0, 12).foldl(deps(needs, t), (acc, i) =>
+        acc.union(acc.map(u => deps(needs, u)).flatten()))
+      reach.contains(t)
+    })
+
+  /// LOOP: an edit of X's plan makes Y wait for the whole issue I, whose A waits for Y or X: a loop.
+  /// Dispatch refuses it and the plans stay as they were. Without LOOP Dispatch accepts it.
+  action addLoop = {
+    val needs2 = s.needs.set("Y", needsOf(s, "Y").union(Set("I")))
+    all {
+      inPlan(s, "Y"), not(s.merged), not(needsOf(s, "Y").contains("I")),
+      s' = if (on("LOOP") and hasLoop(needs2)) { ...s, faults: s.faults + 1 }
+           else { ...s, needs: needs2, version: s.version + 1, faults: s.faults + 1 },
+    }
+  }
+
+  pure def initState(ref: str): State = {
+    needs: plan1(ref), version: 1, reports: Set(), voided: Set(),
+    up: true, round: ALL_TASKS.mapBy(t => 0), saved: Map(), inflight: Set(), settled: Set(),
+    briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
+    began: Map(), sent: Set(), accepted: Set(), merged: false, notices: Set(), mergeOk: true, faults: 0,
+  }
+
+  /// A waits for task Y of issue X, or for the whole issue X.
+  action init = {
+    nondet ref = Set("Y", "X").oneOf()
+    s' = initState(ref)
+  }
 
   action step = any {
     {
@@ -307,12 +391,17 @@ module task_graph {
       // Sampling weight only: a fault is tried on about one step in eight, so the simulator
       // reaches faults late in a run. The reachable states are the same.
       nondet coin = 0.to(7).oneOf()
-      all { coin == 0, s.faults < MAX_FAULTS, any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan } }
+      all { coin == 0, s.faults < MAX_FAULTS,
+            any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan, dropCross, addLoop } }
     },
   }
 
   // ---- named steps for the scripted runs in task_graph_test.qnt ----
 
+  action crashAs(t: str): bool = all {
+    procsOf(s, t) != Set(), s' = { ...s, procs: s.procs.exclude(Set(pick(procsOf(s, t)))), faults: s.faults + 1 },
+  }
+  action initWith(ref: str): bool = s' = initState(ref)
   action mv(k: str, t: str): bool = all { canMove(s, { kind: k, task: t }), s' = applyMove(s, { kind: k, task: t }) }
   action failAs(c: str, names: Set[str]): bool = all {
     procsOf(s, c) != Set(), s' = { ...finish(s, pick(procsOf(s, c)), false, names), faults: s.faults + 1 },
@@ -336,8 +425,8 @@ module task_graph {
   /// P2: M never merges work whose current rounds have not all passed in R6's sense.
   val p2 = s.mergeOk
 
-  /// P3: from this state, the fixed fault-free schedule MOVE_LIST reaches the merge within
-  /// FINISH_STEPS steps.
+  /// P3: from this state, the fixed fault-free schedule MOVE_LIST, in which architects act on their
+  /// notices, reaches I's merge within FINISH_STEPS steps.
   val p3 = finishes(s)
 
   /// P4: (a) a report Dispatch accepted for a current round stays readable or is in task status;
@@ -350,6 +439,23 @@ module task_graph {
       val b = getOr(getOr(s.began, (f.task, f.round), Map()), x, -1)
       rnd(s, x) > b implies getOr(s.briefs, (x, b + 1), Set()).contains(f)
     }))
+
+  /// P5: every task that waits on a task another issue's plan dropped has its architect told.
+  val p5 = s.needs.keys().forall(t => needsOf(s, t).forall(n =>
+    (ALL_TASKS.contains(n) and issueOf(n) != issueOf(t) and not(inPlan(s, n))) implies
+      s.notices.contains((t, n))))
+
+  /// The J round the check report r's round began on.
+  pure def jRound(st: State, r: Report): int = getOr(getOr(st.began, (r.task, r.round), Map()), "J", -1)
+
+  /// P6: a reopened round of A or B, once started, holds a report of every check of the plan (T's
+  /// and R's), and a task reopens at most once for the check reports of one J round.
+  val p6 =
+    s.saved.keys().forall(k => (IMPLS.contains(k._1) and k._2 > 0) implies
+      roundChecks(s).forall(c => getOr(s.briefs, k, Set()).exists(r => r.task == c))) and
+    s.briefs.keys().forall(k1 => s.briefs.keys().forall(k2 =>
+      (k1._1 == k2._1 and k1._2 < k2._2) implies
+        s.briefs.get(k1).map(r => jRound(s, r)).intersect(s.briefs.get(k2).map(r => jRound(s, r))) == Set()))
 
   /// A witness that the model can merge at all.
   val mergedWitness = not(s.merged)
