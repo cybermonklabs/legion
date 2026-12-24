@@ -710,6 +710,7 @@ This table lists what this Compose deployment requires or sets.
 | `ENVOY_URL` | Compose defaults to `http://127.0.0.1:9020`, so set this URL to match if you change `ENVOY_LISTENER_PORT`. |
 | `ENVOY_ACCOUNT_TOKEN_FILE` | If you set this instead of `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, Compose mounts the specified host file read-only at `/run/envoy-listener/token`. |
 | `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` | On Google Cloud, set this instead of `ENVOY_ACCOUNT_TOKEN_FILE` because the container refuses to start if both are empty. |
+| `DISPATCH_NATS_TOKEN_DIR` | If you set this, Compose binds that host directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`; unset or empty, Dispatch's process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential ([Dispatch's NATS credential](#dispatchs-nats-credential)). |
 | `DISPATCH_APP_CLIENT_ID` | Compose passes the value from `compose/.env` or the shell, but leave it unset to use the App key in `app.json` on the named data volume. |
 | `DISPATCH_VERDICT_APP_ID` | Compose uses this value first, else `ENVOY_VERDICT_APP_ID`, else `ENVOY_REVIEWER_APP_ID`, as the listener reads its two names, so use the same App ID for Dispatch and the listener without leading zeros. |
 | `DISPATCH_INSECURE_COOKIE` | The tailnet example sets `1` for plain HTTP, but leave it unset if browsers use HTTPS. |
@@ -805,6 +806,33 @@ Elsewhere, set `ENVOY_ACCOUNT_TOKEN_FILE` to the host path of Dispatch's token f
 file mounts it into the container, and refuses `up` when the path does not exist), and the
 listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL` and
 `ENVOY_API_TOKEN` instead.
+
+## Dispatch's NATS credential
+
+Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its clients through the auth service.
+Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
+An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
+A hub without the auth service refuses the user `service`, so leave the setting unset there.
+
+- `DISPATCH_NATS_TOKEN_DIR` is the host directory that holds the token, as the file `token`.
+  Compose binds the directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`.
+  The directory is Dispatch's alone: it holds only `token` and the writer's temporary files.
+
+- The writer replaces `token` by renaming a new file over it inside that directory, never by writing it in place, which Dispatch could read half-written.
+  Compose binds the directory, not the file, since a bind of the file itself would keep the file it found at start.
+
+- Dispatch reads the file at each connect and reconnects with a later token 10 minutes before the one it holds expires, so the writer replaces the token more than 10 minutes before it expires.
+
+- The image's user `envoy` has no fixed uid, and its uid can change with the image's base, so the token's directory and the file are readable by every user: the file at mode 0644, as Kubernetes projects a token, and the directory at mode 0755, since the bind's target takes its permissions.
+  A directory above the token's directory is closed to other users of the host, since that directory is what keeps them from the token; the container sees only the directory it binds.
+  A `token` that is a link resolves only inside the directory, as a link the container can follow.
+
+- With `DISPATCH_NATS_TOKEN_DIR` unset or empty, Dispatch's process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential.
+
+- Once it is set, Dispatch's `/healthz` answers `"nats": true`; read it again after the first token's expiry, which shows that the writer's replacements reach Dispatch.
+
+- `scripts/up-dispatch.sh` and the auto-deployer refuse, before they start or back up anything, a `DISPATCH_NATS_TOKEN_DIR` that names no existing directory, that has no directory above it closed to other users, that holds no `token` or an empty one, whose `token` resolves outside it, or whose `token` or directory another user cannot read or enter.
+  They name the setting and print no value of it: a pasted token would otherwise appear in Docker's bind error, and a Dispatch that cannot read its token refuses to start, as does the image a deploy would roll back to.
 
 ## Backups and restore
 

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `deploy/compose/dispatch.compose.yml` passes Dispatch's NATS credential: `DISPATCH_NATS_TOKEN_DIR`
+  in `compose/.env` names the host directory that holds Dispatch's platform identity token as the
+  file `token`, for a hub whose auth service admits Dispatch. Compose binds the directory read-only
+  at `/run/dispatch-nats` and sets `NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token`, so the
+  token's writer replaces `token` by rename inside the directory, more than 10 minutes before it
+  expires; the directory and the file are readable by every user, since the image's user `envoy`
+  has no fixed uid, and a directory above them is closed to other users. Unset or empty, Dispatch's
+  process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential, as before.
+  `scripts/up-dispatch.sh` and the auto-deployer refuse, before they start or back up anything and
+  without printing its value, a `DISPATCH_NATS_TOKEN_DIR` that names no existing directory, that has
+  no directory above it closed to other users, that holds no `token` or an empty one, whose `token`
+  resolves outside it, or whose `token` or directory another user cannot read or enter.
+time: 2026-12-24T01:31:21Z
+custom:
+    Issue: INFRA-9886
