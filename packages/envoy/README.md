@@ -179,18 +179,33 @@ A commit beside a parent the branch already holds brings no `base` commit in: bo
 `base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
 Both rules reject ordinary commits and merges of three or more parents.
 
-A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
-For a future deadline, the worker returns all completed pairs `deadlineMargin` before it, or sooner if every pair has finished.
+A conflicts request and a forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
+For a future deadline, the worker returns all completed questions or pairs `deadlineMargin` before it, or sooner if every one has finished.
 It responds immediately if less than `deadlineMargin` remains.
-Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
-The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
-A request with no deadline, or one already past, waits for every pair as before.
+Each unfinished question gets an `error` answer naming the deadline, which the worker does not keep, and each unfinished pair an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
+The worker cancels the remaining work, which stops at its next cancellation point; a stopped landing, merge or re-merge keeps no result.
+A request with no deadline, or one already past, waits for every question or pair as before.
 A worker built before `deadline` was added ignores it.
-The Go client sends its context's deadline and retains completed requests' answers.
+The Go client sends a conflicts request's `deadline` as its caller sets it; the merge window sets its pass's own, five minutes after the pass starts on the evaluator's clock.
+A pass sends its questions 64 to a request, four requests at once, subject by subject, each subject with every question its verdict reads, in two tiers.
+The first tier is the members of a group in flight and the ready pull requests the merge bot would take (every ready one where the repository has no bot), in the order the window may admit them: each goes whole where it fits what is left of the budget, so a pass the deadline cuts fully answers the top subjects, and a lower one that does not fit waits.
+The budget left goes to the second tier, the other subjects, least recently served first and in the admission order among equals: each goes whole where it fits what is left, so a subject that fits is never split, and only a subject larger than the budget left is split, taking that whole budget on its turn from the place after the last of its questions the pass sent.
+The budget is the worker's measured pace: it changes only on a pass its own deadline cut, where its deadline or its five-second send margin stopped it sending, a request ended with the pass's context's error because that deadline had ended the context, or an answer is the worker's deadline reply, and then becomes the number of usable verdicts the pass received, in any place among the questions sent and at least one, since the worker answers four requests at once and in no fixed order; an error reply of any kind is no verdict, and every other failure (a git error, an HTTP 503, a transport error, a token that could not be minted, a parent context's cancellation or earlier deadline) keeps the budget. The pass's context carries its deadline as its cause, and each stop is classified by that cause when it happens, so a parent's deadline never reads as the pass's, however late its requests return. Whether a subject fits is judged against that pace, so a ready subject larger than it goes to the second tier and the next one that fits goes whole; before any pace is known the budget is one request's worth, 64.
+A subject's turn ends with its attempt, whatever the answers: answers keep at the pass's base, a deadline error never, and the subject's next turn sends its unanswered questions only.
+The pass sends no request once less than the worker's five-second margin remains before its deadline, since the worker would answer it at once without working on it.
+Which answers arrive by the deadline is the worker's, so no subject is promised a verdict.
+A subject with a conflict question unanswered is not judged: never held by the holders its answered questions name, since a hold names every holder, and never given its verdict by another subject at its head whose answers stand in for its own.
+Where the repository has a queue cap, the window gives its places once for each way the missing answers at this base may come: each head with a subject waiting on answers may take no place, or the places of any set of those subjects with the head's other free subjects.
+A candidate is freed only where every way frees it, and waits only where every way makes it wait alike, else it is not judged, so a pass missing answers judges fewer subjects and never gives another verdict.
+Every subject at such a head is not judged, the free ones included, since a whole pass would give each a place or a wait.
+With more than four subjects waiting on answers, every candidate under the cap is not judged, unless the queue has a place for every candidate and every such subject at once.
+For forward merges the client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
 After cancellation or the command's own exit, it waits at most `gitWaitDelay` for output pipes held by a descendant, such as a lazy blob fetch.
 If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
+A lazy blob fetch that moves less than a byte a second for 30 seconds gives up (git's `http.lowSpeedLimit` and `http.lowSpeedTime`), so a fetch the origin never answers fails its question within that bound, and the next question that needs the same landing or merge computes it again.
+The bound covers every git the worker runs against the origin but its own `fetch` and `push`: the lazy fetches of comparisons, staging builds and forward-merge re-merges, and staging's `ls-remote`.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`.
 `files` holds the first `maxAnswerFiles` of the files git names, sorted, up to `maxAnswerFileBytes` of names, and `file_count` counts them all, so a response stays within the size the client reads.
