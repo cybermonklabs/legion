@@ -1,20 +1,3 @@
-// Package schemawake holds the rule that the block schema is reinstalled on a goroutine of its
-// own, and that a switch of the schema closes the server's document sockets.
-//
-// A reinstall reads the store, which blocks, and a pglisten.Hub.Handle handler runs on the hub's
-// own goroutine and must not block (internal/dispatch/pmdoc/schemanodes/install.go, Installer).
-// So package schemanodes registers its channel with one Wake and no Handle at all (RegisterWake).
-// The server, cmd/dispatch, registers it through schemanodes.RegisterWake(listenerHub) in its
-// startup stage startup_wakes.go, and none of its non-test files registers a Handle of
-// schemanodes.Channel or of a string literal of its value. Its non-test files also build, between
-// them, one schemanodes.Installer, whose OnSwitch calls CloseDocumentSockets once: a socket's
-// admission was decided against the schema the process served as it connected, and the close
-// makes each browser connect again and be admitted against the schema installed now.
-//
-// It reads the non-test files of package schemanodes and of cmd/dispatch for these calls and that
-// literal. A call is read by the name it calls, as a registration of the hub is made: any Wake or
-// Handle call of schemanodes' non-test files counts, whatever its receiver, and in cmd/dispatch a
-// call of Handle, or of a name ending in it, whose first argument names the schema's channel.
 package schemawake
 
 import (
@@ -32,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports a Wake or Handle call of package schemanodes' non-test files other than its
-// one Wake, a server whose startup_wakes.go does not call RegisterWake(listenerHub), a Handle of
-// the schema's channel in a non-test file of the server, and a server whose non-test files do
-// not build one Installer whose OnSwitch closes the document sockets once.
 var Analyzer = &analysis.Analyzer{
 	Name: "schemawake",
 	Doc:  "reports a Wake or Handle call in the non-test files of internal/dispatch/pmdoc/schemanodes other than its one Wake, and a cmd/dispatch whose startup_wakes.go does not call schemanodes.RegisterWake(listenerHub), whose non-test files register a Handle of schemanodes.Channel, or whose non-test files do not build one schemanodes.Installer whose OnSwitch calls CloseDocumentSockets once",

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// openRunOfScope is the run the scope of task of key holds as the engine reads it (Engine.scopeOf,
-// which attaches the open run of the task's place), failing t unless it is the stored, open run 1 of
-// that task at place.
 func openRunOfScope(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, place record.TaskPlace) record.StepRef {
 	t.Helper()
 	var ref record.StepRef
@@ -37,19 +34,6 @@ func openRunOfScope(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task 
 	return ref
 }
 
-// A task operation takes the task's stored identity and no run, so each works before the task's
-// first run, and only a start issues a run's reference. Tasks x and y each have one step of the
-// implementer keyed k, and z, a reviewer's, needs both. The gate's opening (startReady) is x's first
-// start: it inserts one run, x's run 1, which the scope of x then holds. y's step waits for k, so y
-// stands at its first step with no run. y is held and released there, in one fact, with no run:
-// held for the escalation and then running again with no hold reason, its step still waiting for
-// its agent, and its pull request read through its task before any run. x's pass hands k on, and
-// that start is y's first: it inserts y's run 1, whose reference reads the pull request that run
-// names, and ends. z is stopped before its first run: stopped at no act for its reason.
-// No hold, release or stop adds a run.
-//
-// The fault it catches is a task operation that needs a run's reference, which refuses or skips a
-// task that has not run yet (its control: holdTask returning at once for a scope with no run).
 func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -20,18 +20,12 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// The script these tests run is the one the golden cloud-config writes, byte for byte, run as
-// the VM runs it: by /bin/sh with curl, jq and base64, which Container-Optimized OS ships. The
-// metadata server and Secret Manager are fakes it reaches through GCE_METADATA_HOST and
-// SECRET_MANAGER_ENDPOINT; sleep is a stub that records how long the script asked to wait.
-
 const (
 	fetchSecret = "example-hub-tailnet-auth-key"
 	token       = "ya29.example-token"
 	accessPath  = "/v1/projects/example-project/secrets/" + fetchSecret + "/versions/latest:access"
 )
 
-// fetchScript returns the content the golden cloud-config writes to /etc/envoy/fetch-secret.
 func fetchScript(t *testing.T) string {
 	t.Helper()
 	var doc gcp.CloudConfig
@@ -39,7 +33,6 @@ func fetchScript(t *testing.T) string {
 	return fileOf(t, doc, "/etc/envoy/fetch-secret")
 }
 
-// accessResponse is Secret Manager's answer to an access call for a version holding payload.
 func accessResponse(payload string) string {
 	return `{
   "name": "projects/123456789012/secrets/` + fetchSecret + `/versions/1",
@@ -60,16 +53,12 @@ const permissionDenied = `{
 }
 `
 
-// fakeGCP is a metadata server, which answers only with the Metadata-Flavor header, and a Secret
-// Manager, which answers access calls carrying the metadata server's token with access, called
-// with the 1-based number of the call.
 type fakeGCP struct {
 	metadata, secrets *httptest.Server
 	accessCalls       atomic.Int32
 }
 
 func fakeAnswer(w http.ResponseWriter, body string) {
-	// A write that fails reaches the script as a cut answer, which fails its fetch.
 	_, _ = fmt.Fprint(w, body)
 }
 
@@ -85,7 +74,6 @@ func newFakeGCP(t *testing.T, access func(w http.ResponseWriter, call int32)) *f
 		case "/computeMetadata/v1/project/project-id":
 			fakeAnswer(w, "example-project")
 		case "/computeMetadata/v1/instance/service-accounts/default/token":
-			// A failed response write reaches the script as a failed token fetch.
 			_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":3599,"token_type":"Bearer"}`, token)
 		default:
 			http.NotFound(w, r)
@@ -107,8 +95,6 @@ func newFakeGCP(t *testing.T, access func(w http.ResponseWriter, call int32)) *f
 	return f
 }
 
-// fetchRun is one run of the script: its output, its exit code, the directory holding the key
-// file, and the argument of each sleep it ran, in order.
 type fetchRun struct {
 	stdout, stderr string
 	exitCode       int
@@ -116,16 +102,10 @@ type fetchRun struct {
 	sleeps         []string
 }
 
-// sleepStub stands in for sleep(1) first on the script's PATH: it records its argument in the
-// file SLEEP_LOG names and returns at once, so a run takes no wall time between attempts and the
-// test reads the spacing the script asked for.
 const sleepStub = `#!/bin/sh
 printf '%s\n' "$1" >>"$SLEEP_LOG"
 `
 
-// fetch runs the script against f, writing to a key file that already exists, empty and mode
-// 0600, as the cloud-config's bootcmd leaves it. It fails the test at once without curl, jq or
-// base64 on this machine (tool), which the script calls at every attempt.
 func fetch(t *testing.T, f *fakeGCP) fetchRun {
 	t.Helper()
 	for _, name := range []string{"curl", "jq", "base64"} {
@@ -166,8 +146,6 @@ func fetch(t *testing.T, f *fakeGCP) fetchRun {
 	return run
 }
 
-// requireNothingSecretPrinted requires neither the key, its base64 form nor the token on the
-// script's output.
 func requireNothingSecretPrinted(t *testing.T, run fetchRun) {
 	t.Helper()
 	for _, secret := range []string{authKey, base64.StdEncoding.EncodeToString([]byte(authKey)), token} {
@@ -176,8 +154,6 @@ func requireNothingSecretPrinted(t *testing.T, run fetchRun) {
 	}
 }
 
-// requireOnlyTheKeyFile requires the key file's directory to hold the key file alone, with mode
-// 0600 and content want.
 func requireOnlyTheKeyFile(t *testing.T, run fetchRun, want string) {
 	t.Helper()
 	entries, err := os.ReadDir(run.dir)
@@ -204,8 +180,7 @@ func TestFetchKeyWritesTheKeyReadableByRootAlone(t *testing.T) {
 	require.Empty(t, run.sleeps, "a first attempt that succeeds waits for nothing")
 }
 
-// A grant on a new secret can take a while to reach Secret Manager, so a refusal is tried again,
-// six times in all, ten seconds apart, before the script fails.
+// If this test fails because it is brittle, delete it.
 func TestFetchKeyFailsOnAPermissionDeniedAfterSixAttempts(t *testing.T) {
 	t.Parallel()
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
@@ -241,8 +216,7 @@ func TestFetchKeyRecoversFromAFailedAttempt(t *testing.T) {
 	requireOnlyTheKeyFile(t, run, authKey)
 }
 
-// A version whose payload is empty never becomes the key file: the tailscale CLI reads a key file
-// trimmed, so an empty one is no key at all (v1.104.1 cmd/tailscale/cli/up.go:213-224).
+// If this test fails because it is brittle, delete it.
 func TestFetchKeyRefusesAnEmptyPayload(t *testing.T) {
 	t.Parallel()
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fakeAnswer(w, accessResponse("")) })

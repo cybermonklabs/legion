@@ -10,16 +10,6 @@ import { warmMarkdownRenderer } from "./markdown-engine";
 import { flushTasks } from "./parse-worker-fixture";
 import { WHOLE_TEXT } from "./task-comments";
 
-// packages/contracts/fixtures/rendered-answers.json holds answers of the command bar's agent with
-// the issues and project documents they link and the text the bar draws of each. The eval's judge
-// reads an answer through chips.RenderAnswer (packages/envoy/going/chips/render.go), and its Go
-// test holds RenderAnswer to the exact same fixture: the first link to each issue (a time link
-// whose words are the issue's key included) is its chip, a later link to the same issue keeps the
-// words it was written with (`takeIssueLinks`), a link to another item is its own words where they
-// are not its address and the item's name where they are (`RefLink`), and a time link shows its
-// words with its instant on hover (`dispatch-time.tsx`). So a change of either side fails a test
-// until the fixture and the other side follow it.
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -81,8 +71,6 @@ afterEach(() => {
   getProjectDocumentSummary.mockRestore();
 });
 
-/** Formats `at` in UTC the way `chips.RenderAnswer` writes a time link's hover date:
- *  `"18 Nov 2026, 11:35 UTC"`, or with seconds when `at` has non-zero seconds. */
 function formatUtcHover(at: Date): string {
   const day = at.getUTCDate();
   const month = MONTHS[at.getUTCMonth()];
@@ -94,7 +82,6 @@ function formatUtcHover(at: Date): string {
   return `${day} ${month} ${year}, ${clock} UTC`;
 }
 
-/** Reads the chip's drawn pieces (key, screen-reader status, title) joined with `" · "`. */
 function readChip(chip: Element): string {
   const parts: string[] = [];
   for (const child of chip.children) {
@@ -109,8 +96,6 @@ function readChip(chip: Element): string {
   return parts.join(" · ");
 }
 
-/** Reads the hover date a person sees on `chip` inside a `<time>` element: `ItemChip` sets
- *  `title` to `"<title> · <hover>"` once the summary loads, or `"<hover>"` alone before it. */
 function readChipHover(chip: Element): string | null {
   const full = chip.getAttribute("title");
   if (full === null) {
@@ -127,10 +112,6 @@ function readChipHover(chip: Element): string | null {
   return full.startsWith(prefix) ? full.slice(prefix.length) : full;
 }
 
-/** Reads a `<time>` element's drawn words and actual hover value: verifies that the rendered
- *  `title` equals `new Date(datetime).toLocaleString()` (what the page shows on hover in the
- *  reader's locale) and emits the UTC string `chips.RenderAnswer` writes, or the raw `title`
- *  (or missing hover) so any mismatch in hover presence, instant, or format fails the test. */
 function readTime(time: Element): string {
   const words = readChildren(time);
   const chip = time.querySelector("[data-testid='item-chip']");
@@ -148,7 +129,6 @@ function readTime(time: Element): string {
   return `${words} (${hover})`;
 }
 
-/** Reads every child node of `parent` in document order. */
 function readChildren(parent: Node): string {
   let out = "";
   for (const child of parent.childNodes) {
@@ -157,8 +137,6 @@ function readChildren(parent: Node): string {
   return out;
 }
 
-/** Reads what a person and a screen reader meet in `node`: plain text as drawn, each `ItemChip`
- *  as its key, status and title joined by `" · "`, and each `<time>` with its actual hover. */
 function readNode(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) {
     return node.textContent ?? "";
@@ -177,11 +155,8 @@ function readNode(node: Node): string {
 
 for (const answer of renderedAnswers.answers) {
   test(`the bar draws ${answer.name} as packages/contracts' rendered-answers fixture says`, async () => {
-    // `chips.RenderAnswer` marks chips and address-worded item names with square brackets for the
-    // plain-text judge; the DOM renders those with chip boxes and links rather than bracket glyphs.
     const expected = answer.rendered.replaceAll("[", "").replaceAll("]", "");
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    // As the bar's conversation draws an answer (`ConversationView`).
     const view = render(
       <MarkdownBody
         chips
@@ -201,7 +176,6 @@ for (const answer of renderedAnswers.answers) {
       await waitFor(() =>
         expect(readNode(view.container).replace(/\s+/gu, " ").trim()).toBe(expected)
       );
-      // Each read the answer's links made has answered, and the body drew what they gave.
       await waitFor(() => expect(client.isFetching()).toBe(0));
       await flushTasks();
       expect(readNode(view.container).replace(/\s+/gu, " ").trim()).toBe(expected);

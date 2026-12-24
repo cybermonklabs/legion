@@ -2,8 +2,6 @@ import ts from "typescript";
 import type { DesignRule } from "../rule";
 import { bare, literalText } from "../typescript";
 
-/** Whether `node` makes a `<style>` element: as JSX, or with `createElement("style")` or
- *  `createElementNS(…, "style")`. */
 function makesStyleElement(node: ts.Node): boolean {
   if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
     return node.tagName.getText() === "style";
