@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -39,8 +40,8 @@ func fixtureLocks(t *testing.T) *sampler {
 	return s
 }
 
-// The report reads each lock the window moved, by its row's name, from the deltas of the two
-// histograms between the first and the latest in-window scrape.
+// The report reads each lock the window moved, by its row's name, from the increase of the two
+// histograms over the in-window scrapes.
 // The fixture's creates each took the project's owner lock and the rank lock while a direct
 // connection held the rank lock for 2 s: the first create waited about 2 s at the rank lock, the
 // second about 2 s at the project's owner lock, which the first held, so each of those p99s is the
@@ -50,8 +51,8 @@ func fixtureLocks(t *testing.T) *sampler {
 func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	t.Parallel()
 	s := fixtureLocks(t)
-	if _, booted := s.locks.first[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !booted {
-		t.Fatal("the fixture's first scrape holds no migration lock series; the case of a lock that did not move reads nothing")
+	if v, kept := s.locks.increase[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !kept || v != 0 {
+		t.Fatal("the fixture's scrapes hold no unmoved migration lock series; the case of a lock that did not move reads nothing")
 	}
 	for i, sm := range s.all() {
 		for key := range sm.Metrics {
@@ -89,8 +90,56 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	}
 	checkRowWidths(t, md)
 
-	if one := summarizeAdvisoryLocks(lockScrapes{first: s.locks.first}); one != nil {
-		t.Errorf("one in-window scrape reads %v, want none", one)
+	var one lockScrapes
+	one.add(s.locks.latest)
+	if got := summarizeAdvisoryLocks(one); got != nil {
+		t.Errorf("one in-window scrape reads %v, want none", got)
+	}
+}
+
+// A restart of Dispatch (`--restart-at`) starts its histograms again from 0, so the report sums
+// each scrape's increase over the one before it and counts a restarted Dispatch's scrape whole:
+// a lock's waits on both sides of the restart count, a lock taken only before it keeps its waits,
+// and the restarted Dispatch's boot counts its own take of the migration lock, though that series
+// reads 1 as the first Dispatch's did.
+func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
+	t.Parallel()
+	waits := func(lock string, fast, slow int) string {
+		var b strings.Builder
+		for _, bucket := range []struct {
+			le string
+			n  int
+		}{{"0.001", fast}, {"2", fast + slow}, {"+Inf", fast + slow}} {
+			fmt.Fprintf(&b, "%s_bucket{lock=%q,le=%q} %d\n", advisoryLockWaitMetric, lock, bucket.le, bucket.n)
+		}
+		return b.String()
+	}
+	at := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	s := &sampler{}
+	for i, scrape := range []string{
+		waits("owner-lock/project", 10, 0) + waits("migration", 1, 0) + waits("issue-rank", 5, 0),
+		waits("owner-lock/project", 14, 1) + waits("migration", 1, 0) + waits("issue-rank", 6, 0),
+		waits("owner-lock/project", 2, 1) + waits("migration", 1, 0),
+		waits("owner-lock/project", 3, 1) + waits("migration", 1, 0) + waits("duty-lease", 2, 0),
+	} {
+		m, err := parseMetrics(strings.NewReader(scrape), metricsPrefixes...)
+		if err != nil {
+			t.Fatalf("scrape %d: %v", i+1, err)
+		}
+		s.keep(sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, Metrics: m})
+	}
+	got := summarizeAdvisoryLocks(s.advisoryLocks())
+	ms := func(v float64) *float64 { return &v }
+	want := map[string]advisoryLockTimes{
+		"owner-lock/project": {Wait: lockTimer{Count: 9, P50Ms: ms(1), P99Ms: ms(2000)}},
+		"migration":          {Wait: lockTimer{Count: 1, P50Ms: ms(1), P99Ms: ms(1)}},
+		"issue-rank":         {Wait: lockTimer{Count: 1, P50Ms: ms(1), P99Ms: ms(1)}},
+		"duty-lease":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}},
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("advisory_locks across a restart = %s\nwant %s", gotJSON, wantJSON)
 	}
 }
 

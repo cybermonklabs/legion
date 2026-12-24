@@ -3100,8 +3100,9 @@ delivery latency. So is `live.live_frame_ms_from_write_response`, and
 `(commit rows not read)`, and the step fails (Run one step, above). A step with no write in the
 window reads no rows: nothing depends on them.
 
-Every percentile in the harness is the lower nearest rank: the value at index
-⌊p/100 × (n − 1)⌋ of the sorted values.
+A percentile of a list of values is the lower nearest rank: the value at index ⌊p/100 × (n − 1)⌋ of the sorted values.
+`loadgen server-latency` (above) takes the upper nearest rank of its `elapsed_ms` instead: the value of rank ⌈p/100 × n⌉, at least 1, of the n sorted values.
+A percentile of a histogram's buckets (Pools and admission, Advisory locks, below) is the upper bound of the bucket that holds the observation of that upper nearest rank.
 
 ## The step directory
 
@@ -3451,20 +3452,17 @@ leave it off where Dispatch's CPU is (a replay that compares one build against a
 
 ### Pools and admission
 
-The 5 s sampler scrapes Dispatch's own Prometheus endpoint (`GET <metrics>/metrics`, by default the
-stack's Dispatch API port, where the server serves it). It keeps every `dispatch_*` series it reads
-in `samples.json` `metrics`, and the `envoy_dispatch_advisory_lock_*` lock timers of the first and
-the latest in-window scrape alone, for `summary.json` `advisory_locks` (Advisory locks, below). The
-table uses the in-window samples (as Resources, above). A maximum is over the samples whose scrape
-worked; a delta is the last such sample minus the first, and needs two. A series that the first
-sample lacks counts from 0 there: a pool that opens on first use has no series until it opens. A
-scrape that fails (the GET fails or answers other than 200, the text does not parse, or it holds
-none of those series) counts as a failed read and a skipped metrics sample. This tree's Dispatch
-serves none of the `dispatch_*` series this table reads, so the columns for the metrics themselves
-read `-`; its scrapes count as scraped, since they hold the lock timers (Advisory locks, below). A
-skipped scrape is not one of the failed reads of the Resources mark. `run.log` shows the first
-three failed scrapes and their total. Under `-allow-foreign` without `-metrics`, every sample is
-skipped.
+The 5 s sampler scrapes Dispatch's own Prometheus endpoint (`GET <metrics>/metrics`, by default the stack's Dispatch API port, where the server serves it).
+It keeps every `dispatch_*` series it reads in `samples.json` `metrics`.
+It keeps the `envoy_dispatch_advisory_lock_*` lock timers out of the samples and sums each series' increase from one in-window scrape to the next, for `summary.json` `advisory_locks` (Advisory locks, below).
+The table uses the in-window samples (as Resources, above).
+A maximum is over the samples whose scrape worked; a delta is the last such sample minus the first, and needs two.
+A series that the first sample lacks counts from 0 there: a pool that opens on first use has no series until it opens.
+A scrape that fails (the GET fails or answers other than 200, the text does not parse, or it holds none of those series) counts as a failed read and a skipped metrics sample.
+Of the `dispatch_*` series this table reads, this tree's Dispatch serves `dispatch_db_pool_in_use_conns` alone, so of the columns for the metrics themselves only `pool in use max` has values, and the others read `-`.
+A skipped scrape is not one of the failed reads of the Resources mark.
+`run.log` shows the first three failed scrapes and their total.
+Under `-allow-foreign` without `-metrics`, every sample is skipped.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
@@ -3472,7 +3470,7 @@ skipped.
 | `metrics samples scraped / skipped` | count | The in-window samples whose scrape worked, then those whose scrape failed. | `metrics.scraped`, `metrics.skipped` |
 | `pool waiting max` | count | Per pool (`requests` first, then by name), the highest `dispatch_db_pool_waiting`: acquires waiting for a connection. | `metrics.pools.<pool>.waiting_max` |
 | `pool in use max` | count | Per pool, the highest `dispatch_db_pool_in_use_conns`. | `metrics.pools.<pool>.in_use_max` |
-| `pool acquire p99 ms` | ms | Per pool, the 99th percentile of the acquires in the window, from the deltas of the `dispatch_db_pool_acquire_seconds` buckets: the upper bound of the bucket that holds it (the lower nearest rank, as every percentile here). `>30,000` when it is in the `+Inf` bucket, past the last bound. `-` with no acquire. | `metrics.pools.<pool>.acquire_p99_ms`, `.acquire_p99_above_ms` |
+| `pool acquire p99 ms` | ms | Per pool, the 99th percentile of the acquires in the window, from the deltas of the `dispatch_db_pool_acquire_seconds` buckets: the upper bound of the bucket that holds the acquire of rank ⌈0.99 × n⌉ of the window's n acquires (the upper nearest rank, as every percentile of a histogram here). `>30,000` when it is in the `+Inf` bucket, past the last bound. `-` with no acquire. | `metrics.pools.<pool>.acquire_p99_ms`, `.acquire_p99_above_ms` |
 | `checkouts per request` | ratio | The `requests` pool's checkouts (the delta of `dispatch_db_pool_acquire_seconds_count`) divided by the in-window requests and offered writes that got an HTTP status, whatever it was. | `metrics.checkouts_per_request`, `metrics.pools.requests.checkouts`, `requests.answered`, `events.answered` |
 | `HTTP queued max read / write` | count | The highest `dispatch_http_queued` of each class: requests waiting for admission. | `metrics.http_queued_max` |
 | `HTTP in flight max read / write` | count | The highest `dispatch_http_in_flight` of each class: admission units that admitted requests hold. | `metrics.http_in_flight_max` |
@@ -3503,29 +3501,24 @@ skipped.
 
 ### Advisory locks
 
-Dispatch's advisory-lock registry (`internal/dispatch/store/advisorystore`) times each lock its Go
-code takes, in the process, and serves two histograms on `/metrics`, labelled by the lock's
-registry row alone: `envoy_dispatch_advisory_lock_wait_seconds`, the time of the lock statement,
-and `envoy_dispatch_advisory_lock_hold_seconds`, from the grant to the end of its transaction, to
-the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close
-of its connection. A lock that only SQL takes (in a migration's function or trigger) has no series.
-The table reads, for each lock whose waits or holds moved, the deltas of the two histograms from
-the first to the latest in-window scrape that worked, which the sampler keeps apart from its
-samples, as the Pools and admission table reads its deltas, and needs two such scrapes. A series
-that the first scrape lacks counts from 0. A step with no lock series in its scrapes (a Dispatch
-build before the registry, or every scrape skipped) has one row of `-`. A `summary.json` that a
-`loadgen` before the registry wrote holds `commit_order_lock`, the reading of its commit-order lock
-probe, which is gone with the lock it watched: `tables`, `curves` and `step-check` read the step
-and warn, naming the key and `advisory_locks`, with `would_refuse=true` and nothing of that
-reading, which no table shows. The warning says to rerun the step against a Dispatch build with
-the registry.
+Dispatch's advisory-lock registry (`internal/dispatch/store/advisorystore`) times each lock its Go code takes, in the process, and serves two histograms on `/metrics`, labelled by the lock's registry row alone:
+`envoy_dispatch_advisory_lock_wait_seconds`, the time of the lock statement, and `envoy_dispatch_advisory_lock_hold_seconds`, from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection.
+A lock that only SQL takes (in a migration's function or trigger) has no series.
+The table reads, for each lock whose waits or holds moved, the increase of the two histograms over the in-window scrapes that worked, which the sampler keeps apart from its samples, and needs two such scrapes.
+A bucket's increase is the sum of its increase from each such scrape to the next, where a series that the scrape before lacks counts from 0.
+A scrape in which a series fell, or that lacks a series the scrape before held, comes from a restarted Dispatch (`--restart-at`), whose histograms start again from 0, so each of its series counts whole:
+the table counts the waits and holds the old Dispatch timed up to its last scrape and those the new one timed from its start.
+A step with no lock series in its scrapes (a Dispatch build before the registry, or every scrape skipped) has one row of `-`.
+A `summary.json` that a `loadgen` before the registry wrote holds `commit_order_lock`, the reading of its commit-order lock probe, which is gone with the lock it watched:
+`tables`, `curves` and `step-check` read the step and warn, naming the key and `advisory_locks`, with `would_refuse=true` and nothing of that reading, which no table shows.
+The warning says to rerun the step against a Dispatch build with the registry.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
 | `step` | name | The step name. | `config.step` |
 | `lock` | name | The registry row's name, one row per lock, by name. | the key of `advisory_locks` |
-| `waits` | count | The waits observed in the window: the delta of the wait histogram's `+Inf` bucket. | `advisory_locks.<lock>.wait.count` |
-| `wait ms p50 / p99` | ms | The upper bounds of the wait buckets that hold the 50th and the 99th percentile (the lower nearest rank, as every percentile here). `>3,600,000` when one is in the `+Inf` bucket. `-` with no wait. | `advisory_locks.<lock>.wait.p50_ms`, `.p99_ms`, `.above_ms` |
+| `waits` | count | The waits observed in the window: the increase of the wait histogram's `+Inf` bucket. | `advisory_locks.<lock>.wait.count` |
+| `wait ms p50 / p99` | ms | The upper bounds of the wait buckets that hold the 50th and the 99th percentile, by the upper nearest rank: the wait of rank ⌈p/100 × n⌉ of the window's n waits, so the p99 of two waits is the slower one's bucket. `>3,600,000` when one is in the `+Inf` bucket. `-` with no wait. | `advisory_locks.<lock>.wait.p50_ms`, `.p99_ms`, `.above_ms` |
 | `holds` | count | The holds that ended in the window. | `advisory_locks.<lock>.hold.count` |
 | `hold ms p50 / p99` | ms | The same for the hold buckets. | `advisory_locks.<lock>.hold.p50_ms`, `.p99_ms`, `.above_ms` |
 
@@ -4071,11 +4064,8 @@ a letter or digit), naming the variable. With none of the three set (a person ru
 `cluster.sh` by hand), `up` says so in one note, `state.json` records `session` null, and no pod
 carries the label.
 
-Dispatch serves `/metrics` on its API port, so the copy passes the Dispatch API Service
-(`http://dispatch.<namespace>.svc:8766`) as `-metrics` to its `loadgen` commands, and each step's
-`summary.json` `advisory_locks` and Advisory locks table carry the lock timers. This tree's
-Dispatch serves none of the `dispatch_*` per-pool and admission series, so those metric columns
-stay empty.
+Dispatch serves `/metrics` on its API port, so the copy passes the Dispatch API Service (`http://dispatch.<namespace>.svc:8766`) as `-metrics` to its `loadgen` commands, and each step's `summary.json` `advisory_locks` and Advisory locks table carry the lock timers.
+Of the `dispatch_*` series the Pools and admission table reads, this tree's Dispatch serves `dispatch_db_pool_in_use_conns` alone, so that table's other metric columns stay empty.
 
 ### Prerequisites
 
@@ -5344,6 +5334,8 @@ rehearsal on the deployment. `down` removes that key with the run's other creden
 The tunnel is the harness's, not the deployment's: `up` starts none, `down` stops none, and no row
 of `check`'s table reads it — `check` says so under its table, naming the ports it runs between,
 so a reader is not left looking for it among the deployment's own readings.
+
+Dispatch's `/metrics` needs no tunnel: Dispatch serves it on its API port, which `loadgen run` already reaches as `-url`, so `step` gives that URL as `-metrics` too, and the step's Pools and admission and Advisory locks tables read it (Pools and admission, Advisory locks, above).
 
 ### What a step records of Postgres
 
