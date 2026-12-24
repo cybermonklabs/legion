@@ -1,21 +1,3 @@
-// Package searchlabel guards ownership columns, except at the writers Allowed names.
-//
-// Project search first checks the project label in search_items, then the owner.
-// The label records the owner's project when the item was written. Moving the
-// item or owner without updating that label would hide it from searches in the
-// new project. Historical session answers also rely on an artifact's session ID
-// staying fixed: when the historical artifact row is missing, the read uses the
-// current row to identify a conversation file.
-//
-// The rule reads each statement of every non-test file of the module as package sqltext folds it,
-// for an update of a table of Columns whose set list writes one of that table's columns (Moves),
-// and each call of a function named set whose first argument is a string literal naming a column
-// of Columns: the set-list builder an update assembles at run time, which the fold reads only as
-// `update issues set , ...`. A statement that moves is refused unless Allowed names its file and
-// the function or package-level value that holds it; a set(...) call is refused. Each entry of
-// Allowed still moves. An insert creates an item and moves none. The migrations, scripts and seeds
-// of the module are no Go, and the test TestNoMigrationOrScriptMovesASearchItemToAnotherProject
-// (internal/dispatch/api/search_label_guard_test.go) reads them as text through Moves.
 package searchlabel
 
 import (
@@ -36,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each move, in a non-test file, of an item search_items holds, or of its owner,
-// to another owner outside Allowed, and each entry of Allowed that moves nothing.
 var Analyzer = newAnalyzer(Allowed)
 
 func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
@@ -49,8 +29,6 @@ func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 	}
 }
 
-// Columns names immutable ownership columns. Search uses them to find an item's project,
-// and historical session answers also use an artifact's session to identify conversation files.
 var Columns = map[string][]string{
 	"issues":    {"project_key", "key"},
 	"artifacts": {"project_key", "session_id"},
@@ -60,10 +38,6 @@ var Columns = map[string][]string{
 	"projects":  {"key"},
 }
 
-// Allowed names each place in the module's Go code that writes one of Columns and moves no item
-// to another project, by its file within packages/envoy, ": " and the function that holds the
-// statement as package sqltext names it ("Recv.Name" for a method) or, outside any function, the
-// package-level value; each with the reason.
 var Allowed = map[string]string{
 	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
 }
@@ -89,9 +63,6 @@ var (
 	}()
 )
 
-// Moves reports whether statement, lower-cased with its whitespace collapsed, holds an update
-// whose set list writes a column of Columns: a move of an item search_items holds, or of its
-// owner, to another owner, which could leave its project label behind.
 func Moves(statement string) bool {
 	for _, at := range update.FindAllStringSubmatchIndex(statement, -1) {
 		list := statement[at[1]:]

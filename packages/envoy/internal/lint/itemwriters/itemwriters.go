@@ -63,9 +63,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each writer of an item row that ItemRowWriters does not name, each entry of
-// ItemRowWriters whose function writes none, and each boot fill whose progress table
-// CursorFillTables does not name.
 var Analyzer = &analysis.Analyzer{
 	Name:     "itemwriters",
 	Doc:      "reports a function of a non-test file that writes a comment, a message, an ask or one of their block-state rows, or a table the rule cannot read, and that itemwriters.ItemRowWriters does not name, an entry whose function writes none, and a store CursorFill of a non-test file whose table itemwriters.CursorFillTables does not name, or a table of that list no CursorFill names",
@@ -336,15 +333,6 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 	"order fill's update of priority_members' rows), which write priority_members or " +
 	"issue_resolved, no item row either"
 
-// CursorFillTables are the progress tables of the boot fills this release declares on store's
-// CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill
-// (store.PriorityMembersFieldsFill), priority_members_order_fill (store.PriorityMembersOrderFill)
-// and issue_resolved_fill (store.IssueResolvedFill). The census admits CursorFill.batch's update
-// of a progress row whose table it names at run time for these fills alone
-// (cursorFillException), and so does the code-rule analyzer projectionwrites
-// (projectionwrites.RuntimeTableSites): the rule reports a CursorFill on any other table until
-// that table is named here, with its progress row and the tables its recompute and last
-// statements write shown to be no item row and no projected table.
 var CursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
 
 const cursorFillPackage = report.ModulePath + "/internal/dispatch/store"
