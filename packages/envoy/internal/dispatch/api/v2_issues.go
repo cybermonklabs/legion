@@ -180,6 +180,8 @@ const issueClaimText = "Claiming or releasing does not change the issue's status
 	"its parents without leaving the project. Case does not matter. While Legion runs an issue, the daemon can update its status to match " +
 	"the current phase. 409 CLAIM_CONTENDED: The claim holder changed during both attempts. Dispatch did not change the claim. Read the issue and retry."
 
+const issueClaimActorText = "If your bearer token does not identify a session, name your session in actor."
+
 var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (

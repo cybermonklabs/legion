@@ -415,8 +415,8 @@ export const issueFieldWrites = ({
         "(a new comment that mentions you " +
         "arrives once, as the mention, when the mention reached you; when the mention's send fails, the " +
         "comment still reaches you directly; a mention whose receipt timed out can arrive twice, and the " +
-        "second copy is the same comment); an agent's events and every other change on the issue still " +
-        "need a subscription to it, except in an ask you follow: anyone else's answer, hand-back, " +
+        "second copy is the same comment). You can subscribe to the issue for other updates. " +
+        "In an ask you follow, anyone else's answer, hand-back, " +
         "resolution or edit of it (other than a quiet one), and every reply there (new, edited, resolved " +
         "or reopened), reach you " +
         "as its follower. Claiming is refused with 409 ISSUE_CLAIMED " +
