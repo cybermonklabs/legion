@@ -157,9 +157,6 @@ var (
 		`|state\s*=\s*'reconnect_required'\s*,\s*access_token\s*=\s*null\s*,\s*refresh_token\s*=\s*null` +
 		`|refresh_claimant\s*=\s*null\s*,\s*refresh_claim_until\s*=\s*null)` +
 		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
-	// visibilityRevisionRaise is the one write of project_visibility_states a read may make: the
-	// raise of one project's visibility revision (access.ReadAtServedRevision), which an answer
-	// below what the process answered for the project and the process's start raise send.
 	visibilityRevisionRaise = regexp.MustCompile(`(?is)^\s*update\s+project_visibility_states\s+` +
 		`set\s+visibility_revision\s*=\s*next_visibility_revision\(\s*visibility_revision\s*,\s*\$2\s*\)\s+` +
 		`where\s+project_key\s*=\s*\$1\s+returning\s+visibility_revision\s*$`)

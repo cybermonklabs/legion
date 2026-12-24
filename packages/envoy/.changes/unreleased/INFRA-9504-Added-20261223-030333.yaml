@@ -10,9 +10,13 @@ body: |-
   database raises it at every write of a visibility or a closing mark, whoever writes it, each
   process raises every project's at its start and answers none of these before that, and no
   process answers a revision below the highest it answered for the project, also after a restore
-  of the database. A closing project still answers `visibility: public`. `/metrics` adds
-  `envoy_dispatch_projects_closing` and `envoy_dispatch_projects_closing_oldest_seconds`, which
-  each process reads from the database every 15 seconds; a scrape runs no SQL.
+  of the database, apart from the stored first answer that a keyed write's repeat returns. A
+  closing project still answers `visibility: public`. GET `/projects/{key}/access` reads whom
+  the caller sees in its own statement, so a caller taken off a private project's list, or made
+  a restricted member, while the read waits for the start raise is answered as they are at the
+  read. `/metrics` adds `envoy_dispatch_projects_closing` and
+  `envoy_dispatch_projects_closing_oldest_seconds`, which each process reads from the database
+  every 15 seconds; a scrape runs no SQL.
 time: 2026-12-23T03:03:33Z
 custom:
     Issue: INFRA-9504

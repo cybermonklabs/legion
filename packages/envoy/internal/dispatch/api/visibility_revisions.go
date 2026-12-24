@@ -9,15 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// startRaiseLockBound is how long the start raise waits for each project's owner lock
-// (access.RaiseEveryVisibilityRevision), so a write that holds one project's lock holds up no
-// other project's raise.
 const startRaiseLockBound = 5 * time.Second
 
 const startRaiseRetry = time.Second
 
-// closingGaugeReadBound bounds each read of the closing gauges, so a database that does not answer
-// holds the gauges' loop no longer before its next read.
 const closingGaugeReadBound = 2 * time.Second
 
 const closingGaugeReadInterval = 15 * time.Second
@@ -31,9 +26,6 @@ type closingGaugesRead struct {
 	count, oldest int64
 }
 
-// A new process remembers no served revisions, so it raises every project before answering one.
-// A failed pass must not release the floor: a database restore may have left later keys below
-// revisions an earlier process served.
 func (s *server) startServedRevisions() {
 	s.revisions = access.NewServedRevisions()
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
@@ -62,8 +54,6 @@ func (s *server) startServedRevisions() {
 	})
 }
 
-// Every process reads the same database, so alerts aggregate these gauges with max, not sum.
-// Before a first read succeeds, a scrape answers no sample rather than a count nothing read.
 func (s *server) registerClosingGauges(registry *metrics.Registry) {
 	if registry == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

@@ -532,7 +532,7 @@ type ProjectAccess struct {
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 	NotSignedIn            []string   `json:"not_signed_in"`
 	Closing                bool       `json:"closing,omitzero" description:"True while the project's switch to private is closing, when visibility still reads public; absent when false, so a reader takes an absent closing as false."`
-	VisibilityRevision     int64      `json:"visibility_revision,omitzero" description:"An integer of microseconds that only rises: it rises at each write of the project's visibility or closing mark and at each Dispatch process's start, and never goes below one the same process answered for the project, also after a restore of the database."`
+	VisibilityRevision     int64      `json:"visibility_revision,omitzero" description:"An integer of microseconds that only rises: it rises at each write of the project's visibility or closing mark and at each Dispatch process's start, and never goes below one the same process answered for the project, also after a restore of the database, apart from the stored first answer that a keyed write's repeat returns."`
 }
 
 // AccessGroup is a named list of full members that an access list can name: its one owner, the
@@ -571,7 +571,7 @@ type AccessAnswer struct {
 	SlackChannels          []string   `json:"slack_channels"`
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 	Closing                bool       `json:"closing,omitzero" description:"True while the project's switch to private is closing, when visibility still reads public; absent when false, so a reader takes an absent closing as false."`
-	VisibilityRevision     int64      `json:"visibility_revision,omitzero" description:"An integer of microseconds that only rises: it rises at each write of the project's visibility or closing mark and at each Dispatch process's start, and never goes below one the same process answered for the project, also after a restore of the database."`
+	VisibilityRevision     int64      `json:"visibility_revision,omitzero" description:"An integer of microseconds that only rises: it rises at each write of the project's visibility or closing mark and at each Dispatch process's start, and never goes below one the same process answered for the project, also after a restore of the database, apart from the stored first answer that a keyed write's repeat returns."`
 	Holder                 *bool      `json:"holder,omitempty"`
 }
 
