@@ -163,7 +163,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, nats.DiscardNew, got.Discard)
 			require.Zero(t, got.MaxAge)
 			require.Equal(t, 2*time.Minute, got.Duplicates)
-			require.EqualValues(t, 27<<30, got.MaxBytes)
+			require.EqualValues(t, topology.IntakeDeliveriesBytes, got.MaxBytes)
 			require.EqualValues(t, 1_600_000, got.MaxMsgs)
 			require.EqualValues(t, 1<<20, got.MaxMsgSize)
 		},
