@@ -824,7 +824,13 @@ func TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPubl
 			listener.waitHealthy(t)
 			testwait.Until(t, "the listener to read "+target+"'s registry entry", func() (string, bool) {
 				status, body := callListener(t, listener.port, http.MethodGet, "/v1/legion/agents/sessions/"+target, "")
-				return body, status == http.StatusOK && strings.Contains(body, `"legion_project":"`+wakeRowProject+`"`)
+				if status != http.StatusOK {
+					return body, false
+				}
+				var entry struct {
+					LegionProject string `json:"legion_project"`
+				}
+				return body, json.Unmarshal([]byte(body), &entry) == nil && entry.LegionProject == wakeRowProject
 			})
 			subject := contracts.LegacyAgentSubject(target)
 			item := listenerTestEnvelope(subject, "host-deny-original")
