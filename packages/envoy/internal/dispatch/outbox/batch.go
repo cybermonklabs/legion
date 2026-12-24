@@ -133,7 +133,7 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item           contracts.Envelope
-	delivered      map[string]struct{}
+	delivered      recordedSubjects
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
@@ -447,7 +447,7 @@ func planChains(events []*batchEvent) []*chain {
 			after = topic.sends[len(topic.sends)-1]
 		}
 		for _, dest := range event.destinationsOf {
-			if reachedIn(event.delivered, dest.subject) {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.heldAsARow {
@@ -509,13 +509,16 @@ func planChains(events []*batchEvent) []*chain {
 				hold.by = blocker{until: event.nextAttempt}
 			}
 			for _, dest := range event.destinationsOf {
-				if reachedIn(event.delivered, dest.subject) {
+				if event.delivered.has(dest.subject) {
 					continue
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				if strings.HasPrefix(key, dispatchTopicPrefix) {
+					key = ownerTopicKey
+				}
+				hold.named[key] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}

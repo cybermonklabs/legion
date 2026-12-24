@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -144,7 +142,7 @@ type mentionDeliveries struct {
 	// held holds each destination of the comment a fallback row owns (comment_fallback_copies):
 	// the fallback pass publishes or settles it, and the event's own publish skips it
 	// (destinations.addDestination).
-	held map[string]struct{}
+	held recordedSubjects
 	// unpinned is what the attempts of the comment that name no session yet and whose send is
 	// still coming decide (unpinnedRoleMentions): the roles they target and the state each of
 	// those attempts is in, read here, and the holders those roles resolve to, which the batch
@@ -162,7 +160,7 @@ func newMentionDeliveries() mentionDeliveries {
 		settledKeys:        map[string]string{},
 		deliveredMentions:  map[string]struct{}{},
 		targetFallbackKeys: map[string]string{},
-		held:               map[string]struct{}{},
+		held:               recordedSubjects{},
 		unpinned:           newUnpinnedRoleMentions(),
 	}
 }
@@ -901,7 +899,7 @@ type mentionAction struct {
 // mentionHolds.named rather than of the state read here, the two readings differing by the fold
 // this one keeps (unpinnedRoleMentions.resendingUnnamed).
 func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnamed bool) copyHold {
-	if _, ok := d.mentions.held[recordedKey(destination)]; ok {
+	if d.mentions.held.has(destination) {
 		return copyLeftToTheMention
 	}
 	state := holds.state(key)
@@ -926,7 +924,7 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		d.mentionPending = true
 		return copyLeftToTheMention
 	case mentionResending:
-		if reachedIn(d.delivered, destination) {
+		if d.delivered.has(destination) {
 			return copyLeftToTheMention
 		}
 		d.planMention(mentionAction{
@@ -1492,22 +1490,6 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		records = append(records, fallbackRecord{held: item.held, settled: true, published: true})
 	}
 	return full, false, probeFailed && !(connectionReplaced(changed) && deps.Publisher.Connected())
-}
-
-func sendableSessionSubject(subject string) bool {
-	session, ok := subjectnames.AgentSession(subject)
-	return ok && subjectnames.OldForm(subject) == subject && native.ValidSubjectToken(session)
-}
-
-func refusedAgentSubject(subject string) bool {
-	return strings.HasPrefix(subject, contracts.AgentTopicPrefix) && !sendableSessionSubject(subject)
-}
-
-func recordedKey(subject string) string {
-	if refusedAgentSubject(subject) {
-		return subject
-	}
-	return subjectnames.OldForm(subject)
 }
 
 type fallbackDecision int
