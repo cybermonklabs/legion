@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -678,4 +680,113 @@ func (walk *ownerlessWalk) refuseRepeat(t *testing.T) {
 	if !claimedSince(tour.statements, since, repeated) {
 		t.Errorf("the keyed edit of a comment on an issue under %s: the tour's statements show no claim of its key", repeated)
 	}
+}
+
+func normalizedAnswer(answer *httptest.ResponseRecorder, id, key string) string {
+	var headers []string
+	for name, values := range answer.Header() {
+		headers = append(headers, name+": "+strings.Join(values, ", "))
+	}
+	slices.Sort(headers)
+	whole := strings.ReplaceAll(fmt.Sprintf("%d\n%s\n%s", answer.Code, strings.Join(headers, "\n"), answer.Body.String()), id, "<id>")
+	if key == "" {
+		return whole
+	}
+	return strings.ReplaceAll(whole, key, "<key>")
+}
+
+func brokerSession(t *testing.T, tour *routeTour, token string, projects []string) tourCaller {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Session, answer.Projects = tourRecipient, projects
+	tour.brokerTokens.Says(token, answer)
+	return tourCaller{Token: token, Broker: caller}
+}
+
+func inactiveBrokerSession(t *testing.T, tour *routeTour, token string) tourCaller {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	tour.brokerTokens.Says(token, ciphertoken.Introspection{Active: false})
+	return tourCaller{Token: token, Broker: caller}
+}
+
+func ownerlessV1Requests() map[string]func(*testing.T, *routeTour) tourRequest {
+	alice := tourPerson("alice")
+	on := func(object func(*testing.T, *routeTour) string, body any, as tourCaller) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": object(t, tour), "session_id": tourRecipient}, Body: body, As: as}
+		}
+	}
+	comment := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
+	mentioned := func(t *testing.T, tour *routeTour) string { return tour.mentionedComment(t, tour.issue(t)) }
+	return map[string]func(*testing.T, *routeTour) tourRequest{
+		"GET /api/v1/comments/{id}":    on(comment, nil, alice),
+		"PATCH /api/v1/comments/{id}":  on(comment, map[string]any{"body": "A toured comment, edited."}, alice),
+		"DELETE /api/v1/comments/{id}": on(comment, nil, alice),
+		"POST /api/v1/comments/{id}/accept": on(func(t *testing.T, tour *routeTour) string {
+			return tour.suggestion(t, tour.issue(t), true)
+		}, map[string]any{}, alice),
+		"POST /api/v1/comments/{id}/reject": on(func(t *testing.T, tour *routeTour) string {
+			return tour.suggestion(t, tour.issue(t), false)
+		}, map[string]any{}, alice),
+		"POST /api/v1/comments/{id}/reopen": on(func(t *testing.T, tour *routeTour) string {
+			return tour.resolvedComment(t, tour.issue(t))
+		}, map[string]any{}, alice),
+		"POST /api/v1/comments/{id}/resolve": on(comment, map[string]any{}, alice),
+		"GET /api/v1/comments/{id}/blocks":   on(comment, nil, alice),
+		"GET /api/v1/comments/{id}/history": on(func(t *testing.T, tour *routeTour) string {
+			return tour.editedComment(t, tour.issue(t))
+		}, nil, alice),
+		"POST /api/v1/comments/{id}/deliveries":               on(mentioned, map[string]any{"delivery": "btw"}, alice),
+		"PUT /api/v1/comments/{id}/followers/{session_id}":    on(comment, nil, alice),
+		"DELETE /api/v1/comments/{id}/followers/{session_id}": on(comment, nil, alice),
+		"POST /api/v1/comments/{id}/reply": on(mentioned, map[string]any{
+			"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "The tour can ship.",
+		}, tourBearer("agent-token")),
+	}
+}
+
+type ownerlessWalkStep struct {
+	route   apiRoute
+	name    string
+	setup   func(*testing.T, *routeTour) tourRequest
+	request tourRequest
+}
+
+func (request tourRequest) namingRun(run string) tourRequest {
+	header := request.Header.Clone()
+	if header == nil {
+		header = http.Header{}
+	}
+	header.Set(contracts.GoingRunHeader, run)
+	request.Header = header
+	return request
+}
+
+func rootedAtAComment(pattern string) bool {
+	return pattern == "/comments/{id}" || strings.HasPrefix(pattern, "/comments/{id}/")
+}
+
+func notFoundOf(route apiRoute) (int, string) {
+	if route.IDs == nil {
+		return 0, ""
+	}
+	return answerOn(route, route.IDs.NotFound)
+}
+
+func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
+	t.Helper()
+	if answer.Body.Len() == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(decodeBody[map[string]json.RawMessage](t, answer)))
+}
+
+func claimedSince(statements *statementCounter, since int, key string) bool {
+	statements.mu.Lock()
+	defer statements.mu.Unlock()
+	return slices.ContainsFunc(statements.sent[since:], func(statement sentStatement) bool {
+		return strings.Contains(statement.sql, "insert into request_keys") && slices.Contains(statement.args, any(key))
+	})
 }

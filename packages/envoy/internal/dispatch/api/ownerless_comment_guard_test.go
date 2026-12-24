@@ -17,11 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -205,7 +205,7 @@ func (thread ownerlessThread) writeSided(t *testing.T, create func(map[string]an
 		t.Fatalf("the mention of %s in comment %s settled %#v, want one attempt, sent", tourRecipient, id, attempts)
 	}
 	body := longCommentBody(t, head+" opens this comment.", tail+" closes it past the cut, citing "+
-		blockRef(thread.ref(thread.kept), thread.keptBlock)+", dispatch://"+thread.issue+" and "+thread.document+".")
+		refs.BlockRef(thread.ref(thread.kept), thread.keptBlock)+", dispatch://"+thread.issue+" and "+thread.document+".")
 	requireEdit(t, "edit comment "+id, editCommentAs(t, thread.handler, id, body, nil, nil))
 	blocks := commentBlockIDs(t, thread.database, id)
 	return sidedComment{id: id, tailBlock: blocks[len(blocks)-1], reply: create(map[string]any{"body": reply, "reply_to": id})}
@@ -230,8 +230,6 @@ func longCommentBody(t *testing.T, head, tail string) string {
 func (thread ownerlessThread) ref(id string) string { return commentRef(thread.issue, id) }
 
 func commentRef(key, id string) string { return "dispatch://" + key + "/comment/" + id }
-
-func blockRef(comment, block string) string { return comment + "#b-" + block }
 
 var ownerlessReaders = []struct {
 	name    string
@@ -267,84 +265,12 @@ func requireOwnerlessRefused(t *testing.T, step string, answer *httptest.Respons
 	}
 }
 
-func normalizedAnswer(answer *httptest.ResponseRecorder, id, key string) string {
-	var headers []string
-	for name, values := range answer.Header() {
-		headers = append(headers, name+": "+strings.Join(values, ", "))
-	}
-	slices.Sort(headers)
-	whole := strings.ReplaceAll(fmt.Sprintf("%d\n%s\n%s", answer.Code, strings.Join(headers, "\n"), answer.Body.String()), id, "<id>")
-	if key == "" {
-		return whole
-	}
-	return strings.ReplaceAll(whole, key, "<key>")
-}
-
 func requireControlRead(t *testing.T, step string, answer *httptest.ResponseRecorder, word string) {
 	t.Helper()
 	requireNoOwnerlessText(t, step, answer)
 	if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), word) {
 		t.Errorf("%s: status=%d body=%.3000s, want 200 holding %q", step, answer.Code, answer.Body.String(), word)
 	}
-}
-
-func brokerSession(t *testing.T, tour *routeTour, token string, projects []string) tourCaller {
-	t.Helper()
-	caller := newBrokerCaller(t)
-	answer := liveNamedToken(caller.jkt)
-	answer.Session, answer.Projects = tourRecipient, projects
-	tour.brokerTokens.Says(token, answer)
-	return tourCaller{Token: token, Broker: caller}
-}
-
-func inactiveBrokerSession(t *testing.T, tour *routeTour, token string) tourCaller {
-	t.Helper()
-	caller := newBrokerCaller(t)
-	tour.brokerTokens.Says(token, ciphertoken.Introspection{Active: false})
-	return tourCaller{Token: token, Broker: caller}
-}
-
-func ownerlessV1Requests() map[string]func(*testing.T, *routeTour) tourRequest {
-	alice := tourPerson("alice")
-	on := func(object func(*testing.T, *routeTour) string, body any, as tourCaller) func(*testing.T, *routeTour) tourRequest {
-		return func(t *testing.T, tour *routeTour) tourRequest {
-			return tourRequest{Path: map[string]string{"id": object(t, tour), "session_id": tourRecipient}, Body: body, As: as}
-		}
-	}
-	comment := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
-	mentioned := func(t *testing.T, tour *routeTour) string { return tour.mentionedComment(t, tour.issue(t)) }
-	return map[string]func(*testing.T, *routeTour) tourRequest{
-		"GET /api/v1/comments/{id}":    on(comment, nil, alice),
-		"PATCH /api/v1/comments/{id}":  on(comment, map[string]any{"body": "A toured comment, edited."}, alice),
-		"DELETE /api/v1/comments/{id}": on(comment, nil, alice),
-		"POST /api/v1/comments/{id}/accept": on(func(t *testing.T, tour *routeTour) string {
-			return tour.suggestion(t, tour.issue(t), true)
-		}, map[string]any{}, alice),
-		"POST /api/v1/comments/{id}/reject": on(func(t *testing.T, tour *routeTour) string {
-			return tour.suggestion(t, tour.issue(t), false)
-		}, map[string]any{}, alice),
-		"POST /api/v1/comments/{id}/reopen": on(func(t *testing.T, tour *routeTour) string {
-			return tour.resolvedComment(t, tour.issue(t))
-		}, map[string]any{}, alice),
-		"POST /api/v1/comments/{id}/resolve": on(comment, map[string]any{}, alice),
-		"GET /api/v1/comments/{id}/blocks":   on(comment, nil, alice),
-		"GET /api/v1/comments/{id}/history": on(func(t *testing.T, tour *routeTour) string {
-			return tour.editedComment(t, tour.issue(t))
-		}, nil, alice),
-		"POST /api/v1/comments/{id}/deliveries":               on(mentioned, map[string]any{"delivery": "btw"}, alice),
-		"PUT /api/v1/comments/{id}/followers/{session_id}":    on(comment, nil, alice),
-		"DELETE /api/v1/comments/{id}/followers/{session_id}": on(comment, nil, alice),
-		"POST /api/v1/comments/{id}/reply": on(mentioned, map[string]any{
-			"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "The tour can ship.",
-		}, tourBearer("agent-token")),
-	}
-}
-
-type ownerlessWalkStep struct {
-	route   apiRoute
-	name    string
-	setup   func(*testing.T, *routeTour) tourRequest
-	request tourRequest
 }
 
 func (request tourRequest) withID(id string) tourRequest {
@@ -354,40 +280,11 @@ func (request tourRequest) withID(id string) tourRequest {
 	return request
 }
 
-func (request tourRequest) namingRun(run string) tourRequest {
-	header := request.Header.Clone()
-	if header == nil {
-		header = http.Header{}
-	}
-	header.Set(contracts.GoingRunHeader, run)
-	request.Header = header
-	return request
-}
-
-func rootedAtAComment(pattern string) bool {
-	return pattern == "/comments/{id}" || strings.HasPrefix(pattern, "/comments/{id}/")
-}
-
-func notFoundOf(route apiRoute) (int, string) {
-	if route.IDs == nil {
-		return 0, ""
-	}
-	return answerOn(route, route.IDs.NotFound)
-}
-
 func answerOn(route apiRoute, code apicode.Code) (int, string) {
 	if route.Version == apiV2 {
 		return code.Status(), code.Name()
 	}
 	return code.V1Status(), code.V1Name()
-}
-
-func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
-	t.Helper()
-	if answer.Body.Len() == 0 {
-		return nil
-	}
-	return slices.Sorted(maps.Keys(decodeBody[map[string]json.RawMessage](t, answer)))
 }
 
 // Every route the server mounts whose {id} names a comment, each method, read and write, on /api/v1
@@ -566,14 +463,6 @@ func (body *heldBody) wasRead() (struct{}, bool) {
 	}
 }
 
-func claimedSince(statements *statementCounter, since int, key string) bool {
-	statements.mu.Lock()
-	defer statements.mu.Unlock()
-	return slices.ContainsFunc(statements.sent[since:], func(statement sentStatement) bool {
-		return strings.Contains(statement.sql, "insert into request_keys") && slices.Contains(statement.args, any(key))
-	})
-}
-
 // A delegated write of a comment that has no issue and no document, on each route of a comment the
 // delegated-write gate holds, is refused 403 DELEGATION_ONLY_TOKEN by the project check, to which
 // the guard leaves a project-scoped credential's write, before the gate reads its body: a
@@ -627,8 +516,8 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
-	post, tail := thread.ref(thread.post), blockRef(thread.ref(thread.post), thread.tailBlock)
-	kept, keptBlock := thread.ref(thread.kept), blockRef(thread.ref(thread.kept), thread.keptBlock)
+	post, tail := thread.ref(thread.post), refs.BlockRef(thread.ref(thread.post), thread.tailBlock)
+	kept, keptBlock := thread.ref(thread.kept), refs.BlockRef(thread.ref(thread.kept), thread.keptBlock)
 	unheld := thread.project + "-9999"
 	for _, reader := range ownerlessReaders {
 		for _, version := range []string{"v1", "v2"} {
@@ -638,7 +527,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			}
 			for _, key := range []string{thread.issue, unheld} {
 				comment := commentRef(key, thread.post)
-				block := blockRef(comment, thread.tailBlock)
+				block := refs.BlockRef(comment, thread.tailBlock)
 				for _, query := range []url.Values{{"to": {comment}}, {"to": {block}}, {"from": {comment}}, {"from": {block}}} {
 					step, answer := references(query)
 					requireOwnerlessRefused(t, step, answer, http.StatusNotFound, "NOT_FOUND")
@@ -646,14 +535,14 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			}
 			for _, control := range thread.controls {
 				for _, ref := range []string{control.ref, commentRef(unheld, control.id)} {
-					block := blockRef(ref, control.tailBlock)
+					block := refs.BlockRef(ref, control.tailBlock)
 					for _, read := range []struct {
 						query url.Values
 						word  string
 					}{
 						{url.Values{"to": {ref}}, control.marker},
 						{url.Values{"to": {block}}, control.marker},
-						{url.Values{"from": {ref}}, blockRef(control.ref, control.tailBlock)},
+						{url.Values{"from": {ref}}, refs.BlockRef(control.ref, control.tailBlock)},
 						{url.Values{"from": {block}}, control.marker},
 					} {
 						step, answer := references(read.query)
@@ -701,14 +590,14 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 
 		named := []struct{ ref, word string }{{post, ""}, {tail, ""}, {thread.ref(thread.reply), ""}, {kept, keptText}}
 		for _, control := range thread.controls {
-			named = append(named, struct{ ref, word string }{control.ref, control.marker}, struct{ ref, word string }{blockRef(control.ref, control.tailBlock), control.marker})
+			named = append(named, struct{ ref, word string }{control.ref, control.marker}, struct{ ref, word string }{refs.BlockRef(control.ref, control.tailBlock), control.marker})
 		}
-		refs := make([]string, len(named))
+		cited := make([]string, len(named))
 		for index, name := range named {
-			refs[index] = name.ref
+			cited[index] = name.ref
 		}
 		for _, path := range []string{"/api/v1/reference-targets?", "/api/v2/reference-targets?"} {
-			answer := readTreesAs(thread.handler, path+url.Values{"ref": refs}.Encode(), reader.request)
+			answer := readTreesAs(thread.handler, path+url.Values{"ref": cited}.Encode(), reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
 			var targets []displaymodel.ReferenceTarget
 			if strings.HasPrefix(path, "/api/v1/") {
