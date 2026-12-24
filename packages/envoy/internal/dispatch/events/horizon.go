@@ -36,11 +36,14 @@
 // covers every other route by which an event id could be drawn, or events_id_seq moved, outside
 // that default.
 //
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store runs,
-// each *.up.sql but a migration baseline (below). It fails when it reads none, and otherwise
-// parses each one with libpg_query (eventidtest.Analyze), which reads SQL text as PostgreSQL does
-// under its default settings. It walks each statement's tree, with the bodies
-// of SQL and PL/pgSQL routines and DO blocks (each PL/pgSQL expression read as SQL), constant
+// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store
+// runs: the SQL of each migration pgmigrate.LoadBuilt loads from the store's embedded set,
+// but a migration baseline (below). A migration's down file (*.down.sql) is a rollback an
+// operator runs by hand, which no runner applies, so it is outside both tests, and review
+// covers it. The guard fails when it reads no migration, and otherwise parses each one with
+// libpg_query (eventidtest.Analyze), which reads SQL text as PostgreSQL does under its
+// default settings. It walks each statement's tree, with the bodies of SQL and
+// PL/pgSQL routines and DO blocks (each PL/pgSQL expression read as SQL), constant
 // EXECUTE strings, the statement an EXECUTE's integer format() call (defined below) runs, read
 // with 0 in each %s and '0' in each %L, and the constant query of a direct ts_stat or ts_rewrite
 // call. Here a name is a String node of that tree, compared whole: a part of a name list (a type,
@@ -113,17 +116,17 @@
 //     DECLARE section as smallint, integer, bigint or int, written unquoted in ASCII letters of
 //     either case with nothing around it but white space (a variable PL/pgSQL declares itself,
 //     such as a parameter or a FOR loop's, is not, nor is one declared with %TYPE, whatever type
-//     that names), and the routine's body holds no word alias; the rule takes those keywords,
-//     which the grammar maps to pg_catalog's int2, int4 and int8 on any search path, to mean
-//     those types as Postgres made them: the catalog guard checks them only after the last
-//     migration, and a migration that renames a type or domain in pg_catalog, moves one into or
-//     out of pg_catalog with SET SCHEMA, or creates one in pg_catalog, and puts the integer types
-//     back before the last migration ends, is covered by review, not by either guard; its
-//     template holds no $, backslash, -- or /*, and no % but one %s or %L for each other
-//     argument, each outside every quote, with the template's edge, white space, ( or , before it
-//     and the template's edge, white space, ) or , after it (what a bare format resolves to is
-//     kept pg_catalog's by the routine rule above and by the catalog guard); COPY with PROGRAM;
-//     and a CREATE EXTENSION of anything but btree_gin, pg_textsearch and vector;
+//     that names), and the routine's body holds no word alias; its template holds no $,
+//     backslash, -- or /*, and no % but one %s or %L for each other argument, each outside
+//     every quote, with the template's edge, white space, ( or , before it and the template's
+//     edge, white space, ) or , after it (what a bare format resolves to is kept pg_catalog's by
+//     the routine rule above and by the catalog guard); the definition takes smallint, integer,
+//     bigint and int, which the grammar maps to pg_catalog's int2, int4 and int8 on any search
+//     path, to mean those types as Postgres made them: the catalog guard checks them only after
+//     the last migration, and a migration that renames a type or domain in pg_catalog, moves one
+//     into or out of pg_catalog with SET SCHEMA, or creates one in pg_catalog, and puts the integer
+//     types back before the last migration ends, is covered by review, not by either guard; COPY
+//     with PROGRAM; and a CREATE EXTENSION of anything but btree_gin, pg_textsearch and vector;
 //   - a routine or DO block in a language other than sql or plpgsql, a routine with a
 //     SQL-standard body in a language other than sql, or a routine or DO block whose body the
 //     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query
@@ -157,12 +160,12 @@
 // deletes the events and restarts their sequence between browser scenarios
 // (packages/dispatch/e2e/reset.ts). An operator's log reset, truncate events restart identity,
 // restarts it the same way, and the readers of packages/envoy/internal/dispatch/events/reset.go
-// tell either reset from a quiet log. A migration's down file (*.down.sql) is a rollback an
-// operator runs by hand, which the store never runs (pgmigrate keeps it as text alone), so it is
-// outside these checks too, and review covers it. A migration baseline (a file whose first line is
-// -- pgmigrate:baseline, internal/pgmigrate/baseline.go) is outside
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault. The store runs its statements only on
-// a database whose version table records nothing (Store.executeBaselineWith). They create events
+// tell either reset from a quiet log. A migration baseline is outside
+// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault: that test leaves out each
+// migration pgmigrate.LoadBuilt loads with a valid baseline header
+// (internal/pgmigrate/baseline.go), and a file that starts with the -- pgmigrate:baseline
+// marker but holds no valid header fails its load. The store runs its statements only on a
+// database whose version table records nothing (Store.executeBaselineWith). They create events
 // and events_id_seq in the transaction that records the baseline, so no other transaction sees
 // either before it commits; they insert no event; and their setval('public.events_id_seq', 1,
 // false) leaves the sequence as its CREATE SEQUENCE made it. The rest is pg_dump's text of what the
@@ -171,11 +174,11 @@
 // holds a database the baseline builds equal to one its files build, sequence states included. The
 // store package's template ladder (openMigratedTestStore) applies each file and only records the
 // baseline, so store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads what the files built;
-// storetest.Open's template runs the baseline. Go statements must keep the same writer invariant
-// and id-draw rule. The Go insert guard
-// (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling, not COPY or UPDATE; Go review also
-// covers indirect writer forms outside the SQL guards' stated coverage. LatestEventID reads the
-// insert's currval through pg_catalog's own functions and draws nothing.
+// storetest.Open's template runs the baseline. Go statements must keep the same
+// writer invariant and id-draw rule. The Go insert guard (eventinsert.Analyzer,
+// packages/envoy/internal/lint/eventinsert) counts INSERT spelling in non-test files, not COPY or
+// UPDATE; Go review also covers indirect writer forms outside the SQL guards' stated coverage.
+// LatestEventID reads the insert's currval through pg_catalog's own functions and draws nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not
@@ -430,11 +433,13 @@ type Horizon struct {
 
 	// clock is what Await waits on between observations (its backoff, horizonBackoff) and measures
 	// horizonAwaitFailFor by, what an observation's bound (horizonObservationBound) runs on, and
-	// what each recorded observation's moment, the warnings and the persist interval read;
-	// stallAfter, warnEvery and logger are the warnings' thresholds and sink. NewHorizon sets the
-	// production values, clock.Real() among them, and a test replaces them: a clocktest.Fake as
-	// clock shows the test each wait Await arms and each bound an observation arms, and moves only
-	// where the test moves it. A nil logger is slog.Default at the time of the warning.
+	// what each recorded observation's moment, the stall and failure warnings and the persist
+	// interval read; stallAfter and warnEvery are the warnings' thresholds, and logger carries the
+	// stall, failed-observation and failed-persist warnings and the Info lag line (LagMeasurement).
+	// NewHorizon sets the production values, clock.Real() among them, and a test replaces them: a
+	// clocktest.Fake as clock shows the test each wait Await arms and each bound an observation
+	// arms, and moves only where the test moves it. A nil logger is slog.Default at the time of the
+	// line.
 	clock      clock.Clock
 	stallAfter time.Duration
 	warnEvery  time.Duration
@@ -1413,7 +1418,8 @@ func (h *Horizon) warnStall(oldest horizonObservation, pendingFor time.Duration,
 	h.log().Warn(StallWarning, attrs...)
 }
 
-// log is the warnings' sink: logger, or slog.Default at the time of the warning when it is nil.
+// log carries the Horizon's warnings and its Info lag line (LagMeasurement): logger, or
+// slog.Default at the time of the line when it is nil.
 func (h *Horizon) log() *slog.Logger {
 	if h.logger == nil {
 		return slog.Default()
