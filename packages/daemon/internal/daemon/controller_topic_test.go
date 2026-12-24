@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestARunOutFailureReachesTheArchitectAlone(t *testing.T) {
+func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -45,6 +45,8 @@ func TestARunOutFailureReachesTheArchitectAlone(t *testing.T) {
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
+	var passes *owedPassTimer
+	o.owedPasses = func(timer *owedPassTimer) { passes = timer }
 	d := startDaemon(t, cfg, o)
 
 	token, err := claim.ProjectToken(cfg.Project)
@@ -107,6 +109,14 @@ func TestARunOutFailureReachesTheArchitectAlone(t *testing.T) {
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
 	}
+	rowsOf := func(issue string) int {
+		t.Helper()
+		var rows int
+		if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1", issue).Scan(&rows); err != nil {
+			t.Fatalf("count the outbox rows of %s: %v", issue, err)
+		}
+		return rows
+	}
 	noticeRowsOf := func(issue string) int {
 		t.Helper()
 		var rows int
@@ -151,6 +161,51 @@ func TestARunOutFailureReachesTheArchitectAlone(t *testing.T) {
 	if !reflect.DeepEqual(payload, want) {
 		t.Fatalf("the architect's payload = %+v with failure %+v, want %+v with failure %+v",
 			payload, payload.Failure, want, want.Failure)
+	}
+
+	failed := cfg.Project + "-2"
+	owedAndPaid := func() (owed, paid uint64) {
+		passes.mu.Lock()
+		defer passes.mu.Unlock()
+		return passes.owed, passes.paid
+	}
+	_, paidBefore := owedAndPaid()
+	settled(t, d, "answer every delivery rank read it asked for and pay every admission pass it owes", func(s api.State) bool {
+		owed, paid := owedAndPaid()
+		quiet := paid == paidBefore && owed <= paid && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+		paidBefore = paid
+		return quiet
+	})
+	runningTree(failed, treelifecycle.AuthorityOperator)
+	died := "worker-died on " + failed
+	topic := architectTopic(failed)
+	listener.refuseFirstOf(topic, died, 2)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
+		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
+	}
+	testwait.Eventually(t, "the root architect's failure reaches its own topic and the outbox settles", func() bool {
+		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(topic), died)) == 1
+	})
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told)+len(tried) != 0 {
+		t.Fatalf("the controller's topic took %+v and refused %+v; want no publish attempt", told, tried)
+	}
+	refused, taken := named(listener.refusedOn(topic), died), named(listener.acceptedOn(topic), died)[0]
+	if len(refused) != 2 {
+		t.Fatalf("the architect's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
+	}
+	for _, try := range refused {
+		if try.DedupeKey != taken.DedupeKey {
+			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
+		}
+	}
+	payload = record.Notice{}
+	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
+		t.Fatalf("decode the root architect's payload %q: %v", taken.Payload, err)
+	}
+	wantDeath := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
+	if !reflect.DeepEqual(payload, wantDeath) {
+		t.Fatalf("the root architect's payload = %+v with failure %+v, want %+v with failure %+v",
+			payload, payload.Failure, wantDeath, wantDeath.Failure)
 	}
 }
 

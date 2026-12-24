@@ -1122,20 +1122,18 @@ A failed worker does not change its issue's phase. The claim's `state` is `faile
 `failure` beside it until the workflow starts it again. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
-A root's architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
-notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
-controller relaunches the architect with `retry`, which keeps its session.
-When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+A root's architect that failed (`architect.state` is `failed` on the root) is started again by
+the daemon while its issue runs: the daemon queues a start of it and retries that start on its
+backoff. Its `worker-died`, with the failure, goes to the architect's own role and not to the
+controller.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
 What brings a root's architect back depends on where its tree stands:
 
-- **Its tree runs and does not linger:** `legion state`'s `claims nothing will wake` line
-  names the architect under `failed, retry`. Retry it, as [A tree does not move after a
-  restart](#a-tree-does-not-move-after-a-restart) shows: the daemon relaunches it on the session
-  it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
-  and the tree carries on at the generation and phase it stands at.
+- **Its tree runs and does not linger:** wait for the daemon's start. The daemon relaunches the
+  architect on the session it kept, or on a new one once supervise's `forgetSession` has dropped
+  that, with fresh budgets, and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
   once the root's claims have stopped, in that turn or at a later walk of the parked roots):
   leave the claim as it is. The tree's re-admission retries
@@ -1685,7 +1683,7 @@ An architect whose plugin was built before the daemon API contract entry that ad
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
-A root architect that fails at its acceptance starts again in the same way, and no notice of its failure is sent.
+A root architect that fails at its acceptance starts again in the same way. Its `worker-died` notice goes to the architect's own role, not to the controller.
 
 ## Which role made a commit
 

@@ -175,7 +175,7 @@ The daemon is one pipeline, and each stage has one home:
 
 - Admission queues a taskless start of a failed root architect while its issue runs and no start of its run is on its way.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
-  A root architect's failure sends no notice; a missing design gate is reported to the root's architect, not to the controller.
+  A root architect's death and a missing design gate are reported to its architect, not to the controller.
 
 - The daemon sends no task on its own because an agent is silent.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
