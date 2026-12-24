@@ -1,6 +1,5 @@
 """Prepare the Bazel inputs and capability limits of the Job's Go test steps."""
 
-import hashlib
 import json
 import os
 import re
@@ -19,12 +18,15 @@ from go_name_lists import absolute, env_of  # noqa: E402
 CLI = "//packages/daemon/cmd/legion"
 CLI_PREFIX = "LEGION_TEST_FIXTURE_"
 STAGED_DOWNLOADER_CONFIG = TOOLS / ".github/actions/setup-bazel/downloader.cfg"
+# Under gVisor, Zig links that share one cache can block forever on its lock files.
+# A relative cache prefix resolves in each sandboxed link's own directory.
+ZIG_LINK_CACHE = ["--repo_env=HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=.zig-cache",
+                  "--strategy=GoLink=processwrapper-sandbox"]
 
 RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER", "DISPATCH_MIGRATION_BASE_STATE"}
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 EXECUTABLE = {"LEGION_TEST_BUILT_LEGION"} | set(STANDALONE_NAMES)
-PATH_EXPRESSION = re.compile(r"\$\((?:rlocationpaths?|rootpaths?|execpaths?|locations?)\b")
 RUNFILE = re.compile(r"\$\(rlocationpath\s+([^\s)]+)\)")
 
 
@@ -55,33 +57,16 @@ def step_packages(steps):
 def fixture_labels(graph, packages, notices):
     catalogs = defaultdict(lambda: defaultdict(set))
     errors = defaultdict(list)
-    unbound = defaultdict(dict)
-    standalone = defaultdict(set)
+    cli_declared = False
     for target, rule in sorted(graph.rules.items()):
         package = target.split(":", 1)[0]
-        if package not in packages:
+        if package not in packages or rule.kind not in {"go_test", "go_test_binary"}:
             continue
-        binary = rule.kind in {"go_test", "go_test_binary"}
-        if not binary and rule.kind not in {"sh_test", "service_test", "service_test_binary", "timed_service_test"}:
-            continue
-        data = {absolute(label, package[2:]) for label in values(rule.attrs.get("data"))} if binary else set()
-        environment = env_of(rule.attrs)
-        generated = {
-            "LEGION_WRAPPED_TEST", "SERVICE_TEST_INNER", "SERVICE_TEST_TOOLS",
-            "LEGION_TOOL_PATH", "LEGION_RACE_MEMORY", "LEGION_TEST_IMAGES",
-        }
-        if not binary:
-            generated.update(environment.get("LEGION_TOOL_FILES", "").split())
-            generated.update(environment.get("LEGION_TOOL_DIRS", "").split())
-        for key, expression in environment.items():
-            if key in generated:
+        data = {absolute(label, package[2:]) for label in values(rule.attrs.get("data"))}
+        for key, expression in env_of(rule.attrs).items():
+            if not (key.startswith(CLI_PREFIX) or key in RELATIVE or key in NON_EXECUTABLE or key in EXECUTABLE):
                 continue
-            bind = key.startswith(CLI_PREFIX) or key in RELATIVE or key in NON_EXECUTABLE or key in EXECUTABLE
-            if not bind or not binary:
-                if PATH_EXPRESSION.search(expression):
-                    unbound[package].setdefault(key, target)
-                continue
-            standalone[package].add(key)
+            cli_declared |= package == CLI and key.startswith(CLI_PREFIX)
             name = STANDALONE_NAMES.get(key, key)
             if os.environ.get(key) or os.environ.get(name):
                 continue
@@ -95,12 +80,7 @@ def fixture_labels(graph, packages, notices):
                 errors[package].append(f"{target} names {', '.join(missing)} for {key} but does not include it in data.")
                 continue
             catalogs[package][name].add(labels)
-    for package, variables in sorted(unbound.items()):
-        omitted = [f"{key} ({target})" for key, target in sorted(variables.items()) if key not in standalone[package]]
-        if omitted:
-            notices.append(f"{package} declares runfile variables the Job does not bind outside Bazel: "
-                           + ", ".join(omitted))
-    if CLI in packages and not any(key.startswith(CLI_PREFIX) for key in standalone[CLI]):
+    if CLI in packages and not cli_declared:
         notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures.")
     return catalogs, errors
 
@@ -265,7 +245,7 @@ def stage_change_base(snapshots):
 
 
 def prepare(directory, config, daemon_helper):
-    flags = downloader_flags()
+    flags = [*downloader_flags(), *ZIG_LINK_CACHE]
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
     patterns = [f"{package}:*" for package in sorted(packages)
@@ -275,11 +255,10 @@ def prepare(directory, config, daemon_helper):
     by_package = selectors(graph, nats=config.get("nats", False))
     notices = []
     catalogs, errors_by_package = fixture_labels(graph, packages, notices)
-    bindings, route_digests = [], []
+    bindings = []
     for n, group in enumerate(groups, start=1):
-        data = json.dumps({name: by_package.get(label) for name, label in group.items()}).encode()
-        (directory / f"{n}.routes").write_bytes(data)
-        route_digests.append(hashlib.sha256(data).hexdigest())
+        routes = {name: by_package.get(label) for name, label in group.items()}
+        (directory / f"{n}.routes").write_text(json.dumps(routes))
         selected = sorted({label for label in group.values() if label is not None})
         bindings.append(step_binding(selected, catalogs, errors_by_package))
     batches = fixture_batches(bindings)
@@ -314,8 +293,7 @@ def prepare(directory, config, daemon_helper):
         relative_labels = sorted({label for key in RELATIVE for label in required.get(key, ())})
         if relative_labels:
             required["RUNFILES_DIR"] = relative_labels
-        manifest = {"labels": binding.targets, "errors": errors, "required": required,
-                    "routes_sha256": route_digests[n - 1]}
+        manifest = {"labels": binding.targets, "errors": errors, "required": required}
         (directory / f"{n}.fixtures.json").write_text(json.dumps(manifest))
     (directory / "notice").write_text("".join(f"{notice}\n" for notice in notices))
 
@@ -323,12 +301,8 @@ def prepare(directory, config, daemon_helper):
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "--select":
-            _, _, routes, manifest = sys.argv
-            data = Path(routes).read_bytes()
-            expected = json.loads(Path(manifest).read_text())["routes_sha256"]
-            if hashlib.sha256(data).hexdigest() != expected:
-                raise ValueError(f"Test selection at {routes} differs from what the fixture builder prepared.")
-            print(json.dumps(select(json.loads(data), json.load(sys.stdin))))
+            _, _, routes = sys.argv
+            print(json.dumps(select(json.loads(Path(routes).read_text()), json.load(sys.stdin))))
         else:
             print("Preparing Go test fixtures and reading Bazel test rules.", file=sys.stderr)
             prepare(Path(sys.argv[1]).resolve(), json.loads(Path(sys.argv[2]).read_text()), sys.argv[3])

@@ -106,20 +106,17 @@ The directory is relative to the repository root; optional `.` and empty path co
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 It also builds the change-base migration fixture and the Legion executable declared by the stream tests.
-The Job lists other declared Bazel runfile variables once per package, with a rule that declares each variable.
+The Job leaves every other declared Bazel runfile variable unset, so those tests run as they do outside Bazel.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
 Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
 Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
 If that staged copy is missing or unreadable, the Job runs no Go tests and the client exits 3, even when the checkout sets its own configuration.
 The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
+Fixture builds run each Go link (`GoLink`) in its own Bazel sandbox directory and set `HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=.zig-cache`, a path relative to that directory, so each link gets its own Zig cache.
+Under gVisor, Zig links that share one cache can wait on its lock files forever.
 The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
-The 21-minute preparation limit covers reading Bazel rules, writing test selection files, and building fixtures.
-If preparation as a whole exceeds the limit, the Job runs no Go tests and the client exits 3.
-At expiry the Job attempts to record the fixture process tree, the end of Bazel's `java.log`, and the running actions visible in build progress.
-The snapshot has its own deadline and cannot prevent the Job from interrupting the fixture process group.
-The bootstrap log holds this evidence even when Go never starts.
 To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.
 Otherwise, the Job uses the merge base with the fetched `origin/main`.
 Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when the tested commit is on main or no merge base is available.

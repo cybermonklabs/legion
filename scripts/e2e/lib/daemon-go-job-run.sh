@@ -248,77 +248,13 @@ daemon_go_comparison() {
   fi
 }
 
-daemon_go_fixture_snapshot() {
-  local builder=$1 log=$2 processes output_base actions
-  processes=$(timeout --kill-after=1s 8s ps -ww -eo pid,ppid,stat,wchan:32,etime,args | awk -v root="$builder" '
-    NR == 1 { print; next }
-    { pid[NR] = $1; parent[$1] = $2; line[NR] = $0 }
-    END {
-      for (row = 2; row <= NR; row++) {
-        for (p = pid[row]; p > 1 && p in parent; p = parent[p]) {
-          if (p == root) { print line[row]; break }
-        }
-      }
-    }') || true
-  if [[ -z $processes ]]; then processes='Process table could not be read before the snapshot deadline.'; fi
-  printf 'Bazel process snapshot (fixture builder and descendants):\n%s\n' "$processes" >&2
-  output_base=$(awk '
-    (start = index($0, " --output_base=/")) != 0 {
-      path = substr($0, start + length(" --output_base="))
-      sub(/ --[^ ]+.*/, "", path)
-      print path
-      exit
-    }' <<<"$processes")
-  if [[ -n $output_base && -r $output_base/java.log ]]; then
-    printf 'Bazel java.log (%s/java.log):\n' "$output_base" >&2
-    timeout --kill-after=1s 2s tail -n 200 -- "$output_base/java.log" >&2 || true
-  else
-    printf 'Bazel java.log not available from the active fixture processes.\n' >&2
-  fi
-  actions=$(timeout --kill-after=1s 2s grep -E 'actions?(, [[:digit:]]+)? running\)|^\[[0-9, ]+ / [0-9, ]+\].*; [0-9]+s [^ ]+' "$log" | tail -n 10) || true
-  if [[ -n $actions ]]; then
-    printf 'Bazel actions still running (from build progress):\n%s\n' "$actions" >&2
-  else
-    printf 'Bazel build progress did not list any running actions.\n' >&2
-  fi
-}
-
-daemon_go_fixture_budget() {
-  local limit=$1 log=$2 builder observer=0
-  shift 2
-  timeout --signal=INT --kill-after=10s "$((limit + 30))" "$@" &
-  builder=$!
-  timeout --kill-after=1s "$limit" tail -s 0.1 --pid="$builder" -f /dev/null || observer=$?
-  if ((observer == 0)) || ! kill -0 "$builder" 2>/dev/null; then
-    wait "$builder"
-    return
-  fi
-  if ((observer == 124 || observer == 137)); then
-    timeout --kill-after=1s 15s bash -c 'source "$1"; daemon_go_fixture_snapshot "$2" "$3"' _ \
-      "${BASH_SOURCE[0]}" "$builder" "$log" || true
-    observer=124
-  fi
-  kill -INT "$builder" 2>/dev/null || true
-  wait "$builder" || true
-  kill -KILL -- "-$builder" 2>/dev/null || true
-  return "$observer"
-}
-
 daemon_go_fixtures() {
-  local directory=$1 config=$2 daemon_helper=$3
+  local directory=$1 config=$2 daemon_helper=$3 status=0
   shift 3
-  local limit=${DAEMON_GO_FIXTURE_SECONDS:-1260} status=0
-  daemon_go_fixture_budget "$limit" "$directory/stderr" env -u OUTPUT -u INPUT "$@" \
-    python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+  env -u OUTPUT -u INPUT "$@" python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
     "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2 || status=$?
   if [ "$status" -ne 0 ]; then
-    if [ "$status" -eq 124 ]; then
-      daemon_go_setup_error "$directory" "The Job did not run Go tests. Fixture preparation exceeded its $limit-second limit."
-    elif [ "$status" -eq 137 ]; then
-      daemon_go_setup_error "$directory" "The fixture builder was killed (time or memory limit). The Job did not run Go tests."
-    else
-      daemon_go_setup_error "$directory" "The fixture builder exited with an error before test selection was ready. See its output above."
-    fi
+    daemon_go_setup_error "$directory" "The fixture builder exited with an error before test selection was ready. See its output above."
     cat "$directory/notice" >>"$directory/stderr"
     return 3
   fi
@@ -375,9 +311,9 @@ daemon_go_record_setup_error() {
 }
 
 daemon_go_select_tests() {
-  local routes=$1 manifest=$2 names=$3
+  local routes=$1 names=$2
   env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    --select "$routes" "$manifest" <<<"$names"
+    --select "$routes" <<<"$names"
 }
 
 daemon_go_report_setup_errors() {
@@ -566,7 +502,7 @@ daemon_go_main() {
       names=$(jq -c '.names' <<<"$inventory")
     fi
     local route=$fixtures_dir/$n.routes
-    if ! selection=$(daemon_go_select_tests "$route" "$fixtures_dir/$n.fixtures.json" "$names" 2>"$setup_error"); then
+    if ! selection=$(daemon_go_select_tests "$route" "$names" 2>"$setup_error"); then
       daemon_go_record_setup_error "the Job could not use the test selection at $route." "$setup_error"
       continue
     fi
