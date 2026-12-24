@@ -444,7 +444,8 @@ interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
   onSelect: (id: string, event?: Event) => void;
-  /** Whether the shared Row draws its narrower arrangement. */
+  /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
+   *  text (`ShortRowFrame`). */
   phone: boolean;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
@@ -521,7 +522,11 @@ function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  // The shared row clips the rich question preview to one line.
+  // The question's words, one preview at both widths: on a phone its first two lines under the
+  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
+  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
+  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
+  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
   const question = (
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
@@ -3894,7 +3899,8 @@ function InboxBody({
   // gives the agent's asks back. The entry it pushes keeps whether the column picked the row by
   // itself, but it is no row's opening (`inboxOverList`): a row opened below 1280 px, the window
   // widened and the filter cleared, the view's Inbox control still leaves in one step. A host
-  // that owns the filter (the drawer) is told of the move instead.
+  // that owns the filter (the drawer) is told of the move instead, as it is of every other
+  // chip's removal.
   const clearAgent = () => {
     const next: InboxRoute = { assignees: filter.assignees, item: filter.item, q: filter.q };
     if (onFilterChange) onFilterChange(next);
@@ -4079,15 +4085,16 @@ function InboxBody({
     );
   };
 
-  // Count active values, not the switch, search text or display settings.
   const filterCount =
     (agent === undefined ? 0 : 1) +
     (filter.assignees === undefined ? 0 : Math.max(1, filter.assignees.length)) +
     answeredByChosen.length +
     INBOX_FILTER_FIELDS.reduce((count, field) => count + (filters[field]?.length ?? 0), 0);
-  // **Clear filters** switches off every narrowing of the Filter panel at once:
-  // fields, assignees, Answered by and the agent. Search, sort, grouping, view and the section
-  // switch stay as they are.
+  // **Clear filters**, given while a chip is on: every narrowing of the Filter panel off at once
+  // - the four fields, who the list is for, Done's Answered by and the agent. What the reader
+  // typed, the order, the banding, which of the two lists is showing and the switch's choice are
+  // not narrowings of the panel and stay exactly as they are, so `section=needs-you` stays in the
+  // address.
   const clearFilters =
     filterCount === 0
       ? undefined
@@ -4395,16 +4402,22 @@ function InboxBody({
   // the rows move.
   //
   // The header line holds the search box and one bar holds the switch, the sorting and the
-  // filtering, **Mark all read** in **More**, and **New message** as its main action.
-  // Credential requests and status messages stay below it. Filter and the menus open over
-  // the page; neither they nor the selection bar add a line. The drawer takes the narrow
-  // layout by its own width.
+  // filtering, **Mark all read** in its **More** and **New message** as its main action; nothing
+  // else between the title and the first row draws a search box, a panel trigger or a chip. The
+  // credential requests stand under the bar, above the list they wait beside, and so does what a
+  // refused or stopped **Mark all read** says. Nothing the reader can press here makes the
+  // header taller: the bar is one line that
+  // never wraps, its chips in that line, and the filter panel, the display menu and **More** are
+  // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
+  // drawer is at most 28rem wide from 768 px, so in a window 768 px wide or wider its bar takes
+  // the narrow layout by its own width.
   //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
   // page's name with its count, Inbox search, which opens the row's search box in the bar,
   // Inbox options, and **New message** last as its filled icon. Inbox options opens the row's
   // panel over the list, which holds Answered by you, the switch, Filter, Mark all read and View.
-  // Opening it moves no row. The Options badge counts applied filters even with the panel closed.
+  // Opening it moves no row. The chips of a narrowed list stand in Filter, and the Options badge
+  // counts them even with the panel closed.
   const listControls = (
     <ControlRow
       actions={actions}
