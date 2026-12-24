@@ -3167,7 +3167,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func(held session.Admission) error {
-				if key, _, allowed, _ := held.RegistrationKey(keyThumbprint, presentedProof, false, caller.ActsForPersonOf(held.HeldPrincipal())); key != "" && !allowed {
+				if key, _, allowed, _ := held.RegistrationKey(keyThumbprint, presentedProof, false, caller.ActsForPersonOf(held.KeyPrincipal())); key != "" && !allowed {
 					return errRegistrationContinuity
 				}
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
@@ -3284,7 +3284,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		answer, uncaptured := registrationAnswer(ctx, r, body, requested, hold, released, registered)
 		verifiedPod := brokerToken && caller.PersonPod && caller.SandboxUID != ""
-		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, verifiedPod, caller.ActsForPersonOf(admission.HeldPrincipal()))
+		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, verifiedPod, caller.ActsForPersonOf(admission.KeyPrincipal()))
+		keyPrincipal := admission.KeyPrincipal()
+		if recordedKey == "" {
+			keyPrincipal = ""
+		} else if recordedKey == keyThumbprint {
+			keyPrincipal = principal
+		}
 		var proof string
 		if issueProof {
 			var nonce [32]byte
@@ -3295,15 +3301,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		record := session.KnownSession{
 			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
-			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: recordedKey, ProofHash: proofHash,
+			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: recordedKey, KeyPrincipal: keyPrincipal, ProofHash: proofHash,
 			Scope: session.NewKnownScope(principal, projects),
 		}
-		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
+		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
 		accepted = stored
-		if stored && rekey != "" {
+		if landed && rekey != "" {
 			logger.Info("listener re-keyed a session's registration",
 				slog.String("session_id", body.SessionID), slog.String("basis", rekey),
-				slog.String("held_principal", admission.HeldPrincipal()), slog.String("principal", principal),
+				slog.String("held_principal", admission.KeyPrincipal()), slog.String("principal", principal),
 				slog.String("held_key_thumbprint", admission.HeldKey()), slog.String("key_thumbprint", recordedKey))
 		}
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {
@@ -3486,8 +3492,9 @@ func knownRecordUnsettled(err error) bool {
 //
 // It reports whether the record was written, which the listener needs before it keeps the
 // registration for its unchanged path: false for every answer but a 200 of a record that landed,
-// the two exceptions' 200s included.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) bool {
+// the two exceptions' 200s included. landed also holds for a record that stands: the leader then
+// holds this registration's principal and key though this answer wrote nothing.
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) (stored, landed bool) {
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
 	}
@@ -3532,6 +3539,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
 	case errors.Is(err, session.ErrRecordStands) && (storeAnswer(err) || errors.Is(err, session.ErrRecordWrittenSince)):
+		landed = true
 		logger.Warn("listener known-session record not written; the record that stands names this registration's principal",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
 	case errors.Is(err, session.ErrPrincipalUnrecorded) && (errors.Is(err, session.ErrRecordWrittenSince) || storeAnswer(err)):
@@ -3539,12 +3547,12 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
 		w.Header().Set("Retry-After", "1")
 		d.registrationRefusals.writeError(w, r, refusedAnswerUnrecorded, http.StatusServiceUnavailable, err.Error())
-		return false
+		return false, false
 	default:
 		logger.Warn("listener known-session record not written; the registration is refused with the store's answer",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
 		d.registrationRefusals.writeStoreError(answered, w, r, refusedAnswerStoreError, err, http.StatusServiceUnavailable)
-		return false
+		return false, false
 	}
 	notice.answeredOK()
 	move.answeredOK()
@@ -3554,7 +3562,8 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	logRegistration(logger, *body, false)
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
-	return err == nil && d.known != nil
+	stored = err == nil && d.known != nil
+	return stored, landed || stored
 }
 
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {

@@ -59,6 +59,7 @@ type KnownSession struct {
 	PrincipalRecorded bool        `json:"principal_recorded,omitempty"`
 	Scope             *KnownScope `json:"scope,omitempty"`
 	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
+	KeyPrincipal      string      `json:"key_principal,omitempty"`
 	ProofHash         string      `json:"proof_hash,omitempty"`
 }
 
@@ -131,7 +132,19 @@ func (k KnownSession) scopeProjects() []string {
 
 func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
-	k.KeyThumbprint, k.ProofHash = registration.KeyThumbprint, registration.ProofHash
+	k.KeyThumbprint, k.KeyPrincipal, k.ProofHash = registration.KeyThumbprint, registration.KeyPrincipal, registration.ProofHash
+}
+
+func (k KnownSession) keyHolder() string {
+	switch {
+	case k.KeyThumbprint == "":
+		return ""
+	case k.KeyPrincipal != "":
+		return k.KeyPrincipal
+	case k.PrincipalRecorded:
+		return k.Principal
+	}
+	return ""
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())

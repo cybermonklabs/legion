@@ -41,7 +41,7 @@ func IdentityPrincipal(subject string) string {
 }
 
 func (c Caller) ActsForPersonOf(principal string) bool {
-	if c.Person == "" || c.ReadOnly || c.ResultsOnly || c.ApproveOnly || c.Delegated {
+	if c.Person == "" || c.ProjectScope != ProjectScopePerson || c.Consented != nil || c.ReadOnly || c.ResultsOnly || c.ApproveOnly || c.Delegated {
 		return false
 	}
 	person, named := personOf(principal)

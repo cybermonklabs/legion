@@ -102,7 +102,7 @@ type Admission struct {
 	holds         bool
 	scope         []string
 	scoped        bool
-	principal     string
+	keyPrincipal  string
 	keyThumbprint string
 	proofHash     string
 	notOpen       bool
@@ -111,7 +111,7 @@ type Admission struct {
 
 func (a Admission) Revision() uint64 { return a.revision }
 
-func (a Admission) HeldPrincipal() string { return a.principal }
+func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
 
 func (a Admission) HeldKey() string { return a.keyThumbprint }
 
@@ -198,12 +198,10 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	held := leaderRegistration(stored)
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
-		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+		keyPrincipal: held.keyHolder(), keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 	}
-	if held.PrincipalRecorded {
-		admission.principal = held.Principal
-	}
-	if !held.PrincipalRecorded || held.Principal == principal {
+	keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
+	if !keyedUnrecorded && (!held.PrincipalRecorded || held.Principal == principal) {
 		admission.holds = held.PrincipalRecorded
 		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
 		return admission, nil
@@ -212,6 +210,10 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		if err := beforeClear(admission); err != nil {
 			return Admission{}, err
 		}
+	}
+	if keyedUnrecorded {
+		admission.scope, admission.scoped, admission.clearTried = held.scopeProjects(), held.ScopeRecorded(), true
+		return admission, nil
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {
@@ -248,6 +250,9 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 		return 0, fmt.Errorf("decode the record: %w", err)
 	}
 	record.SessionID = sessionID
+	if record.PrincipalRecorded && record.KeyThumbprint != "" && record.KeyPrincipal == "" {
+		record.KeyPrincipal = record.Principal
+	}
 	record.Principal, record.PrincipalRecorded = "", false
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
