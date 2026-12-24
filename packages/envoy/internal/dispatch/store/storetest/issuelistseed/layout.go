@@ -168,6 +168,21 @@ var tenfoldTrees = map[string]special{
 }
 
 const (
+	tenthIssues  = 1750
+	tenthLargest = 756
+)
+
+const (
+	roleSubtree87 = "subtree-87"
+	roleSubtree53 = "subtree-53"
+)
+
+var tenthTrees = map[string]special{
+	roleSubtree869: {roleSubtree87, 88, 4},
+	roleSubtree525: {roleSubtree53, 54, 4},
+}
+
+const (
 	productionSwapEvery = 32
 	tenfoldSwapEvery    = 27
 )
@@ -805,6 +820,14 @@ func tenfoldLayout() *layout {
 			node.title = title(node, true)
 		}
 	}
+	l.nameTrees(roles, largest)
+	return l
+}
+
+func tenthLayout() *layout {
+	sizes := append([]int{tenthLargest}, apportion(tenthIssues-tenthLargest, productionSizes[1:])...)
+	l, roles, largest := groupedLayout("tenth", groupedProjects(sizes), scaleGroups(tenthIssues, tenthTrees), "priority-", productionSwapEvery)
+	l.corpus.Profile = Tenth.String()
 	l.nameTrees(roles, largest)
 	return l
 }

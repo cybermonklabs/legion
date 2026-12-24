@@ -1005,7 +1005,9 @@ var productionTemplate = storetest.Filled{Key: "loadtest.production", Fill: func
 // with a total equal to the form's count; the board's asks and read marks are written as on
 // Tenfold's (issuelistseed.WriteBoard), so its open_asks= and unread= forms count some issues and
 // leave others out. The Job's v2-tenfold run proves the route_status and claim=takeable forms
-// first-hand, since they read the listener's roster.
+// first-hand, since they read the listener's roster. It is a scale test, which the Job's
+// scale-tests mode runs and CI skips (requireScaleTests); TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth
+// holds the same counts on Tenth's corpus, Production's shape at a tenth of its size.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	requireScaleTests(t)
 	db := storetest.OpenFilled(t, productionTemplate)
@@ -1015,9 +1017,9 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	tenfoldCountsCountWhatTheFormsKeep(t, db, corpus)
 }
 
-func TestTheV2TenfoldCountsCountWhatTheFormsKeepOnAccessTree(t *testing.T) {
+func TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth(t *testing.T) {
 	db := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(context.Background(), db.Pool, issuelistseed.AccessTree)
+	corpus, err := issuelistseed.Seed(context.Background(), db.Pool, issuelistseed.Tenth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1068,7 +1070,7 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 		got[row], statements[row] = total, s
 		switch {
 		case strings.HasPrefix(row, "check:") && (total == nil || *total != 0):
-			t.Errorf("%s answers %v over Production's corpus, want 0", row, total)
+			t.Errorf("%s answers %v over its corpus, want 0", row, total)
 		case strings.HasSuffix(row, "-changed-after") && total != nil:
 			t.Errorf("%s answers %d, want null", row, *total)
 		case !strings.HasSuffix(row, "-changed-after") && total == nil:
@@ -1883,7 +1885,7 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 // of the largest project, which a Dispatch built from this tree answers as the mix's line asks it,
 // an issue takes 1,100 to 1,350 bytes, production's 1,250 or so. It is a scale test, which the Job's
 // scale-tests mode runs and CI skips (requireScaleTests); TestTheIssueListSeedReadsBackItsCorpus
-// holds the command's own counts and corpus file on AccessTree's corpus.
+// holds the command's own counts and corpus file, and the bytes an issue, on Tenth's corpus.
 func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	requireScaleTests(t)
 	db := storetest.OpenFilled(t, productionTemplate)
@@ -1928,15 +1930,6 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	if !maps.Equal(values, wantValues) || read.ChangedAfter != corpus.ChangedAfter || read.ChangedAfter <= 0 {
 		t.Errorf("the corpus file reads back as %v (cursor %d), want %v (cursor %d)", values, read.ChangedAfter, wantValues, corpus.ChangedAfter)
 	}
-	holdV1BigProjectBytes(t, db, read, out, corpus, 7558)
-}
-
-// holdV1BigProjectBytes asks a Dispatch built from this tree, started on db, for the /api/v1 list of
-// the corpus's largest project as the mix's v1-big-project line asks it, bound to the corpus file at
-// out, and holds that it answers the project's issues at 1,100 to 1,350 bytes an issue,
-// production's 1,250 or so.
-func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Corpus, out string, corpus issuelistseed.Corpus, issues int) {
-	t.Helper()
 	mix, err := loadRouteMix(issueListMixName)
 	if err != nil {
 		t.Fatal(err)
@@ -1944,11 +1937,28 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 	if err := bindIssueList(read, out, mix); err != nil {
 		t.Fatal(err)
 	}
+	holdV1BigProjectBytes(t, db, read, out, corpus, 7558)
+}
+
+// holdV1BigProjectBytes asks a Dispatch built from this tree, started on db, for the /api/v1 list of
+// the corpus's largest project as the mix's v1-big-project line asks it, that line bound alone to
+// the corpus file at out, and holds that it answers the project's issues at 1,100 to 1,350 bytes an
+// issue, production's 1,250 or so.
+func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Corpus, out string, corpus issuelistseed.Corpus, issues int) {
+	t.Helper()
+	mix, err := loadRouteMix(issueListMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
 	i := slices.IndexFunc(mix.Routes, func(rt route) bool { return rt.Caller == "v1-big-project" })
 	if i < 0 {
 		t.Fatal("the mix holds no form v1-big-project")
 	}
-	rt := &mix.Routes[i]
+	mix.Routes = mix.Routes[i : i+1]
+	if err := bindIssueList(read, out, mix); err != nil {
+		t.Fatal(err)
+	}
+	rt := &mix.Routes[0]
 	rt.form.keep = true
 	base := startIssueListDispatch(t, db.Pool.Config().ConnString())
 	res := newAPI(base, issueListAgentToken, 4).callForm(context.Background(), rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy}, rt.form)
@@ -1962,16 +1972,16 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
 }
 
-// TestTheIssueListSeedReadsBackItsCorpus seeds AccessTree's corpus as `loadgen seed-issue-lists`
-// seeds a profile (seedIssueLists) and reads its counts back as the command does: each project's
-// issues and open issues, every issue, the events and the priorities' lists equal the corpus's, and
-// the corpus file it writes reads back with the corpus's values and changed_after cursor. The
-// /api/v1 list of its largest project, PA, answers PA's issues at production's bytes an issue
-// (holdV1BigProjectBytes).
+// TestTheIssueListSeedReadsBackItsCorpus seeds Tenth's corpus, Production's shape at a tenth of
+// its size, as `loadgen seed-issue-lists` seeds a profile (seedIssueLists) and reads its counts
+// back as the command does: each project's issues and open issues, every issue, the events and
+// the priorities' lists equal the corpus's, and the corpus file it writes reads back with the
+// corpus's values and changed_after cursor. The /api/v1 list of its largest project answers that
+// project's issues at production's bytes an issue (holdV1BigProjectBytes).
 func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
 	db := storetest.Open(t)
 	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
-	corpus, counts, err := seedIssueLists(context.Background(), db.Pool, issuelistseed.AccessTree, out)
+	corpus, counts, err := seedIssueLists(context.Background(), db.Pool, issuelistseed.Tenth, out)
 	if err != nil {
 		t.Fatal(err)
 	}

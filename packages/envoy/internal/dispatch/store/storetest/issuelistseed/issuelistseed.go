@@ -56,7 +56,7 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// Profile is a corpus Seed writes: Production, Tenfold, AccessTree or Scale(n).
+// Profile is a corpus Seed writes: Production, Tenfold, Tenth, AccessTree or Scale(n).
 type Profile struct {
 	name   string
 	issues int
@@ -100,6 +100,15 @@ var (
 	// were made over. Beside them it writes its walk reader, LargestProjectReader, a restricted
 	// member on P01's access list alone, whom the /api/v2 list's query-plan gate reads as.
 	Tenfold = Profile{name: "tenfold"}
+	// Tenth is Production's shape at a tenth of its size, which a test seeds well inside Bazel's
+	// 60 s cap (tenthLayout): 1,750 issues in Production's 25 projects, P01 at a tenth of its 7,558
+	// (756) and P02 to P25 at Production's sizes apportioned over the 994 left (apportion); its
+	// twelve priorities' lists, their open issues and the issues advancing none Production's scaled
+	// by 1,750 over 17,502 as Scale scales them (scaleGroups); subtrees of 87 and 53 issues below
+	// their roots in place of 869 and 525 (tenthTrees), and Production's share of parents in another
+	// project (productionSwapEvery). What stands for a shape and not a size is as Production has
+	// it, as on Tenfold, and, as on Production, Seed writes no walk reader.
+	Tenth = Profile{name: "tenth"}
 	// AccessTree is a tree 6 levels deep of 900 issues under one root in project PA, a part of it
 	// in project PB, which is private: person-0 owns both, person-1 is on PB's access list and
 	// person-2, a full member, is not, so PB is hidden from person-2 alone. An issue of PA at depth 3
@@ -219,6 +228,8 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 		l = productionLayout()
 	case profile == Tenfold:
 		l = tenfoldLayout()
+	case profile == Tenth:
+		l = tenthLayout()
 	case profile == AccessTree:
 		l = accessTreeLayout()
 	case profile.name == "scale" && profile.issues > maxRankedNumber:

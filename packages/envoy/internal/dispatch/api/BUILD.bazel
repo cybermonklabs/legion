@@ -658,6 +658,7 @@ go_test_part(
 go_test_part(
     name = "api_issue_list_test",
     size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -676,6 +677,7 @@ go_test_part(
 go_test_part(
     name = "api_issue_list_totals_test",
     size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -694,6 +696,7 @@ go_test_part(
 go_test_part(
     name = "api_issue_list_reads_test",
     size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -712,6 +715,7 @@ go_test_part(
 go_test_part(
     name = "api_issue_list_key_sets_test",
     size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",

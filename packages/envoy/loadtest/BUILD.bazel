@@ -239,6 +239,11 @@ V2_FORMS_JUDGE = [
     "TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone",
 ]
 
+TENTH_CORPUS = [
+    "TestTheIssueListSeedReadsBackItsCorpus",
+    "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
+]
+
 go_test(
     name = "loadtest_test",
     size = "small",
@@ -273,7 +278,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE),
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
@@ -362,6 +367,17 @@ go_test_part(
     args = [
         "-test.run",
         anchored(V2_FORMS_JUDGE),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_corpus_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(TENTH_CORPUS),
     ],
 )
 
