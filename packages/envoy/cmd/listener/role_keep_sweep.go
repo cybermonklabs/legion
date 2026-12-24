@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -53,10 +52,6 @@ type keptRoleSweep struct {
 	// copy below it was passed by its lane's cursor when the last completed pass read the lane.
 	from    uint64
 	adopted bool
-	// recorded is the held state the listener last wrote in the record, and recordedAt the store
-	// time of the message that write read through.
-	recorded   []byte
-	recordedAt time.Time
 }
 
 // keptOpenRange is a lane's stretch, from through through, whose copies past the lane's cursor
@@ -759,7 +754,6 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 
 func (s *keptRoleSweep) reset() {
 	s.from, s.through, s.throughAt, s.held, s.adopted = 0, 0, time.Time{}, keptCopyWalk{}, false
-	s.recorded, s.recordedAt = nil, time.Time{}
 }
 
 func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, bool) {
@@ -809,9 +803,14 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 }
 
 // adopt takes the state the last completed pass of any listener recorded, when the stream still
-// holds what that pass read; with none, the pass seeds its state from each lane's cursor.
+// holds what that pass read; with none, the pass seeds its state from each lane's cursor. A record
+// that left its unseen lanes out (bus.KeptSweepStart.Relist) has them listed again, as seeding
+// lists them, and held unseen through the record's Through.
 func (s *keptRoleSweep) adopt(ctx context.Context, cfg listenerDeliveryHandlerConfig, last uint64) bool {
 	state, found, err := recordedSweep(ctx, cfg.client, s.stream, last)
+	if err == nil && found && state.relist {
+		err = relistKeptLanes(ctx, cfg, s.stream, &state)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the state the last pass recorded",
@@ -825,6 +824,21 @@ func (s *keptRoleSweep) adopt(ctx context.Context, cfg listenerDeliveryHandlerCo
 	s.through, s.throughAt, s.held, s.adopted = state.through, state.throughAt, state.held, true
 	s.from = state.held.oldest(state.through + 1)
 	return true
+}
+
+// relistKeptLanes holds each kept lane the stream lists through state's through, and state does
+// not hold, as an unseen stretch.
+func relistKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, state *keptSweepState) error {
+	listed, err := seedKeptCopies(ctx, cfg, stream, state.through)
+	if err != nil {
+		return err
+	}
+	for lane, open := range listed.open {
+		if _, held := state.held.open[lane]; !held && len(state.held.lanes[lane.role][lane.keepFor]) == 0 {
+			state.held.openLane(lane, open)
+		}
+	}
+	return nil
 }
 
 func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walked int, hold keptSweepHold, through uint64, throughAt time.Time) {
@@ -871,50 +885,52 @@ func (w keptCopyWalk) oldest(past uint64) uint64 {
 	return oldest
 }
 
-// keptSweepRecordRefresh is how long a listener leaves the record unwritten while its held state
-// does not change: a listener that starts reads at most this stretch of kept messages again.
-const keptSweepRecordRefresh = time.Hour
-
 // keptSweepRecordHeadroom is the room the record leaves below the server's max_payload for the
 // publish's headers.
 const keptSweepRecordHeadroom = 4 << 10
 
 // record writes the state of the pass that just completed on bus.KeptSweepSubject, for the next
-// listener that starts. A state too large for the server's max_payload keeps the copies of its
-// largest lanes as one open range each (fitKeptSweepLanes). It writes nothing when the held state
-// is the one it last wrote, unless that write is keptSweepRecordRefresh old by the stream's clock.
+// listener that starts. It writes on every completed pass, so a listener that starts walks at
+// most one pass interval of the stream again in one read of the kept prefix. A state too large
+// for the server's max_payload keeps the copies of its largest lanes as one open range each
+// (fitKeptSweepLanes); one still too large leaves its unseen lanes out and marks the record to
+// list them again (bus.KeptSweepStart.Relist).
 func (s *keptRoleSweep) record(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	if s.stream == "" || s.through == 0 {
 		return
 	}
+	limit := int(cfg.client.Conn.MaxPayload()) - keptSweepRecordHeadroom
 	start := bus.KeptSweepStart{Version: bus.KeptSweepVersion, Stream: s.stream, Through: s.through, ThroughAt: s.throughAt}
-	held, fits := fitKeptSweepLanes(start, s.held.sweepLanes(), int(cfg.client.Conn.MaxPayload())-keptSweepRecordHeadroom)
+	held, fits := fitKeptSweepLanes(start, s.held.sweepLanes(), limit)
+	if !fits {
+		start.Relist = true
+		seen := slices.DeleteFunc(s.held.sweepLanes(), func(lane bus.KeptSweepLane) bool { return lane.Unseen && len(lane.Copies) == 0 })
+		held, fits = fitKeptSweepLanes(start, seen, limit)
+	}
 	if !fits {
 		cfg.roleKeptSweepRecordFailures.Inc()
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts: it is larger than the server's max_payload even with each lane's copies kept as one range",
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts: it is larger than the server's max_payload even with each lane's copies kept as one range and its unseen lanes left to be listed again",
 			slog.Uint64("through", s.through),
 			slog.Int("lanes", len(held)),
 			slog.Int64("max_payload", cfg.client.Conn.MaxPayload()))
 		return
 	}
-	key, err := json.Marshal(held)
-	if err == nil && bytes.Equal(key, s.recorded) && s.throughAt.Sub(s.recordedAt) < keptSweepRecordRefresh {
-		return
+	if start.Relist {
+		cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep recorded its state without its unseen lanes, which the next listener that starts lists again: the whole state is larger than the server's max_payload",
+			slog.Uint64("through", s.through),
+			slog.Int("lanes", len(held)),
+			slog.Int64("max_payload", cfg.client.Conn.MaxPayload()))
 	}
 	start.Held = held
 	writeCtx, cancel := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	defer cancel()
-	if err := cfg.client.PublishKeptSweepStart(writeCtx, start); err != nil {
-		if ctx.Err() == nil {
-			cfg.roleKeptSweepRecordFailures.Inc()
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts",
-				slog.Uint64("through", s.through),
-				slog.Int("lanes", len(start.Held)),
-				slog.String("error", err.Error()))
-		}
-		return
+	if err := cfg.client.PublishKeptSweepStart(writeCtx, start); err != nil && ctx.Err() == nil {
+		cfg.roleKeptSweepRecordFailures.Inc()
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts",
+			slog.Uint64("through", s.through),
+			slog.Int("lanes", len(start.Held)),
+			slog.String("error", err.Error()))
 	}
-	s.recorded, s.recordedAt = key, s.throughAt
 }
 
 // fitKeptSweepLanes keeps the record start with lanes at most limit bytes long: while it is

@@ -233,6 +233,9 @@ type keptSweepState struct {
 	held      keptCopyWalk
 	through   uint64
 	throughAt time.Time
+	// relist is set when the record left its unseen lanes out (bus.KeptSweepStart.Relist): a lane
+	// it does not hold may hold copies at or below through that no pass named.
+	relist bool
 }
 
 // recordedSweep is the state the last completed sweep pass of any listener recorded
@@ -247,7 +250,7 @@ func recordedSweep(ctx context.Context, client *bus.Client, stream string, last 
 	if err != nil || !stands {
 		return keptSweepState{}, false, err
 	}
-	state := keptSweepState{through: start.Through, throughAt: start.ThroughAt}
+	state := keptSweepState{through: start.Through, throughAt: start.ThroughAt, relist: start.Relist}
 	for _, held := range start.Held {
 		lane, ok := keptLaneOf(held.Subject)
 		if !ok {
@@ -331,8 +334,9 @@ func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, strea
 
 // nextKeptCopy is lane's first copy past after. It reads the copies the sweep held by exact
 // sequence, a lane's open stretch by subject, and past the sweep's end by subject from there; with
-// no sweep state for the stream it reads by subject from after. Every read by subject starts at or
-// past the read floor (readKeptLaneBySubject).
+// no sweep state for the stream, or a record that left the lane out to be listed again, it reads by
+// subject from after. Every read by subject starts at or past the read floor
+// (readKeptLaneBySubject).
 func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64) (bus.StoredMessage, error) {
 	subject := lane.subject()
 	stream, first, last, err := cfg.client.StreamPosition(ctx)
@@ -366,6 +370,9 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 			return unnamed()
 		}
 		index = state.held.view(lane, stream, state.through, state.throughAt)
+		if state.relist && len(index.copies) == 0 && index.open.from == 0 {
+			return unnamed()
+		}
 	}
 	var named []uint64
 	for _, seq := range index.copies {

@@ -167,8 +167,9 @@ func (c *Client) KeptLaneSubjects(ctx context.Context, stream string, through ui
 	return subjects, nil
 }
 
-// KeptSweepVersion is the form of KeptSweepStart this build writes and reads.
-const KeptSweepVersion = 2
+// KeptSweepVersion is the form of KeptSweepStart this build writes and reads. Form 3 added Relist,
+// which a reader of form 2 would read as a record that holds every lane.
+const KeptSweepVersion = 3
 
 // PublishKeptSweepStart stores start on KeptSweepSubject, in form KeptSweepVersion.
 func (c *Client) PublishKeptSweepStart(ctx context.Context, start KeptSweepStart) error {
