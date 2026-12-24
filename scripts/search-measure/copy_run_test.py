@@ -116,6 +116,7 @@ class Runner:
         ]}
         self.snapshots = []
         self.snapshot_status = 0
+        self.claim_events = None
 
     def completed_job(self):
         manifest = self.manifests[-1]
@@ -208,6 +209,8 @@ class Runner:
                     {"involvedObject": {"name": "example-pod-search-copy"}, "reason": reason, "firstTimestamp": stamp}
                     for reason, stamp in (("Provisioning", "2026-01-01T00:00:00Z"),
                                           ("ProvisioningSucceeded", "2026-01-01T00:01:33Z"))]})
+                if self.claim_events is not None:
+                    output = json.dumps({"items": self.claim_events})
             elif operation[:2] == ["get", "pods"]:
                 items = []
                 if self.empty_pod_lists:
@@ -215,6 +218,8 @@ class Runner:
                 else:
                     items.append({"metadata": {"name": "example-pod"}, "status": self.pod_status})
                 output = json.dumps({"items": items})
+            elif operation[:2] == ["get", "pod"]:
+                output = json.dumps({"metadata": {"name": "example-pod"}, "status": {"phase": "Failed"}})
             elif operation[:2] == ["get", WORKLOADS]:
                 assert operation[2:] == ["-l", f"kueue.x-k8s.io/job-uid={JOB_UID}", "-o", "json"], argv
                 items = (self.workload_lists.pop(0) if self.workload_lists else
@@ -396,7 +401,7 @@ class SnapshotCommandTest(CommandTest):
         self.assertIn({"name": "search-copy", "mountPath": "/scratch"}, container(manifest)["volumeMounts"])
         refresh = next((issue, json.loads(data)) for issue, name, data in self.uploads
                        if name == f"copy-refresh-{wanted}.json")
-        self.assertEqual((refresh[0], refresh[1]["export_night"]), (REFERENCE_SET_ISSUE, "2026-01-02"))
+        self.assertEqual((refresh[0], refresh[1]["export_night"]), ("INFRA-4896", "2026-01-02"))
         [times] = [json.loads(data) for _, name, data in self.uploads if name == "copy-run-times.json"]
         self.assertEqual(times["snapshot_seconds"], 93)
         self.assertNotIn("restore_seconds", times)
@@ -412,6 +417,41 @@ class SnapshotCommandTest(CommandTest):
         self.assertEqual(self.invoke(spec("export")), 1)
         self.assertFalse(self.runner.manifests)
         self.assertIn("snapshot", self.error)
+
+    def test_pending_copy_names_snapshot_lost_to_rotation_and_deletes_the_job(self):
+        gone = self.snapshot("2026-01-02", 1)
+        self.runner.claim_events = [{
+            "involvedObject": {"name": "example-pod-search-copy", "kind": "PersistentVolumeClaim"},
+            "reason": "ProvisioningFailed", "message": f'volumesnapshots.snapshot.storage.k8s.io "{gone}" not found',
+        }]
+        self.runner.pod_status = {"phase": "Pending"}
+        self.assertEqual(self.invoke(spec("export")), 1)
+        self.assertIn(f"snapshot {gone} disappeared", self.error)
+        self.assertEqual(self.runner.kube[-1][:2], ["delete", "job"])
+        self.assertFalse(self.uploads)
+
+    def test_refresh_log_can_be_published_without_running_a_copy(self):
+        name = self.snapshot("2026-01-02", 1)
+        record = {"version": 1, "snapshot": name, "export_night": "2026-01-02", "main_commit": MAIN,
+                  "restore_seconds": 400, "restore": [{"kind": "night", "status": "selected", "night": "2026-01-02"}],
+                  "restored_coverage": {"items": 1, "current": 1, "not_current": 0},
+                  "restored_search_items": {"fill": [True], "items": {"issue": 1}, "sources": {
+                      "issue": 1, "document": 0, "ask": 0, "comment": 0, "message": 0}},
+                  "skewed_items": {"items": [], "count": 0, "window_start": "2026-01-01T23:00:00+00:00"}}
+        evidence = {"restore_size": "500Gi", "ready_at": "2026-01-02T12:00:00Z", "deleted": []}
+        path = self.directory / "refresh.log"
+        frames = io.StringIO()
+        writer = copy_frames.FrameWriter(frames)
+        writer.write({"kind": "start", "source": "refresh"})
+        writer.write({"kind": "snapshot_record", "record": record, "evidence": evidence})
+        writer.end()
+        path.write_text(frames.getvalue())
+        self.assertEqual(copy_run.main(["publish-refresh", "--log", str(path), "--record-issue", "INFRA-5535"],
+                                       publish=self.publish, out=Mock()), 0)
+        [(issue, artifact, data)] = self.uploads
+        self.assertEqual((issue, artifact), ("INFRA-5535", f"copy-refresh-{name}.json"))
+        self.assertEqual(json.loads(data)["snapshot_evidence"], evidence)
+        self.assertFalse(self.runner.kube)
 
     def test_estimate_with_snapshot_does_not_use_old_export_restore_time(self):
         self.snapshot("2026-01-02", 1)
@@ -437,6 +477,9 @@ class SnapshotCommandTest(CommandTest):
         self.snapshot("2026-01-02", 1)
         self.assertEqual(self.invoke(spec("export"), "--estimate", manager=False, client=Times()), 0, self.error)
         self.assertIn("Restore seconds: 93", self.out[0])
+        self.runner.snapshots.clear()
+        self.assertEqual(self.invoke(spec("export"), "--estimate", manager=False, client=Times()), 0, self.error)
+        self.assertIn("Restore seconds: 500", self.out[0])
 
 
 class ManifestTest(CommandTest):

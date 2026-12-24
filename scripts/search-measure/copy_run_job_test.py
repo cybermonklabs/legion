@@ -1066,6 +1066,47 @@ class SnapshotJobTest(JobFixture):
         [frame] = [row for row in self.records() if row["kind"] == "snapshot_record"]
         self.assertEqual(frame["record"], self.record)
 
+    def test_clone_reads_counts_from_postgres_instead_of_replaying_the_refresh_counts(self):
+        (self.corpus / "copy-refresh.json").write_text(json.dumps(self.record))
+        run = self.job()
+        observed = {"items": 3, "current": 2, "not_current": 1}
+
+        def command(args, **kwargs):
+            if Path(args[0]).name == "pg_ctl":
+                return 0, ""
+            sql = kwargs["sql"]
+            if sql == job.RESTORED_COVERAGE_SQL:
+                return 0, json.dumps(observed)
+            self.assertEqual(sql, job.RESTORED_SEARCH_ITEMS_SQL)
+            return 0, json.dumps(self.record["restored_search_items"])
+
+        with patch.object(run, "command", side_effect=command):
+            run.start_snapshot(self.corpus)
+        [coverage] = [row for row in self.records() if row["kind"] == "restored_coverage"]
+        self.assertEqual({key: coverage[key] for key in observed}, observed)
+
+    def test_refresh_work_and_downloads_do_not_use_the_snapshot_claim(self):
+        space = self.scratch / "work"
+        space.mkdir()
+        run = job.CopyJob(self.plan, self.writer, self.corpus, tool_tree=self.tool, work_root=space)
+        self.assertTrue(run.work.is_relative_to(space))
+        for name in ("GOPATH", "GOCACHE", "TMPDIR"):
+            self.assertTrue(Path(run.env[name]).is_relative_to(space))
+        self.assertEqual(list(self.corpus.iterdir()), [])
+
+    def test_nested_refresh_text_is_never_framed(self):
+        for extra in (
+            {"restore": [self.record["restore"][0] | {"body": "private item marker"}]},
+            {"restored_coverage": self.record["restored_coverage"] | {"body": "private item marker"}},
+            {"restored_search_items": self.record["restored_search_items"] | {"fill": ["private item marker"]}},
+        ):
+            with self.subTest(field=next(iter(extra))):
+                (self.corpus / "copy-refresh.json").write_text(json.dumps(self.record | extra))
+                with self.assertRaises(job.JobError) as failure:
+                    self.job().start_snapshot(self.corpus)
+                self.assertNotIn("private item marker", str(failure.exception))
+        self.assertEqual(self.records(), [])
+
     def test_clone_refuses_bad_refresh_record_before_starting_postgres(self):
         for wrong in (
             {"snapshot": self.name + "-wrong"},
@@ -1106,6 +1147,51 @@ class SnapshotJobTest(JobFixture):
         self.assertEqual(operations, [("pg_ctl", "stop"), ("kubectl", "create"), ("kubectl", "get"),
                                      ("kubectl", "get"), ("kubectl", "get"), ("kubectl", "delete")])
         self.assertEqual(json.loads((pg.parent / "copy-refresh.json").read_text()), self.record)
+
+    def test_rotation_keeps_newer_and_pending_snapshots(self):
+        run = self.job()
+        newer = self.name.replace("2026-01-02", "2026-01-03")
+        pending = self.name.replace("2026-01-02", "2026-01-01")
+        created = job.datetime.now(job.timezone.utc).isoformat()
+        snapshot = lambda name, ready: {"metadata": {"name": name, "creationTimestamp": created},
+                                         "status": {"readyToUse": ready}}
+        replacement = snapshot(self.name, True)
+        with patch.object(job.subprocess, "run", return_value=Mock(stdout=json.dumps({
+            "items": [replacement, snapshot(newer, True), snapshot(pending, False)],
+        }))) as kubectl:
+            run.prune_snapshots("builds", replacement=replacement)
+        self.assertFalse(any("delete" in call.args[0] for call in kubectl.call_args_list))
+
+    def test_never_ready_replacement_is_deleted_without_touching_previous_snapshot(self):
+        run = self.job()
+        replies = iter([None, None])
+
+        def check():
+            try:
+                next(replies)
+            except StopIteration:
+                raise job.JobError("Run deadline spent")
+
+        with (patch.object(run, "command"), patch.object(run, "check", side_effect=check),
+              patch.object(job.subprocess, "run", return_value=Mock(stdout='{"status":{"readyToUse":false}}')) as api,
+              patch.object(job.time, "sleep")):
+            with self.assertRaisesRegex(job.JobError, "deadline"):
+                run.snapshot_disk(self.corpus / "pg", self.record, "example-pod", "example-copy", "builds")
+        [deleted] = [call.args[0] for call in api.call_args_list if "delete" in call.args[0]]
+        self.assertIn(self.name, deleted)
+        self.assertFalse(any(row["kind"] == "snapshot_record" for row in self.records()))
+
+    def test_expiry_sweep_runs_even_if_main_lookup_fails(self):
+        profile = self.scratch / "profile.json"
+        profile.write_text(json.dumps(self.profile | {"snapshot_class": "example-copy"}))
+        with (patch.dict(os.environ, {"POD_NAME": "dispatch-eval-copy-refresh-test",
+                                      "POD_UID": "12345678-1234-1234-1234-123456789abc"}),
+              patch.object(job.subprocess, "check_output", side_effect=OSError("git offline")),
+              patch.object(job.subprocess, "run", return_value=Mock(stdout='{"items":[]}')) as api):
+            code = job.main(["refresh", "--profile", str(profile), "--night", "2026-01-02"],
+                            out=io.StringIO(), scratch=self.scratch)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("volumesnapshots.snapshot.storage.k8s.io" in call.args[0] for call in api.call_args_list))
 
     def test_failed_shutdown_never_creates_snapshot(self):
         run = self.job()
