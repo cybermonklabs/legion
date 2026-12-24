@@ -1838,6 +1838,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		}
 	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
+		definition.ReadFailed(err)
 		return issueRead{}, err
 	}
 	if missing {

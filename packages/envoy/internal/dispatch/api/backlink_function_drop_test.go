@@ -27,15 +27,21 @@ func (r *backlinkRelayRig) retried() int {
 // the keys function, G2's and the fingerprint function, each in a database of its own, over an
 // issue whose stored count is one below its live count, a cite the worker has not counted.
 //
-//   - The issue read first: once the function is dropped, the next issue read fails, and the
-//     process holds no definition with no refresh called by hand; the next issue read answers the
-//     live count, and the next backlink_count subscription's first frame null, for no definition.
+//   - The issue read first: once the function is dropped, the next issue read, on a connection
+//     where the read before it prepared its row statement, fails, and the process holds no
+//     definition with no refresh called by hand; the next issue read answers the live count, and
+//     the next backlink_count subscription's first frame null, for no definition.
 //   - The function made again: the next fallback tick registers the definition again, and the
 //     issue read answers the stored count.
 //   - The subscription first: once the function is dropped again, the next subscription's stored
 //     read fails and the relay tries again, finds the process holding no definition, and sends the
 //     first frame null; the issue read answers the live count, and once the function is made again
 //     the next fallback tick turns the stored read on.
+//   - The issue read on fresh connections: once the function is dropped a third time and the
+//     pool's idle connections are closed, the next issue read prepares its row statement again,
+//     which fails before any row is read, and the process holds no definition; the next issue
+//     read answers the live count, and once the function is made again the next fallback tick
+//     turns the stored read on.
 func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 	t.Parallel()
 	for _, prefix := range []string{"issue_backlink_count_keys_", "issue_backlink_count_catalog_rows_", "issue_backlink_count_fingerprint_of"} {
@@ -140,6 +146,17 @@ func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 			holdsNone("the identity loop to hold no definition once the subscription's read failed")
 			requireCount(live, "after the subscription's failed read")
 			remake("once the function is made again after the subscription and a fallback tick")
+
+			exec("drop "+signature+" a third time", "drop function "+signature)
+			for _, conn := range rig.database.Pool.AcquireAllIdle(ctx) {
+				_ = conn.Hijack().Close(ctx)
+			}
+			if failed := read(); failed.Code != http.StatusInternalServerError {
+				t.Fatalf("the issue read of %s on a fresh connection after the drop of %s answers %d, want 500: the prepare of its row statement fails", target, signature, failed.Code)
+			}
+			holdsNone("the identity loop to hold no definition once the issue read's prepare failed")
+			requireCount(live, "after the failed prepare")
+			remake("once the function is made again after the failed prepare and a fallback tick")
 		})
 	}
 }

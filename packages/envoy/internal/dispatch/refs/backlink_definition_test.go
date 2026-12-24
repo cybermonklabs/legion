@@ -76,12 +76,13 @@ const countedColumnTypeMigration = `
 // For each input the check reads the definition before and after a change
 // of that input alone, the catalog's changes in a transaction of their own that rolls back, and
 // requires the two identities to differ. The build's part: the statement, the node kinds, a
-// relation of the lists, the visibility predicate the arms render, the credential the author rule
-// binds for one of its branches, and a statement of the code the credential rule runs, the author
-// rule's (credential-rule) and the login fold's (login-normalization), each while every actor's
-// credential stays what it was. The catalog's part: the type of a column the statement reads, the
-// body of a function it calls, the query of a view in the lists (the check's own fixture view,
-// since the statement reads none), and a mark trigger's text and its function's.
+// relation of the lists, the name of the catalog rows function, the visibility predicate the arms
+// render, the credential the author rule binds for one of its branches, and a statement of the
+// code the credential rule runs, the author rule's (credential-rule) and the login fold's
+// (login-normalization), each while every actor's credential stays what it was. The catalog's
+// part: the type of a column the statement reads, the body of a function it calls, the query of a
+// view in the lists (the check's own fixture view, since the statement reads none), and a mark
+// trigger's text and its function's.
 func TestDefinitionChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -124,6 +125,9 @@ func TestDefinitionChanges(t *testing.T) {
 		})},
 		{"relation", buildOnly(func(t *testing.T, changed *backlinkBuild) {
 			changed.relations = append(changed.relations, "projects:key")
+		})},
+		{"catalog-rows-function", buildOnly(func(t *testing.T, changed *backlinkBuild) {
+			changed.catalogRowsFunction = "issue_backlink_count_catalog_rows_000000000000"
 		})},
 		{"column", catalogOnly("change the type of block_refs.artifact_id, which the statement reads", countedColumnTypeMigration)},
 		{"function-body", func(t *testing.T, tx pgx.Tx) (BacklinkDefinition, BacklinkDefinition) {

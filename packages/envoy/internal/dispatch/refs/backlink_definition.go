@@ -286,7 +286,7 @@ func (b *backlinkBroadcast) signal() {
 // (CountCommitted); each round of the fill that finds the fill ended wakes a sweep loop whose last
 // attempt the unended fill held (RunBacklinkFill); and each count the mark loop or the fill finds
 // refused because the catalog moved, and each stored read of its definition that finds a function
-// it calls gone, wakes the identity loop (catalogMovedBy, storedReadFailed).
+// it calls gone, wakes the identity loop (catalogMovedBy, BacklinkDefinition.ReadFailed).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -429,9 +429,15 @@ func (i *BacklinkIdentity) catalogMovedBy(err error) {
 	}
 }
 
-func (i *BacklinkIdentity) storedReadFailed(err error) {
-	if i != nil && store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction) {
-		i.catalogMoved.signal()
+// ReadFailed wakes the identity loop of the process that holds d (RunBacklinkIdentity) where err,
+// the error of a stored read of d, says a function the read calls does not exist (SQLSTATE 42883).
+// A caller of QueueStoredBacklinkCountRow passes it the error its batch's Close returns: the row's
+// own on a connection that has prepared the row's statement, and the prepare's on one that has
+// not, where the batch fails before its scan runs. A definition no process holds, the zero one
+// among them, wakes nothing.
+func (d BacklinkDefinition) ReadFailed(err error) {
+	if d.identity != nil && store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction) {
+		d.identity.catalogMoved.signal()
 	}
 }
 
@@ -464,7 +470,7 @@ func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker
 //     (ErrBacklinkCatalogMoved, BacklinkIdentity.catalogMovedBy);
 //   - a stored read of the process's definition, by the issue read's row statement or by
 //     ReadStoredBacklinkCount, that fails because a function it calls does not exist (SQLSTATE
-//     42883, BacklinkIdentity.storedReadFailed): the refresh finds the function gone and holds no
+//     42883, BacklinkDefinition.ReadFailed): the refresh finds the function gone and holds no
 //     definition, so the next read answers through the live statement;
 //   - after a read that failed, which it logs when it follows one that did not fail, and only
 //     then, a wait that starts at backlinkRetryFirst and doubles with each failure in a row up to
