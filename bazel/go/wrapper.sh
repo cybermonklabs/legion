@@ -7,7 +7,8 @@
 #       -test.run <the tag's tests> before its other arguments; a refusal fails the test, and no
 #       test runs.
 #   --shard <index> <count>
-#       runs the inner as shard <index> (counted from 0) of <count>: it exports
+#       runs the inner as shard <index> (counted from 0) of <count> unless the caller
+#       selects tests by name. For a shard run it exports
 #       TEST_TOTAL_SHARDS=<count>, TEST_SHARD_INDEX=<index> and TEST_SHARD_STATUS_FILE, a file under
 #       TEST_TMPDIR, which rules_go's test main reads (testsInShard in its generated main): of the
 #       binary's tests, in the order the binary lists them, it runs those whose position modulo
@@ -97,8 +98,10 @@ if [ -n "$shards" ]; then
   find_run_filter "$@"
   if [ "$run_flag" = 1 ]; then
     shard_filter=$run_filter
-  elif [ -n "${TESTBRIDGE_TEST_ONLY:-}" ]; then
-    shard_filter=$TESTBRIDGE_TEST_ONLY
+  else
+    case ,${TESTBRIDGE_TEST_ONLY:-} in
+      *,[!,-]*) shard_filter=$TESTBRIDGE_TEST_ONLY ;;
+    esac
   fi
 fi
 

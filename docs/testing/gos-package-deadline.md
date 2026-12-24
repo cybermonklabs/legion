@@ -28,11 +28,10 @@ To run a named Dispatch API test on the build service, send one Bazel label to t
 ```
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
-The filter selects tests from the whole binary, not just the first shard.
+On `api_test`, the name filter selects tests from the whole binary, not just the first shard.
 The target still applies its configured exclusions and starts its own PostgreSQL.
-Use the appropriate API target if the case needs a different test service.
-The same selection works with Bazel's `--test_filter` when running Bazel directly.
-A filter that matches no test fails rather than returning a pass.
+Bazel's `--test_filter` selects the same test when you run Bazel directly on `api_test`.
+A name filter that matches no test in `api_test` fails rather than returning a pass.
 
 `packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
 while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
