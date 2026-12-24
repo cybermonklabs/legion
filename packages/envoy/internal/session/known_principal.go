@@ -120,20 +120,17 @@ func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 }
 
 const (
-	RekeyByVerifiedPod = "verified_pod"
-	RekeyByProof       = "proof"
-	RekeyBySamePerson  = "same_person"
+	RekeyByProof      = "proof"
+	RekeyBySamePerson = "same_person"
 )
 
-func (a Admission) RegistrationKey(presented, proof string, verifiedPod, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
+func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
 	if a.notOpen || presented == "" {
 		return a.keyThumbprint, a.proofHash, false, ""
 	}
 	switch {
 	case a.keyThumbprint == "" || a.keyThumbprint == presented:
 		return presented, "", true, ""
-	case verifiedPod && a.holds:
-		rekey = RekeyByVerifiedPod
 	case a.provenBy(proof):
 		rekey = RekeyByProof
 	case samePerson:
@@ -250,8 +247,8 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 		return 0, fmt.Errorf("decode the record: %w", err)
 	}
 	record.SessionID = sessionID
-	if record.PrincipalRecorded && record.KeyThumbprint != "" && record.KeyPrincipal == "" {
-		record.KeyPrincipal = record.Principal
+	if holder := record.keyHolder(); holder != "" {
+		record.KeyPrincipal, record.KeyPrincipalThumbprint = holder, record.KeyThumbprint
 	}
 	record.Principal, record.PrincipalRecorded = "", false
 	buf, err := store.EncodeKeeping(record, unknown)

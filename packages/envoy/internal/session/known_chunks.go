@@ -33,11 +33,12 @@ type knownRowPrincipal struct {
 }
 
 type knownRowExtra struct {
-	scope         *KnownScope
-	layout        kvchunk.Layout
-	keyThumbprint string
-	keyPrincipal  string
-	proofHash     string
+	scope                  *KnownScope
+	layout                 kvchunk.Layout
+	keyThumbprint          string
+	keyPrincipal           string
+	keyPrincipalThumbprint string
+	proofHash              string
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
@@ -49,8 +50,9 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked() || record.KeyThumbprint != "" || record.KeyPrincipal != "" || record.ProofHash != "":
-		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, keyPrincipal: record.KeyPrincipal, proofHash: record.ProofHash}
+	case layout.Chunked() || record.KeyThumbprint != "" || record.KeyPrincipal != "" || record.KeyPrincipalThumbprint != "" || record.ProofHash != "":
+		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, keyPrincipal: record.KeyPrincipal,
+			keyPrincipalThumbprint: record.KeyPrincipalThumbprint, proofHash: record.ProofHash}
 		if record.Scope != nil {
 			extra.scope = sharedScopeExtra(record.Scope).scope
 		}
@@ -72,7 +74,8 @@ func (r knownRow) session() KnownSession {
 	}
 	if r.extra != nil {
 		record.Scope = r.extra.scope
-		record.KeyThumbprint, record.KeyPrincipal, record.ProofHash = r.extra.keyThumbprint, r.extra.keyPrincipal, r.extra.proofHash
+		record.KeyThumbprint, record.KeyPrincipal, record.KeyPrincipalThumbprint = r.extra.keyThumbprint, r.extra.keyPrincipal, r.extra.keyPrincipalThumbprint
+		record.ProofHash = r.extra.proofHash
 	}
 	return record
 }

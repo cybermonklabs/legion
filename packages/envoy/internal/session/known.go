@@ -56,11 +56,12 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded bool        `json:"principal_recorded,omitempty"`
-	Scope             *KnownScope `json:"scope,omitempty"`
-	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
-	KeyPrincipal      string      `json:"key_principal,omitempty"`
-	ProofHash         string      `json:"proof_hash,omitempty"`
+	PrincipalRecorded      bool        `json:"principal_recorded,omitempty"`
+	Scope                  *KnownScope `json:"scope,omitempty"`
+	KeyThumbprint          string      `json:"key_thumbprint,omitempty"`
+	KeyPrincipal           string      `json:"key_principal,omitempty"`
+	KeyPrincipalThumbprint string      `json:"key_principal_thumbprint,omitempty"`
+	ProofHash              string      `json:"proof_hash,omitempty"`
 }
 
 type KnownScope struct {
@@ -132,14 +133,15 @@ func (k KnownSession) scopeProjects() []string {
 
 func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
-	k.KeyThumbprint, k.KeyPrincipal, k.ProofHash = registration.KeyThumbprint, registration.KeyPrincipal, registration.ProofHash
+	k.KeyThumbprint, k.KeyPrincipal, k.KeyPrincipalThumbprint = registration.KeyThumbprint, registration.KeyPrincipal, registration.KeyPrincipalThumbprint
+	k.ProofHash = registration.ProofHash
 }
 
 func (k KnownSession) keyHolder() string {
 	switch {
 	case k.KeyThumbprint == "":
 		return ""
-	case k.KeyPrincipal != "":
+	case k.KeyPrincipal != "" && k.KeyPrincipalThumbprint == k.KeyThumbprint:
 		return k.KeyPrincipal
 	case k.PrincipalRecorded:
 		return k.Principal
