@@ -13,6 +13,8 @@
 -- The release before calls this function too, and gets the same answer for every ASCII login.
 -- A user_threads row keyed before keeps its key. No index is built on the function. Replacing a
 -- function's body takes no lock on a table.
+--
+-- The worker must rebuild stored backlink counts even for asks whose links no one edits.
 create or replace function user_threads_login(p_author_id text) returns text
   language sql immutable as $$
     select translate(
