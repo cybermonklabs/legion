@@ -58,13 +58,15 @@ func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 // limit, taking atomic batch publishes and per-message TTLs, whose value limit is the largest
 // encoded maximum of the records it stores, the owner, the checkpoint, the nonce and the authority
 // state, plus the header block FanoutStateBatchHeader states with the commit, which a batch of
-// authority states can end on, as native.EncodeHeaderBlock encodes its lines; the context state is
-// held and stores nothing. It is made as nats.go makes such a bucket, with per-message TTLs
-// allowed.
+// authority states can end on, as native.EncodeHeaderBlock encodes its lines, under the router
+// slot's owner key, the longest slot token while listenerwire.FanoutMaxPartitions keeps every
+// partition number shorter than it; the context state is held and stores nothing. It is made as
+// nats.go makes such a bucket, with per-message TTLs allowed.
 func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	t.Parallel()
+	routerOwnerKey := "$KV." + topology.FanoutStateBucket + ".owner." + listenerwire.PartitionToken(listenerwire.RouterSlot)
 	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutNonceMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes) +
-		headerBlockLen(t, stateBatchHeader(t, true, nil))
+		headerBlockLen(t, stateBatchHeader(t, true, map[string]string{jetstream.ExpectedLastSubjSeqSubjHeader: routerOwnerKey}))
 	store := topology.FanoutStateFixedSettings()
 	bucket := nats.KeyValueConfig{Bucket: "envoy_fanout", History: 1, MaxValueSize: int32(largest), Storage: nats.FileStorage, Replicas: 3}
 	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 || !store.AllowAtomic || !store.AllowMsgTTL {
@@ -134,22 +136,6 @@ func TestFanoutBucketValuesFitTheServersMaxPayload(t *testing.T) {
 		if size := store.Bucket.MaxValueSize; size < 1 || size > natsserver.MAX_PAYLOAD_SIZE {
 			t.Errorf("%s takes values of up to %d bytes, want from 1 to the server's max_payload of %d", store.Name(), size, natsserver.MAX_PAYLOAD_SIZE)
 		}
-	}
-}
-
-// FanoutStateBatchHeader's owner key subject takes the longest slot token this line's own sources
-// give, the longer of listenerwire.PartitionToken of the router slot and of the largest partition
-// below listenerwire.FanoutMaxPartitions, the bound the service's settings hold, so the bound the
-// header reads is the same one.
-func TestFanoutStateBatchHeaderTakesTheLongestSlotToken(t *testing.T) {
-	t.Parallel()
-	token := listenerwire.PartitionToken(listenerwire.RouterSlot)
-	if largest := listenerwire.PartitionToken(listenerwire.FanoutMaxPartitions - 1); len(largest) > len(token) {
-		token = largest
-	}
-	want := "$KV." + topology.FanoutStateBucket + ".owner." + token
-	if got := headerValue(t, stateBatchHeader(t, true, nil), jetstream.ExpectedLastSubjSeqSubjHeader); got != want {
-		t.Errorf("FanoutStateBatchHeader names the owner key %q, want %q", got, want)
 	}
 }
 

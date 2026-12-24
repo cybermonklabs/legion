@@ -6,6 +6,8 @@ import (
 	"strconv"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // FanoutStateBatchHeader is the header block that a partition owner's state batch
@@ -16,17 +18,17 @@ import (
 // Nats-Expected-Stream, bucket's stream; Nats-Expected-Last-Subject-Sequence, the owner key's
 // revision, a uint64 in decimal; Nats-Expected-Last-Subject-Sequence-Subject, the owner key's
 // subject under the longest slot token, the longer of the router slot's token, router, and the
-// largest partition number below the most partitions fan-out runs, 256, the bound of
-// ENVOY_FANOUT_PARTITIONS (listenerwire.FanoutMaxPartitions where that package declares it); and,
-// where commit is set, Nats-Batch-Commit, which the last message of every batch carries. A record
-// that can end a batch takes the commit: a checkpoint, a nonce key, a purge marker, and an
-// authority state, since the store commits a project's visibility floor in a batch of authority
-// states alone (storeFloors). A context state and a router's context view, which the checkpoint
-// always follows, never take it. nats-server holds a message's header block and its value together
-// to the stream's max_msg_size (server/stream.go, v2.15.4) and stores the block with the value.
+// largest partition number below FanoutMaxPartitions, the most partitions fan-out runs, the bound
+// of ENVOY_FANOUT_PARTITIONS; and, where commit is set, Nats-Batch-Commit, which the last message of
+// every batch carries. A record that can end a batch takes the commit: a checkpoint, a nonce key, a
+// purge marker, and an authority state, since the store commits a project's visibility floor in a
+// batch of authority states alone (storeFloors). A context state and a router's context view, which
+// the checkpoint always follows, never take it. nats-server holds a message's header block and its
+// value together to the stream's max_msg_size (server/stream.go, v2.15.4) and stores the block with
+// the value.
 func FanoutStateBatchHeader(bucket string, commit bool) []string {
 	slot := fanoutRouterSlot
-	if partition := strconv.Itoa(fanoutMaxPartitions - 1); len(partition) > len(slot) {
+	if partition := strconv.Itoa(listenerwire.FanoutMaxPartitions - 1); len(partition) > len(slot) {
 		slot = partition
 	}
 	lines := []string{
@@ -43,7 +45,6 @@ func FanoutStateBatchHeader(bucket string, commit bool) []string {
 }
 
 const (
-	fanoutMaxPartitions         = 256
 	fanoutRouterSlot            = "router"
 	fanoutStateBatchIDBytes     = 16
 	fanoutStateBatchMessagesMax = 1000
