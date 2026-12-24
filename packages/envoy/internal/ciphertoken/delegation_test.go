@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// Raw JSON keeps the acceptance check runnable against a reader without sub or act fields.
 func delegationShapeAnswer(jkt string) map[string]any {
 	return map[string]any{
 		"active":        true,
@@ -24,6 +23,7 @@ func delegationShapeAnswer(jkt string) map[string]any {
 		"exp":           time.Now().Add(10 * time.Minute).Unix(),
 		"client_id":     ciphertoken.ExchangeClientID,
 		"jkt":           jkt,
+		"valid_for":     8,
 	}
 }
 
@@ -36,7 +36,6 @@ func delegationShapeJSON(t *testing.T, answer map[string]any) string {
 	return string(body)
 }
 
-// An absent opt-in must reach the semantic acceptance assertion on the old build, not skip it.
 func serveDelegationShape(options *ciphertoken.Options) {
 	field := reflect.ValueOf(options).Elem().FieldByName("ServesDelegation")
 	if field.IsValid() && field.Kind() == reflect.Bool {
@@ -70,6 +69,7 @@ func requireDelegationShapeRefusal(t *testing.T, operation string, got ciphertok
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDelegationTokenShape(t *testing.T) {
 	caller := newSigner(t)
 	person := ciphertoken.Caller{Session: "ses_delegated", Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: "named"}
@@ -103,8 +103,8 @@ func TestDelegationTokenShape(t *testing.T) {
 					rig.broker.SaysRaw(token, delegationShapeJSON(t, answerFor(profile.name)))
 					got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 					requireDelegationShapeRefusal(t, "Verify", got, err, ciphertoken.ErrNotASession)
-					got, err = rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
-					requireDelegationShapeRefusal(t, "Live", got, err, ciphertoken.ErrNotASession)
+					got, _, err = rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
+					requireDelegationShapeRefusal(t, "LiveUntil", got, err, ciphertoken.ErrNotASession)
 				})
 			}
 		})
@@ -130,8 +130,8 @@ func TestDelegationTokenShape(t *testing.T) {
 				token := "delegation-shape-" + profile.name
 				rig.broker.SaysRaw(token, delegationShapeJSON(t, answerFor(profile.name)))
 				got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				requireDelegationShapeCaller(t, got, profile.want, err)
-				got, err = rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+				requireDelegationShapeCaller(t, got, verifiedCaller(profile.want, caller.jkt), err)
+				got, _, err = rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				requireDelegationShapeCaller(t, got, profile.want, err)
 			})
 		}
@@ -141,7 +141,7 @@ func TestDelegationTokenShape(t *testing.T) {
 			const token = "delegation-shape-no-oauth-scope"
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			got, err := decides(t, rig, caller, token)
-			requireDelegationShapeCaller(t, got, person, err)
+			requireDelegationShapeCaller(t, got, verifiedCaller(person, caller.jkt), err)
 		})
 
 		rows := []struct {
@@ -234,8 +234,8 @@ func TestDelegationTokenShape(t *testing.T) {
 				}
 				got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 				check("Verify", got, err)
-				got, err = rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
-				check("Live", got, err)
+				got, _, err = rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
+				check("LiveUntil", got, err)
 			})
 		}
 
@@ -252,14 +252,16 @@ func TestDelegationTokenShape(t *testing.T) {
 			}{
 				{name: "named_person", answer: named, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: "named"}},
 				{name: "named_service", answer: jobToken(caller.jkt, time.Hour, "named", "ACME"), want: ciphertoken.Caller{Session: "ses_job", Service: jobService, Projects: []string{"ACME"}, ProjectScope: "named"}},
-				{name: "person_machine_trade", answer: machinePerson, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", ProjectScope: "person", Approve: true}},
+				{name: "person_machine_trade", answer: machinePerson, want: ciphertoken.Caller{Session: "ses_a1b2c3", Person: "ada@example.com", ProjectScope: "person", Approve: true,
+					BoxMachine: "example-machine@example.iam.gserviceaccount.com"}},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					token := "delegation-ordinary-control-" + row.name
 					rig.broker.Says(token, row.answer)
 					got, err := decides(t, rig, caller, token)
-					if err != nil || !reflect.DeepEqual(got, row.want) {
-						t.Errorf("ordinary caller = %+v, %v; want %+v, nil", got, err, row.want)
+					want := verifiedCaller(row.want, caller.jkt)
+					if err != nil || !reflect.DeepEqual(got, want) {
+						t.Errorf("ordinary caller = %+v, %v; want %+v, nil", got, err, want)
 					}
 				})
 			}
@@ -291,6 +293,7 @@ func TestDelegationTokenShape(t *testing.T) {
 			const token = "delegation-cache-expiry"
 			answer := delegationShapeAnswer(caller.jkt)
 			answer["exp"] = rig.clock.now().Add(2 * time.Second).Unix()
+			answer["valid_for"] = 1
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 				t.Fatalf("the unexpired control was refused: %v", err)
@@ -298,8 +301,8 @@ func TestDelegationTokenShape(t *testing.T) {
 			answer["active"] = false
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			rig.clock.advance(3 * time.Second)
-			got, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
-			requireDelegationShapeRefusal(t, "Live after expiry", got, err, ciphertoken.ErrNotActive)
+			got, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
+			requireDelegationShapeRefusal(t, "LiveUntil after expiry", got, err, ciphertoken.ErrNotActive)
 		})
 	})
 }

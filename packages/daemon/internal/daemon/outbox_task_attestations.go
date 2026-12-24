@@ -8,20 +8,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
-// this operation in the outbox makes GitHub outages and an input still at work durable waits,
-// without making network calls under SerializeFacts or resetting any agent's branch. An input
-// still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
-// that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
-// by its own rules; a retry of the row finds that read standing for the same inputs
-// (record.ReadInputsKey) and finishes without acting.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
@@ -33,7 +25,6 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	var evidence []record.Attestation
 	var current bool
 	var starts int64
-	var mergedHead string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 		if err != nil {
@@ -48,17 +39,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		}
 		starts = run.Ref.Starts()
 		evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		pr, err := r.records.PullRequestRowOfRun(ctx, tx, run.Ref)
-		if err != nil {
-			return err
-		}
-		if pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead {
-			mergedHead = pr.HeadSHA
-		}
-		return nil
+		return err
 	}); err != nil {
 		return err
 	}
@@ -69,21 +50,15 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		return nil
 	}
 	inputs, _ := stored.ReadInputs(task.Task, evidence)
+	if task.JoinedHead == "" {
+		return fmt.Errorf("task %s has no last-step pass whose head to read", task.Task)
+	}
+	head := task.JoinedHead
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
+	github, _, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return err
-	}
-	head := mergedHead
-	if head == "" {
-		head, err = ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-		if err != nil {
-			return err
-		}
-	}
-	if task.JoinedHead == "" || head != task.JoinedHead {
-		return fmt.Errorf("task %s branch head %s has no last-step pass (last passed head %s)", task.Task, head, task.JoinedHead)
 	}
 	covered := make(map[string]string, len(inputs)+1)
 	for id, source := range inputs {
@@ -104,27 +79,10 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		}
 	}
 	covered[record.HeadReadKey(task.Task)] = head
-	if mergedHead == "" {
-		now, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-		if err != nil {
-			return err
-		}
-		if now != head {
-			return fmt.Errorf("task %s moved from %s to %s during its ancestry read", task.Task, head, now)
-		}
-	}
 	snapshot, err := json.Marshal(inputs)
 	if err != nil {
 		return err
 	}
-	// The key names the run the read serves by its count of starts. A replay of one run's read is
-	// one fact, and a later run of the same place is a new fact: an owner's acceptance raises no
-	// entry, so a sign-off after a return at the same head would otherwise repeat the first key.
-	// Its prefix is one no release before this one wrote: such a release kept a read's answer under
-	// task-attestations: as an addition to the inputs a pass carried, the upgrade drops the marker
-	// that answer wrote, and the same read asked again must be applied, not dropped as a duplicate.
-	// It names the digest of the task's last read too, the one this read replaces, so inputs that
-	// change and change back at one head are read again rather than dropped as the first read's duplicate.
 	key := fmt.Sprintf("task-head-read:%s:%d:%s:%d:%d:%d:%d:%s:%x:%s", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position,
 		payload.AttestationEntry, starts, head, sha256.Sum256(snapshot), task.JoinedInputs[record.ReadInputsKey(task.Task)])
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", key, intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation,

@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "cipherappops_test",
+    size = "small",
     srcs = ["cipherappops_test.go"],
     deps = [
         ":cipherappops",

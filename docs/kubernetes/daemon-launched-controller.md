@@ -46,7 +46,7 @@ its session is a row in the session database like every other, not anything on t
 An issue's Sandbox owns a volume only where a microVM pod keeps its volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 It provisions no workspace and carries no provisioning token.
 Its `gh` bundle, projected read-only at `/var/run/legion/gh` by a `gh-controller` volume, acts as the review App, refreshed every minute as every role's is;
-a failed review-App mint fails the launch naming the role, and the keeper relaunches it.
+a review-App mint GitHub refuses holds the launch, and one that meets GitHub's own trouble waits, each charged no launch failure, as an issue pod's launch is ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), until its first try at or after an hour from its first hold or wait, since no start's work raised the controller's launch; any other failed mint fails the launch naming the role, and once the claim fails the keeper relaunches it.
 A pod the Agent Sandbox controller makes again outside a launch, after an eviction or a node loss, keeps the role Secret of the pod before it, and so its `github-default`.
 Where the controller's bundle no longer holds that owner's directory (the review App left it, or is installed on no owner), the next launch replaces the pod rather than start the controller on a directory nothing refreshes: the Sandbox and its volume stay, and the new pod's Secret records the bundle's first owner, or none where the review App is installed on no owner (`controllerDefaultUnserved` in `ghcredential.go`).
 A project whose review App is installed on no account has no GitHub owner to mint for, and starts the controller anyway with `gh` acting as nobody, as `legion controller start` does there, its addressing telling it so (`Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.`):
@@ -180,7 +180,7 @@ A revert that cannot be avoided goes in this order:
    The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `retired`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
-2. Stop that daemon: the earlier release must not run beside it for the same project, and while it runs it still holds the claim in memory, so any write of that claim would put the row back.
+2. Stop that daemon before modifying the row: the earlier release must not run beside it for the same project, and a running daemon may reload and write the claim.
 
 3. Read the row, then delete it.
    `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.

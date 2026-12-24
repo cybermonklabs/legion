@@ -1,8 +1,5 @@
 //go:build twobuild
 
-// The CLI half of the two-build suite: each build's `dispatch` command against the other build's
-// server (twobuild_harness_test.go holds the harness both halves start their builds with).
-
 package main
 
 import (
@@ -27,12 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ───── the CLI ──────────────────────────────────────────────────────────────
-
-// cliSession is the session both builds' CLIs act as.
 const cliSession = "twobuild-cli"
 
-// cliBuild is one build's `dispatch` command: how it is run, and what a failure calls it.
 type cliBuild struct {
 	name  string
 	argv  []string
@@ -50,8 +43,6 @@ var twoBuildCLI struct {
 	err  error
 }
 
-// currentCLI is this tree's `dispatch` command: the bundle the target declares
-// (currentCLIVariable), or else the one build-dispatch-cli.sh bundles once from the checkout.
 func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
 	checkout := b.executable.input.Directory
@@ -61,13 +52,10 @@ func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 		builder, directory = bazelBuilder, filepath.Dir(path)
 	}
 	twoBuildCLI.Do(func() {
-		// testtmp can end the row; a completed Once must still leave later rows an error.
 		twoBuildCLI.err = errors.New("the current CLI build did not finish")
-		// Bun interprets '?' and '\\' in module paths.
 		base := filepath.Dir(testtmp.Without(t, "", "?\\"))
 		script := filepath.Join(checkout, "..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh")
 		ctx := testwait.Context(t)
-		// A sibling survives the selecting row's cleanup; TestMain removes it after all rows.
 		dir, err := os.MkdirTemp(base, "twobuild-cli-")
 		if err != nil {
 			twoBuildCLI.err = err
@@ -87,13 +75,10 @@ func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 		t.Fatal(twoBuildCLI.err)
 	}
 	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, builder, directory, b.executable.input.CheckoutCommit)
-	// The bundle is no control, whichever server this pair runs: its input takes the server's
-	// source and commit, never the server's Control.
 	input := twoBuildInput{Directory: checkout, CheckoutCommit: b.executable.input.CheckoutCommit}
 	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: input}
 }
 
-// cliRun is one run of a CLI.
 type cliRun struct {
 	code           int
 	stdout, stderr string
@@ -103,7 +88,6 @@ func (r cliRun) String() string {
 	return fmt.Sprintf("exit %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 }
 
-// program is the program a run of the CLI starts: argv's first as hosttool.Path names it.
 func (c cliBuild) program(t *testing.T) string {
 	t.Helper()
 	program, err := hosttool.Path(c.argv[0])
@@ -113,9 +97,6 @@ func (c cliBuild) program(t *testing.T) string {
 	return program
 }
 
-// run runs the CLI against server with args. Its environment is written here, never inherited:
-// a Legion pane exports its own Dispatch's URL and token, which the command would otherwise use.
-// HOME and DISPATCH_STATE_DIR are home, so it reads no developer's envoy.json.
 func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args ...string) cliRun {
 	t.Helper()
 	component, err := twoBuildDigests.open(c.argv[1])
@@ -128,8 +109,6 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
-		// Bun keeps its runtime transpiler cache under HOME, the test's own directory here, where
-		// each run would write every module it transpiles: "0" turns that cache off.
 		"BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
 		"DISPATCH_STATE_DIR=" + home,
 		"DISPATCH_HOST=omp",
@@ -162,7 +141,6 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	return run
 }
 
-// runOK runs the CLI and fails the test unless it exits 0.
 func (c cliBuild) runOK(t *testing.T, server *dispatchProcess, serverName, home string, args ...string) cliRun {
 	t.Helper()
 	run := c.run(t, server, home, args...)
@@ -172,20 +150,15 @@ func (c cliBuild) runOK(t *testing.T, server *dispatchProcess, serverName, home 
 	return run
 }
 
-// servedIssue is the part of GET /api/v1/issues/{key} the CLI rows read back.
 type servedIssue struct {
 	Title             string          `json:"title"`
 	Status            string          `json:"status"`
 	Labels            []string        `json:"labels"`
 	Claim             json.RawMessage `json:"claim"`
 	PrimaryArtifactID string          `json:"primary_artifact_id"`
-	// DueDate is the member as the answer writes it, nil where the answer has none: a build before
-	// due dates answers none.
-	DueDate json.RawMessage `json:"due_date"`
+	DueDate           json.RawMessage `json:"due_date"`
 }
 
-// servedComment is the part of a comment of GET /api/v1/issues/{key}/comments the reply row reads
-// back.
 type servedComment struct {
 	Body    string  `json:"body"`
 	ReplyTo *string `json:"reply_to"`
@@ -196,14 +169,9 @@ var (
 	postedCommentPattern = regexp.MustCompile(`Posted comment (` + uuidPattern.String() + `)`)
 )
 
-// Each build's CLI against the other build's server, which is what a release does to every agent:
-// its CLI is the version its plugin shipped, and the load balancer sends each command to either
-// build. Each command of a list valid for both CLIs exits 0, and its effect reads back through the
-// server of the CLI's own build. A read command reads what the other server wrote just before it.
 func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	// Finish the shared lane template before taking the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
@@ -221,8 +189,6 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 	}
 }
 
-// requireCLIRoundTrip runs every command of the list with cli against server, and reads each effect
-// back through other.
 func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProcess, serverName, otherName string) {
 	home := t.TempDir()
 	project := uniqueProjectKey(t, "CLI")
@@ -239,7 +205,6 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		}
 	}
 
-	// issue
 	title := "Two builds " + word
 	created := run("issue", "--project", project, "--title", title, "--spec", "The first line.\n\nThe edit target.", "--force")
 	issueKey := key(t, project, created.stdout)
@@ -253,20 +218,17 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("after dispatch issue, the %s reads %s as %+v, want the title %q and a spec", otherName, issueKey, got, title)
 	}
 
-	// issue-update with labels and a status
 	run("issue-update", "--issue", issueKey, "--label", "alpha", "--label", "beta", "--status", "todo")
 	if got := readIssue(); !slices.Equal(got.Labels, []string{"alpha", "beta"}) || got.Status != "todo" {
 		t.Fatalf("after dispatch issue-update, the %s reads %s with labels %v and status %q, want [alpha beta] and todo", otherName, issueKey, got.Labels, got.Status)
 	}
 
-	// read: what the other server wrote
 	retitled := "Retitled on the other build " + word
 	other.call(t, http.MethodPatch, "/api/v1/issues/"+issueKey, jsonBody(t, map[string]string{"title": retitled}), http.StatusOK)
 	if read := run("read", "--issue", issueKey); !strings.Contains(read.stdout, retitled) {
 		t.Fatalf("dispatch read --issue %s does not show the title the %s wrote, %q:\n%s", issueKey, otherName, retitled, read)
 	}
 
-	// comment
 	commentBody := "A comment " + word
 	commented := run("comment", "--issue", issueKey, "--body", commentBody)
 	match := postedCommentPattern.FindStringSubmatch(commented.stdout)
@@ -276,7 +238,6 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 	commentID := match[1]
 	readBack("dispatch comment", "/api/v1/issues/"+issueKey+"/comments", commentBody)
 
-	// reply
 	replyBody := "A reply " + word
 	run("comment", "--issue", issueKey, "--reply-to", commentID, "--body", replyBody)
 	var comments []servedComment
@@ -287,12 +248,10 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("after dispatch comment --reply-to, the %s lists no reply %q to %s: %+v", otherName, replyBody, commentID, comments)
 	}
 
-	// message
 	messageBody := "A message " + word
 	run("message", "--issue", issueKey, "--body", messageBody)
 	readBack("dispatch message", "/api/v1/issues/"+issueKey+"/messages", messageBody)
 
-	// ask
 	question := "Which wave goes first for " + word + "? Recommendation: the quiet one, since it carries the least risk."
 	asked := run("ask", "--issue", issueKey, "--question", question, "--option", "Quiet: The quiet region first.", "--option", "Busy: The busy region first.")
 	askID := uuidPattern.FindString(asked.stdout)
@@ -301,16 +260,13 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 	}
 	readBack("dispatch ask", "/api/v1/asks/"+askID, word)
 
-	// ask answer: the reply under the question
 	answerBody := "The quiet region, " + word
 	run("comment", "--issue", issueKey, "--reply-to-ask", askID, "--body", answerBody)
 	readBack("dispatch comment --reply-to-ask", "/api/v1/asks/"+askID, answerBody)
 
-	// artifact write
 	run("artifact", "--issue", issueKey, "--name", "notes.md", "--content", "# Notes "+word+"\n")
 	readBack("dispatch artifact", "/api/v1/issues/"+issueKey+"/artifacts/notes.md/text", "Notes "+word)
 
-	// doc-read: what the other server wrote
 	edited := "The first line, edited on the other build."
 	other.call(t, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts/spec/edits",
 		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The first line.", "with": edited}}}), http.StatusOK)
@@ -318,41 +274,27 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("dispatch doc-read --issue %s does not show the edit the %s made, %q:\n%s", issueKey, otherName, edited, read)
 	}
 
-	// doc-edit
 	run("doc-edit", "--issue", issueKey, "--ops-json", `[{"op":"replace","find":"The edit target.","with":"The edit landed."}]`)
 	readBack("dispatch doc-edit", "/api/v1/issues/"+issueKey+"/artifacts/spec/text", "The edit landed.")
 
-	// search: the issue the other server retitled
 	if found := run("search", "--query", word); !strings.Contains(found.stdout, issueKey) {
 		t.Fatalf("dispatch search --query %s does not find %s:\n%s", word, issueKey, found)
 	}
 
-	// claim
 	run("claim", "--issue", issueKey)
 	if got := readIssue(); !strings.Contains(string(got.Claim), cliSession) {
 		t.Fatalf("after dispatch claim, the %s reads %s's claim as %s, want the session %s", otherName, issueKey, got.Claim, cliSession)
 	}
 
-	// request-approval
 	summary := "The two-build spec for " + word + "."
 	run("request-approval", "--issue", issueKey, "--summary", summary)
 	readBack("dispatch request-approval", "/api/v1/issues/"+issueKey+"/asks?state=all", summary)
 }
 
-// A write of the previous build keeps a due date that this tree set. On
-// the database this tree migrated, its server sets an issue's due_date; the previous build's CLI,
-// against the previous build's server, retitles the issue and reads it, each exiting 0; and this
-// tree's read of the issue still answers the day beside the new title. A previous build that
-// predates due dates knows no due_date column, so its write leaves the column as this tree wrote
-// it; a later previous build carries the day through its write, so the row holds in every later
-// release too. It reads nothing of the day from the previous build's own answers, which carry no
-// due_date before due dates and the day after.
 func TestThePreviousBuildKeepsADueDateItDoesNotKnow(t *testing.T) {
 	t.Parallel()
-	// day is the due date as the API writes it, a JSON string.
 	const day = `"2026-12-03"`
 	builds := newTwoBuilds(t)
-	// The lane template is resolved; reserve the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
@@ -381,29 +323,14 @@ func TestThePreviousBuildKeepsADueDateItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// servedRelative is the part of GET /api/v1/issues/{key} the close rows read back.
 type servedRelative struct {
 	Status string  `json:"status"`
 	Parent *string `json:"parent"`
 }
 
-// A close that moves the open issues under the issue with it (`dispatch issue-update --status done
-// --reason ... --include-children`) posts its reason as a message before it sends the status
-// change. A build whose status change refuses that close to a token (403 BROWSER_SIGN_IN_REQUIRED)
-// must leave no reason behind, so each CLI's close leaves the reason on the issue exactly where the
-// issue and its child closed, and exits 0 exactly there.
-//
-// Whether the previous build takes the close from a token is read from that build itself, by the
-// status change sent straight to it, so the row holds where the previous build is a release that
-// refuses it and where it is this tree, which takes it. This build's CLI must then close the issue
-// against the previous build exactly where that build takes it. The controls are closes every build
-// takes: against the previous build, this build's CLI's close with --unlink-children posts the
-// reason, closes the issue and leaves its child without a parent; against this build, its close
-// with --include-children posts the reason and closes the issue and its child.
 func TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	// The lane template is resolved; reserve the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
@@ -412,7 +339,6 @@ func TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed(t *testing.
 	word := strings.ToLower(uniqueProjectKey(t, "twobuild"))
 	home := t.TempDir()
 
-	// family makes, through this build, an issue and one open child under it.
 	family := func(name string) (parent, child string) {
 		t.Helper()
 		parent, _ = current.createIssueIn(t, project, name+" parent "+word, "The spec.")
@@ -430,8 +356,6 @@ func TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed(t *testing.
 		t.Helper()
 		return strings.Contains(string(getJSON(t, current, "/api/v1/issues/"+key+"/messages", nil)), reason)
 	}
-	// closeWithChildren runs cli's close of a new family with --include-children against server,
-	// requires the reason, the exit and both statuses to agree, and answers whether it closed.
 	closeWithChildren := func(cli cliBuild, server *dispatchProcess) bool {
 		t.Helper()
 		parent, child := family(cli.name)
@@ -478,7 +402,6 @@ func TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed(t *testing.
 	}
 }
 
-// key is the issue key of project in what a CLI printed.
 func key(t *testing.T, project, output string) string {
 	t.Helper()
 	found := regexp.MustCompile(`\b` + regexp.QuoteMeta(project) + `-[0-9]+\b`).FindString(output)
@@ -497,11 +420,9 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	if build.commit != retryRollbackCommit {
 		t.Fatalf("rollback build is %s, want %s", build.commit, retryRollbackCommit)
 	}
-	database := soloDatabase(t, "keyed rollback "+build.dir, build.executable())
+	database := soloDatabase(t, build.executable())
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
-	requireEarlierBuildFirst(t, builds)
-	// The rollback build's template and database are resolved; reserve the two slots the
-	// previous and current processes run on at once.
+	requireEarlierBuildAlone(t, database, build.commit)
 	dispatchSlots.reserve(t, 2)
 	const commit = "1111111111111111111111111111111111111111"
 	const component = "---\ntitle: API\n---\nThe API.\n"
@@ -512,12 +433,16 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 		case r.URL.Path == "/app/installations/77/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"token":"ghs_twobuild","expires_at":"2030-01-01T00:00:00Z"}`))
+		case r.URL.Path == "/repos/acme/arch":
+			_, _ = w.Write([]byte(`{"full_name":"acme/arch","default_branch":"main"}`))
 		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/commits/"):
 			if r.Header.Get("Accept") == "application/vnd.github.sha" {
 				_, _ = w.Write([]byte(commit))
 			} else {
 				_, _ = fmt.Fprintf(w, `{"sha":%q}`, commit)
 			}
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/git/trees/") && strings.HasSuffix(r.URL.Path, ":.dispatch"):
+			_, _ = w.Write([]byte(`{"sha":"dispatch-retry","truncated":false,"tree":[{"path":"architecture","mode":"040000","type":"tree","sha":"tree-retry"}]}`))
 		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/git/trees/"):
 			_, _ = fmt.Fprintf(w, `{"sha":"tree-retry","truncated":false,"tree":[{"path":"api.md","mode":"100644","type":"blob","sha":"blob-retry","size":%d}]}`, len(component))
 		case r.URL.Path == "/repos/acme/arch/git/blobs/blob-retry":
@@ -718,6 +643,7 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 			envelope(create(previous, "already-envelope", shape, preferred, false))
 		}
 	}
+	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)
 	for _, in := range intents {
 		if in.legacy != "" {

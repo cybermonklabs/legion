@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The `dispatch_search` tool's description and its `as_of` argument say that a word with a colon,
-  such as a URL or a host with its port, is read whole, as Postgres reads an item's text, and not
-  ended at the colon, and that a word that begins with two or more dashes, such as a command-line
-  flag, is a word, not an exclusion.
-time: 2026-12-17T13:33:07Z
-custom:
-    Issue: search-colon-words

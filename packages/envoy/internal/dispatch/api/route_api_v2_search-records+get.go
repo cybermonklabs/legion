@@ -14,8 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
-		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
-		Read: readNoHistory,
+		Sight: sightFiltered,
+		Read:  readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
@@ -27,7 +27,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
 			"page_limit and page_offset, total " +
-			"(null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, " +
+			"(null where it failed), broadened (true where no item the search kept met the conditions its " +
+			"words write, a phrase, an OR or an exclusion, and it found items when it read those words again " +
+			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
@@ -49,21 +51,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"in the answer's results plus its offset), and the hits a person opened from it, oldest first, each " +
 			"with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for " +
 			"the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), " +
-			"owner {project, issue_key} and title, and such a result also names lists {body_place, body_score, " +
-			"title_place, title_score, meaning_place, meaning_score}: its 1-based place in the body, title and " +
-			"meaning list its search of the present fused by reciprocal rank, each null where that list does not " +
-			"hold it, and that list's own score of it (its BM25 score in the body and title lists, its best " +
-			"window's cosine similarity with the query in the meaning list, as a real), each null where that " +
-			"list does not hold it or holds it with no score; every list is null for a search at a past time, the " +
-			"meaning list for a keyword-only search, and each for a record stored before Dispatch kept them. A " +
-			"caller who may see a record and its item so reads the searcher's exact cosine of the item, taken " +
-			"over the windows the searcher could see. Any other result or opened hit, one gone since the search, a post its author " +
+			"owner {project, issue_key} and title; any other, and one gone since the search, a post its author " +
 			"deleted among them, names its rank alone. A record is listed, and counted in total, only where the " +
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
-			"member; and a record of a person (a browser, a personal token, or a broker token acting for a person) " +
-			"or of a session only to a caller who may see that person or session; " +
+			"member. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
+			"records and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
 			"(caller_kind user) or of a client that starts with " + strings.Join(realCallerClientPrefixes, ", ") +
 			", and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, " +

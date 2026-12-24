@@ -13,46 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// designNewsAgentsVersion is the migration that keys holder records by agent.
 const designNewsAgentsVersion = 20261201070351
 
-// designNewsAgentsReleaseBeforeVersion is the newest migration in legion-v26.80.1 (84720ebc),
-// the release before legion-v26.80.2 added 20261201070351_design_news_agents.
 const designNewsAgentsReleaseBeforeVersion = 20261202072700
 
-// designNewsAgentsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const designNewsAgentsRelease = "the release that keys each holder record of the design news by its agent"
 
-// 20261201070351 keys each holder record of design_news_told by its agent, on a database of
-// legion-v26.80.1, holding rows as that release writes them. The tree's root
-// stands in reviewing, its holder row at version 4 of the spec, and its tester, whose phase is
-// over, holds a delivery confirmed with the spec from 4 to 5 whose turn has not ended: a standing
-// credit. LEGION-2 waits in awaiting_children with its holder row at version 4, and LEGION-1's
-// architect row stands at 5. LEGION-3 stands in accepting with its holder row at version 4, and the
-// tree's architect, which holds it there, holds a delivery confirmed with LEGION-3's spec from 4 to
-// 5 in the holder form whose turn has not ended.
-//
-// After the migration LEGION-1's row is the record of the reviewer, the agent that holds its phase,
-// with the session of the reviewer's claim. The pending item names the tester's agent, and the
-// tester has a record equal to the row, with its own claim's session, so the standing credit raises
-// the tester's record alone; when the tester's turn ends, the fold raises the tester's row and
-// leaves the reviewer's as it was. LEGION-2's row, whose phase no agent holds, names agent "", and
-// the architect row names none. The architect's item names agent "", the record this release reads
-// LEGION-3's accepting step's news on (record.DeliveryNewsItem.Agent), and the architect gets no
-// holder record, so its standing credit and then its fold raise LEGION-3's own record. The way back,
-// the last paragraph of the migration's header, folds each issue's records into one row at the
-// highest version each took, drops the key and the columns, and gives design_news_told_in back the
-// shape the release before reads; the roll-forward keys the rows again. After st.Migrate applies
-// every migration, the test runs only the tree run's way back, then this migration's. The first
-// restores the three-argument design_news_current that this block's functions call. All other
-// migration versions remain recorded, including the lower-stamped claim backstop and idle
-// decline migrations; this is not the guide's full release rollback.
-//
-// The controls: a migration that names the pending item with the phase holder's agent folds the
-// tester's credit into the reviewer's record, one that names no agent leaves the item without the
-// tester's, and one that names the architect's item by its claim's agent writes an architect record
-// of LEGION-3 that its credit raises in place of LEGION-3's own; each fails here.
 func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -68,8 +34,6 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 	if !embedded[designNewsAgentsReleaseBeforeVersion] {
 		t.Fatalf("the embedded migrations hold no legion-v26.80.1 newest migration %d", designNewsAgentsReleaseBeforeVersion)
 	}
-	// legion-v26.80.1 carries every embedded version through its newest except these.
-	// The list is closed: a migration written later takes a later stamp.
 	notInRelease := map[int]bool{
 		20261121103000: true, 20261128145835: true, 20261128145838: true,
 		designNewsAgentsVersion: true,
@@ -181,12 +145,6 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 
 	exec("run the way back of "+treeRunRelease, wayBackOf(t, treeRunVersion, treeRunRelease))
 	exec("run the way back", wayBackOf(t, designNewsAgentsVersion, designNewsAgentsRelease))
-	// What the way back drops (the last paragraph of the migration's header) is gone: design_news_told's
-	// three columns, without which its key (issue, audience, agent) cannot stand; the table
-	// design_news_inherited; pending_task_deliveries' two marks and the sequence they are drawn from;
-	// each function this migration creates under a name or arguments 20261119203047 gave none; and
-	// this migration's version of each of the three reads it replaces, whose result names each row's
-	// agent. So is the migration's version row. Each row the query answers names an object that stands.
 	const dropped = `select 'column ' || table_name || '.' || column_name from information_schema.columns
 		where table_schema = current_schema() and table_name || '.' || column_name in ('design_news_told.agent',
 			'design_news_told.session', 'design_news_told.opening_mark', 'pending_task_deliveries.news_mark',
@@ -230,16 +188,6 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 	}
 }
 
-// A member that runs no step reads after 20261201070351 as its one row read before it. LEGION-2
-// stands at admitted under LEGION-1's gate, open at version 5 of the spec, and its one row took
-// version 5 and owes the opening, which the tester's delivery, confirmed with its turn not run,
-// carried: the release before reads the row as owing nothing. The upgrade leaves the row under
-// agent "", since no agent holds admitted, and gives the tester a record equal to it, which the
-// standing credit clears. LEGION-2 is then weighed on both records folded into one
-// (record.OwedNews) and is owed nothing, since the mark the upgrade draws for the credit after
-// writing the rows ranks the clear above the row. The control, the migration with no mark drawn for
-// the pending deliveries, ties the clear with the row at 0, so LEGION-2 owes the opening and fails
-// here.
 func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,6 +1,3 @@
-// search_colon_words_test.go holds search to reading a word that holds a colon, a URL with its
-// scheme above all, as Postgres's parser reads the text of the item that holds it
-// (searchWebsearchText), at the present and at a cut.
 package api
 
 import (
@@ -12,35 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// orreryPull and orreryNotes are the URLs the tests' comments hold, each with its scheme and a
-// space after it, since the parser reads a period after a URL as part of the URL.
 const (
 	orreryPull  = "https://github.com/example/orrery/pull/42"
 	orreryNotes = "http://example.com/orrery/notes"
 )
 
-// TestSearchFindsAURLWrittenWithItsScheme: a query that writes a URL with its scheme finds the
-// comments that hold that URL, with keywords_only on and off (this handler has no embedder, so
-// TestAMeaningSearchFindsAURLWrittenWithItsScheme runs the meaning half), and each operator keeps
-// its meaning beside the URL and over it. `-review` leaves out the comments that hold review; a
-// URL after a dash leaves out the comments that hold it; OR offers either side; the person's own
-// quotes around a URL and the words after it ask for that phrase in that order; and a URL after
-// the person's closed quotes is outside them. Each comment a condition leaves out holds a word the
-// query ranks by, which a search of those words alone shows first, so only the condition keeps it
-// out. A bare URL is plain words: it names no operator and matches an item that holds any of its
-// words, so the URL of another pull request on the same host finds the comments by their host, as
-// BM25 over the query's own text does, and ranks the comments that hold the whole URL above them.
-// A URL written in parentheses, or with a ! or a colon after it, reads as the bare URL does: the
-// marks are punctuation, not an operator. The snippet of a hit marks the URL's host.
-//
-// Each wrong reading below fails some of the cases. A reading that gives websearch_to_tsquery
-// the query as typed asks for 'https' and '/github.com/example/orrery/pull/42', since it ends an
-// unquoted word at a colon, and no item's vector holds either, so each case that writes a scheme
-// outside the person's quotes finds nothing. One whose operator test reads the rewritten text
-// counts the quotes the rewrite adds as the person's, so the bare URL of another pull request is a
-// phrase no comment holds. One that quotes a word with the marks at its edges reads a URL token
-// that keeps the mark, which no comment holds. One whose searchQOpenerIn tsquery reads the query
-// as typed finds the hit and marks nothing in its snippet.
 func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -50,6 +23,13 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	notes := searchComment(t, handler, issue.Key, "alice", orreryNotes+" for review")
 	reversed := searchComment(t, handler, issue.Key, "alice", "review for "+orreryPull)
 	other := searchComment(t, handler, issue.Key, "alice", "https://github.com/example/orrery/pull/7 merged")
+	var matchedWithoutRewrite bool
+	if err := database.Pool.QueryRow(t.Context(), `select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid`, review, orreryPull).Scan(&matchedWithoutRewrite); err != nil {
+		t.Fatal(err)
+	}
+	if matchedWithoutRewrite {
+		t.Fatal("the query before the URL rewrite found the fixture, so the control cannot detect a missing rewrite")
+	}
 	names := map[string]string{review: "the pull request's review comment", merged: "the pull request's merge comment",
 		notes: "the notes comment", reversed: "the comment of review before the pull request", other: "the other pull request's comment"}
 	search := func(q, keywordsOnly string) (displaymodel.SearchResponse, []string) {
@@ -63,8 +43,6 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	}
 	cases := []struct {
 		q string
-		// want are the comments the query finds; excluded the comments it holds a word of that a
-		// condition of the query leaves out.
 		want, excluded []string
 		operators      []string
 	}{
@@ -77,13 +55,7 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 		{"review (-" + orreryPull + ")", []string{notes}, []string{review, reversed}, []string{"phrase", "exclude"}},
 		{orreryPull + " OR " + orreryNotes, []string{review, merged, notes, reversed}, nil, []string{"phrase", "or"}},
 		{`"` + orreryPull + ` for review"`, []string{review}, []string{merged, notes, reversed, other}, []string{"phrase"}},
-		// A URL after the person's closed quotes is outside them.
 		{`"review" ` + orreryPull, []string{review, reversed}, []string{merged, notes, other}, []string{"phrase"}},
-		// A URL with a mark at its edge reads as the bare URL does, as plain words (#10924's rule,
-		// which this pull request carries in its reconcile): the marks around a pasted link are
-		// punctuation, not an operator, so the query keeps the wide read, and the comments of
-		// another pull request on the same host are found by their host. BM25 still ranks each
-		// comment that holds the whole URL above them (below).
 		{"(" + orreryPull + ")", []string{review, merged, reversed}, nil, []string{}},
 		{orreryPull + "!", []string{review, merged, reversed}, nil, []string{}},
 		{orreryPull + ":", []string{review, merged, reversed}, nil, []string{}},
@@ -118,9 +90,6 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 					t.Errorf("q=%q keywords_only=%s answered %s, which a condition of the query leaves out", c.q, keywordsOnly, names[id])
 				}
 			}
-			// A plain query that writes pull request 42's URL, bare or with a mark at its edge,
-			// finds the other pull request's comment by its host, and ranks each comment that holds
-			// the whole URL above it: the exact link comes first.
 			if len(c.operators) == 0 && strings.Contains(c.q, "/pull/42") {
 				at := slices.Index(ids, other)
 				if at < 0 {
@@ -144,11 +113,6 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	}
 }
 
-// TestASearchAtACutFindsAURLWrittenWithItsScheme: a search at a cut, whose keyword legs match the
-// query's own tsquery (searchQOpenerIn), finds the comments whose text at the cut holds a URL the
-// query writes with its scheme, and an exclusion beside the URL leaves out the comment that holds
-// the excluded word. A tsquery read from the query as typed asks for 'https' and
-// '/github.com/example/orrery/pull/42' and finds neither comment.
 func TestASearchAtACutFindsAURLWrittenWithItsScheme(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "RURLCUT", "Link survey", "The link list.")
@@ -177,12 +141,6 @@ func TestASearchAtACutFindsAURLWrittenWithItsScheme(t *testing.T) {
 	}
 }
 
-// TestAMeaningSearchFindsAURLWrittenWithItsScheme: with the meaning half running, a query that
-// writes a URL with its scheme finds both issues that hold the URL, and `-review` leaves out the
-// issue that holds review though the meaning list finds it, since a meaning hit meets the query's
-// conditions (searchBM25MeaningPage). Conditions read from the query as typed ask for 'https' and
-// '/github.com/example/orrery/pull/42', which leave out every meaning hit, and the keyword half
-// then finds nothing either.
 func TestAMeaningSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	t.Parallel()
 	const reviewTitle, mergedTitle = "Orrery pull request review", "Orrery pull request merge"

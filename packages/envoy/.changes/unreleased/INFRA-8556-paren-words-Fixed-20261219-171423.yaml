@@ -7,8 +7,7 @@ body: |-
   them as a phrase, so the query counted as writing an operator: every one of its words became a
   required condition, and the search took the narrow read, which timed out on production. A real
   exclusion or OR next to such a mark, as in `f(-x)`, is still read as one. A word with a colon
-  inside it, a URL with its scheme among them, is read whole as one plain word, as in
-  `(https://example.com/a)` or `https://x.com/a?b=1&c=2`.
+  inside it still reads as an operator.
 time: 2026-12-19T17:14:23Z
 custom:
   Issue: INFRA-8556

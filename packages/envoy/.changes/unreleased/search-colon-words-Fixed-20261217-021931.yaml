@@ -1,22 +1,6 @@
 kind: Fixed
 body: |-
-  Search finds a URL written with its scheme. A query such as
-  `https://github.com/example/orrery/pull/42` found nothing, not even the comment that holds that
-  URL: Postgres's `websearch_to_tsquery` ends a word outside double quotes at a colon, so it asked
-  for `https` and `/github.com/example/orrery/pull/42`, which no item's vector holds. Search now
-  reads each word outside the query's double quotes that holds a colon as Postgres's parser reads
-  it in an item's text, so a URL with its scheme, or a host with its port (`db.example.com:5432`),
-  is a plain word that matches an item holding any of its words, names no operator, and beside an
-  operator is a condition of its own: `https://github.com/example/orrery/pull/42 -review` leaves
-  out the items that hold review, and `-https://…` leaves out the items that hold the URL. A URL
-  written in parentheses or followed by `!` or `:`, or a host and path followed by `:`, reads as
-  the bare URL does, as plain words: its marks are punctuation, so the query keeps the wide read
-  and finds the items that hold only its host as well. A query of plain words matches and ranks
-  by its words with such a word in double quotes, so the items that hold the whole URL rank first.
-  A search at a past time finds such a URL too, and a hit's snippet marks it. A host with its port
-  now matches the items that write `host:port` together, which Postgres reads as one host token,
-  and no longer the items that write the host and the port apart. A URL's scheme alone
-  (`https://`) holds no word and finds nothing, now and at a past time.
+  Dispatch search finds URLs written with their scheme and host names written with their port. It keeps colon-bearing words intact without changing how a single leading dash excludes a term or how quoted phrases match. This also applies to searches at a past time.
 time: 2026-12-17T02:19:31Z
 custom:
-    Issue: search-colon-words
+  Issue: search-colon-words

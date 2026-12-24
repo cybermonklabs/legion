@@ -13,14 +13,23 @@
 #
 # On a pull request the gate's decision comes first (gate.py, dispatch://INFRA-7964/spec#b-r-ci-gate).
 # A run the gate decided `check` runs the cheap checks, and its plain ci-ok judges every one: gate,
-# targets, pr-title with its lint, build and each test job's legs over the reached fast tests. None
-# of build, test-arm64, test-x86_64 and test-browser may be skipped there, since on that decision
-# each one's own if: starts it. A run of any other decision starts no build and no test, and posts
-# a plain ci-ok only to fail it, where the gate names the check ci-ok: for an older head, and for a
-# hold over a head whose ci-ok passed or could still pass, so that pass does not admit the head to
-# the queue while held; the failure's title and line give why. Every other such run posts its
-# verdict under the gate's name of its own for it (CHECK, such as `ci-ok (not tested: a draft)`),
-# which passes and says why: the head then has no failed ci-ok for a check that never ran.
+# targets, pr-title with its lint, build and each test job's legs over the reached fast tests. Once
+# targets succeeded, none of build, test-arm64, test-x86_64 and test-browser may be skipped there,
+# since on that decision each one's own if: then starts it; where targets did not succeed (a
+# planning fault), the verdict names targets and the jobs it kept from starting, as off a pull
+# request. A run of any other decision starts no build and no test, and posts a plain ci-ok only to
+# fail it, where the gate names the check ci-ok: for an older head, and for a hold over a head whose
+# ci-ok passed or could still pass, so that pass does not admit the head to the queue while held;
+# the failure's title and line give why. Every other such run posts its verdict under the gate's
+# name of its own for it (CHECK, such as `ci-ok (not tested: a draft)`), which passes and says why:
+# the head then has no failed ci-ok for a check that never ran.
+#
+# On a merge group ci-ok runs on a run cancelled by hand too, under always(), so that main's queue
+# reads a failure rather than waiting out its 180 minutes; a force-cancel ends it with no verdict.
+# There each test job's own if: starts it once targets succeeded, unless the run was cancelled,
+# and a class that selected nothing still takes one leg, so a test job skipped while targets
+# succeeded was kept from running by a cancel: the verdict fails it. A later attempt's ci-ok whose
+# needs keep that skip fails it the same way.
 #
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
@@ -67,9 +76,16 @@ failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_
   | select((.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | not)
   | .key' <<< "$NEEDS")
 if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${DECISION:-}" = check ]; then
-  skipped=$(jq -r 'to_entries[] | select((.key == "build" or (.key | startswith("test-"))) and .value.result == "skipped") | .key' <<< "$NEEDS")
+  skipped=$(jq -r 'select(.targets.result == "success") | to_entries[] | select((.key == "build" or (.key | startswith("test-"))) and .value.result == "skipped") | .key' <<< "$NEEDS")
   if [ -n "$skipped" ]; then
     echo "::error::ci-ok fails: $(echo "$skipped" | paste -sd, -) skipped on a pull request whose gate decided check, so its cheap checks did not run"
+    exit 1
+  fi
+fi
+if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+  skipped=$(jq -r 'select(.targets.result == "success") | to_entries[] | select((.key | startswith("test-")) and .value.result == "skipped") | .key' <<< "$NEEDS")
+  if [ -n "$skipped" ]; then
+    echo "::error::ci-ok fails: $(echo "$skipped" | paste -sd, -) skipped on a merge group whose targets succeeded, so a cancel kept it from running"
     exit 1
   fi
 fi
