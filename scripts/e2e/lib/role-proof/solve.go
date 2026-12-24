@@ -56,8 +56,47 @@ type consulted struct {
 	holders map[*funcNode]bool
 }
 
-// handedFunc is a repository function whose body the walk cannot enter, which a body hands, at via
-// where a call does it, to code outside the repository or unseen code that may call it.
+func newConsulted() *consulted {
+	return &consulted{nodes: map[*node]bool{}, sites: map[*callSite]bool{}, holders: map[*funcNode]bool{}}
+}
+
+func (c *consulted) node(n *node) {
+	if c != nil {
+		c.nodes[n] = true
+	}
+}
+
+func (c *consulted) site(site *callSite) {
+	if c != nil {
+		c.sites[site] = true
+	}
+}
+
+func (c *consulted) holder(holder *funcNode) {
+	if c != nil {
+		c.holders[holder] = true
+	}
+}
+
+func (c *consulted) addedIn(l *state) bool {
+	for n := range c.nodes {
+		if len(l.held[n]) > 0 {
+			return true
+		}
+	}
+	for site := range c.sites {
+		if len(l.callees[site]) > 0 || l.calleeless[site] {
+			return true
+		}
+	}
+	for holder := range c.holders {
+		if len(l.handed[holder]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 type handedFunc struct {
 	via *callSite
 	fn  *types.Func
@@ -73,9 +112,7 @@ func (s *state) hand(holder *funcNode, h handedFunc) {
 }
 
 func (s *state) handedBy(holder *funcNode) []handedFunc {
-	if s.track != nil {
-		s.track.holders[holder] = true
-	}
+	s.track.holder(holder)
 	var out []handedFunc
 	for l := s; l != nil; l = l.parent {
 		out = append(out, l.handed[holder]...)
@@ -105,8 +142,9 @@ type siteObject struct {
 }
 
 type mvKey struct {
-	n *node
-	f *types.Func
+	n    *node
+	f    *types.Func
+	recv *types.Var
 }
 
 type escapeTo struct {
@@ -118,6 +156,14 @@ type escapeTo struct {
 type escapeKey struct {
 	fn        *funcNode
 	call, via *callSite
+	recv      *node
+}
+
+func (s *state) boundValue(bound *node) source {
+	if bound.v != nil && s.bin.taken.vars[bound.v] {
+		return source{obj: s.p.unknown(0, varPlace(bound.v), "the embedded field %s, whose address is taken", bound.v.Name())}
+	}
+	return source{node: bound}
 }
 
 func newState(b *binary, parent *state) *state {
@@ -188,9 +234,7 @@ func (s *state) has(n *node, o *object) bool {
 }
 
 func (s *state) objects(n *node) []*object {
-	if s.track != nil {
-		s.track.nodes[n] = true
-	}
+	s.track.node(n)
 	own := slices.Clip(s.held[n])
 	if s.parent == nil {
 		return own
@@ -308,9 +352,7 @@ func (s *state) successors(from *funcNode) []*funcNode {
 }
 
 func (s *state) siteCallees(site *callSite) []*object {
-	if s.track != nil {
-		s.track.sites[site] = true
-	}
+	s.track.site(site)
 	own := slices.Clip(s.callees[site])
 	if s.parent == nil {
 		return own
@@ -403,7 +445,7 @@ func (s *state) candidate(cs candidateSite, use valueUse) {
 		return
 	}
 	s.callbacks[cs.site] = append(s.callbacks[cs.site], use.src)
-	s.addEscape(use.src, escapeTo{holder: cs.site.holder})
+	s.addEscape(use.src, escapeTo{holder: cs.site.holder, via: cs.site})
 }
 
 func (s *state) callbackCandidates(site *callSite) []source {
@@ -424,16 +466,33 @@ func (s *state) useBodies(use valueUse) []*funcNode {
 	return out
 }
 
+func callable(o *object) bool {
+	switch o.kind {
+	case objFunc, objLit, objMade, objUnknown:
+		return true
+	}
+	return false
+}
+
+func dispatchable(o *object) bool {
+	switch o.kind {
+	case objType, objMade, objUnknown:
+		return true
+	}
+	return false
+}
+
 func (s *state) settle() {
 	for {
 		s.solve()
 		var empty []*callSite
 		var files []candidateSite
 		var noCallee []bool
+		var unbound []pending
 		for _, fn := range s.reachable() {
-			for _, site := range s.p.template(fn).calls {
-				callees := s.siteCallees(site)
-				calleeless := len(callees) == 0
+			t := s.p.template(fn)
+			for _, site := range t.calls {
+				calleeless := s.noCallable(site)
 				if (calleeless || s.recvUnseen(site)) && !s.isEmptied(site) {
 					empty = append(empty, site)
 				}
@@ -444,7 +503,7 @@ func (s *state) settle() {
 					files = append(files, candidateSite{site: site, sig: sig, callback: true})
 					noCallee = append(noCallee, calleeless)
 				}
-				unseen := slices.ContainsFunc(callees, func(o *object) bool { return o.kind == objUnknown })
+				unseen := slices.ContainsFunc(s.siteCallees(site), func(o *object) bool { return o.kind == objUnknown })
 				if site.iface == nil && (calleeless || unseen) && !s.isFiled(filing{site, false}) {
 					if sig := calleeSig(site); sig != nil {
 						files = append(files, candidateSite{site: site, sig: sig})
@@ -452,14 +511,22 @@ func (s *state) settle() {
 					}
 				}
 			}
+			for _, mv := range t.mvals {
+				if o := s.methodValueUnseen(mv); o != nil && !s.has(mv.node, o) {
+					unbound = append(unbound, pending{mv.node, o})
+				}
+			}
 		}
-		if len(empty) == 0 && len(files) == 0 {
+		if len(empty) == 0 && len(files) == 0 && len(unbound) == 0 {
 			s.checkHeld()
 			return
 		}
 		for _, site := range empty {
 			s.emptied[site] = true
 			s.unknownResults(site)
+		}
+		for _, u := range unbound {
+			s.add(u.n, u.o)
 		}
 		for i, cs := range files {
 			s.filed[filing{cs.site, cs.callback}] = true
@@ -471,34 +538,52 @@ func (s *state) settle() {
 	}
 }
 
+func (s *state) methodValueUnseen(mv methodValue) *object {
+	switch {
+	case mv.bound && s.p.repoInterface(mv.iface) && !slices.ContainsFunc(s.sourceObjects(mv.recv), dispatchable):
+		return s.p.obj(objKey{kind: objUnknown, why: "a method value of an interface value that holds no dynamic type the walk can see"})
+	case !slices.ContainsFunc(s.objects(mv.node), callable):
+		return s.p.obj(objKey{kind: objUnknown, why: "a method value that holds no method the walk can see"})
+	}
+	return nil
+}
+
 func (s *state) checkHeld() {
 	for _, fn := range s.reachable() {
-		for _, site := range s.p.template(fn).calls {
+		t := s.p.template(fn)
+		for _, site := range t.calls {
 			if s.holdsNothing(site) {
 				defect("a fixpoint of %s reached the call %s in %s, which holds neither a candidate source nor an unknown", s.bin.id, site.callExpr(), site.holder.name(s.p.fset))
+			}
+		}
+		for _, mv := range t.mvals {
+			if !slices.ContainsFunc(s.objects(mv.node), callable) {
+				defect("a fixpoint of %s reached a method value of %s in %s, which holds neither a method nor an unknown", s.bin.id, mv.method.FullName(), fn.name(s.p.fset))
 			}
 		}
 	}
 }
 
 func (s *state) holdsNothing(site *callSite) bool {
-	switch {
-	case s.isEmptied(site):
-		return false
-	case site.iface != nil && s.p.repoInterface(site.iface):
-		return len(s.sourceObjects(site.recv)) == 0
-	case site.dynamic || site.iface != nil:
-		return len(s.siteCallees(site)) == 0
-	}
-	return false
+	return !s.isEmptied(site) && (s.noCallable(site) || s.emptyRecv(site))
+}
+
+func (s *state) noCallable(site *callSite) bool {
+	return !slices.ContainsFunc(s.siteCallees(site), callable)
+}
+
+func (s *state) emptyRecv(site *callSite) bool {
+	return site.iface != nil && s.p.repoInterface(site.iface) && !slices.ContainsFunc(s.sourceObjects(site.recv), dispatchable)
 }
 
 func (s *state) recvUnseen(site *callSite) bool {
+	if s.emptyRecv(site) {
+		return true
+	}
 	if site.iface == nil || !s.p.repoInterface(site.iface) {
 		return false
 	}
-	objs := s.sourceObjects(site.recv)
-	return len(objs) == 0 || slices.ContainsFunc(objs, func(o *object) bool { return o.kind == objUnknown || o.kind == objMade })
+	return slices.ContainsFunc(s.sourceObjects(site.recv), func(o *object) bool { return o.kind == objUnknown || o.kind == objMade })
 }
 
 func (s *state) isEmptied(site *callSite) bool {
@@ -531,18 +616,13 @@ func (s *state) isFiled(f filing) bool {
 }
 
 func (s *state) reachesNoCallee(site *callSite) bool {
-	if s.track != nil {
-		s.track.sites[site] = true
-	}
+	s.track.site(site)
 	for l := s; l != nil; l = l.parent {
 		if l.calleeless[site] {
 			return true
 		}
 	}
-	if site.iface != nil && s.p.repoInterface(site.iface) && len(s.sourceObjects(site.recv)) == 0 {
-		return true
-	}
-	return len(s.siteCallees(site)) == 0
+	return s.emptyRecv(site) || s.noCallable(site)
 }
 
 func (s *state) unseenCallback(site *callSite) *types.Signature {
@@ -559,7 +639,7 @@ func (s *state) unseenCallback(site *callSite) *types.Signature {
 		return nil
 	}
 	objs := s.sourceObjects(site.args[index])
-	unseen := len(objs) == 0
+	unseen := !slices.ContainsFunc(objs, callable)
 	for _, o := range objs {
 		unseen = unseen || o.kind == objUnknown || o.kind == objMade
 	}
@@ -654,10 +734,12 @@ func (s *state) addConversion(c conversion, holder *funcNode) {
 		return
 	}
 	for i := range iface.NumMethods() {
-		f, field := s.p.methodOf(c.typ, iface.Method(i))
+		f, field, recv := s.p.methodOf(c.typ, iface.Method(i))
 		switch {
 		case field != nil:
 			s.promote(promotedUse{field: field, method: f, holder: holder})
+		case recv != nil:
+			s.escape(s.p.boundTo(f, recv), escapeTo{holder: holder})
 		case f != nil:
 			s.bindReceiver(f, c.value)
 			s.escape(s.p.funcObj(f), escapeTo{holder: holder})
@@ -719,10 +801,10 @@ func (s *state) methodValueObject(mv methodValue, o *object) {
 	}
 }
 
-func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (*types.Func, *types.Var) {
+func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (f *types.Func, field, recv *types.Var) {
 	iface, ok := ifaceType.Underlying().(*types.Interface)
 	if !ok || !p.implements(t, ifaceType, iface) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	return p.methodOf(t, m)
 }
@@ -730,31 +812,22 @@ func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (*types
 type implKey struct{ t, iface types.Type }
 
 func (p *program) implements(t, ifaceType types.Type, iface *types.Interface) bool {
-	key := implKey{p.intern(t), p.intern(ifaceType)}
-	p.memoMu.RLock()
-	yes, ok := p.implemented[key]
-	p.memoMu.RUnlock()
-	if ok {
-		return yes
-	}
-	yes = types.Implements(t, iface)
-	p.memoMu.Lock()
-	p.implemented[key] = yes
-	p.memoMu.Unlock()
-	return yes
+	return cached(&p.memoMu, p.implemented, implKey{p.intern(t), p.intern(ifaceType)}, func() bool { return types.Implements(t, iface) })
 }
 
 func (s *state) ifaceDispatch(site *callSite, t types.Type) {
-	switch f, field := s.p.implementation(t, site.iface, site.method); {
+	switch f, field, recv := s.p.implementation(t, site.iface, site.method); {
 	case field != nil:
 		s.promote(promotedUse{field: field, method: f, site: site})
+	case recv != nil:
+		s.dispatch(site, s.p.boundTo(f, recv))
 	case f != nil:
 		s.dispatch(site, s.p.funcObj(f))
 	}
 }
 
 func (s *state) methodValueDispatch(mv methodValue, t types.Type) {
-	f, field := s.p.implementation(t, mv.iface, mv.method)
+	f, field, recv := s.p.implementation(t, mv.iface, mv.method)
 	switch {
 	case field != nil:
 		s.promote(promotedUse{field: field, method: f, mv: mv.node})
@@ -762,13 +835,17 @@ func (s *state) methodValueDispatch(mv methodValue, t types.Type) {
 	case f == nil:
 		return
 	}
-	key := mvKey{mv.node, f}
+	key := mvKey{mv.node, f, recv}
 	for l := s; l != nil; l = l.parent {
 		if l.mvDispatched[key] {
 			return
 		}
 	}
 	s.mvDispatched[key] = true
+	if recv != nil {
+		s.add(mv.node, s.p.boundTo(f, recv))
+		return
+	}
 	s.add(mv.node, s.p.funcObj(f))
 	s.bindReceiver(f, mv.recv)
 }
@@ -803,16 +880,19 @@ func (s *state) applyPromoted(u promotedUse, o *object) {
 	callee := o
 	switch o.kind {
 	case objType:
-		f, inner := s.p.methodOf(o.typ, u.method)
+		f, inner, recv := s.p.methodOf(o.typ, u.method)
 		switch {
 		case inner != nil:
 			s.promote(promotedUse{field: inner, method: f, site: u.site, mv: u.mv, holder: u.holder})
 			return
 		case f == nil:
 			return
+		case recv != nil:
+			callee = s.p.boundTo(f, recv)
+		default:
+			s.bindReceiver(f, []source{{node: s.p.varNode(u.field)}})
+			callee = s.p.funcObj(f)
 		}
-		s.bindReceiver(f, []source{{node: s.p.varNode(u.field)}})
-		callee = s.p.funcObj(f)
 		if u.site == nil && u.mv == nil {
 			s.escape(callee, escapeTo{holder: u.holder})
 			return
@@ -843,12 +923,12 @@ func (s *state) dispatch(site *callSite, o *object) {
 	switch o.kind {
 	case objFunc:
 		if body := s.p.decls[o.fn]; body != nil {
-			s.enter(site, body)
+			s.enter(site, body, o.recv)
 		} else {
 			s.outside(site, o.fn, o.recv)
 		}
 	case objLit:
-		s.enter(site, o.lit)
+		s.enter(site, o.lit, nil)
 	case objMade:
 		s.callMade(site, o.site)
 	case objUnknown:
@@ -857,7 +937,7 @@ func (s *state) dispatch(site *callSite, o *object) {
 	}
 }
 
-func (s *state) enter(site *callSite, body *funcNode) {
+func (s *state) enter(site *callSite, body *funcNode, bound *node) {
 	s.edge(site.holder, body)
 	s.activate(body)
 	if body.sig == nil {
@@ -866,7 +946,10 @@ func (s *state) enter(site *callSite, body *funcNode) {
 	args, argTypes, recv, recvType := site.args, site.argTypes, site.recv, site.recvType
 	params := body.sig.Params()
 	sig := calleeSig(site)
-	if body.sig.Recv() != nil && !site.hasRecv && sig != nil && sig.Params().Len() == params.Len()+1 && len(args) > 0 {
+	switch {
+	case bound != nil:
+		recv, recvType = []source{s.boundValue(bound)}, bound.typ
+	case body.sig.Recv() != nil && !site.hasRecv && sig != nil && sig.Params().Len() == params.Len()+1 && len(args) > 0:
 		args, argTypes, recv, recvType = args[1:], argTypes[1:], args[0], argTypes[0]
 	}
 	var generic *object
@@ -1135,13 +1218,16 @@ func (s *state) escape(o *object, to escapeTo) {
 		return
 	}
 	s.edge(to.holder, body)
-	key := escapeKey{body, to.call, to.via}
+	key := escapeKey{body, to.call, to.via, o.recv}
 	for l := s; l != nil; l = l.parent {
 		if l.escaped[key] {
 			return
 		}
 	}
 	s.escaped[key] = true
+	if o.recv != nil {
+		s.bindReceiver(o.fn, []source{s.boundValue(o.recv)})
+	}
 	if to.via != nil {
 		s.escapedVia[to.via] = append(s.escapedVia[to.via], body)
 		for l := s; l != nil; l = l.parent {

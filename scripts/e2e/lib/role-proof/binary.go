@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/types"
 	"maps"
@@ -52,44 +53,21 @@ type binary struct {
 	reread      atomic.Int64
 }
 
-// baseRead is a body's read on a base state, the seed or a layer, with the nodes and call sites it
-// consulted. A state above the base adds objects to nodes and callees to sites over the base's, so
-// the read stands for a state whose layers above the base hold none of them.
 type baseRead struct {
-	read    *bodyRead
-	base    *state
-	nodes   []*node
-	sites   []*callSite
-	holders []*funcNode
+	read  *bodyRead
+	base  *state
+	track *consulted
 }
 
 func (br baseRead) stands(s *state) bool {
 	for l := s; l != nil && l != br.base; l = l.parent {
-		for _, n := range br.nodes {
-			if len(l.held[n]) > 0 {
-				return false
-			}
-		}
-		for _, site := range br.sites {
-			if len(l.callees[site]) > 0 || l.calleeless[site] {
-				return false
-			}
-		}
-		for _, holder := range br.holders {
-			if len(l.handed[holder]) > 0 {
-				return false
-			}
+		if br.track.addedIn(l) {
+			return false
 		}
 	}
 	return true
 }
 
-// A layer is the state of a repository function that two or more of the binary's tests call in
-// their own bodies: on the seed, the function entered with its parameters empty and its flows
-// solved, with no round that empties a call or files a candidate. A test that calls the function
-// reaches it in its own fixpoint, whose flows are monotone, so that fixpoint's first solution holds
-// all of the layer's, and the test's own state on the layer settles to the same fixpoint as on the
-// seed.
 type layer struct {
 	name   string
 	helper *funcNode
@@ -109,7 +87,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	b := &binary{
 		p:       p,
 		id:      importPath + ".test",
-		testIDs: []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"},
+		testIDs: testVariants(importPath),
 		linked:  map[*typedPkg]bool{},
 		taken:   addresses{vars: map[*types.Var]bool{}, elems: map[types.Type]bool{}},
 		holders: map[types.Type]bool{},
@@ -220,8 +198,6 @@ func (b *binary) closure(roots []*funcNode, marked, skip []bool) []*funcNode {
 	return out
 }
 
-// walk reads a test's own bodies and the binary's common ones; marks is the caller's own scratch,
-// all false, which it leaves all false, so walks run at once each with its own.
 func (b *binary) walk(test *funcNode, marks []bool) (reached, []*funcNode) {
 	own := b.closure([]*funcNode{test}, marks, b.inCommon)
 	for _, fn := range own {
@@ -250,19 +226,8 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 	read.bin = b
 	read.memos = memos
 	found := read.reachOf(test, s.reachable())
-	reused := 0
-	for fn, body := range read.bodies {
-		for _, m := range memos {
-			if br, ok := m[fn]; ok {
-				if br.read == body {
-					reused++
-				}
-				break
-			}
-		}
-	}
-	b.reused.Add(int64(reused))
-	b.reread.Add(int64(len(read.bodies) - reused))
+	b.reused.Add(read.reused.Load())
+	b.reread.Add(read.made.Load())
 	return found
 }
 
@@ -275,21 +240,15 @@ func (b *binary) prepareTestFixpoints() {
 func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
 	reads := make(map[*funcNode]baseRead, len(bodies))
 	for _, fn := range bodies {
-		track := &consulted{nodes: map[*node]bool{}, sites: map[*callSite]bool{}, holders: map[*funcNode]bool{}}
+		track := newConsulted()
 		view := &state{p: base.p, bin: b, parent: base, track: track}
 		read := newReader(view).body(fn)
-		reads[fn] = baseRead{read: read, base: base, nodes: slices.Collect(maps.Keys(track.nodes)), sites: slices.Collect(maps.Keys(track.sites)),
-			holders: slices.Collect(maps.Keys(track.holders))}
+		reads[fn] = baseRead{read: read, base: base, track: track}
 	}
 	return reads
 }
 
-// layer gives each of tests the layer of one function it calls in its own body that another of
-// tests calls too: of those, the one whose closure in the binary's call graph, past the seed's
-// bodies, holds the most bodies, ties broken by its name. Only a function that two or more tests
-// take gets a layer, so no layer is built that one test alone would read. A layer is built when
-// the first test that takes it starts and dropped when the last ends.
-func (b *binary) layer(tests []*funcNode) {
+func (b *binary) layer(tests []*funcNode) []int {
 	seed := b.seed()
 	callers := map[*funcNode]int{}
 	calls := make([][]*funcNode, len(tests))
@@ -351,10 +310,33 @@ func (b *binary) layer(tests []*funcNode) {
 			l.left.Add(1)
 		}
 	}
+	order := make([]int, len(tests))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(x, y int) int {
+		lx, ly := b.testLayer[tests[x]], b.testLayer[tests[y]]
+		switch {
+		case lx == ly:
+			return 0
+		case lx == nil:
+			return -1
+		case ly == nil:
+			return 1
+		}
+		return strings.Compare(lx.name, ly.name)
+	})
+	return order
 }
 
-// calledIn is each repository function of the binary that the body of test calls by name, outside
-// a nested function literal, and that the seed does not reach.
+func (b *binary) layerSummary(tests int) string {
+	if len(b.layers) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s built holding %s, at most %d alive at once, for %d of its %s", count(len(b.layers), "layer", "layers"),
+		count(int(b.layered.Load()), "body", "bodies"), b.mostAlive.Load(), len(b.testLayer), count(tests, "per-test fixpoint", "per-test fixpoints"))
+}
+
 func (b *binary) calledIn(test *funcNode, seed *state) []*funcNode {
 	var out []*funcNode
 	for _, site := range b.p.template(test).calls {
@@ -373,8 +355,6 @@ func (b *binary) calledIn(test *funcNode, seed *state) []*funcNode {
 	return out
 }
 
-// build makes l's state and reads, once, when the first test that takes it starts; what stops it
-// stops each test that takes the layer, as it would have stopped each of them on its own.
 func (b *binary) build(l *layer) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -402,7 +382,6 @@ func (b *binary) build(l *layer) {
 	}
 }
 
-// release drops l once the last test that takes it has ended, so a layer lives while its tests run.
 func (b *binary) release(l *layer) {
 	if l.left.Add(-1) == 0 {
 		l.state, l.reads = nil, nil
@@ -670,7 +649,7 @@ func (b *binary) noCallee() int {
 	n := 0
 	for _, fn := range b.state.order {
 		for _, site := range b.p.template(fn).calls {
-			if len(b.state.siteCallees(site)) == 0 {
+			if b.state.noCallable(site) {
 				n++
 			}
 		}
@@ -916,7 +895,7 @@ func (c *startClosure) methodStarts(iface types.Type, m *types.Func) bool {
 		if starts || !ok || !types.Implements(t, it) {
 			continue
 		}
-		switch f, field := c.p.methodOf(t, m); {
+		switch f, field, _ := c.p.methodOf(t, m); {
 		case field != nil:
 			starts = c.methodStarts(field.Type(), f)
 		case f != nil:

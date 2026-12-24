@@ -11,13 +11,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
-
-var updateFlag = regexp.MustCompile(`flag\.Bool\(\s*"update"`)
 
 type fixtureRef struct {
 	file, target, via string
@@ -243,7 +240,7 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 		}
 	}
 	if path.Ext(file) == ".go" {
-		found.writer = strings.HasSuffix(file, "_test.go") && (updateFlag.Match(src) || sharedUpdateGuard(file, src))
+		found.writer = strings.HasSuffix(file, "_test.go") && producer(file, src)
 		fset := token.NewFileSet()
 		handle := fset.AddFile(file, -1, len(src))
 		var s scanner.Scanner
@@ -285,7 +282,7 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 	return found
 }
 
-func sharedUpdateGuard(file string, src []byte) bool {
+func producer(file string, src []byte) bool {
 	if !strings.Contains(string(src), "update") {
 		return false
 	}
@@ -293,24 +290,63 @@ func sharedUpdateGuard(file string, src []byte) bool {
 	if err != nil {
 		return false
 	}
-	var guarded bool
+	flagName := ""
+	for _, spec := range parsed.Imports {
+		if importPath, err := strconv.Unquote(spec.Path.Value); err == nil && importPath == "flag" {
+			flagName = "flag"
+			if spec.Name != nil {
+				flagName = spec.Name.Name
+			}
+		}
+	}
+	found := false
 	ast.Inspect(parsed, func(node ast.Node) bool {
-		if guarded {
+		if found {
 			return false
 		}
-		branch, ok := node.(*ast.IfStmt)
-		if !ok {
-			return true
+		switch n := node.(type) {
+		case *ast.CallExpr:
+			found = flagName != "" && declaresUpdate(n, flagName)
+		case *ast.IfStmt:
+			if deref, ok := n.Cond.(*ast.StarExpr); ok {
+				name, ok := deref.X.(*ast.Ident)
+				found = ok && name.Name == "update" && name.Obj == nil
+			}
 		}
-		deref, ok := branch.Cond.(*ast.StarExpr)
-		if !ok {
-			return true
-		}
-		name, ok := deref.X.(*ast.Ident)
-		guarded = ok && name.Name == "update" && name.Obj == nil
-		return !guarded
+		return !found
 	})
-	return guarded
+	return found
+}
+
+func declaresUpdate(call *ast.CallExpr, flagName string) bool {
+	var fn *ast.Ident
+	switch f := call.Fun.(type) {
+	case *ast.SelectorExpr:
+		if pkg, ok := f.X.(*ast.Ident); ok && pkg.Name == flagName && pkg.Obj == nil {
+			fn = f.Sel
+		}
+	case *ast.Ident:
+		if flagName == "." && f.Obj == nil {
+			fn = f
+		}
+	}
+	at := -1
+	switch {
+	case fn == nil:
+	case fn.Name == "Bool":
+		at = 0
+	case fn.Name == "BoolVar":
+		at = 1
+	}
+	if at < 0 || len(call.Args) <= at {
+		return false
+	}
+	lit, ok := call.Args[at].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return false
+	}
+	name, err := strconv.Unquote(lit.Value)
+	return err == nil && name == "update"
 }
 
 func fixturePath(file, literal string) (string, bool) {

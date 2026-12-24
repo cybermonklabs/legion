@@ -370,94 +370,114 @@ type preexistingBuild struct {
 	BaseErrors []typeError `json:"base_type_errors"`
 }
 
-func (r *runner) incompleteAtBase(l *listing, roots map[string]bool, declared map[string][]string, origins map[goBuild]bool, bringers []string, problems []listProblem) bool {
+func (r *runner) incompleteAtBase(l *listing, roots map[string]bool, decl declaration, problems []listProblem) bool {
 	head := l.typeErrors(roots)
 	if len(head) == 0 {
 		return false
 	}
-	where := l.where()
-	not := func(format string, args ...any) bool {
-		r.progress("pre-existing incomplete %s: no, %s", where, fmt.Sprintf(format, args...))
+	found, why := r.preexistingAtBase(l, roots, decl, problems, head)
+	if why != "" {
+		r.progress("pre-existing incomplete %s: no, %s", l.where(), why)
 		return false
 	}
+	r.preexistingBuilds = append(r.preexistingBuilds, found)
+	for _, row := range []string{"boundary", "clock"} {
+		r.preexisting[row] = append(r.preexisting[row], fmt.Sprintf("%s: the test inventory is incomplete at the base as at the head, with the same %s, each in a file the default build leaves out, and the range changes no file that declares the build, so none of its tests is judged", l.where(), count(len(head), "type error", "type errors")))
+	}
+	r.progress("pre-existing incomplete %s: yes, the same %s at the base and the head", l.where(), count(len(head), "type error", "type errors"))
+	return true
+}
+
+func (r *runner) preexistingAtBase(l *listing, roots map[string]bool, decl declaration, problems []listProblem, head []typeError) (preexistingBuild, string) {
+	no := func(format string, args ...any) (preexistingBuild, string) {
+		return preexistingBuild{}, fmt.Sprintf(format, args...)
+	}
 	if l.broken {
-		return not("its inventory is incomplete otherwise: %s", l.problem)
+		return no("its inventory is incomplete otherwise: %s", l.problem)
 	}
 	if problem, ok := l.otherProblem(problems); ok {
-		return not("its listing fails otherwise: %s", problem)
+		return no("its listing fails otherwise: %s", problem)
 	}
 	var declaring []string
-	for _, files := range declared {
+	for _, files := range decl.files {
 		declaring = append(declaring, files...)
 	}
 	slices.Sort(declaring)
 	for _, file := range declaring {
 		if r.diffPaths[file] {
-			return not("the range changes %s, which declares the build", file)
+			return no("the range changes %s, which declares the build", file)
 		}
 	}
-	for _, file := range bringers {
+	for _, file := range decl.bringers {
 		if r.diffPaths[file] {
-			return not("the range changes %s, whose build brings a tag into the build", file)
+			return no("the range changes %s, whose build brings a tag into the build", file)
 		}
 	}
 	files := map[string]bool{}
 	for _, e := range head {
 		files[e.File] = true
 	}
-	for _, file := range slices.Sorted(maps.Keys(files)) {
-		if !r.defaultExcludes(file) {
-			return not("%q holds a type error and is no file of the tree that the default build leaves out", file)
-		}
+	if why := r.leftOutByDefault(l.mod, files, "the tree"); why != "" {
+		return no("%s", why)
 	}
 	b, err := r.baseComparer()
 	if err != nil {
-		return not("the base's tree cannot be read: %v", err)
+		return no("the base's tree cannot be read: %v", err)
 	}
-	defer func() { b.parsed = map[string]parsedFile{} }()
 	if !slices.Contains(b.tree.modules, l.mod) {
-		return not("the base holds no module %s in %s", l.mod.path, l.mod.dir)
+		return no("the base holds no module %s in %s", l.mod.path, l.mod.dir)
 	}
 	for _, file := range slices.Sorted(maps.Keys(r.diffPaths)) {
-		if mod, build, ok := b.declaredBuild(file); ok && mod == l.mod && origins[build] {
-			return not("the range changes %s, which declares the build at the base", file)
+		if mod, build, ok := b.declaredBuild(file); ok && mod == l.mod && decl.origins[build] {
+			return no("the range changes %s, which declares the build at the base", file)
 		}
 	}
+	base, problem := b.baseTypeErrors(l.mod, l.build, roots)
+	if problem != "" {
+		return no("%s", problem)
+	}
+	if !slices.Equal(head, base) {
+		return no("the base's type errors are not the head's: the base has %s, the head %s", count(len(base), "type error", "type errors"), count(len(head), "type error", "type errors"))
+	}
+	if why := b.leftOutByDefault(l.mod, files, "the base's tree"); why != "" {
+		return no("%s", why)
+	}
+	return preexistingBuild{Module: l.mod.dir, Build: l.build.String(), Declaring: declaring, HeadErrors: head, BaseErrors: base}, ""
+}
+
+func (r *runner) leftOutByDefault(mod module, files map[string]bool, tree string) string {
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		excluded, problem := r.defaultExcludes(mod, file)
+		switch {
+		case problem != "":
+			return fmt.Sprintf("whether the default build leaves out %q cannot be read: %s", file, problem)
+		case !excluded:
+			return fmt.Sprintf("%q holds a type error and is no file of %s that the default build leaves out", file, tree)
+		}
+	}
+	return ""
+}
+
+func (r *runner) baseTypeErrors(mod module, build goBuild, roots map[string]bool) ([]typeError, string) {
+	defer r.dropParsed()
 	importPaths := slices.Sorted(maps.Keys(roots))
-	bl := b.list(l.mod, l.build, "deps", importPaths)
+	bl := r.list(mod, build, "deps", importPaths)
 	for _, importPath := range importPaths {
-		for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
+		for _, id := range testVariants(importPath) {
 			if bl.pkgs[id] != nil {
 				bl.check(id)
 			}
 		}
 	}
 	if bl.broken {
-		return not("its listing at the base fails: %s", bl.problem)
+		return nil, "its listing at the base fails: " + bl.problem
 	}
 	if problem, ok := bl.otherProblem(bl.listProblems(roots)); ok {
-		return not("its listing at the base fails otherwise: %s", problem)
+		return nil, "its listing at the base fails otherwise: " + problem
 	}
-	base := bl.typeErrors(roots)
-	if !slices.Equal(head, base) {
-		return not("the base's type errors are not the head's: the base has %s, the head %s", count(len(base), "type error", "type errors"), count(len(head), "type error", "type errors"))
-	}
-	for _, file := range slices.Sorted(maps.Keys(files)) {
-		if !b.defaultExcludes(file) {
-			return not("%q holds a type error and is no file of the base's tree that the default build leaves out", file)
-		}
-	}
-	r.preexistingBuilds = append(r.preexistingBuilds, preexistingBuild{Module: l.mod.dir, Build: l.build.String(), Declaring: declaring, HeadErrors: head, BaseErrors: base})
-	for _, row := range []string{"boundary", "clock"} {
-		r.preexisting[row] = append(r.preexisting[row], fmt.Sprintf("%s: the test inventory is incomplete at the base as at the head, with the same %s, each in a file the default build leaves out, and the range changes no file that declares the build, so none of its tests is judged", where, count(len(head), "type error", "type errors")))
-	}
-	r.progress("pre-existing incomplete %s: yes, the same %s at the base and the head", where, count(len(head), "type error", "type errors"))
-	return true
+	return bl.typeErrors(roots), ""
 }
 
-// baseComparer is the runner that lists the base's builds for incompleteAtBase alone, so none of
-// its listings makes a module and build one whose base cannot be read, and its logs and
-// forced-order-prepare.sh workspaces are its own.
 func (r *runner) baseComparer() (*runner, error) {
 	if r.compareBase != nil {
 		return r.compareBase, nil

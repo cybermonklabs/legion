@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -26,6 +27,8 @@ const (
 	kindClockUnresolved
 	kindBubbleSocket
 )
+
+const bodylessReason = "a repository function whose body the walk cannot enter"
 
 type item struct {
 	kind     int
@@ -277,31 +280,28 @@ type helper struct {
 }
 
 type reader struct {
-	s      *state
-	binary bool
-	bin    *binary
-	sigs   []bubbleSig
-	// memos are the reads made on the states under a test's own, its layer's first and then the
-	// seed's: the first that holds a body's read decides whether the test takes it.
-	memos   []map[*funcNode]baseRead
-	mu      sync.RWMutex
-	bodies  map[*funcNode]*bodyRead
-	bubbles map[*callSite]*bubbleRead
-	helpers map[*funcNode]helper
+	s            *state
+	binary       bool
+	bin          *binary
+	sigs         []bubbleSig
+	memos        []map[*funcNode]baseRead
+	mu           sync.RWMutex
+	bodies       map[*funcNode]*bodyRead
+	bubbles      map[*callSite]*bubbleRead
+	helpers      map[*funcNode]helper
+	reused, made atomic.Int64
 }
 
-// cached reads key in cache under r.mu, else makes the value outside the lock and keeps the first
-// one kept, so walks that share r read one value of each key.
-func cached[K comparable, V any](r *reader, cache map[K]V, key K, make func() V) V {
-	r.mu.RLock()
+func cached[K comparable, V any](mu *sync.RWMutex, cache map[K]V, key K, make func() V) V {
+	mu.RLock()
 	v, ok := cache[key]
-	r.mu.RUnlock()
+	mu.RUnlock()
 	if ok {
 		return v
 	}
 	v = make()
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	if kept, ok := cache[key]; ok {
 		return kept
 	}
@@ -314,15 +314,17 @@ func newReader(s *state) *reader {
 }
 
 func (r *reader) body(fn *funcNode) *bodyRead {
-	return cached(r, r.bodies, fn, func() *bodyRead {
+	return cached(&r.mu, r.bodies, fn, func() *bodyRead {
 		for _, m := range r.memos {
 			if br, ok := m[fn]; ok {
 				if br.stands(r.s) {
+					r.reused.Add(1)
 					return br.read
 				}
 				break
 			}
 		}
+		r.made.Add(1)
 		read := &bodyRead{}
 		t := r.s.p.template(fn)
 		for _, it := range t.items {
@@ -335,14 +337,13 @@ func (r *reader) body(fn *funcNode) *bodyRead {
 			if h.via != nil && slices.ContainsFunc(read.bubbles, func(b bubbleStart) bool { return b.site == h.via }) {
 				continue
 			}
-			const reason = "a repository function whose body the walk cannot enter"
-			it := item{kind: kindUnresolved, callee: h.fn.FullName(), reason: reason, defect: true, call: h.via, in: fn.holder()}
+			it := item{kind: kindUnresolved, callee: h.fn.FullName(), reason: bodylessReason, defect: true, call: h.via, in: fn.holder()}
 			if h.via != nil {
 				it.pos, it.site = h.via.call.Pos(), h.via.call.Pos()
-				it.text = fmt.Sprintf("%s: hands %s, %s, to code that may call it", h.via.callExpr(), h.fn.FullName(), reason)
+				it.text = fmt.Sprintf("%s: hands %s, %s, to code that may call it", h.via.callExpr(), h.fn.FullName(), bodylessReason)
 			} else {
-				it.pos, it.site = fn.decl.Pos(), fn.decl.Pos()
-				it.text = fmt.Sprintf("%s hands %s, %s, to code that may call it", fn.name(r.s.p.fset), h.fn.FullName(), reason)
+				it.pos, it.site = fn.pos(), fn.pos()
+				it.text = fmt.Sprintf("%s hands %s, %s, to code that may call it", fn.name(r.s.p.fset), h.fn.FullName(), bodylessReason)
 			}
 			read.items = append(read.items, heldItem{it, fn})
 		}
@@ -351,29 +352,38 @@ func (r *reader) body(fn *funcNode) *bodyRead {
 }
 
 func (r *reader) helper(fn *funcNode) helper {
-	return cached(r, r.helpers, fn, func() helper {
+	return cached(&r.mu, r.helpers, fn, func() helper {
 		at := r.s.p.fset.Position(fn.decl.Pos())
 		return helper{label: fmt.Sprintf("%s (%s:%d)", funcKey(fn.decl), at.Filename, at.Line), dir: path.Dir(at.Filename)}
 	})
 }
 
 func (r *reader) bubble(b bubbleStart) *bubbleRead {
-	return cached(r, r.bubbles, b.site, func() *bubbleRead {
+	return cached(&r.mu, r.bubbles, b.site, func() *bubbleRead {
 		s := r.s
 		read := &bubbleRead{}
 		in := b.holder.holder()
 		objs := s.sourceObjects(b.callback)
-		if len(objs) == 0 {
+		if !slices.ContainsFunc(objs, callable) {
 			reason := "its callback holds no value the walk can see"
 			read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: b.site.callExpr() + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
 		}
 		var queue []*funcNode
+		var unseen []string
+		defects := map[string]bool{}
+		bodyless := func(fn *types.Func) {
+			why := fn.FullName() + ", " + bodylessReason
+			unseen = append(unseen, why)
+			defects[noPositions(why)] = true
+		}
 		for _, o := range s.sourceObjects(s.callbackCandidates(b.site)) {
-			if body := s.p.bodyOf(o); body != nil {
+			switch body := s.p.bodyOf(o); {
+			case body != nil:
 				queue = append(queue, body)
+			case o.kind == objFunc && s.p.inRepo(o.fn.Pkg()):
+				bodyless(o.fn)
 			}
 		}
-		var unseen []string
 		for _, o := range objs {
 			switch o.kind {
 			case objLit:
@@ -382,7 +392,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 				if body := s.p.decls[o.fn]; body != nil {
 					queue = append(queue, body)
 				} else if s.p.inRepo(o.fn.Pkg()) {
-					unseen = append(unseen, o.fn.FullName()+", a repository function whose body the walk cannot enter")
+					bodyless(o.fn)
 				} else if label := r.s.p.socketOp(o.fn); label != "" {
 					it := item{kind: kindSocket, pos: b.pos, text: label, in: in, site: b.pos, callee: o.fn.FullName()}
 					read.items = append(read.items, heldItem{it, nil})
@@ -400,7 +410,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 			text := b.site.callExpr() + ": " + cannotSee + unseen[0]
 			for _, why := range reasonKeys(unseen) {
 				read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true,
-					defect: strings.HasSuffix(why, "a repository function whose body the walk cannot enter")}, b.holder})
+					defect: defects[why]}, b.holder})
 			}
 		}
 		seen := map[*funcNode]bool{}
@@ -570,7 +580,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		var always string
 		switch {
 		case it.defect:
-			always = "a runner defect: a repository function whose body the walk cannot enter"
+			always = "a runner defect: " + bodylessReason
 		case byTest:
 			always = r.countedTarget(it, s)
 		default:
@@ -965,7 +975,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		case o.kind == objUnknown:
 			unseen = append(unseen, o.why)
 		case o.kind == objFunc && s.p.decls[o.fn] == nil && s.p.inRepo(o.fn.Pkg()):
-			unseen = append(unseen, o.fn.FullName()+", a repository function whose body the walk cannot enter")
+			unseen = append(unseen, o.fn.FullName()+", "+bodylessReason)
 			defect = true
 		}
 		if origin := s.socketOrigin(o); origin != "" {

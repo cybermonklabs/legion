@@ -242,38 +242,41 @@ type testFile struct {
 	file            *ast.File
 }
 
-// declaringFiles is, for each root directory, the test files whose constraint declares l's build,
-// and the declared builds they name: for a build extended from declared ones, the files of the
-// build each directory's extension started from, since the extended build is that declared build
-// with the tags its files need, and apart, the files whose builds brought those tags in.
-func (r *runner) declaringFiles(l *listing, roots map[string]string) (map[string][]string, map[goBuild]bool, []string) {
-	declared := r.declared[l.mod][l.build]
-	origins := map[goBuild]bool{}
-	if declared != nil {
-		origins[l.build] = true
+type declaration struct {
+	files    map[string][]string
+	origins  map[goBuild]bool
+	bringers []string
+}
+
+func (r *runner) declaringFiles(l *listing, roots map[string]string) declaration {
+	d := declaration{files: r.declared[l.mod][l.build], origins: map[goBuild]bool{}}
+	if d.files != nil {
+		d.origins[l.build] = true
 	}
 	from := r.extendedFrom[l.mod][l.build]
 	if len(from) == 0 {
-		return declared, origins, nil
+		return d
 	}
-	merged := maps.Clone(declared)
+	merged := maps.Clone(d.files)
 	if merged == nil {
 		merged = map[string][]string{}
 	}
-	var bringers []string
-	for dir, ext := range from {
+	for dir, exts := range from {
 		if _, ok := roots[dir]; !ok {
 			continue
 		}
-		merged[dir] = append(merged[dir], r.declared[l.mod][ext.from][dir]...)
-		origins[ext.from] = true
-		bringers = append(bringers, ext.bringers...)
+		for _, ext := range exts {
+			merged[dir] = append(merged[dir], r.declared[l.mod][ext.from][dir]...)
+			d.origins[ext.from] = true
+			d.bringers = append(d.bringers, ext.bringers...)
+		}
 	}
 	if len(merged) == 0 {
-		return nil, origins, nil
+		return declaration{origins: d.origins}
 	}
-	slices.Sort(bringers)
-	return merged, origins, slices.Compact(bringers)
+	slices.Sort(d.bringers)
+	d.files, d.bringers = merged, slices.Compact(d.bringers)
+	return d
 }
 
 func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool) []testEntry {
@@ -284,11 +287,10 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	for _, importPath := range roots {
 		rootIDs[importPath] = true
 	}
-	declared, origins, bringers := r.declaringFiles(l, roots)
+	decl := r.declaringFiles(l, roots)
 	problems := l.listProblems(rootIDs)
-	if declared == nil {
+	if decl.files == nil {
 		l.report(problems)
-		problems = nil
 	}
 	logicRoots := map[string]string{}
 	for dir, importPath := range roots {
@@ -318,7 +320,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	seen := map[string]bool{}
 	for _, dir := range slices.Sorted(maps.Keys(roots)) {
 		importPath := roots[dir]
-		for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
+		for _, id := range testVariants(importPath) {
 			if _, ok := l.pkgs[id]; !ok {
 				continue
 			}
@@ -345,10 +347,12 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	}
 	r.progress("type check %s: %s in %s", l.where(), count(len(l.typed), "repository package", "repository packages"), r.lap("type check", started))
 	activity.end()
-	if declared != nil && r.incompleteAtBase(l, rootIDs, declared, origins, bringers, problems) {
-		return nil
+	if decl.files != nil {
+		if r.incompleteAtBase(l, rootIDs, decl, problems) {
+			return nil
+		}
+		l.report(problems)
 	}
-	l.report(problems)
 	l.reportTypeErrors(rootIDs)
 	started = time.Now()
 	building := r.activity("ssa", l.where(), 0)
@@ -479,25 +483,10 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		for i, at := range refine {
 			nodes[i] = reads[at].node
 		}
-		b.layer(nodes)
-		// The tests of one layer run next to each other, so only the layers of the tests in flight
-		// are alive at once; each test's result stays at its own index.
-		order := slices.Clone(refine)
-		slices.SortStableFunc(order, func(x, y int) int {
-			lx, ly := b.testLayer[reads[x].node], b.testLayer[reads[y].node]
-			switch {
-			case lx == ly:
-				return 0
-			case lx == nil:
-				return -1
-			case ly == nil:
-				return 1
-			}
-			return strings.Compare(lx.name, ly.name)
-		})
+		order := b.layer(nodes)
 		activity := r.activity("refinement", unit, len(order))
 		parallel(len(order), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
-			t := &reads[order[i]]
+			t := &reads[refine[order[i]]]
 			began := time.Now()
 			r.progress("per-test fixpoint start worker=%d binary=%s test=%s", worker, name, t.key.name)
 			found := b.testFixpoint(t.node)
@@ -505,9 +494,8 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			t.groups = t.entry.evidence(t.info, found)
 			r.progress("per-test fixpoint end worker=%d binary=%s test=%s elapsed=%s", worker, name, t.key.name, seconds(time.Since(began)))
 		})
-		if len(b.layers) > 0 {
-			r.progress("binary %s: %s built holding %s, at most %d alive at once, for %d of its %s", name, count(len(b.layers), "layer", "layers"),
-				count(int(b.layered.Load()), "body", "bodies"), b.mostAlive.Load(), len(b.testLayer), count(len(refine), "per-test fixpoint", "per-test fixpoints"))
+		if summary := b.layerSummary(len(refine)); summary != "" {
+			r.progress("binary %s: %s", name, summary)
 		}
 		fixpoints = time.Since(started)
 	}
@@ -543,9 +531,6 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	return entries
 }
 
-// parallel runs work on each of 0 to n-1 in up to GOMAXPROCS workers, each with its own scratch,
-// advances activity as each ends, and ends it; the first runner defect a worker meets stops no
-// other worker and is raised once all have stopped.
 func parallel[S any](n int, activity *activity, scratch func() S, work func(worker, i int, s S)) {
 	var next, done atomic.Int64
 	var wg sync.WaitGroup
@@ -666,14 +651,8 @@ func (e *testEntry) evidence(info logicInfo, found reached) []evidenceGroup {
 	if len(e.SynctestUnresolved) > 0 {
 		out = append(out, each("clock", e.SynctestUnresolved, "synctest_unresolved", where+": the clock row cannot judge what a call reaches: "))
 	}
-	var defects []string
-	for _, text := range sortedKeys(found.defect) {
-		if !slices.Contains(e.LogicUnresolved, text) {
-			defects = append(defects, text)
-		}
-	}
-	if len(defects) > 0 {
-		out = append(out, each("clock", defects, "unresolved", where+": the clock row cannot judge what a call reaches, since a callee is a repository function whose body the walk cannot enter: "))
+	if len(found.defect) > 0 {
+		out = append(out, each("clock", sortedKeys(found.defect), "unresolved", where+": the clock row cannot judge what a call reaches, since a callee is "+bodylessReason+": "))
 	}
 	return out
 }

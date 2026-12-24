@@ -294,9 +294,7 @@ func buildWhere(mod module, build goBuild) string {
 }
 
 type listProblem struct {
-	text string
-	// compiled is the package whose compiler output the problem is: for a package that does not
-	// compile, go list -export gives an Error holding that output under a line "# <package>".
+	text     string
 	compiled string
 }
 
@@ -343,8 +341,6 @@ func (l *listing) listProblems(roots map[string]bool) []listProblem {
 	return problems
 }
 
-// otherProblem is the first problem that is not the compiler's failure of a package in which the
-// type checker finds errors too, and so says more than its type errors do.
 func (l *listing) otherProblem(problems []listProblem) (string, bool) {
 	for _, p := range problems {
 		if t := l.typed[p.compiled]; p.compiled == "" || t == nil || len(t.errs) == 0 {
@@ -354,10 +350,14 @@ func (l *listing) otherProblem(problems []listProblem) (string, bool) {
 	return "", false
 }
 
+func testVariants(importPath string) []string {
+	return []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"}
+}
+
 func (l *listing) linked(roots map[string]bool) map[string]bool {
 	ids := map[string]bool{}
 	for root := range roots {
-		for _, id := range []string{root, root + " [" + root + ".test]", root + "_test [" + root + ".test]", root + ".test"} {
+		for _, id := range append([]string{root, root + ".test"}, testVariants(root)...) {
 			if pkg := l.pkgs[id]; pkg != nil {
 				ids[id] = true
 				for _, dep := range pkg.Deps {
@@ -439,7 +439,7 @@ func (l *listing) check(id string) *typedPkg {
 			at := te.Fset.PositionFor(te.Pos, false)
 			t.located = append(t.located, typeError{File: at.Filename, Line: at.Line, Message: te.Msg})
 			name, undefined := strings.CutPrefix(te.Msg, "undefined: ")
-			if undefined && token.IsIdentifier(name) && strings.HasSuffix(te.Fset.Position(te.Pos).Filename, "_test.go") {
+			if undefined && token.IsIdentifier(name) && strings.HasSuffix(at.Filename, "_test.go") {
 				if t.undefined == nil {
 					t.undefined = map[string][]string{}
 				}
@@ -498,7 +498,7 @@ func (l *listing) testsReadCleanly(importPath string) bool {
 		return false
 	}
 	found := false
-	for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
+	for _, id := range testVariants(importPath) {
 		test := l.pkgs[id]
 		if test == nil {
 			continue
@@ -517,7 +517,7 @@ func (l *listing) extension(importPath string) (goBuild, string, []string, []str
 		return goBuild{}, "", nil, nil, false
 	}
 	undefined := map[string][]string{}
-	for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
+	for _, id := range testVariants(importPath) {
 		if l.pkgs[id] == nil {
 			continue
 		}
@@ -647,6 +647,8 @@ func (r *runner) parse(file string) parsedFile {
 	return parsed
 }
 
+func (r *runner) dropParsed() { r.parsed = map[string]parsedFile{} }
+
 func defaultGOOS() string {
 	if goos := os.Getenv("GOOS"); goos != "" {
 		return goos
@@ -765,14 +767,6 @@ func satisfies(expr constraint.Expr, nameTags, tags []string, goos, goarch strin
 	return !slices.ContainsFunc(nameTags, func(tag string) bool { return !ok(tag) }) && (expr == nil || expr.Eval(ok))
 }
 
-func readByDefault(line, name string) bool {
-	var expr constraint.Expr
-	if line != "" {
-		expr, _ = constraint.Parse("//go:build " + line)
-	}
-	return satisfies(expr, fileNameTags(name), nil, defaultGOOS(), defaultGOARCH())
-}
-
 func platformTag(tag string) bool {
 	if slices.Contains(knownOS, tag) || slices.Contains(knownArch, tag) {
 		return true
@@ -833,12 +827,52 @@ func readFileBuild(file, rel string) (fileBuild, error) {
 	return fileBuildOf(header, path.Base(rel)), nil
 }
 
-func (r *runner) defaultExcludes(file string) bool {
-	if !filepath.IsLocal(filepath.FromSlash(file)) {
-		return false
+type goContext struct {
+	ctx     build.Context
+	problem string
+}
+
+const contextFields = `{{context.GOOS}}|{{context.GOARCH}}|{{context.CgoEnabled}}|{{context.Compiler}}|{{join context.BuildTags ","}}|{{join context.ToolTags ","}}|{{join context.ReleaseTags ","}}`
+
+func (r *runner) defaultContext(mod module) *goContext {
+	if c, ok := r.contexts[mod]; ok {
+		return c
 	}
-	fb, err := readFileBuild(filepath.Join(r.headTree, filepath.FromSlash(file)), file)
-	return err == nil && !readByDefault(fb.line, path.Base(file))
+	c := &goContext{}
+	r.contexts[mod] = c
+	prefix := goBuild{}.logPrefix("context")
+	stdout, exit := r.runLogged(mod, prefix, []string{r.goWork(mod)}, "go", []string{"list", "-e", "-f", contextFields, "unsafe"})
+	fields := strings.Split(strings.TrimSpace(string(stdout)), "|")
+	switch {
+	case exit != 0:
+		c.problem = fmt.Sprintf("go list, which reads the default build's context, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err"))
+		return c
+	case len(fields) != 7:
+		c.problem = fmt.Sprintf("go list wrote no default build's context (logs/%s)", r.logName(prefix, mod, "out"))
+		return c
+	}
+	tags := func(field string) []string {
+		if field == "" {
+			return nil
+		}
+		return strings.Split(field, ",")
+	}
+	c.ctx = build.Default
+	c.ctx.GOOS, c.ctx.GOARCH, c.ctx.CgoEnabled, c.ctx.Compiler = fields[0], fields[1], fields[2] == "true", fields[3]
+	c.ctx.BuildTags, c.ctx.ToolTags, c.ctx.ReleaseTags = tags(fields[4]), tags(fields[5]), tags(fields[6])
+	return c
+}
+
+func (r *runner) defaultExcludes(mod module, file string) (bool, string) {
+	if !filepath.IsLocal(filepath.FromSlash(file)) {
+		return false, ""
+	}
+	c := r.defaultContext(mod)
+	if c.problem != "" {
+		return false, c.problem
+	}
+	match, err := c.ctx.MatchFile(filepath.Join(r.headTree, filepath.FromSlash(path.Dir(file))), path.Base(file))
+	return err == nil && !match, ""
 }
 
 func fileBuildOf(file *ast.File, name string) fileBuild {

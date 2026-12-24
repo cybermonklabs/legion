@@ -14,17 +14,30 @@ import (
 	"strings"
 )
 
-var tsImportForms = []*regexp.Regexp{
-	regexp.MustCompile("(?s)\\b(?:import|export)\\b[^'\"`;]*?\\bfrom\\s*(['\"])([^'\"\\n]+)['\"]"),
-	regexp.MustCompile("\\bimport\\s*(['\"])([^'\"\\n]+)['\"]"),
-	regexp.MustCompile("\\bimport\\s*\\(\\s*(['\"])([^'\"\\n]+)['\"]\\s*\\)"),
-	regexp.MustCompile("\\bimport\\s*\\(\\s*(`)([^`\\n]+)`"),
-	regexp.MustCompile("\\brequire\\s*\\(\\s*(['\"])([^'\"\\n]+)['\"]\\s*\\)"),
-	regexp.MustCompile("\\brequire\\s*\\(\\s*(`)([^`\\n]+)`"),
+var tsImportForms = []struct {
+	find *regexp.Regexp
+	call bool
+}{
+	{regexp.MustCompile("(?s)\\b(?:import|export)\\b[^'\"`;]*?\\bfrom\\s*['\"]"), false},
+	{regexp.MustCompile("\\bimport\\s*['\"]"), false},
+	{regexp.MustCompile("\\b(?:import|require)\\s*\\(\\s*['\"`]"), true},
+}
+
+var (
+	tsQuoted     = regexp.MustCompile(`^['"]([^'"\n]+)['"]`)
+	tsQuotedCall = regexp.MustCompile(`^['"]([^'"\n]+)['"]\s*\)`)
+	tsTemplate   = regexp.MustCompile("^`([^`\\n]+)`")
+)
+
+var tsBeforeExpression = map[string]bool{
+	"await": true, "case": true, "delete": true, "do": true, "else": true, "in": true, "instanceof": true,
+	"new": true, "of": true, "return": true, "throw": true, "typeof": true, "void": true, "yield": true,
 }
 
 type tsText struct {
 	blanked []byte
+	code    []byte
+	starts  map[int]bool
 	strings []tsString
 }
 
@@ -34,17 +47,26 @@ type tsString struct {
 }
 
 func lexTypeScript(src []byte) tsText {
-	out := slices.Clone(src)
+	out, code := slices.Clone(src), slices.Clone(src)
+	starts := map[int]bool{}
 	var found []tsString
 	line := 1
 	braces := 0
 	var templates []int
+	regexOK := true
 	blank := func(from, to int) {
 		for i := from; i < to; i++ {
 			if out[i] == '\n' {
 				line++
 			} else {
-				out[i] = ' '
+				out[i], code[i] = ' ', ' '
+			}
+		}
+	}
+	blankCode := func(from, to int) {
+		for i := from; i < to; i++ {
+			if code[i] != '\n' {
+				code[i] = ' '
 			}
 		}
 	}
@@ -92,11 +114,20 @@ func lexTypeScript(src []byte) tsText {
 		}
 		return len(src), b.String(), false, false
 	}
+	text := func(from, next int, closed bool) {
+		if closed {
+			blankCode(from, next-1)
+		} else {
+			blankCode(from, next-2)
+		}
+	}
 	for i := 0; i < len(src); {
 		c := src[i]
 		switch {
 		case c == '\n':
 			line++
+			i++
+		case c == ' ' || c == '\t' || c == '\r':
 			i++
 		case c == '/' && i+1 < len(src) && src[i+1] == '/':
 			end := i
@@ -113,44 +144,110 @@ func lexTypeScript(src []byte) tsText {
 			end = min(end+2, len(src))
 			blank(i, end)
 			i = end
+		case c == '/' && regexOK:
+			if body, end, ok := tsRegexEnd(src, i); ok {
+				blankCode(i+1, body)
+				i, regexOK = end, false
+			} else {
+				i++
+			}
 		case c == '\'' || c == '"':
 			start := line
 			next, value, closed := quoted(i)
-			if closed {
-				found = append(found, tsString{value: value, line: start})
+			if !closed {
+				line = start
+				i, regexOK = i+1, true
+				break
 			}
-			i = next
+			starts[i] = true
+			found = append(found, tsString{value: value, line: start})
+			blankCode(i+1, next-1)
+			i, regexOK = next, false
 		case c == '`':
 			start := line
 			next, value, closed, substitution := template(i + 1)
+			if !closed && !substitution {
+				line = start
+				i, regexOK = i+1, true
+				break
+			}
+			starts[i] = true
 			if closed {
 				found = append(found, tsString{value: value, line: start})
 			}
+			text(i+1, next, closed)
 			if substitution {
 				templates = append(templates, braces)
 				braces++
 			}
-			i = next
+			i, regexOK = next, substitution
 		case c == '{':
 			braces++
-			i++
+			i, regexOK = i+1, true
 		case c == '}':
 			braces--
-			i++
+			i, regexOK = i+1, true
 			if n := len(templates); n > 0 && templates[n-1] == braces {
 				templates = templates[:n-1]
-				next, _, _, substitution := template(i)
+				resume := line
+				next, _, closed, substitution := template(i)
+				if !closed && !substitution {
+					line = resume
+					break
+				}
+				text(i, next, closed)
 				if substitution {
 					templates = append(templates, braces)
 					braces++
 				}
-				i = next
+				i, regexOK = next, substitution
 			}
+		case c == ')' || c == ']':
+			i, regexOK = i+1, false
+		case tsWordByte(c):
+			end := i + 1
+			for end < len(src) && tsWordByte(src[end]) {
+				end++
+			}
+			regexOK = tsBeforeExpression[string(src[i:end])]
+			i = end
 		default:
-			i++
+			i, regexOK = i+1, true
 		}
 	}
-	return tsText{blanked: out, strings: found}
+	return tsText{blanked: out, code: code, starts: starts, strings: found}
+}
+
+func tsWordByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+func tsRegexEnd(src []byte, i int) (int, int, bool) {
+	class := false
+	for j := i + 1; j < len(src); j++ {
+		switch src[j] {
+		case '\n':
+			return 0, 0, false
+		case '\\':
+			if j+1 < len(src) && src[j+1] == '\n' {
+				return 0, 0, false
+			}
+			j++
+		case '[':
+			class = true
+		case ']':
+			class = false
+		case '/':
+			if !class {
+				end := j + 1
+				for end < len(src) && tsWordByte(src[end]) {
+					end++
+				}
+				return j, end, true
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 type tsSpec struct {
@@ -162,13 +259,24 @@ func tsImports(text tsText) []tsSpec {
 	seen := map[int]bool{}
 	var specs []tsSpec
 	for _, form := range tsImportForms {
-		for _, at := range form.FindAllSubmatchIndex(text.blanked, -1) {
-			start := at[4]
-			if seen[start] {
+		for _, at := range form.find.FindAllIndex(text.code, -1) {
+			quote := at[1] - 1
+			if seen[quote] || !text.starts[quote] {
 				continue
 			}
-			seen[start] = true
-			specs = append(specs, tsSpec{spec: string(text.blanked[at[4]:at[5]]), line: 1 + strings.Count(string(text.blanked[:start]), "\n")})
+			literal := tsQuoted
+			switch {
+			case text.blanked[quote] == '`':
+				literal = tsTemplate
+			case form.call:
+				literal = tsQuotedCall
+			}
+			m := literal.FindSubmatchIndex(text.blanked[quote:])
+			if m == nil {
+				continue
+			}
+			seen[quote] = true
+			specs = append(specs, tsSpec{spec: string(text.blanked[quote+m[2] : quote+m[3]]), line: 1 + strings.Count(string(text.blanked[:quote]), "\n")})
 		}
 	}
 	sort.Slice(specs, func(a, b int) bool {

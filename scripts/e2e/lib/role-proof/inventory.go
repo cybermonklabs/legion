@@ -113,6 +113,7 @@ type runner struct {
 	packageNames              map[string]string
 	logic                     map[string]logicInfo
 	prepared                  map[module]*prepared
+	contexts                  map[module]*goContext
 	phases                    map[string]time.Duration
 	side, logPrefix           string
 	treeMark                  string
@@ -129,7 +130,7 @@ type runner struct {
 	baseModules               []baseModule
 	failed                    map[string]string
 	declared                  map[module]map[goBuild]map[string][]string
-	extendedFrom              map[module]map[goBuild]map[string]extensionOf
+	extendedFrom              map[module]map[goBuild]map[string][]extensionOf
 	diffPaths                 map[string]bool
 	compareBase               *runner
 	preexistingBuilds         []preexistingBuild
@@ -138,7 +139,7 @@ type runner struct {
 var phaseNames = []string{"selection", "listing", "type check", "ssa", "fixpoint", "walks", "per-test fixpoints"}
 
 func newRunner(tree string) *runner {
-	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
+	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, contexts: map[module]*goContext{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
 }
 
 func (r *runner) progress(format string, args ...any) {
@@ -368,7 +369,7 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	r.judgeEdges(rep.Edges)
 	sortEdges(rep.Edges)
 	rep.Tests = r.testInventory(changes)
-	r.parsed = map[string]parsedFile{}
+	r.dropParsed()
 	r.judgeTests()
 	rep.BaseModules = r.baseModules
 	if rep.BaseModules == nil {

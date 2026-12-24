@@ -3,11 +3,13 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -278,9 +280,11 @@ func (g *generator) transfer(instr ssa.Instruction) {
 		}
 	}
 	switch x := instr.(type) {
-	case *ssa.Alloc, *ssa.Phi, *ssa.BinOp, *ssa.UnOp, *ssa.ChangeType, *ssa.Convert, *ssa.MultiConvert,
+	case *ssa.Alloc, *ssa.Phi, *ssa.BinOp, *ssa.UnOp, *ssa.Convert, *ssa.MultiConvert,
 		*ssa.ChangeInterface, *ssa.SliceToArrayPointer, *ssa.Slice, *ssa.Extract, *ssa.Index,
 		*ssa.IndexAddr, *ssa.Lookup, *ssa.Next, *ssa.Range, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice:
+	case *ssa.ChangeType:
+		g.convertedFields(x)
 	case *ssa.Field:
 		g.genericFieldElems(x.X.Type(), x.Field, g.posOr(x.Pos(), x.X))
 	case *ssa.FieldAddr:
@@ -308,16 +312,16 @@ func (g *generator) transfer(instr ssa.Instruction) {
 	case *ssa.Select:
 		for _, st := range x.States {
 			if st.Dir == types.SendOnly {
-				g.storeTo(g.p.elemNode(containerElem(st.Chan.Type())), g.srcOf(st.Send))
+				g.storeTo(g.p.elemNode(st.Send.Type()), g.srcOf(st.Send))
 			}
 		}
 	case *ssa.Store:
 		g.store(x)
 	case *ssa.MapUpdate:
-		g.storeTo(g.p.elemNode(containerElem(x.Map.Type())), g.srcOf(x.Value))
-		g.storeTo(g.p.elemNode(mapKey(x.Map.Type())), g.srcOf(x.Key))
+		g.storeTo(g.p.elemNode(x.Value.Type()), g.srcOf(x.Value))
+		g.storeTo(g.p.elemNode(x.Key.Type()), g.srcOf(x.Key))
 	case *ssa.Send:
-		g.storeTo(g.p.elemNode(containerElem(x.Chan.Type())), g.srcOf(x.X))
+		g.storeTo(g.p.elemNode(x.X.Type()), g.srcOf(x.X))
 	case *ssa.Call:
 		g.site(x)
 	case *ssa.Go:
@@ -352,8 +356,48 @@ func (g *generator) srcOf(v ssa.Value) []source {
 		return g.srcs[v]
 	}
 	s := g.read(v)
+	if len(s) == 0 && g.p.tracked(v.Type()) && !g.emptyByConstruction(v) {
+		s = g.unseen(v.Pos(), place{}, v.Type(), "a value no rule of the walk gives a source (SSA %s)", ssaShape(v))
+	}
 	g.srcs[v] = s
 	return s
+}
+
+func (g *generator) emptyByConstruction(v ssa.Value) bool {
+	var from ssa.Value
+	switch x := v.(type) {
+	case *ssa.Const, *ssa.Alloc, *ssa.Global, *ssa.FreeVar, *ssa.FieldAddr, *ssa.IndexAddr,
+		*ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice:
+		return true
+	case *ssa.ChangeType:
+		from = x.X
+	case *ssa.Convert:
+		from = x.X
+	case *ssa.MultiConvert:
+		from = x.X
+	case *ssa.ChangeInterface:
+		from = x.X
+	case *ssa.MakeInterface:
+		from = x.X
+	case *ssa.Slice:
+		from = x.X
+	case *ssa.SliceToArrayPointer:
+		from = x.X
+	case *ssa.Field:
+		from = x.X
+	default:
+		return false
+	}
+	return !g.p.tracked(from.Type()) || g.emptyByConstruction(from)
+}
+
+func ssaShape(v ssa.Value) string {
+	if c, ok := v.(*ssa.Call); ok {
+		if b, ok := c.Call.Value.(*ssa.Builtin); ok {
+			return "call of the builtin " + b.Name()
+		}
+	}
+	return strings.TrimPrefix(fmt.Sprintf("%T", v), "*ssa.")
 }
 
 func (g *generator) read(v ssa.Value) []source {
@@ -379,18 +423,18 @@ func (g *generator) read(v ssa.Value) []source {
 			if x.CommaOk {
 				return nil
 			}
-			return nodeSource(g.p.elemNode(containerElem(x.X.Type())))
+			return nodeSource(g.p.elemNode(x.Type()))
 		}
 		return nil
 	case *ssa.Field:
 		return g.fieldValue(g.p.field(x.X.Type(), x.Field), x.Type(), func() []source { return g.srcOf(x.X) }, g.posOr(x.Pos(), x.X))
 	case *ssa.Index:
-		return nodeSource(g.p.elemNode(containerElem(x.X.Type())))
+		return nodeSource(g.p.elemNode(x.Type()))
 	case *ssa.Lookup:
 		if x.CommaOk {
 			return nil
 		}
-		return nodeSource(g.p.elemNode(containerElem(x.X.Type())))
+		return nodeSource(g.p.elemNode(x.Type()))
 	case *ssa.Extract:
 		return g.extract(x.Tuple, x.Index)
 	case *ssa.ChangeType:
@@ -433,6 +477,36 @@ func (g *generator) converted(v, from ssa.Value, kind string) []source {
 	return g.srcOf(from)
 }
 
+func (g *generator) convertedFields(x *ssa.ChangeType) {
+	from, to := derefType(x.X.Type()), derefType(x.Type())
+	fields, ok := from.Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	if _, ok := to.Underlying().(*types.Struct); !ok {
+		return
+	}
+	_, pointer := x.Type().Underlying().(*types.Pointer)
+	pos := g.posOr(x.Pos(), x.X)
+	for i := range fields.NumFields() {
+		ff, tf := g.p.field(from, i), g.p.field(to, i)
+		if ff == tf {
+			continue
+		}
+		g.fieldCopy(ff, tf, pos)
+		if pointer {
+			g.fieldCopy(tf, ff, pos)
+		}
+	}
+}
+
+func (g *generator) fieldCopy(from, to *types.Var, pos token.Pos) {
+	if !g.p.tracked(to.Type()) || !g.p.inRepo(from.Pkg()) || !g.p.inRepo(to.Pkg()) {
+		return
+	}
+	g.storeVar(to, g.fieldValue(from, to.Type(), nil, pos))
+}
+
 func (g *generator) genericFieldElems(st types.Type, i int, pos token.Pos) {
 	named, ok := types.Unalias(st).(*types.Named)
 	if !ok || named.TypeArgs().Len() == 0 {
@@ -461,42 +535,30 @@ func (g *generator) extract(tuple ssa.Value, i int) []source {
 		return nil
 	case *ssa.Lookup:
 		if i == 0 {
-			return nodeSource(g.p.elemNode(containerElem(t.X.Type())))
+			return nodeSource(g.p.elemNode(tupleAt(t, 0)))
 		}
 		return nil
 	case *ssa.UnOp:
 		if t.Op == token.ARROW && i == 0 {
-			return nodeSource(g.p.elemNode(containerElem(t.X.Type())))
+			return nodeSource(g.p.elemNode(tupleAt(t, 0)))
 		}
 		return nil
 	case *ssa.Next:
-		if t.IsString {
+		if t.IsString || i == 0 {
 			return nil
 		}
-		m := t.Iter.(*ssa.Range).X.Type()
-		switch i {
-		case 1:
-			return nodeSource(g.p.elemNode(mapKey(m)))
-		case 2:
-			return nodeSource(g.p.elemNode(containerElem(m)))
-		}
-		return nil
+		return nodeSource(g.p.elemNode(tupleAt(t, i)))
 	case *ssa.Select:
-		k := 1
-		for _, st := range t.States {
-			if st.Dir != types.RecvOnly {
-				continue
-			}
-			k++
-			if k == i {
-				return nodeSource(g.p.elemNode(containerElem(st.Chan.Type())))
-			}
+		if i < 2 {
+			return nil
 		}
-		return nil
+		return nodeSource(g.p.elemNode(tupleAt(t, i)))
 	}
 	defect("no rule for a result of the SSA value %T %s in %s", tuple, tuple.Name(), g.fn)
 	return nil
 }
+
+func tupleAt(v ssa.Value, i int) types.Type { return v.Type().(*types.Tuple).At(i).Type() }
 
 func (g *generator) asserted(ta *ssa.TypeAssert) []source {
 	if !g.p.tracked(ta.AssertedType) {
@@ -527,7 +589,7 @@ func (g *generator) load(addr ssa.Value, pos token.Pos, t types.Type) []source {
 	case *ssa.FieldAddr:
 		return g.fieldValue(g.p.field(derefType(a.X.Type()), a.Field), t, func() []source { return g.addrValue(a.X) }, g.posOr(a.Pos(), a.X))
 	case *ssa.IndexAddr:
-		return nodeSource(g.p.elemNode(containerElem(a.X.Type())))
+		return nodeSource(g.p.elemNode(derefType(a.Type())))
 	}
 	if !g.p.tracked(t) {
 		return nil
@@ -612,6 +674,9 @@ func (g *generator) funcValue(fn *ssa.Function) []source {
 		if iface := fn.Signature.Params().At(0).Type(); types.IsInterface(iface) {
 			return []source{g.ifaceExpr(iface, obj, fn.Signature)}
 		}
+		if !g.p.inRepo(obj.Pkg()) && g.p.promotedOnto(fn) != nil {
+			return []source{{obj: g.p.unknown(0, place{}, "the method expression %s.%s, a promoted method whose SSA wrapper the walk cannot enter", typeText(fn.Signature.Params().At(0).Type()), obj.Name())}}
+		}
 	}
 	return []source{{obj: g.p.funcObj(obj)}}
 }
@@ -631,7 +696,7 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 	recv := g.srcOf(mc.Bindings[0])
 	if r := m.Type().(*types.Signature).Recv(); r != nil && types.IsInterface(r.Type()) {
 		n := g.p.newNode(mc.Type())
-		g.t().mvals = append(g.t().mvals, methodValue{node: n, iface: mc.Bindings[0].Type(), method: m, recv: recv})
+		g.t().mvals = append(g.t().mvals, methodValue{node: n, iface: mc.Bindings[0].Type(), method: m, recv: recv, bound: true})
 		if !g.p.inRepo(m.Pkg()) {
 			g.t().flows = append(g.t().flows, flow{from: source{obj: g.bound(m, mc.Bindings[0].Type(), recv)}, to: n})
 		}
@@ -695,7 +760,7 @@ func (g *generator) store(x *ssa.Store) {
 		}
 		return
 	case *ssa.IndexAddr:
-		g.storeTo(g.p.elemNode(containerElem(a.X.Type())), val)
+		g.storeTo(g.p.elemNode(derefType(a.Type())), val)
 		return
 	}
 	if t := x.Val.Type(); g.p.tracked(t) {
@@ -815,6 +880,9 @@ func (g *generator) site(instr ssa.CallInstruction) *callSite {
 		s.fnType = c.Signature()
 	default:
 		s.fnType = c.Value.Type()
+		if isTypeParam(s.fnType) {
+			s.fnType = c.Signature()
+		}
 		s.sig = c.Signature()
 		fn, static := c.Value.(*ssa.Function)
 		switch {

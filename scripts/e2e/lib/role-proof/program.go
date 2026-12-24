@@ -41,6 +41,22 @@ func (n *funcNode) holder() *ast.FuncDecl {
 	return n.decl
 }
 
+func (n *funcNode) pos() token.Pos {
+	switch {
+	case n.decl != nil:
+		return n.decl.Pos()
+	case n.lit != nil:
+		return n.lit.Pos()
+	case n.spec != nil:
+		return n.spec.Pos()
+	case n.yield != nil:
+		return n.yield.Pos()
+	case n.thunk != nil:
+		return n.thunk.Pos()
+	}
+	return token.NoPos
+}
+
 func (n *funcNode) describe(fset *token.FileSet) string {
 	switch {
 	case n.decl != nil:
@@ -153,6 +169,7 @@ type methodValue struct {
 	iface  types.Type
 	method *types.Func
 	recv   []source
+	bound  bool
 }
 
 type valueUse struct {
@@ -460,16 +477,6 @@ func containerElem(t types.Type) types.Type {
 		if a, ok := u.Elem().Underlying().(*types.Array); ok {
 			return a.Elem()
 		}
-	}
-	return nil
-}
-
-func mapKey(t types.Type) types.Type {
-	if t == nil {
-		return nil
-	}
-	if m, ok := t.Underlying().(*types.Map); ok {
-		return m.Key()
 	}
 	return nil
 }
@@ -782,26 +789,34 @@ func (p *program) repoInterface(t types.Type) bool {
 	return true
 }
 
-func (p *program) methodOf(t types.Type, m *types.Func) (*types.Func, *types.Var) {
+func (p *program) methodOf(t types.Type, m *types.Func) (f *types.Func, iface, recv *types.Var) {
 	obj, index, _ := types.LookupFieldOrMethod(t, true, m.Pkg(), m.Name())
 	f, ok := obj.(*types.Func)
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var field *types.Var
 	held := t
 	for _, i := range index[:len(index)-1] {
 		st := derefType(held)
 		if _, ok := st.Underlying().(*types.Struct); !ok {
-			return f, nil
+			return f, nil, nil
 		}
 		field = p.field(st, i)
 		held = field.Type()
 	}
-	if field == nil || !p.repoInterface(held) {
-		return f, nil
+	switch {
+	case field == nil:
+	case p.repoInterface(held):
+		return f, field, nil
+	case types.Identical(held, f.Type().(*types.Signature).Recv().Type()):
+		return f, nil, field
 	}
-	return f, field
+	return f, nil, nil
+}
+
+func (p *program) boundTo(f *types.Func, recv *types.Var) *object {
+	return p.obj(objKey{kind: objFunc, fn: f.Origin(), recv: p.varNode(recv)})
 }
 
 func (p *program) follows(t types.Type) bool {

@@ -257,6 +257,9 @@ func (p *program) thunkNode(fn *ssa.Function, m *types.Func) *funcNode {
 		return n
 	}
 	t := p.repo[m.Pkg()]
+	if t == nil {
+		t = p.promotedOnto(fn)
+	}
 	if t == nil || len(fn.Blocks) == 0 {
 		return nil
 	}
@@ -265,6 +268,23 @@ func (p *program) thunkNode(fn *ssa.Function, m *types.Func) *funcNode {
 	p.setResults(n)
 	p.byFn[fn] = n
 	return n
+}
+
+func (p *program) promotedOnto(fn *ssa.Function) *typedPkg {
+	var recv types.Type
+	switch sig := fn.Signature; {
+	case sig.Recv() != nil:
+		recv = sig.Recv().Type()
+	case sig.Params().Len() > 0:
+		recv = sig.Params().At(0).Type()
+	default:
+		return nil
+	}
+	named, ok := types.Unalias(derefType(recv)).(*types.Named)
+	if !ok || types.IsInterface(named) {
+		return nil
+	}
+	return p.repo[named.Obj().Pkg()]
 }
 
 func (p *program) localVar(pos token.Pos, t types.Type, fn *ssa.Function) *types.Var {
@@ -369,9 +389,7 @@ func (p *program) markAddress(own addresses, fn *ssa.Function, v ssa.Value) {
 	case *ssa.FieldAddr:
 		own.vars[p.field(derefType(a.X.Type()), a.Field)] = true
 	case *ssa.IndexAddr:
-		if elem := containerElem(a.X.Type()); elem != nil {
-			own.elems[p.intern(elem)] = true
-		}
+		own.elems[p.intern(derefType(a.Type()))] = true
 	}
 }
 

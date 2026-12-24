@@ -8,7 +8,9 @@
 //
 // It writes {"missing", "problems", "components"}: missing is true where the directory does not
 // exist, and a set that ReadSet or Parse refuses has its problems and no component. Each component
-// has its id, paths and depends_on edges, each with its target's id and its kind.
+// has its id, paths and depends_on edges, each with its target's id and its kind. A problem names
+// the directory .dispatch/architecture, whichever tree's it reads, since the inventory copies it
+// into architecture.json, which holds no scratch path.
 package main
 
 import (
@@ -44,7 +46,7 @@ func main() {
 	}
 	dir, out := os.Args[1], os.Args[2]
 	result := model{Problems: []string{}, Components: []component{}}
-	set, err := notes.ReadSet(os.DirFS(dir), dir, notes.IsNote)
+	set, err := notes.ReadSet(os.DirFS(dir), ".dispatch/architecture", notes.IsNote)
 	switch {
 	case errors.Is(err, notes.ErrNoDirectory):
 		result.Missing = true
