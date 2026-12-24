@@ -3,12 +3,12 @@ package oauth_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,8 +56,6 @@ func TestAnExchangeWhoseReplayWriteOutlastsTheRequestBoundIsAFailure(t *testing.
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
 	form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox")
-	// A first trade makes the broker's one pass over its session reservations, a store write of its
-	// own, so the held trade's first wait on the store is its replay write.
 	f.exchanged(t, form, key)
 	holder, err := f.pool.Begin(context.Background())
 	if err != nil {
@@ -67,16 +65,17 @@ func TestAnExchangeWhoseReplayWriteOutlastsTheRequestBoundIsAFailure(t *testing.
 	if _, err := holder.Exec(context.Background(), `lock table oauth_dpop_proofs in access exclusive mode`); err != nil {
 		t.Fatalf("hold oauth_dpop_proofs: %v", err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		bound, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		f.provider.Token(w, r.WithContext(bound), oauth.TokenHooks{})
-	}))
-	t.Cleanup(server.Close)
-	proof := dpopProof(t, key, server.URL+"/token")
+	const bound = 2 * time.Second
+	fake := clocktest.New(time.Unix(1, 0))
+	tokenURL := boundedTokenEndpoint(t, f.provider, fake.WithTimeout, bound).url + "/token"
+	proof := dpopProof(t, key, tokenURL)
 	answered := make(chan tokenAnswer, 1)
-	go func() { answered <- postToken(server.URL+"/token", form, proof) }()
-	waitForBlocked(t, f.pool, holder.Conn().PgConn().PID(), "insert into oauth_dpop_proofs%")
+	go func() { answered <- postToken(tokenURL, form, proof) }()
+	blocker := holder.Conn().PgConn().PID()
+	testwait.UntilBeforeAnswer(t, "the trade's replay insert to wait on the held oauth_dpop_proofs", "the trade", answered, func() (int, bool) {
+		return blockedOn(t, f.pool, blocker, "insert into oauth_dpop_proofs%")
+	})
+	fake.Advance(bound)
 	answer := testwait.Receive(t, "the trade to answer", answered)
 	if answer.err != nil {
 		t.Fatalf("the trade: %v", answer.err)

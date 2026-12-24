@@ -22,9 +22,6 @@ type exchangeProof struct {
 	replay       deferredReplay
 }
 
-// deferredReplay lets the library's strategy judge a proof when the request arrives while holding
-// its replay write back for the binding phase, which runs only once a grant handler has accepted
-// the request: a request the grant refuses writes no replay record.
 type deferredReplay struct {
 	rfc9449.Storage
 	write func(context.Context) (used bool, err error)
@@ -50,8 +47,6 @@ func (s *exchangeProofStrategy) ValidateDPoPProof(ctx context.Context, method, t
 	if checked.err != nil {
 		return nil, checked.err
 	}
-	// The answers rfc9449.DefaultStrategy.ValidateDPoPProof gives a replay write that failed and a
-	// proof already used.
 	used, err := checked.replay.write(ctx)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
@@ -62,8 +57,6 @@ func (s *exchangeProofStrategy) ValidateDPoPProof(ctx context.Context, method, t
 	return checked.proof, nil
 }
 
-// checkExchangeProof judges a token exchange's DPoP proof as the library's strategy does, against
-// the time the request arrived rather than the time the grant's issuer key reads end.
 func (p *Provider) checkExchangeProof(ctx context.Context, r *http.Request) context.Context {
 	proofs := r.Header.Values("DPoP")
 	if len(proofs) != 1 || proofs[0] == "" {

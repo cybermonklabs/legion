@@ -7,8 +7,8 @@ The broker's documentation, generated reference included, is the "Secrets Broker
 docs site, built from `docs/site/src/content/docs/broker/`.
 
 For an ordinary token exchange, the broker checks the DPoP proof's signature, algorithm, nonce and
-age when the request arrives, before it reads the subject or actor token's issuer keys, so a slow
-key read cannot make a fresh proof stale.
+age before the subject's and actor's issuer keys are read, so a slow key read cannot make a fresh
+proof stale.
 That check writes nothing.
 The broker records the proof against replay only once the grant accepts the request, and then
 checks the proof's key against any key the grant is bound to.
