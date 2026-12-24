@@ -807,7 +807,6 @@ go_test_part(
     services = [],
     shared = True,
     tags = ["resources:memory:1750"],
-    tools = ["source_tree"],
 )
 
 # keep
