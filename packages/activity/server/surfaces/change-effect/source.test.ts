@@ -488,6 +488,18 @@ test("a pull request run tests its base, so its creation time can place it", () 
     resetMirror
   );
   expect([30, 66].map((offset) => runAt(interleaved, offset))).toEqual(["unknown", "contains"]);
+  // A push back received at 20 minutes without a push time could have come any time after the
+  // merge, so a run at 10 minutes is not placed; with its push time at 20 minutes it is.
+  const back = {
+    branch: "main",
+    before: revision,
+    after: unrelatedRevision,
+    at: changeMs + 20 * minute,
+  };
+  expect(runAt(branchStates(change, [{ ...back, untimed: true }], resetMirror), 10)).toBe(
+    "unknown"
+  );
+  expect(runAt(branchStates(change, [back], resetMirror), 10)).toBe("contains");
   expect(place(otherRevision, later, [])).toBe("unknown");
   expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");

@@ -505,35 +505,54 @@ export type BranchHistory = { at: number[]; unheld: number[] };
 
 /** What each branch is known to have held: the merge record says the base the change landed on
  * held it from the merge, and each push says the branch was at its `after` revision from the
- * push; a revision the mirror cannot place, or a push without a push time, leaves the branch's
- * state unknown. A push whose `before` is not the branch's previous `after` shows a push the
- * store did not capture, so the state is unknown from the previous push on. Pushes at the same
- * moment keep their given order. */
+ * push; a revision the mirror cannot place leaves the branch's state unknown. A push whose
+ * `before` is not the branch's previous `after` shows a push the store did not capture, so the
+ * state is unknown from the previous push on. A push without a push time could have come any
+ * time after the branch's previous state, so the state is unknown from that state on. Pushes at
+ * the same moment keep their given order. */
 export function branchStates(
   change: ChangePoint,
   pushes: readonly BranchPush[],
   view: MirrorView | null
 ): Map<string, BranchHistory> {
-  const ordered = pushes.toSorted((a, b) => a.branch.localeCompare(b.branch) || a.at - b.at);
-  const known = [
-    ...(change.landed ? [{ branch: change.landed, at: change.at, holds: true }] : []),
-    ...ordered.flatMap((push, index) => {
-      const previous = ordered[index - 1];
-      const state = {
-        branch: push.branch,
+  type Seen = { at: number; holds: boolean; push?: BranchPush };
+  const seen = new Map<string, Seen[]>();
+  const all: [string, Seen][] = [
+    ...(change.landed ? [[change.landed, { at: change.at, holds: true }] as [string, Seen]] : []),
+    ...pushes.map((push): [string, Seen] => [
+      push.branch,
+      {
         at: push.at,
         holds: !push.untimed && placeHead(push.after, change, view) === "contains",
-      };
-      return previous?.branch === push.branch && previous.after !== push.before
-        ? [{ branch: push.branch, at: previous.at, holds: false }, state]
-        : [state];
-    }),
-  ].toSorted((a, b) => a.at - b.at);
+        push,
+      },
+    ]),
+  ];
+  for (const [branch, state] of all) {
+    const list = seen.get(branch) ?? [];
+    list.push(state);
+    seen.set(branch, list);
+  }
   const histories = new Map<string, BranchHistory>();
-  for (const { branch, at, holds } of known) {
-    const history = histories.get(branch) ?? { at: [], unheld: [0] };
-    history.at.push(at);
-    history.unheld.push((history.unheld.at(-1) ?? 0) + (holds ? 0 : 1));
+  for (const [branch, list] of seen) {
+    const states: { at: number; holds: boolean }[] = [];
+    let lastPush: BranchPush | undefined;
+    let lastAt: number | undefined;
+    for (const state of list.toSorted((a, b) => a.at - b.at)) {
+      if (state.push) {
+        if (lastPush && lastPush.after !== state.push.before)
+          states.push({ at: lastPush.at, holds: false });
+        if (state.push.untimed && lastAt !== undefined) states.push({ at: lastAt, holds: false });
+        lastPush = state.push;
+      }
+      states.push({ at: state.at, holds: state.holds });
+      lastAt = state.at;
+    }
+    const history: BranchHistory = { at: [], unheld: [0] };
+    for (const { at, holds } of states.toSorted((a, b) => a.at - b.at)) {
+      history.at.push(at);
+      history.unheld.push((history.unheld.at(-1) ?? 0) + (holds ? 0 : 1));
+    }
     histories.set(branch, history);
   }
   return histories;
