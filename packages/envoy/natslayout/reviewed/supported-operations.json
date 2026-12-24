@@ -1437,6 +1437,131 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.INFO",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_listener",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_MEASURE",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_legion_tasks",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.notifications.ci.acme.repo.workflow_run",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.envoy.intake.deliveries.github.h1.r1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.envoy.intake.deliveries.slack.h1.r1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci.envoy.ci.copies.acme.repo.workflow_run.1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.envoy.ci.receipts.acme.repo.workflow_run.1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
     "crosses": true
   },
