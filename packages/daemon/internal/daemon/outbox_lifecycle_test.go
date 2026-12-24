@@ -377,8 +377,8 @@ func TestAnIssuesCloseCutsTheWorkersTurn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if closed == nil || closed.Status != "done" {
-			t.Errorf("the issue after the cut is %+v, want its close to stand at done", closed)
+		if closed == nil || closed.Phase != phase.Done || closed.OwnState != record.IssueDone || closed.LingerUntil == nil {
+			t.Errorf("the issue after the cut is %+v, want its close to stand: phase and own state done, its tree lingering", closed)
 		}
 		return nil
 	}); err != nil {
