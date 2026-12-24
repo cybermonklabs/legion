@@ -150,13 +150,17 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	if caller, err = s.graphReader(r.Context(), caller); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := v2Query[blockLinksV2Query](r)
 	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Recorded(), documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -177,7 +181,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

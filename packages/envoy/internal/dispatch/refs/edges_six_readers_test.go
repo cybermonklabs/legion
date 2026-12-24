@@ -18,7 +18,6 @@ const (
 )
 
 var edgeReaders = []model.Actor{
-	{},
 	{Kind: "user", ID: "alice"},
 	{Kind: "user", ID: "bob"},
 	{Kind: "user", ID: "carol"},
@@ -30,7 +29,7 @@ var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
 
 func edgeReaderName(who model.Actor) string {
 	if who.Kind == "" {
-		return "no reader"
+		return "the server"
 	}
 	return who.Kind + " " + who.ID
 }
@@ -192,7 +191,10 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
 		t.Fatalf("%s holds %q %d times, not once", blockRefProbeRestatement, blockRefProbeKindTest, count)
 	}
-	readers := append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor)
+	readers := []model.Actor{model.ServerReader}
+	for _, who := range append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor) {
+		readers = append(readers, recordedReader(t, database.Pool, who))
+	}
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

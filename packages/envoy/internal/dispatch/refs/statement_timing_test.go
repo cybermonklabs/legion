@@ -203,7 +203,7 @@ type timedEdgesRead struct {
 func (read timedEdgesRead) sides(t *testing.T, runner *benchtime.Runner) (benchtime.Statement, benchtime.Statement) {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, read.query); err != nil {
+	if _, err := readEdgeRows(context.Background(), recorder, model.ServerReader, read.query); err != nil {
 		t.Fatalf("%s: read the head's statement: %v", read.name, err)
 	}
 	if len(recorder.statements) != 1 {
@@ -258,7 +258,7 @@ func readClosure(t *testing.T, runner *benchtime.Runner, name, issue string) clo
 		t.Fatalf("%s: count the link rows into %s and its own content: %v", name, issue, err)
 	}
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	references, err := Closure(ctx, recorder, model.Actor{}, issue, text.Origins{})
+	references, err := Closure(ctx, recorder, model.ServerReader, issue, text.Origins{})
 	if err != nil {
 		t.Fatalf("%s: read %s's references: %v", name, issue, err)
 	}
@@ -298,7 +298,7 @@ type recordedGraphRead struct {
 func recordGraphRead(t *testing.T, runner *benchtime.Runner, name string, query Query) recordedGraphRead {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := Edges(context.Background(), recorder, model.Actor{}, query); err != nil {
+	if _, err := Edges(context.Background(), recorder, model.ServerReader, query); err != nil {
 		t.Fatalf("%s, refs.Edges' %s read of %s %s: %v", name, query.Direction, query.Kind, query.ID, err)
 	}
 	return recordedGraphRead{name: name, query: query, sent: recorder.statements}

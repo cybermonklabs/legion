@@ -97,7 +97,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if edges != 1 {
 		t.Errorf("graph_edges holds %d has_kind edges from the lens to %s, want one", edges, added.ID)
 	}
-	if node, found, err := refs.Node(ctx, database.Pool, model.Actor{}, graphstore.KindLensKind, added.ID, true); err != nil || !found ||
+	if node, found, err := refs.Node(ctx, database.Pool, model.ServerReader, graphstore.KindLensKind, added.ID, true); err != nil || !found ||
 		node.Ref != "dispatch://lens_kind/"+added.ID {
 		t.Errorf("the added kind resolves as %+v (found %t, %v), want its node at dispatch://lens_kind/%s", node, found, err, added.ID)
 	}

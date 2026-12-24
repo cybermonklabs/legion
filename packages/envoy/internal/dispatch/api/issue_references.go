@@ -94,6 +94,10 @@ func (s *server) issueReferenceMembers(
 }
 
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+	who, err := s.graphReader(ctx, who)
+	if err != nil {
+		return refs.References{}, err
+	}
 	closure, err := s.inClosureRead(ctx, who, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,

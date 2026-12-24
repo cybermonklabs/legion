@@ -1009,7 +1009,7 @@ func setPointerTargets(t *testing.T, ctx context.Context, pool *store.Pool, targ
 
 func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, stage, requirement string, listed map[blockPointer]bool) {
 	t.Helper()
-	in, err := refs.Edges(ctx, pool, model.Actor{}, refs.Query{Direction: "in", Kind: "block", ID: requirement})
+	in, err := refs.Edges(ctx, pool, model.ServerReader, refs.Query{Direction: "in", Kind: "block", ID: requirement})
 	if err != nil {
 		t.Fatalf("%s: read the edges in at %s: %v", stage, requirement, err)
 	}
@@ -1024,7 +1024,7 @@ func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, 
 			want = 1
 			shown++
 		}
-		out, err := refs.Edges(ctx, pool, model.Actor{}, refs.Query{Direction: "out", Kind: "artifact", ID: pointer.document})
+		out, err := refs.Edges(ctx, pool, model.ServerReader, refs.Query{Direction: "out", Kind: "artifact", ID: pointer.document})
 		if err != nil {
 			t.Fatalf("%s: read the edges out of %s: %v", stage, pointer.document, err)
 		}

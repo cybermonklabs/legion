@@ -722,7 +722,12 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		writeError(w, r, apicode.InvalidQuery, missing)
 		return
 	}
-	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)
+	who, err := s.graphReader(r.Context(), actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer, err := readLenses(r.Context(), s.deps.Store.Pool, who.Reader(), address, wholeChain)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

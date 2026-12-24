@@ -82,7 +82,7 @@ func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 
 func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
@@ -100,12 +100,12 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 
 func viewerHidesRows(ctx context.Context) bool {
 	viewer, held := viewerFrom(ctx)
-	return held && !viewerSeesEveryRow(viewer)
+	return held && !access.SeesEveryRow(viewer)
 }
 
 func projectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
@@ -124,7 +124,7 @@ func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
 
 func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
+	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
@@ -142,7 +142,7 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	var sees bool
@@ -237,7 +237,7 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(descendants) == 0 {
+	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
 		return descendants, nil
 	}
 	rows, err := q.Query(ctx, `
@@ -264,7 +264,7 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 
 func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || kind != refs.BlockNodeKind {
+	if !held || access.SeesEveryRow(viewer) || kind != refs.BlockNodeKind {
 		return false, nil
 	}
 	refKey, _, _ := strings.Cut(address, "#")
@@ -282,7 +282,7 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 
 func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return read, nil
 	}
 	seen := referenceSeen(ctx)
@@ -313,7 +313,7 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 
 func referenceSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
@@ -434,7 +434,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
+			if !resolved || access.SeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
 				route.AccessAccountsReach && s.isAccessAccount(r) {
 				next(w, r)
 				return

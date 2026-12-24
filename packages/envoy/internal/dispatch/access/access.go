@@ -196,6 +196,14 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	return encoded
 }
 
+// SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
+// file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
+// is private, which reads every row as every caller did before projects could be private, whatever
+// its Sees lists.
+func SeesEveryRow(viewer model.Viewer) bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
+}
+
 // ListsClause passes a row of the project projectExpr names when the credential of the viewer
 // bound at viewerParam lists that project (Viewer.Lists); a credential that lists none passes no
 // row.

@@ -320,6 +320,9 @@ type linkRow struct {
 }
 
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+	if _, err := readerAccess(who); err != nil {
+		return References{}, err
+	}
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)

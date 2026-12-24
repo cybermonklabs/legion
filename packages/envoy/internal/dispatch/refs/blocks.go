@@ -2228,6 +2228,9 @@ type OwedBlock struct {
 // not Stated alike answers a block who may not see what it answers a block id nothing holds on
 // that document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
+	if _, err := readerAccess(who); err != nil {
+		return OwedBlock{}, false, err
+	}
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
 	if !addressed {
 		return OwedBlock{}, false, nil

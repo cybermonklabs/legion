@@ -295,7 +295,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	into, err := refs.Edges(ctx, database.Pool, model.Actor{Kind: "user", ID: alice},
+	into, err := refs.Edges(ctx, database.Pool, recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: alice}),
 		refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
 	if err != nil {
 		t.Fatalf("read alice's ?to= of her person node: %v", err)

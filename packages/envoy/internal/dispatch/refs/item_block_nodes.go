@@ -249,6 +249,9 @@ func itemRemovedAtSQL(tables itemTables, item, block string) string {
 }
 
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
+	if _, err := readerAccess(who); err != nil {
+		return model.GraphNode{}, false, err
+	}
 	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true)
 	if err != nil || len(blocks) == 0 {
 		return model.GraphNode{}, false, err

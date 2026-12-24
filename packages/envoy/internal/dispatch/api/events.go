@@ -232,7 +232,7 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return "", arguments
 	}
 	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))

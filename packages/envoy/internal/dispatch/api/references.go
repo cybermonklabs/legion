@@ -86,7 +86,11 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
 		return graphReferencesRead{}, false
 	}
-	who := caller
+	who, err := s.graphReader(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
@@ -997,7 +1001,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
+	reader, err := s.graphReader(r.Context(), who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, reader, artifact.RefKey, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

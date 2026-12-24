@@ -214,7 +214,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
+		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}
@@ -243,7 +243,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 			if existingProject != input.Project {
 				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+				if viewer, held := viewerFrom(r.Context()); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
 					linked = "an issue of another project"
 				}
 				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(

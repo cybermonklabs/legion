@@ -861,7 +861,7 @@ func (o *excerptOracle) each(step string, write func(excerptSide) any) {
 func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) []Edge {
 	o.t.Helper()
 	ctx := context.Background()
-	edges, err := Edges(ctx, s.database.Pool, privateAuthor, Query{Origins: testOrigins, Direction: "in", Kind: target.Kind, ID: target.ID})
+	edges, err := Edges(ctx, s.database.Pool, recordedReader(o.t, s.database.Pool, privateAuthor), Query{Origins: testOrigins, Direction: "in", Kind: target.Kind, ID: target.ID})
 	if err != nil {
 		o.t.Fatalf("%s's edges into %s/%s: %v", s.name, target.Kind, target.ID, err)
 	}
