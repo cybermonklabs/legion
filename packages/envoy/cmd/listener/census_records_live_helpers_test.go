@@ -109,6 +109,7 @@ func (r *recordsRig) token(session string) string {
 		Active: true, Session: session, Person: "records-person@example.test",
 		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{edgeProject},
 		ClientID: ciphertoken.ExchangeClientID, Thumbprint: r.caller.JKT(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ValidFor: new(int64(8)),
 	})
 	r.mu.Lock()
 	r.tokens = append(r.tokens, token)
