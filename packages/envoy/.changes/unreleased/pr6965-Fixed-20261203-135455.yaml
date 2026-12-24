@@ -8,4 +8,4 @@ body: |-
   failed check has it do.
 time: 2026-12-03T13:54:55Z
 custom:
-    Issue: INFRA-7445
+    Issue: pr6965

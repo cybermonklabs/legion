@@ -10,4 +10,4 @@ body: |-
   connection first. This occurred when the database was slow after the connection went silent.
 time: 2026-12-03T19:09:50Z
 custom:
-    Issue: INFRA-7445
+    Issue: pr6965

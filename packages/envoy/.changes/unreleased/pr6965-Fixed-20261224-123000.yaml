@@ -5,4 +5,4 @@ body: |-
   `case_name: unbound variable` after the test it ran had passed.
 time: 2026-12-24T12:30:00Z
 custom:
-    Issue: INFRA-7445
+    Issue: pr6965

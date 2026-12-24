@@ -4,4 +4,4 @@ body: |-
   diagnostic reading and lets the final query finish after the shared give-up.
 time: 2026-12-23T20:22:00Z
 custom:
-    Issue: INFRA-7445
+    Issue: pr6965
