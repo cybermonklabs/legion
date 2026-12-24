@@ -423,6 +423,7 @@
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
 ["TestAPodBelowTheMergedHeadsEntryIsReplacedWhereItsRecordNamesAMergedHead"]	120
 ["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
+["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
 ["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]	120
 ["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
 ["TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem"]	120
@@ -508,7 +509,6 @@
 ["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
 ["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
 ["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
-["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120
 ["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]	120
@@ -1067,6 +1067,7 @@
 ["TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance"]	120
 ["TestProjectReleaseCancelsItsWaitForASweepInFlight"]	120
 ["TestProjectReleaseConfirmsSettlementOfAnEvictedClaim"]	120
+["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired"]	120
 ["TestProjectReleaseDryRunNamesEachKeyedAgentAsked"]	120
 ["TestProjectReleaseHandsNoTaskWhenATurnEnds"]	120
@@ -1105,7 +1106,6 @@
 ["TestProjectReleaseTakesEachPodOfTheProject"]	120
 ["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
 ["TestProjectReleaseWaitsForAPodUpdateSweepInFlight"]	120
-["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseWaitsForTheInitialRepositoryCachePass"]	120
 ["TestProjectReleaseWritesAgainAnAskItCouldNotWrite"]	120
 ["TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed"]	120

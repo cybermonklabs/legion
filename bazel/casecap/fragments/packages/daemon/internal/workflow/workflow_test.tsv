@@ -1329,6 +1329,7 @@
 ["TestTheDefaultStepsGiveNoAgentANameAKeyHeld"]	300
 ["TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork"]	300
 ["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]	300
+["TestTheDiskHoldOfAPodNoRoleRuns"]	300
 ["TestTheEchoOfANextChangesTodoReentersNothing"]	300
 ["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]	300
 ["TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere"]	300
@@ -1478,7 +1479,6 @@
 ["TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers"]	300
 ["TestTheRootsOwnDocumentMovesAnOpenBasisStepAsAnApprovedStep"]	300
 ["TestTheRoundRecordsTheHeadTheReviewsRecordNames"]	300
-["TestTheDiskHoldOfAPodNoRoleRuns"]	300
 ["TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun"]	300
 ["TestTheSecondStepOfStepWritesItsOwnAgentsRecord"]	300
 ["TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly"]	300
