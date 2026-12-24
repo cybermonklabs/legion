@@ -413,7 +413,9 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 func (socket *relaySocket) publish(frame relayClientFrame) {
-	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
+	_, first := relayFirstHandling(frame.Data)
+	if (first && !relayProofOf(frame.Subject, socket.session)) ||
+		(!first && (!socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data))) {
 		socket.refuse(nil, relayErrPublishNotGranted)
 		return
 	}
@@ -504,7 +506,21 @@ func relayReceiptOf(reply, session string) bool {
 		return false
 	}
 	tokens := strings.Split(rest, ".")
-	return len(tokens) == 4 && !slices.Contains(tokens, "") && tokens[2] == session
+	if len(tokens) == 4 {
+		return !slices.Contains(tokens, "") && tokens[2] == session
+	}
+	return len(tokens) == 5 && !slices.Contains(tokens, "") && tokens[2] == session &&
+		bus.FirstHandlingToken(tokens[3]) && bus.FirstHandlingToken(tokens[4])
+}
+
+func relayProofOf(subject, session string) bool {
+	rest, ok := strings.CutPrefix(subject, bus.RelayReplyPrefix)
+	if !ok {
+		return false
+	}
+	tokens := strings.Split(rest, ".")
+	return len(tokens) == 5 && natsgrant.SessionToken(tokens[0]) && natsgrant.SessionToken(tokens[1]) && tokens[2] == session &&
+		tokens[3] == "first" && bus.FirstHandlingToken(tokens[4])
 }
 
 func (socket *relaySocket) endSlowConsumer(why string) {

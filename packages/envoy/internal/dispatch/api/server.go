@@ -3463,8 +3463,11 @@ type actorInput struct {
 // ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
-// reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming
-// where it stands (unstorableJSON).
+// reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
+// said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
+// (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
+// (instructedRewriteBody), so a member either takes later ships as a new route. A string the body
+// holds anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }

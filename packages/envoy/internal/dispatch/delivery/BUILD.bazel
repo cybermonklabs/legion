@@ -70,6 +70,7 @@ go_library(
         "window_event_checks.go",
         "window_events.go",
         "window_facts.go",
+        "window_labels.go",
         "window_mergeable.go",
         "window_queue.go",
         "window_reconcile.go",

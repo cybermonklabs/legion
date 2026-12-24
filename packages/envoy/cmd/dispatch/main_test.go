@@ -2792,6 +2792,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
+	owesBM25Counts(t, database)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
@@ -2810,6 +2811,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
 		since := time.Since(observed)
 		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		requireNoBM25CountsFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
 		exited := false
 		select {
 		case <-process.Exited:
@@ -2829,9 +2831,10 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	}
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
-	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine} {
+	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
+	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
 		if process.logged(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill that never started:\n%s", line, process.Output.String())
+			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
 		}
 	}
 }
@@ -2855,6 +2858,44 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 		t.Fatalf("read the hold, the rows and the cursor row of the keyword fill: %v", err)
 	}
 	return writes
+}
+
+const bm25CountsFillBeganLine = `msg="dispatch: BM25 count fill began"`
+
+const bm25OwedItem = "registry-refused-long-comment"
+
+func owesBM25Counts(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"write a long comment search item", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('comment', $1, now(), 'comment', $1, repeat('The signing keys rotate on Monday. ', 200), ''::tsvector)`, []any{bm25OwedItem}},
+		{"delete the counts its trigger wrote", `delete from search_items_bm25_terms where kind = 'comment' and id = $1`, []any{bm25OwedItem}},
+		{"reopen the BM25 counts fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`, nil},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.what, err)
+		}
+	}
+}
+
+func requireNoBM25CountsFillWrite(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var kind, id string
+	var done, counted bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select f.kind, f.id, f.done,
+		       exists (select from search_items_bm25_terms c where c.kind = 'comment' and c.id = $1)
+		  from search_items_bm25_terms_fill f`, bm25OwedItem).Scan(&kind, &id, &done, &counted); err != nil {
+		t.Fatalf("read the BM25 counts fill's record and the owed item's counts: %v", err)
+	}
+	if kind != "" || id != "" || done || counted {
+		t.Fatalf("%s, the BM25 counts fill's record is at (%q, %q) with done %t, and the owed item has counts: %t; want the record at its first key, not done, and no counts",
+			when, kind, id, done, counted)
+	}
 }
 
 func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []int64 {
