@@ -35,9 +35,9 @@ body: |-
   sends its statement inside a select that also answers the server's clock, which
   `pg_stat_activity` shows. A batched take whose context ends before it answers records no wait
   and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. A
-  take behind a statement that Postgres ran but whose callback failed, such as one that found no
-  row, is read and timed and holds its lock to the transaction's end; the batch answers the
-  callback's error, and the caller's later callbacks do not run. The load test's report reads
+  take behind a statement whose callback read its result cleanly and then failed, such as one
+  that found no row, is read and timed and holds its lock to the transaction's end; the batch
+  answers the callback's error, and the caller's later callbacks do not run. The load test's report reads
   the timers from the server's own `/metrics`, a run on the VM deployment too, and sums each
   bucket's increase from one scrape to the next, so a step with `--restart-at` counts the waits
   the old Dispatch timed up to its last scrape and those the new one timed; its histogram
