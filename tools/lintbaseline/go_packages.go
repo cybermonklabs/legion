@@ -14,8 +14,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// GoPackages is the runner's internal command. It reads source headers with the
-// standard Go build context and does not load dependencies or run `go list`.
 func GoPackages(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("go-packages", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
