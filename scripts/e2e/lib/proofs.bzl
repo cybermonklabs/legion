@@ -175,6 +175,7 @@ def live_proofs():
             script = "parent-waits.sh",
             size = "small",
             deadline = 60,
+            env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
             part = part,
             tools = ["gh", "git", "tmux"],
         )

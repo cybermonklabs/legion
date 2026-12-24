@@ -38,6 +38,7 @@ The DSN's host must be loopback: `prerequisites` refuses one that is not with ex
 Each of the nineteen runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 The script builds one `-tags e2e` test binary and hands it to all nineteen runs through `live_daemon_proof`'s `DRIVER` argument.
 Bazel runs each of the eight parts as a test of its own, `//scripts:parent_waits_<part>_test` with `-` as `_` (`scripts/e2e/lib/proofs.bzl`'s `PARENT_WAITS_PARTS`), each small with a 60-second deadline.
+Each of those tests sets `PARENT_WAITS_DECLARED_PARTS` to that list, and the script exits 2 when it differs from the script's own parts, so a part added to one list and not the other fails every part's test.
 `bash scripts/e2e/parent-waits.sh --list-parts` lists the parts; pass one name as the sole argument to run that part by hand.
 `TestParentWaitsLive` runs the four-step released-child case.
 `TestParentWaitsCloseEchoLive` boots a separate daemon for the committed-close interval and its controls.
