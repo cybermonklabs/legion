@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -51,6 +52,9 @@ func TestTaskIdentityReadsDoNotGrowWithVersionCount(t *testing.T) {
 		artifactID, string(versions.Encode(steady, steady)), sum[:], len(steady)); err != nil {
 		t.Fatalf("store version 20 as a delta of version 21: %v", err)
 	}
+	if filled, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil || filled != 40 {
+		t.Fatalf("backfill wrote %d of the 40 earlier-writer versions: %v", filled, err)
+	}
 	_, listed, err := VersionBlocks(versions.Stored{Text: steady + "\n" + fresh})
 	if err != nil {
 		t.Fatalf("list the blocks of version 40: %v", err)
@@ -84,8 +88,8 @@ func TestTaskIdentityReadsDoNotGrowWithVersionCount(t *testing.T) {
 		}
 		rows := returned.rows.Load() - before
 		t.Logf("version %d task %s: read %d rows", test.version, test.task, rows)
-		if rows > 1 {
-			t.Errorf("version %d task %s: read %d rows, want at most one", test.version, test.task, rows)
+		if rows != 1 {
+			t.Errorf("version %d task %s: read %d rows, want the single predecessor row", test.version, test.task, rows)
 		}
 	}
 }
