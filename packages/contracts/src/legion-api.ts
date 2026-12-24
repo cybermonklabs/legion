@@ -184,6 +184,7 @@ const legionWaitView = z.object({
   declaredAt: timestamp.optional(),
   takenEntry: z.number().int().nonnegative().optional(),
   takenDelivery: nonEmptyString.optional(),
+  endsOn: z.array(nonEmptyString).optional(),
 });
 
 const legionClaimView = z.object({
@@ -212,6 +213,11 @@ const legionClaimView = z.object({
   pendingCause: legionFailureCause.optional(),
   leakCheckCause: nonEmptyString.optional(),
   launchProfile: nonEmptyString.optional(),
+  requestId: nonEmptyString.optional(),
+  runEpoch: z.number().int().positive().optional(),
+  modeEpoch: z.number().int().positive().optional(),
+  attempt: nonEmptyString.optional(),
+  attemptState: z.enum(["wanted", "starting", "running", "failed"]).optional(),
 });
 
 const legionHandoffRecordView = z.object({
@@ -704,6 +710,9 @@ const legionIssue = z.object({
     .optional(),
   tasks: z.array(legionTaskView).optional(),
   podReleaseRecords: legionPodReleaseRecords.optional(),
+  mode: z.enum(["a1", "a2"]).optional(),
+  runEpoch: z.number().int().positive().optional(),
+  modeEpoch: z.number().int().positive().optional(),
 });
 
 const daemonInfo = z.object({
@@ -1452,6 +1461,8 @@ export const LegionWaitRequest = z.strictObject({
   secret: nonEmptyString,
   waitingOn: z.string(),
   wakeAt: LegionInstant,
+  waitId: nonEmptyString.optional(),
+  endsOn: z.array(nonEmptyString).optional(),
 });
 
 export const LegionWaitResponse = z.object({ wait: legionWaitView });

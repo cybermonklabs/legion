@@ -209,6 +209,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Ancestry:      issue.Ancestry,
 			Priority:      &priority,
 			Workers:       map[claim.Role]api.PhaseView{},
+			Mode:          issue.Engine.Mode,
+			RunEpoch:      issue.Engine.RunEpoch,
+			ModeEpoch:     issue.Engine.ModeEpoch,
 		}
 		for _, start := range waitingForPod[issue.Key] {
 			view.StartWaitsForPod = append(view.StartWaitsForPod, api.StartWaitView{Role: start.Role, Token: start.Token})

@@ -477,6 +477,9 @@ type Issue struct {
 	startWaitsHidden      bool
 	Tasks                 []TaskView             `json:"tasks,omitempty"`
 	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+	Mode                  string                 `json:"mode,omitempty"`
+	RunEpoch              int64                  `json:"runEpoch,omitempty"`
+	ModeEpoch             int64                  `json:"modeEpoch,omitempty"`
 
 	branchRefusedForCaller bool
 }
@@ -708,6 +711,11 @@ type ClaimView struct {
 	PendingCause       supervise.FailureCause `json:"pendingCause,omitempty"`
 	LeakCheckCause     string                 `json:"leakCheckCause,omitempty"`
 	LaunchProfile      string                 `json:"launchProfile,omitempty"`
+	RequestID          string                 `json:"requestId,omitempty"`
+	RunEpoch           int64                  `json:"runEpoch,omitempty"`
+	ModeEpoch          int64                  `json:"modeEpoch,omitempty"`
+	Attempt            string                 `json:"attempt,omitempty"`
+	AttemptState       string                 `json:"attemptState,omitempty"`
 }
 
 type ClaimFailureView struct {
@@ -749,7 +757,7 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 }
 
 func ClaimViewOf(c supervise.Claim) ClaimView {
-	return ClaimView{
+	view := ClaimView{
 		Session:            c.Session,
 		State:              string(c.State),
 		Locator:            c.Locator,
@@ -773,6 +781,11 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		PendingCause:       c.PendingCause,
 		LeakCheckCause:     c.LeakCheckCause,
 	}
+	if c.Request.Named() {
+		view.RequestID, view.RunEpoch, view.ModeEpoch = c.Request.ID, c.Request.RunEpoch, c.Request.ModeEpoch
+		view.Attempt, view.AttemptState = c.Attempt(), supervise.AttemptState(c.State)
+	}
+	return view
 }
 
 type StepView struct {
