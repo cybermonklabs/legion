@@ -512,7 +512,6 @@ func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time
 	c.mu.Unlock()
 	fire()
 	context.AfterFunc(watch, ctx.settle)
-	ctx.settle()
 	return ctx, cancel
 }
 
