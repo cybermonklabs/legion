@@ -546,7 +546,8 @@ private theorem runningBeforeRetirement {merge : OpaqueMerge.State} (w : Witness
       · cases later
   obtain ⟨rfl, rfl⟩ := who
   refine ⟨rfl, rfl, ?_⟩
-  by_contra late
+  apply Classical.byContradiction
+  intro late
   have ended := retiredForever w n (Nat.lt_of_not_ge late)
   cases running.symm.trans ended
 
