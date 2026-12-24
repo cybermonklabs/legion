@@ -160,8 +160,8 @@ func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.
 		{"an inactive answer, each request refused as run out", []flight{inactive}, []error{ranOut, ranOut, ranOut, ranOut}, false},
 		{"ran-out text on refusals that are not the broker unreachable", []flight{carried}, []error{unwrapped, unwrapped, unwrapped, unwrapped}, false},
 	} {
-		if got := exhaustedPassed(row.flights, row.errs, len(row.errs)); got != row.passed {
-			t.Errorf("%s: exhaustedPassed = %t, want %t", row.name, got, row.passed)
+		if got := exhaustedOf(row.flights, row.errs).passed(len(row.errs)); got != row.passed {
+			t.Errorf("%s: the exhausted row passed = %t, want %t", row.name, got, row.passed)
 		}
 	}
 }

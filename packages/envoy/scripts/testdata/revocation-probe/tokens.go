@@ -1265,9 +1265,6 @@ func (w *tokensWorld) waitersRow(ctx context.Context) {
 		map[string]any{"introspections": len(flights), "admitted": admitted})
 }
 
-// exhaustedDelay is the exhausted row's delay of its one introspection: past the 8 s of the
-// longest valid_for and past ciphertoken.IntrospectTimeout, so the answer arrives after its send
-// plus valid_for.
 const exhaustedDelay = 9 * time.Second
 
 // exhaustedRow delays the one introspection of a cold token past its valid_for: the request that
@@ -1283,37 +1280,36 @@ func (w *tokensWorld) exhaustedRow(ctx context.Context) {
 		transport.setDelay(exhaustedDelay)
 		_, errs, err = w.burst(ctx, transport, 15*time.Second, token, waiters)
 	}
-	unreachable, ranOut := 0, 0
-	for _, e := range errs {
-		if e != nil && errUnreachable(e) {
-			unreachable++
-			if strings.Contains(e.Error(), ranOutText) {
-				ranOut++
-			}
-		}
-	}
-	flights := transport.flightsOf(token)
-	live := len(flights) == 1 && flights[0].active
-	carried := len(flights) == 1 && flights[0].hasValid
-	w.rep.check("tokens.validity.exhausted", err == nil && exhaustedPassed(flights, errs, waiters), expected,
+	o := exhaustedOf(transport.flightsOf(token), errs)
+	w.rep.check("tokens.validity.exhausted", err == nil && o.passed(waiters), expected,
 		fmt.Sprintf("a live answer delayed %s (%d introspection, live %t, carried valid_for %t): %d of %d requests refused as the broker unreachable, %d of them because the answer ran out %s",
-			exhaustedDelay, len(flights), live, carried, unreachable, waiters, ranOut, errText(err)),
-		map[string]any{"refused_unreachable": unreachable, "refused_ran_out": ranOut, "carried_valid_for": carried})
+			exhaustedDelay, o.introspections, o.live, o.carried, o.unreachable, waiters, o.ranOut, errText(err)),
+		map[string]any{"refused_unreachable": o.unreachable, "refused_ran_out": o.ranOut, "carried_valid_for": o.carried})
 }
 
-// exhaustedPassed is the exhausted row's verdict: one introspection, live and carrying valid_for,
-// and exactly waiters refusals, each as the broker unreachable because that answer ran out.
-func exhaustedPassed(flights []flight, errs []error, waiters int) bool {
-	if len(flights) != 1 || !flights[0].active || !flights[0].hasValid {
-		return false
+type exhaustedOutcome struct {
+	introspections, unreachable, ranOut int
+	live, carried                       bool
+}
+
+func exhaustedOf(flights []flight, errs []error) exhaustedOutcome {
+	o := exhaustedOutcome{introspections: len(flights)}
+	if len(flights) == 1 {
+		o.live, o.carried = flights[0].active, flights[0].hasValid
 	}
-	ranOut := 0
 	for _, e := range errs {
-		if e != nil && errUnreachable(e) && strings.Contains(e.Error(), ranOutText) {
-			ranOut++
+		if errUnreachable(e) {
+			o.unreachable++
+		}
+		if ranOutRefusal(e) {
+			o.ranOut++
 		}
 	}
-	return ranOut == waiters
+	return o
+}
+
+func (o exhaustedOutcome) passed(waiters int) bool {
+	return o.live && o.carried && o.ranOut == waiters
 }
 
 // cacheExpiryRow probes one live token every 100 ms for 18 s: its answer is kept until its send
