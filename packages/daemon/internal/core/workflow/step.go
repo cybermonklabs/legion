@@ -174,7 +174,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
 	if code != "" {
-		return st.refuse(409, code, words)
+		return st.refuseSpent(r, code, words)
 	}
 	word, writer := handoffOf(reported)
 	takes := word != "" && writer == r.Role
