@@ -212,7 +212,7 @@ def DutyService {rules : Rules} (r : Runner rules) (duty : NativeDuties.Duty) (a
 def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DaemonHandler e → Services r .daemon fun input => timedEvent input = some e) ∧
   (∀ key, Services r .daemon fun input => ∃ id, timedEvent input = some (.start key id)) ∧
-  (∀ key, Services r .daemon fun input => ∃ id, timedEvent input = some (.retryWorker key id)) ∧
+  (∀ key req, Services r .daemon fun input => ∃ id, timedEvent input = some (.retryWorker key req id)) ∧
   (∀ id, Services r .daemon (· = .gap (.endObsolete id))) ∧
   (∀ id, Services r .daemon (· = .request (.retry id))) ∧
   (∀ req, SenderService r (SenderOwner req) (.retry req)) ∧
@@ -1978,7 +1978,10 @@ def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     ∃ m ≥ n, ∃ disposition, DispositionAt r b (n + 1) m i action disposition) ∧
   -- R49: a failed worker attempt is retried under its run's count budget and
   -- capped backoff; only the failure that exhausts the run becomes an
-  -- obligation of its architect, once per run.
+  -- obligation of its architect, once per run. Joint launch availability
+  -- covers only allocating (and, through `StartProgress`, sending) the exact
+  -- retry ticket; the failure record and the obligation hold without it
+  -- (INFRA-3570 owner, 2026-12-24 14:41Z).
   (∀ n i req m attempt, b.actionIntent n i (.worker req) → n ≤ m →
     WorkerFailureAt r b (n + 1) m i req attempt →
     let key : EscalationKey := ⟨i, req.runEpoch⟩
@@ -1987,7 +1990,10 @@ def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ∃ k ≥ m, IssueReplaced r k key ∨ PausedFrom r k (WorkerRetryOwed · key req) ∨
         (∃ x y, (world (r.state (m + 1))).dispatch.issues i = some x ∧
           (world (r.state k)).dispatch.issues i = some y ∧ x.modeEpoch ≠ y.modeEpoch) ∨
-        ∃ id, Seen r k (.retryWorker key id)) ∧
+        ∃ id ticket work mode, Seen r k (.retryWorker key req id) ∧
+          (world (r.state k)).dispatch.work i req = some work ∧
+          (world (r.state (k + 1))).daemon.workerTickets id = some ⟨key, req, work, id, mode⟩ ∧
+          StartWritten r k id ticket ∧ ticket.key = key ∧ ticket.role = .worker) ∧
     (exhausted → ∃ k ≥ m, IssueReplaced r k key ∨
       ∃ seq id owed, b.failureSequence m attempt = some seq ∧
         b.sourceCommit k = some (.session attempt seq, key, id) ∧

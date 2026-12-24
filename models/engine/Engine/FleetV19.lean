@@ -85,7 +85,7 @@ architect or worker intent and its send; an active release blocks only those.
 Accepting the ready frame of an already-sent start and reserving a slot are
 not starts. -/
 def State.engineGate (s : State) : V7.Action → Prop
-  | .retryArchitect key _ | .workerIntent key _ | .retryWorker key _ => s.startsOpen ∧ s.hasAdmittedSlot key
+  | .retryArchitect key _ | .workerIntent key _ | .retryWorker key _ _ => s.startsOpen ∧ s.hasAdmittedSlot key
   | .engine (.sendStart _) => s.startsOpen
   | _ => True
 

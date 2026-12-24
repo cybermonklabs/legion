@@ -76,7 +76,7 @@ inductive Action where
   | failedAttempt (id : SessionId)
   | retryArchitect (key : EscalationKey) (id : SessionId)
   | workerIntent (key : EscalationKey) (id : SessionId)
-  | retryWorker (key : EscalationKey) (id : SessionId)
+  | retryWorker (key : EscalationKey) (request : V3.RequestKey) (id : SessionId)
   | reserveV7 (issue : IssueId)
   | refuseStaleDuty (key : ParentDutyKey)
   | commitParentChoice (key : ParentDutyKey)
@@ -87,7 +87,7 @@ inductive Action where
 def Action.worldEvent : Action → Event
   | .engine event => event
   | .failedAttempt id => .attemptEnded id
-  | .retryArchitect key id | .workerIntent key id | .retryWorker key id => .intent key.issue id
+  | .retryArchitect key id | .workerIntent key id | .retryWorker key _ id => .intent key.issue id
   | .reserveV7 i => .reserve i
   | _ => .reboot
 
@@ -236,8 +236,8 @@ inductive Step : State → Part → Action → State → Prop where
         workerTickets := put s.world.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) } } }
   -- R49: a failed worker run retries in a fresh attempt for the same request.
   -- Every earlier attempt of the run has a recorded failure, so none is live.
-  | retryWorker (s : State) (key : EscalationKey) (id : SessionId) (x : Issue)
-      (request : V3.RequestKey) (work : V3.WorkRequest)
+  | retryWorker (s : State) (key : EscalationKey) (request : V3.RequestKey) (id : SessionId) (x : Issue)
+      (work : V3.WorkRequest)
       (found : s.world.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
       (active : x.active) (held : key.issue ∈ s.world.daemon.slots)
       (committed : s.world.dispatch.work key.issue request = some work)
@@ -246,9 +246,23 @@ inductive Step : State → Part → Action → State → Prop where
       (settled : ∀ other turn, s.world.daemon.workerTickets other = some turn → turn.key = key →
         turn.request = request → s.failures other ≠ none)
       (available : s.world.daemon.attempts id = none) :
-      Step s .daemon (.retryWorker key id) { s with world := { s.world with daemon := { s.world.daemon with
+      Step s .daemon (.retryWorker key request id) { s with world := { s.world with daemon := { s.world.daemon with
         attempts := put s.world.daemon.attempts id (some ⟨key, .worker, .pending⟩)
         workerTickets := put s.world.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) } } }
+
+/-- R49: a retry's ticket records exactly the request its event names, so one
+request's retry cannot serve another on the same run key. -/
+theorem Step.retryWorkerTicket {s t : State} {key : EscalationKey} {request : V3.RequestKey} {id : SessionId}
+    (step : Step s .daemon (.retryWorker key request id) t) :
+    ∃ work mode, s.world.dispatch.work key.issue request = some work ∧
+      s.world.daemon.attempts id = none ∧
+      t.world.daemon.workerTickets id = some ⟨key, request, work, id, mode⟩ ∧
+      t.world.daemon.attempts id = some ⟨key, .worker, .pending⟩ := by
+  cases step with
+  | retryWorker _ _ _ x work _ _ _ _ committed _ _ _ available =>
+    exact ⟨work, x.modeEpoch, committed, available, by simp [put], by simp [put]⟩
+
+#print axioms Step.retryWorkerTicket
 
 theorem Step.workerIntentStampsTurn {s t : State} {key : EscalationKey} {id : SessionId}
     (step : Step s .daemon (.workerIntent key id) t) :

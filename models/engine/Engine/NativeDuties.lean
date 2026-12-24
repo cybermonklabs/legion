@@ -645,9 +645,9 @@ theorem budgetTwoWorkerRun :
     TimedFleet.Step two .daemon (.timeout 5) twoFailed ∧
     failureSequenceAt {} twoRecorded1 5 = some 0 ∧
     (∀ owed next t z', ¬ Step twoRecorded1 twoFailed {} .dispatch (.session 5 0 owed) next t z') ∧
-    ¬ twoFailed.workerRetryDue key 6 twoRetriedFleet ∧
+    ¬ twoFailed.workerRetryDue key req 6 twoRetriedFleet ∧
     TimedFleet.Step twoFailed .daemon .tick twoTicked ∧
-    TimedFleet.Step twoTicked .daemon (.retryWorker key 6) twoRetried ∧
+    TimedFleet.Step twoTicked .daemon (.retryWorker key req 6) twoRetried ∧
     twoRetried.fleet.engine.world.daemon.workerTickets 6 = some ⟨key, req, work, 6, 0⟩ ∧
     TimedFleet.Step twoRetried .daemon (.send 6) twoSent ∧
     TimedFleet.Step twoSent .daemon .tick twoLate ∧
@@ -670,18 +670,18 @@ theorem budgetTwoWorkerRun :
       exact fun h => absurd h (by decide)
     · rw [tickets] at found
       simp [put, same] at found
-  have v7 : V7.Step twoTicked.fleet.engine .daemon (.retryWorker key 6) twoRetriedFleet.engine :=
-    .retryWorker _ key 6 issue req work rfl rfl (Or.inl rfl) (List.mem_cons_self ..) rfl rfl
+  have v7 : V7.Step twoTicked.fleet.engine .daemon (.retryWorker key req 6) twoRetriedFleet.engine :=
+    .retryWorker _ key req 6 issue work rfl rfl (Or.inl rfl) (List.mem_cons_self ..) rfl rfl
       ⟨5, ⟨key, req, work, 5, 0⟩, rfl, rfl, rfl, rfl⟩ settled rfl
-  have retryMove : Fleet.Step twoTicked.fleet .daemon (.engine (.retryWorker key 6)) twoRetriedFleet :=
+  have retryMove : Fleet.Step twoTicked.fleet .daemon (.engine (.retryWorker key req 6)) twoRetriedFleet :=
     .engine _ _ _ _ v7 trivial ⟨⟨0, rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inl rfl⟩⟩
-  have due : twoTicked.workerRetryDue key 6 twoRetriedFleet :=
-    ⟨⟨key, req, work, 6, 0⟩, rfl, rfl, by unfold TimedFleet.State.workerRunExhausted; decide, by decide⟩
+  have due : twoTicked.workerRetryDue key req 6 twoRetriedFleet :=
+    ⟨⟨⟨key, req, work, 6, 0⟩, rfl, rfl, rfl⟩, by unfold TimedFleet.State.workerRunExhausted; decide, by decide⟩
   have sendMove : Fleet.Step twoRetried.fleet .daemon (.engine (.engine (.sendStart 6))) twoSentFleet :=
     .engine _ _ _ _ (.engine _ _ _ _ (.sendStart _ 6 ⟨key, .worker, .pending⟩ issue rfl rfl rfl rfl) rfl)
       trivial ⟨0, rfl⟩
   refine ⟨.timeout _ _ ticket ⟨rfl, rfl, rfl⟩ (by decide), rfl, ?_, ?_, .tick _,
-    .retryWorker _ _ _ _ retryMove due rfl rfl, rfl,
+    .retryWorker _ _ _ _ _ retryMove due rfl rfl, rfl,
     .send _ 6 retryTicket _ ⟨rfl, rfl, rfl⟩ sendMove, .tick _,
     .timeout _ _ retryTicket ⟨rfl, rfl, rfl⟩ (by decide), rfl,
     by unfold TimedFleet.State.workerRunExhausted; decide, rfl, ?_,
@@ -692,10 +692,7 @@ theorem budgetTwoWorkerRun :
       have none : twoRecorded1.exhausting = fun _ => none := rfl
       rw [none] at crossing
       exact absurd crossing (by simp)
-  · rintro ⟨turn, found, _, _, late⟩
-    have issued : twoRetriedFleet.engine.world.daemon.workerTickets 6 = some ⟨key, req, work, 6, 0⟩ := rfl
-    rw [issued] at found
-    cases found
+  · rintro ⟨_, _, late⟩
     revert late
     decide
   · intro owed next t z' step

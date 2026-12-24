@@ -64,7 +64,8 @@ structure State where
 inductive Event where
   | base (event : Fleet.Action) | tick
   | start (key : EscalationKey) (id : SessionId)
-  | worker (key : EscalationKey) (id : SessionId) | retryWorker (key : EscalationKey) (id : SessionId)
+  | worker (key : EscalationKey) (id : SessionId)
+  | retryWorker (key : EscalationKey) (request : V3.RequestKey) (id : SessionId)
   | send (id : SessionId) | connected (id : SessionId)
   | timeout (id : SessionId) | runtimeRefused (id : SessionId) | retire (id : SessionId)
   | exitedWithoutAct (id : SessionId)
@@ -78,7 +79,7 @@ def Event.project : Event → Fleet.Action
   | .tick | .parentDelivered .. | .refusalDecided _ => .clock
   | .start k id => .engine (.retryArchitect k id)
   | .worker k id => .engine (.workerIntent k id)
-  | .retryWorker k id => .engine (.retryWorker k id)
+  | .retryWorker k req id => .engine (.retryWorker k req id)
   | .send id => .engine (.engine (.sendStart id))
   | .connected id => .engine (.engine (.receiveRunning id))
   | .timeout id | .runtimeRefused id | .exitedWithoutAct id => .engine (.failedAttempt id)
@@ -193,11 +194,13 @@ def State.workerRun (s : State) (id : SessionId) : Option (IssueId × V3.Request
 def State.workerRunExhausted (s : State) (run : IssueId × V3.RequestKey) : Prop :=
   s.workerBudget ≤ ((s.fleet.engine.workerRetries run).getD {}).consecutive
 
-/-- R49: a retry of a run that is not exhausted, once its capped backoff has passed. -/
-def State.workerRetryDue (s : State) (key : EscalationKey) (id : SessionId) (next : Fleet.State) : Prop :=
-  ∃ turn, next.engine.world.daemon.workerTickets id = some turn ∧ turn.key = key ∧
-    ¬ s.workerRunExhausted (key.issue, turn.request) ∧
-    ((s.fleet.engine.workerRetries (key.issue, turn.request)).getD {}).nextAt ≤ s.now
+/-- R49: a retry of the named request's run that is not exhausted, once its
+capped backoff has passed; the new ticket must record that request. -/
+def State.workerRetryDue (s : State) (key : EscalationKey) (request : V3.RequestKey) (id : SessionId)
+    (next : Fleet.State) : Prop :=
+  (∃ turn, next.engine.world.daemon.workerTickets id = some turn ∧ turn.key = key ∧ turn.request = request) ∧
+    ¬ s.workerRunExhausted (key.issue, request) ∧
+    ((s.fleet.engine.workerRetries (key.issue, request)).getD {}).nextAt ≤ s.now
 
 private theorem failureProjects (s : State) (id : SessionId) (ticket : StartClock)
     (why : FailureCause) (pending : s.pending id ticket) :
@@ -300,11 +303,11 @@ inductive Step : State → Part → Event → State → Prop where
       (fresh : s.starts id = none) (unanswered : s.results id = none) :
       Step s .daemon (.worker key id) { s with
         fleet := next, starts := put s.starts id (some ⟨key, .worker, s.now + s.startLimit⟩) }
-  | retryWorker (s : State) (key : EscalationKey) (id : SessionId) (next : Fleet.State)
-      (move : Fleet.Step s.fleet .daemon (.engine (.retryWorker key id)) next)
-      (due : s.workerRetryDue key id next)
+  | retryWorker (s : State) (key : EscalationKey) (request : V3.RequestKey) (id : SessionId) (next : Fleet.State)
+      (move : Fleet.Step s.fleet .daemon (.engine (.retryWorker key request id)) next)
+      (due : s.workerRetryDue key request id next)
       (fresh : s.starts id = none) (unanswered : s.results id = none) :
-      Step s .daemon (.retryWorker key id) { s with
+      Step s .daemon (.retryWorker key request id) { s with
         fleet := next, starts := put s.starts id (some ⟨key, .worker, s.now + s.startLimit⟩) }
   | send (s : State) (id : SessionId) (ticket : StartClock) (next : Fleet.State)
       (pending : s.pending id ticket)
@@ -396,7 +399,7 @@ theorem Step.rebaseRecovery {s t : State} {p : Part} {e : Event} (move : Step s 
   case start => exact ⟨_, .start _ _ _ _ (by assumption) (by assumption) (by assumption)
     (by assumption) (by assumption), rfl⟩
   case worker => exact ⟨_, .worker _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
-  case retryWorker => exact ⟨_, .retryWorker _ _ _ _ (by assumption) (by assumption) (by assumption)
+  case retryWorker => exact ⟨_, .retryWorker _ _ _ _ _ (by assumption) (by assumption) (by assumption)
     (by assumption), rfl⟩
   case send => exact ⟨_, .send _ _ _ _ (by assumption) (by assumption), rfl⟩
   case connected => exact ⟨_, .connected _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
@@ -636,7 +639,7 @@ private theorem pendingCarries {s t : State} {p : Part} {e : Event} {id : Sessio
       rw [fresh] at registered
       cases registered
     exact ⟨by simpa [put, other] using before.1, still, unchanged move (Ne.symm other)⟩
-  case retryWorker key target next move due fresh unanswered =>
+  case retryWorker key request target next move due fresh unanswered =>
     have other : id ≠ target := by
       intro same
       subst target

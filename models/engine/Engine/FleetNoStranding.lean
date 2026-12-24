@@ -118,12 +118,13 @@ private theorem workerTracks {s t : Fleet.State} {key : EscalationKey} {id : Ses
     exact newIdentityPut before id _ _ rfl rfl
   exact frame (by assumption)
 
-private theorem retryWorkerTracks {s t : Fleet.State} {key : EscalationKey} {id : SessionId}
+private theorem retryWorkerTracks {s t : Fleet.State} {key : EscalationKey} {request : V3.RequestKey}
+    {id : SessionId}
     {starts : Table SessionId StartClock} (before : Tracks s.engine.world.daemon.attempts starts)
-    (move : Fleet.Step s .daemon (.engine (.retryWorker key id)) t) (deadline : Nat) :
+    (move : Fleet.Step s .daemon (.engine (.retryWorker key request id)) t) (deadline : Nat) :
     Tracks t.engine.world.daemon.attempts (put starts id (some ⟨key, .worker, deadline⟩)) := by
   cases move
-  have frame {next : V7.State} (step : V7.Step s.engine .daemon (.retryWorker key id) next) :
+  have frame {next : V7.State} (step : V7.Step s.engine .daemon (.retryWorker key request id) next) :
       Tracks next.world.daemon.attempts (put starts id (some ⟨key, .worker, deadline⟩)) := by
     cases step
     exact newIdentityPut before id _ _ rfl rfl
@@ -249,7 +250,7 @@ theorem pendingUnansweredPreserved {s t : State} {p : Part} {e : Event} (step : 
     rename_i key target next move _ fresh
     exact newPendingUnanswered move target (fun _ h => h) earlier fresh
   case retryWorker =>
-    rename_i key target next move _ _ fresh
+    rename_i key _ target next move _ _ fresh
     exact newPendingUnanswered move target (fun _ h => h) earlier fresh
   case send =>
     rename_i target _ _ _ move

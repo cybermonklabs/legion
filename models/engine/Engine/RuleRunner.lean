@@ -322,12 +322,12 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
       rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
       (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
       (currentWorkerAuthorization s.native.drain s.fleet key id ∨ rules.fleet = .startsUnrequestedWorker)
-    | .retryWorker key id =>
+    | .retryWorker key request id =>
       rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
       (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
       s.fleet.fleet.engine.world.workerIdUnclaimed id ∧
-      ∀ turn, t.fleet.engine.world.daemon.workerTickets id = some turn →
-        currentWorkerAuthorization s.native.drain s.fleet key turn.work.worker
+      ∃ work, s.fleet.fleet.engine.world.dispatch.work key.issue request = some work ∧
+        currentWorkerAuthorization s.native.drain s.fleet key work.worker
     | .send id =>
       rules.permitsCompetingStart s ∧
       ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt →
