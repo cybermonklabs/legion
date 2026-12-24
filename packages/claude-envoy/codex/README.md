@@ -26,9 +26,11 @@ including plain `codex` and `codex agents` threads on the shared app server. Eac
 gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
 id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
 register.
-Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
-the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
-tools, but Codex runs none of its hooks again, so restart that session.
+Codex asks again for each new version of the plugin.
+On Linux, a running session holds its installed version so an upgrade leaves its hooks in place.
+The hold does not change any file contents and ends when the Codex process exits.
+Reinstalling the same version can briefly move the held directory; installing an older version or removing the plugin can fail until the session exits.
+If a shared app server switches to the newer hooks, approve them in that server before the next turn.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion

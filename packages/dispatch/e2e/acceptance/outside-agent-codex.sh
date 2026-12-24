@@ -102,7 +102,7 @@ cleanup() {
   local sock
   reap
   for sock in $tmux_sockets; do stop_tmux "$sock"; done
-  [ -z "$work" ] || rm -rf "$work"
+  [ -z "$work" ] || { chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"; }
 }
 trap cleanup EXIT
 trap 'exit 130' INT

@@ -1,8 +1,17 @@
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
-import { randomUUID } from "node:crypto"
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { readFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -15,6 +24,7 @@ import {
   type CodexSessionRecord,
   codexSessionRecordFile,
   readCodexSessionRecord,
+  sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
@@ -50,6 +60,17 @@ const binary = (): string => {
   if (codex === undefined) throw new Error("LEGION_TEST_CODEX is unset on GitHub Actions")
   return codex
 }
+/** Whether this Codex checks a plugin's files against a person's approval of them before each run
+ *  of the plugin's hooks, as Codex does from 0.164.0 on (`hooks/src/engine/plugin_trust.rs`). An
+ *  older Codex approves a hook's declaration alone, which names no file, so the rows that approve
+ *  hooks have nothing to prove there and skip. With no binary named (GitHub Actions) they run, and
+ *  fail with the rest. */
+const contentTrust = ((): boolean => {
+  if (codex === undefined) return true
+  const named = /(\d+)\.(\d+)\.\d+/.exec(Bun.spawnSync([codex, "--version"]).stdout.toString())
+  if (named === null) throw new Error(`${codex} --version names no release`)
+  return Number(named[1]) > 0 || Number(named[2]) >= 164
+})()
 
 const WAIT_MS = 60_000
 const MCP_STARTUP_SEC = WAIT_MS / 2000
@@ -73,6 +94,18 @@ function envoyOffAnswered(input: readonly Record<string, unknown>[]): boolean {
 function whoamiListed(tools: readonly Record<string, unknown>[] | undefined): boolean {
   const listed = tools?.find((tool) => tool["name"] === "mcp__envoy")?.["tools"]
   return Array.isArray(listed) && listed.some((tool) => tool?.["name"] === "envoy_whoami")
+}
+/** Each entry under `directory`, by its path there, with the SHA-256 of each file: what Codex hashes
+ *  of an installed version to compare with its approval (`hooks/src/engine/plugin_fingerprint.rs`),
+ *  which leaves file modes out. */
+function contents(directory: string): string[] {
+  return readdirSync(directory, { encoding: "utf8", recursive: true })
+    .sort()
+    .map((entry) => {
+      const path = join(directory, entry)
+      if (statSync(path).isDirectory()) return `${entry}/`
+      return `${entry} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`
+    })
 }
 
 export function registerCodexRealTests(group: "exec" | "terminal"): void {
@@ -187,6 +220,7 @@ function codexTests(group: "exec" | "terminal"): void {
         'model_provider = "standin"',
         'approval_policy = "never"',
         'sandbox_mode = "danger-full-access"',
+        "mcp_optional_startup_grace_ms = 0",
         "[model_providers.standin]",
         'name = "standin"',
         `base_url = "${model.url.origin}/v1"`,
@@ -1475,4 +1509,422 @@ function codexTests(group: "exec" | "terminal"): void {
       },
     )
   })
+  /** The release of the plugin installed, and the steps that install the one after it. */
+  function nextRelease() {
+    const base = join(codexHome, "plugins", "cache", "legion-test", "codex-envoy")
+    const source = join(root, "market", "plugins", "codex-envoy")
+    const manifests = [join(source, ".codex-plugin", "plugin.json"), join(source, "package.json")]
+    const running = String(JSON.parse(readFileSync(manifests[0] ?? "", "utf8")).version)
+    const next = `${Number(running.split(".")[0]) + 1}.0.0`
+    return {
+      base,
+      next,
+      old: join(base, running),
+      oldHook: join(base, running, "dist", "codex-tool-hook.js"),
+      newHook: join(base, next, "dist", "codex-tool-hook.js"),
+      /** Gives the marketplace's copy the next version. */
+      bump() {
+        for (const manifest of manifests) {
+          const definition = JSON.parse(readFileSync(manifest, "utf8"))
+          definition.version = next
+          writeFileSync(manifest, JSON.stringify(definition))
+        }
+      },
+      /** Installs the marketplace's copy, as `codex plugin add` installs every release after the
+       *  first. */
+      add() {
+        const added = Bun.spawnSync([binary(), "plugin", "add", "codex-envoy@legion-test"], {
+          env: environment(),
+          stderr: "pipe",
+        })
+        expect(added.exitCode, added.stderr.toString()).toBe(0)
+        expect(existsSync(join(base, next, "dist", "codex-tool-hook.js"))).toBe(true)
+      },
+    }
+  }
+
+  /** A hook as Codex's app server lists it (`HookMetadata` in its protocol). */
+  interface ListedHook {
+    readonly key: string
+    readonly pluginId: string | null
+    readonly currentHash: string
+    readonly trustStatus: string
+  }
+
+  /** `codex app-server` on stdio, the API Codex's own clients (its TUI among them) list and
+   *  approve hooks and run a session's turns through: one JSON message a line, each answer under
+   *  its request's id, notifications in between. */
+  interface AppServer {
+    readonly pid: number
+    readonly notifications: readonly Record<string, unknown>[]
+    call(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>>
+    close(): Promise<void>
+  }
+
+  async function appServer(): Promise<AppServer> {
+    const child = Bun.spawn([binary(), "app-server"], {
+      cwd: work,
+      env: environment(),
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const stderr = new Response(child.stderr).text()
+    const answers = new Map<number, Record<string, unknown>>()
+    const notifications: Record<string, unknown>[] = []
+    let ended = false
+    const reading = (async () => {
+      const decoder = new TextDecoder()
+      let buffered = ""
+      for await (const chunk of child.stdout) {
+        buffered += decoder.decode(chunk, { stream: true })
+        const lines = buffered.split("\n")
+        buffered = lines.pop() ?? ""
+        for (const line of lines.filter((text) => text.trim() !== "")) {
+          const message = JSON.parse(line) as Record<string, unknown>
+          if (typeof message["method"] === "string") notifications.push(message)
+          else answers.set(Number(message["id"]), message)
+        }
+      }
+      ended = true
+    })()
+    const send = (message: Record<string, unknown>) => {
+      child.stdin.write(`${JSON.stringify(message)}\n`)
+      child.stdin.flush()
+    }
+    let lastId = 0
+    let closed: Promise<void> | undefined
+    const server: AppServer = {
+      pid: child.pid,
+      notifications,
+      async call(method, params) {
+        const id = ++lastId
+        send({ id, method, params })
+        const answer = await until(`codex app-server's answer to ${method}`, async () => {
+          // A request of the server's own (an id beside its method) would wait for an answer.
+          const asked = notifications.find((message) => "id" in message)
+          if (asked !== undefined)
+            throw new Error(
+              `codex app-server asked ${asked["method"]}, which this test never answers`,
+            )
+          if (ended && !answers.has(id))
+            throw new Error(`codex app-server ended before it answered ${method}: ${await stderr}`)
+          return answers.get(id)
+        })
+        if (answer["error"] !== undefined)
+          throw new Error(`codex app-server refused ${method}: ${JSON.stringify(answer["error"])}`)
+        return answer["result"] as Record<string, unknown>
+      },
+      close() {
+        closed ??= (async () => {
+          child.stdin.end()
+          child.kill()
+          await child.exited
+          await reading
+        })()
+        return closed
+      },
+    }
+    onTestFinished(() => server.close())
+    await server.call("initialize", {
+      clientInfo: { name: "codex-real-test", title: null, version: "0.0.0" },
+    })
+    send({ method: "initialized" })
+    return server
+  }
+
+  /**
+   * Approves the plugin's hooks as a person does in Codex's TUI (`hooks_rpc.rs`): lists them
+   * through Codex's app server, and writes back the current hash of each one that awaits review as
+   * its `trusted_hash`. Codex's config writer (`config_manager_service.rs`) stores the two halves
+   * of that hash in config.toml under the hook's key, `<plugin>:hooks/hooks.json:<event>:<group>:
+   * <handler>`, which names no version: `trusted_hash`, of the hook's declaration, and
+   * `trusted_content_hash`, of every file under the installed version's directory. A session reads
+   * both when it starts, and before each run of a hook hashes the directory the hook comes from
+   * and compares (`plugin_trust.rs`). Through `session`, the app server that runs a session, the
+   * write reaches that session too, as an approval in the TUI's own hooks browser does. Answers
+   * the keys, how many awaited review, and the content hash now approved.
+   */
+  async function approveHooks(
+    session?: AppServer,
+  ): Promise<{ keys: string[]; reviewed: number; content: string }> {
+    const server = session ?? (await appServer())
+    try {
+      const listed = async () => {
+        const result = await server.call("hooks/list", { cwds: [work] })
+        const [entry] = result["data"] as { hooks: ListedHook[] }[]
+        return (entry?.hooks ?? []).filter((hook) => hook.pluginId === "codex-envoy@legion-test")
+      }
+      const review = (await listed()).filter((hook) =>
+        ["untrusted", "modified"].includes(hook.trustStatus),
+      )
+      if (review.length > 0) {
+        await server.call("config/batchWrite", {
+          edits: [
+            {
+              keyPath: "hooks.state",
+              mergeStrategy: "upsert",
+              value: Object.fromEntries(
+                review.map((hook) => [hook.key, { trusted_hash: hook.currentHash }]),
+              ),
+            },
+          ],
+          reloadUserConfig: true,
+        })
+      }
+      // The six handlers of hooks.json, each approved for the files of the version installed.
+      const approved = await listed()
+      expect(approved.map((hook) => hook.trustStatus)).toEqual(Array(6).fill("trusted"))
+      const [content = "", ...others] = new Set(
+        approved.map((hook) => hook.currentHash.split("/")[1]),
+      )
+      expect(others).toEqual([])
+      const config = readFileSync(join(codexHome, "config.toml"), "utf8")
+      expect(config.split(`trusted_content_hash = "${content}"`)).toHaveLength(7)
+      return { keys: approved.map((hook) => hook.key), reviewed: review.length, content }
+    } finally {
+      if (session === undefined) await server.close()
+    }
+  }
+
+  /**
+   * Starts a `codex exec` session, installs a newer version of the plugin `installs` times while
+   * the session's turn waits, then puts a line in the session's inbox, which the turn's PostToolUse
+   * hook takes from the version the session started on. `approval` names how Codex trusts the
+   * hooks: `bypassed`, by the command line's `--dangerously-bypass-hook-trust`; `installed`, by an
+   * approval of the version installed, written before the session starts; `both`, by that approval
+   * and then the newer version's, written before the session's tool call.
+   */
+  async function keepsItsVersion(installs: number, approval: "bypassed" | "installed" | "both") {
+    const release = nextRelease()
+    expect(existsSync(release.oldHook)).toBe(true)
+    const installed = contents(release.old)
+    const first = approval === "bypassed" ? undefined : await approveHooks()
+    const before = requests.length
+    const publication = Promise.withResolvers<void>()
+    published = publication.promise
+    const trust = approval === "bypassed" ? ["--dangerously-bypass-hook-trust"] : []
+    const exec = Bun.spawn(
+      [binary(), "exec", "--skip-git-repo-check", ...trust, "RUN: echo kept"],
+      { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
+    )
+    const stderr = new Response(exec.stderr).text()
+    onTestFinished(() => {
+      published = undefined
+      publication.resolve()
+      exec.kill()
+    })
+    const record = await until("the SessionStart hook's session record", async () => {
+      const ended = exec.exitCode ?? exec.signalCode
+      const written = await processRecord(exec.pid)
+      if (written === undefined && ended !== null)
+        throw new Error(
+          `codex exec ended (${ended}) before SessionStart recorded the session: ${await stderr}`,
+        )
+      return written
+    })
+    await until("the plugin's answer that Envoy is off", async () => {
+      const ended = exec.exitCode ?? exec.signalCode
+      if (ended !== null)
+        throw new Error(
+          `codex exec ended (${ended}) before the plugin said Envoy is off: ${await stderr}`,
+        )
+      return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
+    })
+    // The turn waits for the stand-in's call of its command. Meanwhile a person installs the next
+    // release.
+    release.bump()
+    for (let install = 1; install <= installs; install++) {
+      release.add()
+      // The session runs its hooks from the version it started on, which Codex's install of a
+      // newer one removes with every other older version unless the plugin holds it.
+      if (install === 1) expect(existsSync(release.oldHook)).toBe(true)
+    }
+    if (installs > 1) {
+      // The session's sweep moves the held version back, then removes the rest of what Codex moved
+      // aside. A session that ends in between leaves that rest there for good, as a later sweep
+      // looks only for copies a session holds, so the turn goes on once both are done.
+      await until(
+        "the held version back where the session runs its hooks from, and Codex's moved-aside copy gone",
+        () => existsSync(release.oldHook) && readdirSync(dirname(release.base)).length === 1,
+      )
+    }
+    if (approval === "both" && first !== undefined) {
+      // Under the same keys, so config.toml no longer holds the approval the session started with.
+      const newer = await approveHooks()
+      expect(newer.reviewed).toBe(6)
+      expect(newer.keys).toEqual(first.keys)
+      expect(newer.content).not.toBe(first.content)
+      expect(readFileSync(join(codexHome, "config.toml"), "utf8")).not.toContain(first.content)
+    }
+    const inbox = codexInboxDirectory(pluginData, record.session_id)
+    const name = await putInbox(inbox, { content: "INBOX LINE AFTER AN INSTALL" })
+    // The held version is byte for byte what Codex installed, so what the session's approval of it
+    // names: the hold took write bits only, which Codex's hash leaves out. Read while the session
+    // runs: the sweep its MCP server leaves behind removes it once its codex process exits.
+    expect(contents(release.old)).toEqual(installed)
+    publication.resolve()
+    expect(await exec.exited).toBe(0)
+    expect(await takenBy(inbox, name)).toBe("hook")
+    const carried = requests
+      .slice(before)
+      .findIndex((request) => JSON.stringify(request.input).includes("INBOX LINE AFTER AN INSTALL"))
+    expect(carried).toBeGreaterThan(0)
+    // Once no session runs the older version, it goes, as Codex's install meant it to go: the
+    // sweep the ended session's MCP server left behind removes it once its codex process exits,
+    // before any other session starts.
+    await until(
+      "the sweep the ended session's server left behind to let the older version go",
+      () => !existsSync(release.old),
+    )
+    // The next session starts on the newer version and leaves nothing behind.
+    const swept = Promise.withResolvers<void>()
+    published = swept.promise
+    const after = Bun.spawn(
+      [
+        binary(),
+        "exec",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "RUN: echo after",
+      ],
+      { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
+    )
+    onTestFinished(() => {
+      swept.resolve()
+      after.kill()
+    })
+    swept.resolve()
+    expect(await after.exited).toBe(0)
+    expect(existsSync(release.newHook)).toBe(true)
+    // Nothing is left of where Codex moved the plugin's directory aside.
+    expect(readdirSync(dirname(release.base)).sort()).toEqual(["codex-envoy"])
+  }
+
+  // The file's last rows each install a newer version of the plugin over the one installed, which
+  // a row after them would run instead. The second installs it twice: Codex moves the plugin's
+  // directory aside to install a version it has installed, the held version with it, and the
+  // session's MCP server moves that one back at its next sweep. So the second case waits for the
+  // move-back before the session's tool call: a reinstall of the installed version leaves the old
+  // path missing for up to one 15 s sweep, and only a change in Codex could close that gap.
+  execTest?.each([
+    ["an install of a newer version", 1],
+    [
+      "an install of a newer version, then a second one, which moves the plugin's directory aside,",
+      2,
+    ],
+  ] as const)(
+    "%s while a session runs keeps the version its hooks run from, until the session ends",
+    (_change, installs) => keepsItsVersion(installs, "bypassed"),
+  )
+
+  // These run without the command line's bypass of hook trust, so before the hook runs Codex
+  // hashes the held directory and compares the hash with the approval the session read at its
+  // start: the hold must keep the directory byte for byte as approved. The second approves the
+  // newer version too, under the same keys, as a person approves it for their new sessions, so
+  // config.toml then holds the newer version's approval only. A Codex before 0.164.0 approves no
+  // plugin's files, and they skip there (`contentTrust`).
+  execTest?.skipIf(!contentTrust).each([
+    ["an install of a newer version, with the version installed approved,", "installed"],
+    [
+      "an install of a newer version, with the version installed approved and then the newer one,",
+      "both",
+    ],
+  ] as const)(
+    "%s while a session runs keeps the version its hooks run from, until the session ends",
+    (_change, approval) => keepsItsVersion(1, approval),
+  )
+
+  // A session's next turn after the install, in a session Codex's app server runs, as its TUI
+  // does. Codex picks a session's plugins again at the start of each turn, and where another
+  // process installed a newer version it runs the turn's hooks from that version's directory, not
+  // from the one the session started on and the plugin holds (`activate_plugin_selection` in
+  // Codex's core/src/session/plugin_selection.rs, once `LoadedPluginsCache::get` finds the active
+  // version changed). It checks them against the approval the session read at its start, and
+  // reads config.toml again only when its own app server writes it. So the first two rows document
+  // a defect of Codex, not of the plugin: they assert the refusal Codex gives, and a Codex that
+  // fixes it fails them. The third, which approves through the session's own app server, is their
+  // control: there the same turn's hook takes the line. A Codex before 0.164.0 checks no plugin's
+  // files, so it refuses nothing here, and the rows skip there (`contentTrust`).
+  execTest?.skipIf(!contentTrust).each([
+    ["with no newer approval, Codex refuses its hook (a Codex defect)", "none"],
+    [
+      "with the newer one approved in a new session, Codex refuses its hook (a Codex defect)",
+      "elsewhere",
+    ],
+    ["with the newer one approved in the session itself, its hook runs", "session"],
+  ] as const)(
+    "a session's next turn after an install of a newer version runs its hooks from the newer version: %s",
+    async (_outcome, approval) => {
+      const release = nextRelease()
+      await approveHooks()
+      const server = await appServer()
+      const started = await server.call("thread/start", { cwd: work })
+      const threadId = String((started["thread"] as Record<string, unknown>)["id"])
+      const params = (message: Record<string, unknown>) =>
+        (message["params"] ?? {}) as Record<string, unknown>
+      const turn = async (text: string) => {
+        const from = requests.length
+        const result = await server.call("turn/start", {
+          threadId,
+          input: [{ type: "text", text, textElements: [] }],
+        })
+        const id = String((result["turn"] as Record<string, unknown>)["id"])
+        const completed = () =>
+          server.notifications.find(
+            (message) =>
+              message["method"] === "turn/completed" &&
+              (params(message)["turn"] as Record<string, unknown>)["id"] === id,
+          )
+        return { from, id, completed, ended: () => until(`the end of turn ${id}`, completed) }
+      }
+      const opening = await turn("Open the session.")
+      await opening.ended()
+      // An app server runs many sessions, so each has a record of its own under the server's.
+      const record = await until("the SessionStart hook's session record", () =>
+        readCodexSessionRecord(sharedCodexRecordFile(pluginData, server.pid, threadId)),
+      )
+      release.bump()
+      release.add()
+      expect(existsSync(release.oldHook)).toBe(true)
+      if (approval !== "none") {
+        const newer = await approveHooks(approval === "session" ? server : undefined)
+        expect(newer.reviewed).toBe(6)
+      }
+      const publication = Promise.withResolvers<void>()
+      published = publication.promise
+      onTestFinished(() => {
+        published = undefined
+        publication.resolve()
+      })
+      const next = await turn("RUN: echo next turn")
+      await until("the plugin's answer that Envoy is off", () => {
+        if (next.completed() !== undefined)
+          throw new Error(`turn ${next.id} ended before the plugin said Envoy is off`)
+        return requests.slice(next.from).some((request) => envoyOffAnswered(request.input ?? []))
+      })
+      const inbox = codexInboxDirectory(pluginData, record.session_id)
+      const name = await putInbox(inbox, { content: "INBOX LINE AT THE NEXT TURN" })
+      publication.resolve()
+      await next.ended()
+      const runs = server.notifications
+        .filter((message) => message["method"] === "hook/completed")
+        .map((message) => params(message))
+        .filter((note) => note["turnId"] === next.id)
+        .map((note) => note["run"] as Record<string, unknown>)
+        .filter((run) => run["eventName"] === "postToolUse")
+      expect(runs.map((run) => run["sourcePath"])).toEqual([
+        join(release.base, release.next, "hooks", "hooks.json"),
+      ])
+      if (approval === "session") {
+        expect(runs.map((run) => run["status"])).toEqual(["completed"])
+        expect(await takenBy(inbox, name)).toBe("hook")
+      } else {
+        expect(runs.map((run) => [run["status"], run["entries"]])).toEqual([
+          ["failed", [{ kind: "error", text: "plugin contents changed; hook approval required" }]],
+        ])
+        expect(await takenBy(inbox, name)).not.toBe("hook")
+      }
+    },
+  )
 }

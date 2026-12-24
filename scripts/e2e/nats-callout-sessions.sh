@@ -199,7 +199,8 @@ teardown() {
   codex_clean
   [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
   case $scratch in
-    "${TMPDIR:-/tmp}"/nats-callout-sessions.*) rm -rf -- "$scratch" ;;
+    # A version codex-envoy held has no write bits until its last session's sweep.
+    "${TMPDIR:-/tmp}"/nats-callout-sessions.*) chmod -R u+w -- "$scratch" 2>/dev/null || true; rm -rf -- "$scratch" ;;
   esac
   case ${claude_tmp:-} in
     /tmp/ncs-claude.*) rm -rf -- "$claude_tmp" ;;

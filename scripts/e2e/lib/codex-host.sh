@@ -293,7 +293,8 @@ codex_clean() {
     [ -f "$transcript" ] && cp "$transcript" "$evidence/client-logs/"
   done
   case ${codex_root:-} in
-    */ncs-codex.??????) rm -rf -- "$codex_root" ;;
+    # A version codex-envoy held has no write bits until its last session's sweep.
+    */ncs-codex.??????) chmod -R u+w -- "$codex_root" 2>/dev/null || true; rm -rf -- "$codex_root" ;;
   esac
   case ${codex_tmux_dir:-} in
     /tmp/ncs-codex-tmux.*) rm -rf -- "$codex_tmux_dir" ;;

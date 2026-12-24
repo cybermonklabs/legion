@@ -107,6 +107,8 @@ cleanup() {
   mux kill-server 2>/dev/null || true
   codex app-server daemon stop >/dev/null 2>&1 || true
   if stop_updater; then
+    # A version codex-envoy held has no write bits until its last session's sweep.
+    chmod -R u+w -- "$work" 2>/dev/null || true
     rm -rf -- "$work"
   else
     printf 'FAIL cleanup kept temporary Codex home at %s\n' "$CODEX_HOME" >&2

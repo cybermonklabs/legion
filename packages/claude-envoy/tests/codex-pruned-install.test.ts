@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
-import { cp, mkdir, rm } from "node:fs/promises"
+import { cp, mkdir, rename, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
 import {
   temporaryDirectories,
@@ -42,6 +42,19 @@ async function installed(): Promise<{ home: string; install: string; state: stri
   await mkdir(join(install, ".."), { recursive: true })
   await cp(built, install, { recursive: true })
   return { home, install, state: join(plugins, "data", "codex-envoy-legion-plugins") }
+}
+
+async function forcePrune(install: string): Promise<string> {
+  await until("the server to hold the installed version", async () => {
+    return ((await stat(install)).mode & 0o222) === 0
+  })
+  // Move the fixture away first so the live server cannot seal it again during removal.
+  const removed = `${install}.forced-prune`
+  await rename(install, removed)
+  const writable = Bun.spawnSync(["chmod", "-R", "u+w", removed], { stderr: "pipe" })
+  expect(writable.exitCode, writable.stderr.toString()).toBe(0)
+  await rm(removed, { force: true, recursive: true })
+  return removed
 }
 
 function serverEnv(home: string): Record<string, string> {
@@ -112,7 +125,7 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
     const server = await startedServer(home, install)
     expect(await dispatchHelp(server.client)).toEqual(HELP)
 
-    await rm(install, { force: true, recursive: true })
+    await forcePrune(install)
 
     expect({ answer: await dispatchHelp(server.client), stderr: server.stderr() }).toEqual({
       answer: HELP,
@@ -134,14 +147,14 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
       `could not copy this build out of Codex's plugin cache, so its dispatch tool, its deliveries and its standby fail once Codex deletes ${install}`,
     )
 
-    await rm(install, { force: true, recursive: true })
+    const removed = await forcePrune(install)
 
     const after = await dispatchHelp(server.client)
     expect(after.first).toStartWith(
       `dispatch: could not run ${join(install, "dist", "dispatch.js")}`,
     )
     expect(after.last).toBe("[exit 2]")
-    expect(workingDirectory(server.pid)).toBe(`${install} (deleted)`)
+    expect(workingDirectory(server.pid)).toBe(`${removed} (deleted)`)
   })
 
   test("as a shared app server's owner, starts its standby from the copy, under the plugin's state", async () => {
@@ -191,7 +204,7 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
     await until("the plugin server's owner entry", () => entries().length > 0 || stderr)
     expect(stderr).toBe("")
 
-    await rm(install, { force: true, recursive: true })
+    await forcePrune(install)
     const thread = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
     await writeSharedCodexRecord(sharedCodexRecordFile(state, app.pid, thread), {
       codex_executable: null,

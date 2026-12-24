@@ -424,10 +424,9 @@ and does not register.
   `bun ./dist/envoy-channel.js --host codex`, run in the plugin's own directory (`"cwd": "./"`;
   Codex expands no `${PLUGIN_ROOT}` in a server's arguments). Codex hands a plugin's server only
   `HOME`, `PATH` and a few more, so `env_vars` names the ones the server reads.
-- When Codex installs a plugin version (`codex plugin add`, or the marketplace sync of a plain
-  start), it deletes every other version's directory in its plugin cache, also while plugin
-  servers it started from one still run (`remove_old_plugin_versions` in Codex 0.179.0's
-  `codex-rs/plugin-materialization/src/store.rs`). So a server Codex started there copies the
+- Codex tries to remove older plugin versions on install, including versions used by running sessions.
+  A running session holds its installed directory for hooks; see [Envoy for the Codex CLI](codex/README.md) for upgrade limits.
+  The server does not depend on that directory: it copies the
   build's `dist/` and `package.json` once into the plugin's state directory,
   `runtime/<version>-<digest>/` (`src/codex/codex-runtime.ts`), and works in that copy: the
   `dispatch` tool's command and the owner's standby run from it, and the children that take the
@@ -437,10 +436,7 @@ and does not register.
   next server to start deletes a copy only when it was last touched three days ago or more and
   none of the processes it records still runs. A server that cannot make the copy runs where
   Codex installed it and says so on stderr.
-  Codex checks a plugin's hooks against the version's directory before each run
-  (`codex-rs/hooks/src/engine/plugin_trust.rs`), so the hooks of a session started from a deleted
-  version fail until the session restarts, and each new version's hooks wait for a person's
-  approval; no path in `hooks/hooks.json` changes either.
+  The same copy runs the final cleanup if Codex has moved the installed directory.
 - At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Each shared thread shows on the Agents page with its directory name and short id. It leaves
