@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -331,4 +333,129 @@ func TestEngineCloseTakesCrossProjectCursorsInKeyOrder(t *testing.T) {
 	received := testwait.Receive(t, "close both children", done)
 	joined = true
 	requireTaken(t, "cancel both children", received, http.StatusOK)
+}
+
+func TestEngineCloseWaitsForDependencyLockOnlyForListedTargetOrAncestor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, ancestor, child string
+		wait                  bool
+	}{
+		{name: "unlisted branch", child: "WORK"},
+		{name: "listed target", child: "OTHER", wait: true},
+		{name: "listed ancestor", ancestor: "OTHER", child: "WORK", wait: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, caller, parent, revision := newWorkLedgerRigOn(t, testServerOptions{parentStatusRuleProjects: []string{"OTHER"}})
+			if row.ancestor != "" {
+				grandparent := createTestIssue(t, rig.handler, row.ancestor, "Listed ancestor")
+				response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"parent": grandparent}, "alice")
+				requireTaken(t, "attach parent below the listed ancestor", response, http.StatusOK)
+				revision = int64(readIssueDetail(t, rig.handler, parent).LastSeq)
+			} else if row.child != "WORK" {
+				createTestProject(t, rig.handler, row.child)
+			}
+			child := createdIssue(t, "create the close target",
+				createIssueUnder(t, rig.handler, row.child, "Child", parent, nil)).Key
+			ctx := t.Context()
+			gate, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Rollback(ctx)
+			if err := lockDeploymentIssueDependencies(ctx, gate); err != nil {
+				t.Fatal(err)
+			}
+			handler, pid := oneConnectionHandler(t, rig.deps)
+			body := workLedgerBody(revision)
+			body["actions"] = []engineevent.EngineCloseAction{{
+				ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: child,
+				Reason: new("The parent takes the work."),
+			}}
+			request := caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", "architect", body)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				done <- response
+			}()
+			response, finished := storetest.WaitForQueuedBehind(t, gate, pid, done)
+			if err := gate.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !finished {
+				response = testwait.Receive(t, "close after dependency lock release", done)
+			}
+			requireTaken(t, "cancel the child", response, http.StatusOK)
+			if waited := !finished; waited != row.wait {
+				t.Errorf("waited for deployment dependency lock=%t, want %t", waited, row.wait)
+			}
+		})
+	}
+}
+
+func TestEngineCloseRechecksAncestorLocksAfterTheParentMoves(t *testing.T) {
+	t.Parallel()
+	var watched string
+	entered, release := make(chan struct{}), make(chan struct{})
+	rig, caller, parent, revision := newWorkLedgerRigOn(t, testServerOptions{
+		parentStatusRuleProjects: []string{"OTHER"},
+		afterIssueLoad: func(_ context.Context, key string) {
+			if key == watched {
+				close(entered)
+				<-release
+			}
+		},
+	})
+	ancestor := createTestIssue(t, rig.handler, "OTHER", "Listed ancestor")
+	watched = createdIssue(t, "create the target under an unlisted root",
+		createIssueUnder(t, rig.handler, "WORK", "Child", parent, nil)).Key
+	ctx := t.Context()
+	move, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer move.Rollback(ctx)
+	if err := lockDeploymentIssueDependencies(ctx, move); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LockOwners(ctx, move, store.IssueOwner(ancestor), store.IssueOwner(parent)); err != nil {
+		t.Fatal(err)
+	}
+	body := workLedgerBody(revision)
+	body["actions"] = []engineevent.EngineCloseAction{{
+		ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: watched,
+		Reason: new("The parent takes the work."),
+	}}
+	request := caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", "architect", body)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- rig.serve(request) }()
+	defer func() {
+		_ = move.Rollback(ctx)
+		close(release)
+		requireTaken(t, "cancel the target after its parent moves", testwait.Receive(t, "close after reparenting", done), http.StatusOK)
+	}()
+	storetest.WaitForLockWaiters(t, move, 1)
+	if _, err := move.Exec(ctx, `update issues set parent_key=$2 where key=$1`, parent, ancestor); err != nil {
+		t.Fatal(err)
+	}
+	if err := move.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "close loads the target under its final locks", entered)
+	probe, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Rollback(ctx)
+	var deploymentFree bool
+	err = probe.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`).Scan(&deploymentFree)
+	if err != nil || deploymentFree {
+		t.Errorf("the moved chain's deployment dependency lock was free=%t (%v)", deploymentFree, err)
+	}
+	owners, err := store.TryLockOwners(ctx, probe, store.IssueOwner(ancestor))
+	if err != nil || len(owners) != 0 {
+		t.Errorf("the close did not hold the new ancestor's owner lock: free=%v (%v)", owners, err)
+	}
 }

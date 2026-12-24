@@ -236,6 +236,93 @@ func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others [
 
 const parentLockAttempts = 2
 
+type engineCloseChainRow struct {
+	key, project, parent string
+	target               bool
+}
+
+func readEngineCloseChains(ctx context.Context, tx pgx.Tx, origin string, targets []string, depth int) ([]engineCloseChainRow, error) {
+	rows, err := tx.Query(ctx, `with recursive affected as (
+		select key, project_key, parent_key, 0 as depth from issues
+		where key=any($1) and (key=$2 or parent_key=$2)
+		union
+		select i.key, i.project_key, i.parent_key, a.depth+1
+		from issues i join affected a on i.key=a.parent_key where a.depth < $3
+	)
+	select key, project_key, coalesce(parent_key,''), bool_or(depth=0)
+	from affected group by key, project_key, parent_key order by key`, targets, origin, depth)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (engineCloseChainRow, error) {
+		var entry engineCloseChainRow
+		err := row.Scan(&entry.key, &entry.project, &entry.parent, &entry.target)
+		return entry, err
+	})
+}
+
+func (rule ParentStatusRule) lockEngineCloseOwners(ctx context.Context, tx pgx.Tx, origin string, targets []string) ([]string, error) {
+	depth := 1
+	if rule.On() {
+		depth = parentDepthCap
+	}
+	for range parentLockAttempts {
+		chain, err := readEngineCloseChains(ctx, tx, origin, targets, depth)
+		if err != nil {
+			return nil, err
+		}
+		owners := make([]store.Owner, 1, len(chain)+1)
+		owners[0] = store.IssueOwner(origin)
+		projects := make([]string, 0, len(chain)+1)
+		dependencyWrite := false
+		for _, row := range chain {
+			if row.key != origin {
+				owners = append(owners, store.IssueOwner(row.key))
+			}
+			listed := rule.holds(row.project)
+			dependencyWrite = dependencyWrite || listed
+			if row.key != origin && (row.target || listed) {
+				projects = append(projects, row.project)
+			}
+		}
+		locked, err := lockAndRecheckEngineCloseChains(ctx, tx, origin, targets, depth, chain, owners, dependencyWrite)
+		if err != nil {
+			return nil, err
+		}
+		if locked {
+			return projects, nil
+		}
+	}
+	return nil, errorf(apicode.ParentContended,
+		"the close targets or their ancestors changed while this request waited to lock them, so nothing was applied: read the issue and retry")
+}
+
+func lockAndRecheckEngineCloseChains(ctx context.Context, tx pgx.Tx, origin string, targets []string, depth int,
+	chain []engineCloseChainRow, owners []store.Owner, dependencyWrite bool,
+) (bool, error) {
+	attempt, err := tx.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer attempt.Rollback(ctx)
+	if dependencyWrite {
+		if err := lockDeploymentIssueDependencies(ctx, attempt); err != nil {
+			return false, err
+		}
+	}
+	if err := store.LockOwners(ctx, attempt, owners...); err != nil {
+		return false, err
+	}
+	locked, err := readEngineCloseChains(ctx, attempt, origin, targets, depth)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Equal(locked, chain) {
+		return false, attempt.Rollback(ctx)
+	}
+	return true, attempt.Commit(ctx)
+}
+
 func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string) error {
 	_, err := lockIssueOwners(ctx, tx, key, named...)
 	return err

@@ -198,57 +198,21 @@ func (s *server) storeEngineRequest(
 	if err != nil {
 		return answer, false, err
 	}
-	owners := []store.Owner{store.IssueOwner(key)}
 	var projects []string
-	if req.MayClose {
-		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
-			return answer, false, err
-		}
-		var closeParents []string
-		rows, err := tx.Query(ctx, `select key,project_key,parent_key from issues
-			where (key=$2 or key=any($1)) and (key=$2 or parent_key=$2)`, req.CloseTargets, key)
-		if err != nil {
-			return answer, false, err
-		}
-		for rows.Next() {
-			var target, project string
-			var parent *string
-			if err := rows.Scan(&target, &project, &parent); err != nil {
-				rows.Close()
-				return answer, false, err
-			}
-			owners = append(owners, store.IssueOwner(target))
-			if parent != nil {
-				owners = append(owners, store.IssueOwner(*parent))
-				closeParents = append(closeParents, *parent)
-			}
-			projects = append(projects, project)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return answer, false, err
-		}
-		if s.deps.ParentStatusRule.On() {
-			for _, parent := range closeParents {
-				chain, err := readRuleChain(ctx, tx, parent)
-				if err != nil {
-					return answer, false, err
-				}
-				for _, row := range chain {
-					if s.deps.ParentStatusRule.holds(row.project) {
-						owners = append(owners, store.IssueOwner(row.key))
-						projects = append(projects, row.project)
-					}
-				}
-			}
-		}
-	}
-	if req.Kind == "delivery_set" {
+	switch {
+	case req.Kind == "delivery_set":
 		if err := delivery.LockDeliverySet(ctx, tx, key, req.DeliveryBindings); err != nil {
 			return answer, false, err
 		}
-	} else if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return answer, false, err
+	case req.MayClose:
+		projects, err = s.deps.ParentStatusRule.lockEngineCloseOwners(ctx, tx, key, req.CloseTargets)
+		if err != nil {
+			return answer, false, err
+		}
+	default:
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+			return answer, false, err
+		}
 	}
 	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1`, key))
 	if err != nil {
@@ -289,6 +253,9 @@ func (s *server) storeEngineRequest(
 	if reason != "" {
 		answer = engineAnswerRefused(reason)
 	} else {
+		if req.MayClose {
+			projects = append(projects, issue.Project)
+		}
 		if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
 			return answer, false, err
 		}
