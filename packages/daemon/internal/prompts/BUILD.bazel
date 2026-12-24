@@ -45,7 +45,6 @@ go_test(
         "roles_test.go",
     ],
     data = [
-        "interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
     embed = [":prompts"],
