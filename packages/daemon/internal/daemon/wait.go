@@ -55,7 +55,7 @@ func (r *outbox) waitTimeCurrent(ctx context.Context, issue string, token claim.
 	var current bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.RunOfWait(ctx, tx, issue, id)
-		if err != nil || !found || run.Wait == nil || run.Claim != token || run.Wait.EndCause != "its time came" {
+		if err != nil || !found || run.Wait == nil || run.Claim != token || !record.WaitEndWakes(run.Wait.EndCause) {
 			return err
 		}
 		standing, err := r.records.Issue(ctx, tx, issue)

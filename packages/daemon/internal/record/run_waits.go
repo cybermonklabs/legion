@@ -21,9 +21,21 @@ type RunWait struct {
 	Session       string     `json:"session"`
 	TakenEntry    int64      `json:"takenEntry"`
 	TakenDelivery string     `json:"takenDelivery,omitempty"`
+	Blockers      []string   `json:"blockers,omitempty"`
 	EndedAt       *time.Time `json:"endedAt,omitempty"`
 	EndCause      string     `json:"endCause,omitempty"`
 	EndedBy       string     `json:"endedBy,omitempty"`
+}
+
+const (
+	WaitTimeCame         = "its time came"
+	WaitBlockersFinished = "its blockers finished"
+)
+
+// WaitEndWakes says whether a wait that ended so woke its worker with a task fenced on the wait's
+// id, which the task's delivery checks again.
+func WaitEndWakes(cause string) bool {
+	return cause == WaitTimeCame || cause == WaitBlockersFinished
 }
 
 func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error {

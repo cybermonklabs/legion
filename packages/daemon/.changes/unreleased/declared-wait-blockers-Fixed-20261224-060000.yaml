@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A declared wait made while its issue had unfinished `blocked_by` issues ends once the last of
+  them is done, iced or unlinked, and the daemon wakes the worker with a task that names them, by
+  the path a wait's time takes. Before, only the wait's time, news or new work ended it, so a
+  worker slept on for hours after its blockers closed.
+time: 2026-12-24T06:00:00Z
+custom:
+  Issue: VLX-5003
