@@ -82,6 +82,8 @@ The server binds the scope and verifies detail membership before a live transcri
 Derive the full participating host set in the selection transaction.
 Use `readHostCoverage` from `server/selection.ts` to add transcript and interval receipts for those hosts.
 The helper reports unknown for a participating host without a source receipt.
+Filter a surface's own rows with `scopeFilter` from `server/selection.ts` so every surface applies one scope rule.
+Name the row's own project column when the row can name an issue that has no snapshot in the read model.
 The request signal carries cancellation and the request deadline to the reader.
 A keyset continuation is tied to its route, scope, window selector, detail identifiers and generation.
 A continuation from another generation returns 409 `stale_generation`; one from another selection returns 400 `invalid_cursor`.

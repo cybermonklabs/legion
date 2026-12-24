@@ -5,7 +5,7 @@ import { z } from "zod";
 import { pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel } from "./model";
 import { withPage } from "./pages";
-import { type SelectionRead, withSelection } from "./selection";
+import { type SelectionRead, scopeFilter, withSelection } from "./selection";
 import { TimelineRead } from "./surfaces/timeline/read";
 
 const temp = temporaryDirectories("activity-selection");
@@ -204,6 +204,38 @@ test("an explicit current generation does not make an older cursor valid", async
     expect(() =>
       withPage(reader, { url: nextUrl, selection }, position, [], () => null, "second")
     ).toThrow(expect.objectContaining({ code: "stale_generation" }));
+  } finally {
+    close();
+  }
+});
+
+test("scopeFilter applies the selection's scope rule to a surface's own rows", async () => {
+  const { writer, close } = await fixture();
+  try {
+    writer.db.exec(`
+      CREATE TEMP TABLE surface_rows (issue_key TEXT, project TEXT);
+      INSERT INTO surface_rows VALUES ('DEMO-1', 'DEMO'), ('DEMO-2', 'DEMO'), ('DEMO-3', 'DEMO'),
+        ('DEMO-9', 'DEMO'), ('OTHER-1', 'OTHER');
+    `);
+    const keys = (
+      scope: Selection["scope"],
+      columns: { issue: string; project?: string } = { issue: "issue_key" }
+    ) => {
+      const { sql, bindings } = scopeFilter(scope, columns);
+      return writer.db
+        .query<{ issue_key: string }, typeof bindings>(
+          `SELECT issue_key FROM surface_rows WHERE ${sql} ORDER BY issue_key`
+        )
+        .all(bindings)
+        .map((row) => row.issue_key);
+    };
+    expect(keys({ kind: "roots", roots: ["DEMO-1"] })).toEqual(["DEMO-1", "DEMO-2"]);
+    // DEMO-9 has no snapshot in `issues`, so only its own project column can place it.
+    expect(keys({ kind: "project", project: "DEMO" })).toEqual(["DEMO-1", "DEMO-2", "DEMO-3"]);
+    expect(
+      keys({ kind: "project", project: "DEMO" }, { issue: "issue_key", project: "project" })
+    ).toEqual(["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-9"]);
+    expect(keys({ kind: "all" })).toEqual(["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-9", "OTHER-1"]);
   } finally {
     close();
   }

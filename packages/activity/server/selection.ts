@@ -65,20 +65,39 @@ export function staleGeneration(): HttpError {
   return new HttpError(409, "stale_generation", "The data changed. Reload the activity view.");
 }
 
-function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
-  let filter = "";
-  const bindings: Bindings = {};
+// A surface filters its own rows with the same scope rule. Name a row's own project column
+// when the row can belong to an issue that has no snapshot in `issues`.
+export function scopeFilter(
+  scope: Scope,
+  columns: { issue: string; project?: string }
+): { sql: string; bindings: Bindings } {
   if (scope.kind === "project") {
-    filter = "WHERE project = $project";
-    bindings.project = scope.project;
-  } else if (scope.kind === "roots") {
-    filter = `WHERE issue_key IN (
-      SELECT value FROM json_each($roots)
-      UNION SELECT issue_key FROM issue_ancestors WHERE ancestor IN (SELECT value FROM json_each($roots))
-    )`;
-    bindings.roots = JSON.stringify(scope.roots);
+    return {
+      sql:
+        columns.project === undefined
+          ? `${columns.issue} IN (SELECT issue_key FROM issues WHERE project = $project)`
+          : `${columns.project} = $project`,
+      bindings: { project: scope.project },
+    };
   }
-  return { scoped: `scoped AS (SELECT issue_key, title, status FROM issues ${filter})`, bindings };
+  if (scope.kind === "roots") {
+    return {
+      sql: `${columns.issue} IN (
+        SELECT value FROM json_each($roots)
+        UNION SELECT issue_key FROM issue_ancestors WHERE ancestor IN (SELECT value FROM json_each($roots))
+      )`,
+      bindings: { roots: JSON.stringify(scope.roots) },
+    };
+  }
+  return { sql: "1", bindings: {} };
+}
+
+function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
+  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" });
+  return {
+    scoped: `scoped AS (SELECT issue_key, title, status FROM issues WHERE ${sql})`,
+    bindings,
+  };
 }
 
 export type SelectionRead = {
