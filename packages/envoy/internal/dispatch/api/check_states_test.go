@@ -136,25 +136,7 @@ type checkStatesRig struct {
 
 func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 	t.Helper()
-	ci := newCIRecordRig(t)
-	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci})
-	served, trap := newSettlerServer(t, database)
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
-	}
-	setDefaultRepository(t, handler, ciJobProject, ciJobRepository)
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
-	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, callers: callers}
-	r.issue = r.fileIssue(t, "A change in several pull requests")
-	if verification != "" {
-		r.verification = r.upload(t, r.issue, verification)
-	}
-	r.settler = r.newSettler(t, "check states")
-	return r
+	return newCheckStatesRigOf(t, verification, settlerServerOptions{}, nil)
 }
 
 type checkStatesRigOptions struct {
@@ -167,9 +149,28 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	t.Helper()
 	listener := newListenerCIRigOf(t, options.ciVerify)
 	listener.reader = listener.settlerReader()
-	r := newCheckStatesRig(t, verification)
-	served, trap := newSettlerServerWith(t, r.database, settlerServerOptions{ciRecords: listener.reader, currentHeadExpiry: options.currentHeadExpiry})
-	r.served, r.github, r.listener = served, trap, listener
+	return newCheckStatesRigOf(t, verification, settlerServerOptions{ciRecords: listener.reader, currentHeadExpiry: options.currentHeadExpiry}, listener)
+}
+
+func newCheckStatesRigOf(t *testing.T, verification string, settler settlerServerOptions, listener *listenerCIRig) *checkStatesRig {
+	t.Helper()
+	ci := newCIRecordRig(t)
+	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci})
+	served, trap := newSettlerServerWith(t, database, settler)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
+	}
+	setDefaultRepository(t, handler, ciJobProject, ciJobRepository)
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
+	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, listener: listener, callers: callers}
+	r.issue = r.fileIssue(t, "A change in several pull requests")
+	if verification != "" {
+		r.verification = r.upload(t, r.issue, verification)
+	}
 	r.settler = r.newSettler(t, "check states")
 	return r
 }
