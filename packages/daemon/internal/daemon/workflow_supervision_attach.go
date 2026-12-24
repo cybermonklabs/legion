@@ -108,7 +108,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		return record.EngineOwnsIssue(ctx, w.pool, issue)
 	}
 	if finder, ok := supervision.runtime.(runtime.EngineLaunchFinder); ok {
-		supervision.supervisor.findEngineLaunch = func(ctx context.Context, c supervise.Claim) (runtime.Locator, bool, error) {
+		supervision.supervisor.findEngineLaunch = func(ctx context.Context, c supervise.Claim) (runtime.LocatedEngineLaunch, bool, error) {
 			return w.findEngineLaunch(ctx, c, finder)
 		}
 	}

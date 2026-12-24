@@ -28,6 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+type tmuxLaunchSetup struct {
+	prepareEngineWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository) (defaultBranch string, err error)
+}
+
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchToken string, reads tmuxReads, p *plan) error {
 	path, _ := environLookup(o.environment())("PATH")
 	p.paneActs = newPaneActs(reads.pane, p.tools, path)
@@ -114,6 +118,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			}
 			return state
 		}
+		p.tmuxLaunch = &tmuxLaunchSetup{}
 		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 	}
 	if reads.pane != nil && p.gate != nil {
@@ -211,13 +216,14 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 
 func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
+	composer, launch := p.prompts, p.tmuxLaunch
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
-		opts.RuntimeTokenFile, opts.PromptComposer = cfg.DispatchRuntimeTokenFile, p.prompts
-		opts.PrepareEngineWorkspace = p.prepareEngineWorkspace
+		opts.RuntimeTokenFile, opts.PromptComposer = cfg.DispatchRuntimeTokenFile, composer
+		opts.PrepareEngineWorkspace = launch.prepareEngineWorkspace
 		if tokens != nil {
 			opts.OverlayGit, opts.OverlayOrigin = reads.tools["git"], cfg.GitOrigin
 			opts.OverlayReadToken = func(ctx context.Context, repo ghrepo.Repository) (string, error) {

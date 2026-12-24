@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -232,42 +233,47 @@ func engineLaunchMarker(launch runtime.EngineLaunch) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid tmux launch session ID: %w", err)
 	}
-	return fmt.Sprintf(": legion-engine-%x-%s-%s-%d && ", string(launch.Claim), attempt, session, launch.Generation), nil
+	return fmt.Sprintf(": legion-engine-%x-%s-%s-%d ", string(launch.Claim), attempt, session, launch.Generation), nil
 }
 
 // FindEngineLaunch reads the command tmux recorded when it created the pane. Unlike a stamp
 // written after new-window returns, the command survives loss of the launch reply.
-func (r *Runtime) FindEngineLaunch(ctx context.Context, launch runtime.EngineLaunch) (runtime.Locator, bool, error) {
+func (r *Runtime) FindEngineLaunch(ctx context.Context, launch runtime.EngineLaunch) (runtime.LocatedEngineLaunch, bool, error) {
 	marker, err := engineLaunchMarker(launch)
 	if err != nil {
-		return runtime.Locator{}, false, err
+		return runtime.LocatedEngineLaunch{}, false, err
 	}
+	prefix := shell + ` -c "` + marker
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	panes, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
 		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
 	if err != nil {
-		return runtime.Locator{}, false, err
+		return runtime.LocatedEngineLaunch{}, false, err
 	}
 	if panes.exitCode != 0 {
 		if targetAbsent(panes) {
-			return runtime.Locator{}, false, nil
+			return runtime.LocatedEngineLaunch{}, false, nil
 		}
-		return runtime.Locator{}, false, fmt.Errorf("read the panes for engine attempt %s%s", launch.AttemptID, exited(panes))
+		return runtime.LocatedEngineLaunch{}, false, fmt.Errorf("read the panes for engine attempt %s%s", launch.AttemptID, exited(panes))
 	}
-	var found runtime.Locator
+	var found runtime.LocatedEngineLaunch
 	for _, line := range strings.Split(panes.stdout, "\n") {
 		fields := strings.SplitN(line, "\t", 5)
-		if len(fields) != 5 || fields[3] == "1" || !strings.Contains(fields[4], marker) {
+		if len(fields) != 5 || fields[3] == "1" {
+			continue
+		}
+		recorded, matches := strings.CutPrefix(fields[4], prefix)
+		if !matches {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[2])
 		if err != nil || pid <= 0 || !paneID.MatchString(fields[0]) || !windowID.MatchString(fields[1]) {
-			return runtime.Locator{}, false, fmt.Errorf("tmux did not identify the live pane for engine attempt %s", launch.AttemptID)
+			return runtime.LocatedEngineLaunch{}, false, fmt.Errorf("tmux did not identify the live pane for engine attempt %s", launch.AttemptID)
 		}
 		ticks, alive, err := r.startTicks(pid)
 		if err != nil {
-			return runtime.Locator{}, false, err
+			return runtime.LocatedEngineLaunch{}, false, err
 		}
 		if !alive {
 			continue
@@ -275,21 +281,36 @@ func (r *Runtime) FindEngineLaunch(ctx context.Context, launch runtime.EngineLau
 		inc := incarnation{pid: pid, ticks: ticks}
 		verdict, err := r.verifyPane(ctx, fields[0], inc)
 		if err != nil {
-			return runtime.Locator{}, false, err
+			return runtime.LocatedEngineLaunch{}, false, err
 		}
 		switch verdict.reason {
 		case reasonPaneGone, reasonPidMismatch, reasonStatUnreadable, reasonStartMismatch:
 			continue
 		case reasonVerified:
 		default:
-			return runtime.Locator{}, false, fmt.Errorf("tmux pane %s for engine attempt %s is not yet verifiable: %s",
+			return runtime.LocatedEngineLaunch{}, false, fmt.Errorf("tmux pane %s for engine attempt %s is not yet verifiable: %s",
 				fields[0], launch.AttemptID, describeVerdict(fields[0], inc, verdict))
 		}
-		if found.Tmux != nil {
-			return runtime.Locator{}, false, fmt.Errorf("multiple live panes claim engine attempt %s", launch.AttemptID)
+		if found.Locator.Tmux != nil {
+			return runtime.LocatedEngineLaunch{}, false, fmt.Errorf("multiple live panes claim engine attempt %s", launch.AttemptID)
 		}
-		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: launch.Claim, Incarnation: inc.String(),
-			Tmux: &runtime.TmuxLocator{Pane: fields[0], Window: fields[1]}}
+		field, _, ended := strings.Cut(recorded, " && ")
+		name, hasRepository := strings.CutPrefix(field, "repository=")
+		if !ended || !hasRepository || name == "" {
+			return runtime.LocatedEngineLaunch{}, false, fmt.Errorf("the tmux start record for engine attempt %s has no repository identity", launch.AttemptID)
+		}
+		var repository ghrepo.Repository
+		if name != "-" {
+			repository, err = ghrepo.Parse("the tmux start record's repository", name)
+			if err != nil {
+				return runtime.LocatedEngineLaunch{}, false, err
+			}
+		}
+		found = runtime.LocatedEngineLaunch{
+			Locator: runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: launch.Claim, Incarnation: inc.String(),
+				Tmux: &runtime.TmuxLocator{Pane: fields[0], Window: fields[1]}},
+			Repository: repository,
+		}
 	}
-	return found, found.Tmux != nil, nil
+	return found, found.Locator.Tmux != nil, nil
 }

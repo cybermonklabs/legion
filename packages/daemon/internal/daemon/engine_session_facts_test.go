@@ -2,25 +2,43 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
@@ -221,9 +239,9 @@ func (f sessionFactWriter) PostEngineSessionFact(ctx context.Context, issue stri
 	return f(ctx, issue, fact)
 }
 
-type engineLaunchFinder func(context.Context, runtime.EngineLaunch) (runtime.Locator, bool, error)
+type engineLaunchFinder func(context.Context, runtime.EngineLaunch) (runtime.LocatedEngineLaunch, bool, error)
 
-func (f engineLaunchFinder) FindEngineLaunch(ctx context.Context, launch runtime.EngineLaunch) (runtime.Locator, bool, error) {
+func (f engineLaunchFinder) FindEngineLaunch(ctx context.Context, launch runtime.EngineLaunch) (runtime.LocatedEngineLaunch, bool, error) {
 	return f(ctx, launch)
 }
 
@@ -250,14 +268,14 @@ func TestBootAdoptsAnUnreceiptedEngineLaunchBeforeOrphanReaping(t *testing.T) {
 	locator := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "50:10",
 		Tmux: &runtime.TmuxLocator{Pane: "%5", Window: "@4"}}
 	var looked int
-	finder := engineLaunchFinder(func(_ context.Context, launch runtime.EngineLaunch) (runtime.Locator, bool, error) {
+	finder := engineLaunchFinder(func(_ context.Context, launch runtime.EngineLaunch) (runtime.LocatedEngineLaunch, bool, error) {
 		looked++
 		if launch != (runtime.EngineLaunch{Claim: c.Token, Generation: c.Generation, AttemptID: wanted.ID, SessionID: session}) {
 			t.Fatalf("recovery looked for the wrong process: %+v", launch)
 		}
-		return locator, true, nil
+		return runtime.LocatedEngineLaunch{Locator: locator, Repository: ghrepo.MustParse("acme/widgets")}, true, nil
 	})
-	sup.findEngineLaunch = func(ctx context.Context, c supervise.Claim) (runtime.Locator, bool, error) {
+	sup.findEngineLaunch = func(ctx context.Context, c supervise.Claim) (runtime.LocatedEngineLaunch, bool, error) {
 		return w.findEngineLaunch(ctx, c, finder)
 	}
 	claims := []supervise.Claim{c}
@@ -282,6 +300,265 @@ func TestBootAdoptsAnUnreceiptedEngineLaunchBeforeOrphanReaping(t *testing.T) {
 	if len(rt.CallsOf("Spawn")) != 0 || len(rt.CallsOf("Resume")) != 0 {
 		t.Fatal("boot started a second process for an unreceipted engine attempt")
 	}
+}
+
+func TestBootTmuxConstructorUsesTheLateCheckoutProvisioner(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	cfg.DispatchURL, cfg.DispatchRuntimeTokenFile = engineCheckoutHandle(t, "other/tools")
+	cfg.DispatchTokenBroker = true
+	cfg.DispatchTokenFile = cfg.OperatorTokenFile
+	omp := executable(t, t.TempDir(), "omp")
+	client := filepath.Join(t.TempDir(), "tmux")
+	if err := execfile.Write(client, []byte("#!/bin/sh\nprintf 'no server running on /fixture\\n' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := prepare(cfg, quietLogger(), bootEnviron(cfg, overrides{
+		environ: tmuxBootEnviron(cfg.StateDir, "LEGION_TMUX_PATH="+client),
+		getenv: func(name string) string {
+			if name == "LEGION_OMP_PATH" {
+				return omp
+			}
+			return ""
+		},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := errors.New("the late workspace provisioner received the verified checkout")
+	p.tmuxLaunch.prepareEngineWorkspace = func(_ context.Context, issue string, repo ghrepo.Repository) (string, error) {
+		if issue != "TEST-215" || repo.String() != "other/tools" {
+			t.Fatalf("late provisioner got %s %s, want TEST-215 other/tools", issue, repo)
+		}
+		return "", issued
+	}
+	rt, err := p.newRuntime(t.Context(), &stream.Listener{}, p.stream, nil, appauth.RoleApps{}, nil, nil, nil, p.release.held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := checkoutRecoverySpec()
+	if _, err := rt.Spawn(t.Context(), spec); !errors.Is(err, issued) {
+		t.Fatalf("launch through the boot's tmux constructor did not reach the late provisioner: %v", err)
+	}
+}
+
+func TestBootRecoversTheVerifiedCheckoutAfterTmuxLosesItsLaunchReply(t *testing.T) {
+	t.Parallel()
+	for _, checkout := range []string{"other/tools", "issue/widgets"} {
+		t.Run(checkout, func(t *testing.T) {
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			w, _, requested := newEngineRequestFixture(t)
+			sup := w.outbox.supervisor
+			spec := checkoutRecoverySpec()
+			spec.Session.RuntimeHandle = requested.Payload.RuntimeHandle
+			st := openClaimsStore(t, w.pool)
+			sup.store, sup.deps.Store = st, st
+			c := supervise.Claim{Token: spec.Claim, Issue: spec.Issue, Tree: spec.Tree, Project: spec.Project,
+				Role: spec.Role, Generation: spec.Generation, State: supervise.StateLaunching, Session: spec.Session.SessionID}
+			if err := st.PutClaim(ctx, supervise.StoredClaim(c)); err != nil {
+				t.Fatal(err)
+			}
+			wanted := record.SessionAttempt{ID: spec.Session.AttemptID, Issue: c.Issue, Revision: 10,
+				RunEpoch: spec.Session.RunEpoch, ModeEpoch: spec.Session.ModeEpoch, Role: string(c.Role), RequestID: spec.Session.RequestID,
+				RuntimeHandle: spec.Session.RuntimeHandle, Claim: string(c.Token), IntentAt: w.clockNow()}
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, _, err := record.WantSessionAttempt(ctx, tx, wanted); err != nil {
+					return err
+				}
+				_, _, err := record.StartSessionAttempt(ctx, tx, wanted.ID, c.Generation, c.Session)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			stateDir := t.TempDir()
+			target := ghrepo.MustParse(checkout)
+			located, err := workspace.Location(stateDir, target, spec.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(located.Dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			composer, err := prompts.New(stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, access := engineCheckoutHandle(t, checkout)
+			bin, recorded := tmuxWithLostCheckoutReply(t)
+			opts := tmux.Options{
+				Project: spec.Project, StateDir: stateDir, StreamAddress: "unix:///fixture", DaemonURL: "http://127.0.0.1:1",
+				EnvoyURL: "http://127.0.0.1:2", Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, "omp")},
+				StopGrace: time.Second, ProbeInterval: time.Second, Conns: fake.NewConns(), TmuxPath: bin,
+				DispatchURL: base, DispatchTokenFile: "/unused-pane-token", RuntimeTokenFile: access, PromptComposer: composer,
+				PrepareEngineWorkspace: func(_ context.Context, issue string, repo ghrepo.Repository) (string, error) {
+					if issue != spec.Issue || repo != target {
+						t.Fatalf("prepare workspace for %s %s, want %s %s", issue, repo, spec.Issue, target)
+					}
+					return "main", nil
+				},
+			}
+			rt, err := tmux.New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loc, err := rt.Spawn(ctx, spec)
+			if err == nil || !strings.Contains(err.Error(), "new-window reply lost") || loc.Tmux != nil {
+				t.Fatalf("launch = %+v, %v, want a lost reply with no locator", loc, err)
+			}
+			command, err := os.ReadFile(recorded)
+			if err != nil || !strings.Contains(string(command), located.Dir) {
+				t.Fatalf("the lost reply did not follow a pane launch in %s: %v", located.Dir, err)
+			}
+			if err := os.Remove(access); err != nil {
+				t.Fatal(err)
+			}
+			restarted, err := tmux.New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sup.deps.Runtime = restarted
+			sup.findEngineLaunch = func(ctx context.Context, c supervise.Claim) (runtime.LocatedEngineLaunch, bool, error) {
+				return w.findEngineLaunch(ctx, c, restarted)
+			}
+			claims, err := st.LiveClaims(ctx, c.Project)
+			if err != nil || len(claims) != 1 || claims[0].Locator != nil {
+				t.Fatalf("before boot the claim still needs its launch receipt: %+v, %v", claims, err)
+			}
+			if checkout == "other/tools" {
+				reservation, rest, ok := strings.Cut(string(command), " repository=other/tools && ")
+				if !ok {
+					t.Fatal("the live pane's start command has no checkout identity to remove or corrupt")
+				}
+				for _, bad := range []struct{ name, field string }{
+					{"missing repository", ""},
+					{"incorrect repository", " repository=other/tools/unexpected"},
+				} {
+					t.Run(bad.name, func(t *testing.T) {
+						if err := os.WriteFile(recorded, []byte(reservation+bad.field+" && "+rest), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := sup.restore(ctx, claims); err == nil || !strings.Contains(err.Error(), "repository") {
+							t.Fatalf("boot accepted a pane without an authenticated repository: %v", err)
+						}
+						got, found, err := st.ReadClaim(ctx, c.Token)
+						if err != nil || !found || got.Locator != nil || got.WorkingRepository != nil {
+							t.Fatalf("boot recorded an unverifiable pane for credential refresh: %+v, found %t, err %v", got, found, err)
+						}
+					})
+				}
+				if err := os.WriteFile(recorded, command, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unfinished, err := sup.restore(ctx, claims)
+			if err != nil || len(unfinished) != 0 {
+				t.Fatalf("the original pane was not recovered: unfinished %v, err %v", unfinished, err)
+			}
+			if err := restarted.ReconcileOrphans(ctx, []runtime.Known{{Claim: c.Token, Locator: claims[0].Locator}}, 0); err != nil {
+				t.Fatal(err)
+			}
+			persisted, found, err := st.ReadClaim(ctx, c.Token)
+			if err != nil || !found || persisted.Locator == nil || persisted.Locator.Tmux.Pane != "%5" ||
+				persisted.Generation != c.Generation || persisted.State != supervise.StateLaunching {
+				t.Fatalf("boot did not persist the original pane and generation: %+v, found %t, err %v", persisted, found, err)
+			}
+			repository := claimRepository(st.ReadClaim, func(context.Context, string) (ghrepo.Repository, string, error) {
+				return spec.Repository, "main", nil
+			})
+			got, err := repository(ctx, c.Token)
+			if got != target || err != nil {
+				t.Errorf("credential refresh selected %s, %v; want the verified checkout %s", got, err, target)
+			}
+			if persisted.WorkingRepository == nil || *persisted.WorkingRepository != target {
+				t.Errorf("the durable launch receipt has repository %v; want %s", persisted.WorkingRepository, target)
+			}
+		})
+	}
+}
+
+func checkoutRecoverySpec() runtime.SpawnSpec {
+	return runtime.SpawnSpec{Claim: "legion-test-test-215-implementer", Project: "test", Tree: "TEST-215",
+		Issue: "TEST-215", Role: claim.RoleImplementer, Generation: 4, BootToken: "boot-fixture-token",
+		Repository: ghrepo.MustParse("issue/widgets"), DefaultBranch: "main",
+		Session: runtime.SessionStart{Issue: "TEST-215", Role: "implementer", Mode: "a2", RunEpoch: 2, ModeEpoch: 1,
+			RequestID: "00000000-0000-4000-8000-000000000001", RuntimeHandle: "rh_00000000-0000-4000-8000-000000000009",
+			AttemptID: "00000000-0000-4000-8000-000000000003", SessionID: "00000000-0000-4000-8000-000000000014"},
+	}
+}
+
+func engineCheckoutHandle(t *testing.T, checkout string) (string, string) {
+	t.Helper()
+	start := checkoutRecoverySpec().Session
+	const token = "runtime-fixture-token"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/runtime-handles/"+start.RuntimeHandle ||
+			r.Header.Get("Authorization") != "DPoP "+token || r.Header.Get("DPoP") == "" {
+			t.Error("the runtime did not authenticate its own handle read")
+			http.Error(w, "unverified handle request", http.StatusForbidden)
+			return
+		}
+		fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":%q,"request_id":%q,"role":%q,"state":"open","run_epoch":2,"mode_epoch":1,"brief":"Work on the verified repository.","checkout":{"repo":%q,"ref":"main"}}`,
+			start.RuntimeHandle, start.Issue, start.RequestID, start.Role, checkout)
+	}))
+	t.Cleanup(server.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]string{"access_token": token, "dpop_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "runtime-token")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return server.URL, path
+}
+
+func tmuxWithLostCheckoutReply(t *testing.T) (client, recorded string) {
+	t.Helper()
+	agent := exec.Command("/bin/sh", "-c", "while :; do read -r line || exit; done", "omp")
+	input, err := agent.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = input.Close()
+		_ = agent.Wait()
+	})
+	dir := t.TempDir()
+	client, recorded = filepath.Join(dir, "tmux"), filepath.Join(dir, "pane-start-command")
+	script := fmt.Sprintf(`#!/bin/sh
+while [ "$1" = "-L" ] || [ "$1" = "-u" ]; do
+  if [ "$1" = "-L" ]; then shift; fi
+  shift
+done
+case "$1:$2" in
+  has-session:*) ;;
+  new-window:*) for arg do command="$arg"; done
+    printf '%%s' "$command" > %s
+    echo 'new-window reply lost' >&2; exit 73 ;;
+  list-panes:-a) case "$4" in
+    *pane_pid*) printf '%%s\t%%s\t%%d\t0\t/bin/sh -c "%%s"\n' '%%5' '@4' %d "$(cat %s)" ;;
+    *) printf '%%s\t%%s\t%%s\t%%s\t0\n' '%%5' '@4' 'legion-test' "$(cat %s)" ;;
+  esac ;;
+  list-panes:-t) printf '%%s %%d\n' '%%5' %d ;;
+  list-windows:-t) printf '%%s\t%%s\t0\n' '@4' 'legion-test' ;;
+  *) printf 'unexpected tmux call: %%s\n' "$*" >&2; exit 74 ;;
+esac
+`, shellprefix.Word(recorded), agent.Process.Pid, shellprefix.Word(recorded), shellprefix.Word(recorded), agent.Process.Pid)
+	if err := execfile.Write(client, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return client, recorded
 }
 
 func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {

@@ -503,10 +503,15 @@ type EngineLaunch struct {
 	AttemptID, SessionID string
 }
 
+type LocatedEngineLaunch struct {
+	Locator    Locator
+	Repository ghrepo.Repository
+}
+
 // EngineLaunchFinder reports whether a live process already belongs to this launch.
 // An unreadable process listing is an error, not proof that the launch never happened.
 type EngineLaunchFinder interface {
-	FindEngineLaunch(context.Context, EngineLaunch) (Locator, bool, error)
+	FindEngineLaunch(context.Context, EngineLaunch) (LocatedEngineLaunch, bool, error)
 }
 
 type Known struct {

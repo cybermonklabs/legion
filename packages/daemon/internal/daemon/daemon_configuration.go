@@ -122,7 +122,7 @@ type overrides struct {
 }
 
 type plan struct {
-	prepareEngineWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository) (defaultBranch string, err error)
+	tmuxLaunch *tmuxLaunchSetup
 
 	identityAs              func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)

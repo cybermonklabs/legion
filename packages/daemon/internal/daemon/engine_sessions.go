@@ -27,10 +27,10 @@ func (w *workflowRuntime) attachEngineSessionHooks(deps *supervise.Deps) {
 	deps.RecordClaimEnd = w.recordClaimEnd
 }
 
-func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Claim, finder runtime.EngineLaunchFinder) (runtime.Locator, bool, error) {
+func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Claim, finder runtime.EngineLaunchFinder) (runtime.LocatedEngineLaunch, bool, error) {
 	var launch runtime.EngineLaunch
 	if c.Issue == "" || c.Role == claim.RoleController {
-		return runtime.Locator{}, false, nil
+		return runtime.LocatedEngineLaunch{}, false, nil
 	}
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		attempt, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -48,7 +48,7 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 		return nil
 	})
 	if err != nil || launch.AttemptID == "" {
-		return runtime.Locator{}, false, err
+		return runtime.LocatedEngineLaunch{}, false, err
 	}
 	return finder.FindEngineLaunch(ctx, launch)
 }
