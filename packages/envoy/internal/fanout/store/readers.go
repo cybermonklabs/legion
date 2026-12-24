@@ -76,6 +76,10 @@ const readerBatch = 256
 // identity and last sequence at the leader again, on its owner's clock.
 const bucketCheckEvery = time.Minute
 
+// markerReasonHeader is the header of the marker nats-server stores in a write's place once the
+// write ages out of a stream with subject-delete markers (server/stream.go, JSMarkerReason).
+const markerReasonHeader = "Nats-Marker-Reason"
+
 // holds reports whether status, a read of a bucket's stream at its leader, holds position: the
 // position's identity, with a last sequence at or past the position's sequence.
 func holds(status bus.StreamStatus, position ReaderPosition) bool {
@@ -100,6 +104,9 @@ type reader struct {
 	// identity is the bucket stream's identity and from the sequence the last reset named.
 	identity string
 	from     uint64
+	// maxAge is the bucket stream's max age as the activation's read at its leader answered it,
+	// whether or not that read held the recorded position, 0 for no age limit.
+	maxAge time.Duration
 	// at is the last stream sequence the reader took, from-1 before any, and delivered the consumer
 	// sequence of the last delivery it took since its last reset; again is whether the durable is
 	// to be reset before the next pull, checkAt when the stream is read again at the latest, and
@@ -119,8 +126,9 @@ type reader struct {
 	once sync.Once
 }
 
-// readMessage is one value a reader took: its key, its body, whether it deletes or purges its key,
-// and its stream sequence and stored time.
+// readMessage is one value a reader took: its key, its body, whether it removes its key (a delete
+// or purge marker, or a subject-delete marker, which carries markerReasonHeader and no
+// kvOperationHeader), and its stream sequence and stored time.
 type readMessage struct {
 	key      string
 	data     []byte
@@ -165,7 +173,7 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 	}
 	r := &reader{
 		owner: o, bucket: bucket, stream: stream, durable: durable, consumer: consumer, take: take,
-		start: start, restarted: restarted, identity: status.ID, from: from, at: from - 1,
+		start: start, restarted: restarted, identity: status.ID, from: from, at: from - 1, maxAge: status.MaxAge,
 		checkAt: o.clock.Now().Add(bucketCheckEvery), stop: make(chan struct{}),
 	}
 	if err := r.reset(ctx, from); err != nil {
@@ -351,7 +359,7 @@ func (r *reader) deliver(msg jetstream.Msg) bool {
 	r.take(readMessage{
 		key:      strings.TrimPrefix(msg.Subject(), "$KV."+r.bucket+"."),
 		data:     msg.Data(),
-		removes:  msg.Headers().Get(kvOperationHeader) != "",
+		removes:  msg.Headers().Get(kvOperationHeader) != "" || msg.Headers().Get(markerReasonHeader) != "",
 		seq:      meta.Sequence.Stream,
 		storedAt: meta.Timestamp,
 	})
@@ -361,25 +369,29 @@ func (r *reader) deliver(msg jetstream.Msg) bool {
 // end stops the reader.
 func (r *reader) end() { r.once.Do(func() { close(r.stop) }) }
 
-// Presence is one presence record a presence reader read: its session and the time the bucket
-// stored it, which the protocol core weighs absence by.
+// Presence is one entry of envoy_presence a presence reader read of a session of its partition:
+// its key, <sid>.<instance>, its stream sequence (Rev), the time the bucket stored it, which the
+// protocol core weighs absence and presence lapses by, and whether it removes its key (Removed: a
+// delete or purge marker, or the subject-delete marker the server stores when a write ages out).
 type Presence struct {
-	Session string
+	Key     string
+	Rev     uint64
 	At      time.Time
+	Removed bool
 }
 
-// PresenceReader is an owner's reader of envoy_presence: each presence of a session of the owner's
-// partition from its reset point on. A record whose body is no presence of its key's session is
-// passed over. Each check of absence (CheckAbsence) reads the stream's last sequence at its leader
-// once and weighs absence only once the reader has taken a delivery at or past it. Nothing the
-// durable's own server reports, such as its pending count, takes the place of that read: a pull
-// durable can sit on a follower minutes behind the stream's leader, whose pending count is then
-// 0 with the leader's newest presences undelivered. Nor is the last sequence read again as
-// deliveries come: under steady presence writes a sequence read after each delivery stays ahead of
-// a lagging durable, and the check would never end. While a check waits, the reader resets its
-// durable past the last presence it took after each pull of one delivery that ends with none
-// (reader.run), so a delivery lost on its way, which the durable never sends again, holds the check
-// up only until the pull after that reset.
+// PresenceReader is an owner's reader of envoy_presence: each entry of a session of the owner's
+// partition from its reset point on. A write whose body is no presence of its key's session is
+// passed over; a marker is an entry that removes its key. Each check of absence (CheckAbsence)
+// reads the stream's last sequence at its leader once and weighs absence only once the reader has
+// taken a delivery at or past it. Nothing the durable's own server reports, such as its pending
+// count, takes the place of that read: a pull durable can sit on a follower minutes behind the
+// stream's leader, whose pending count is then 0 with the leader's newest presences undelivered.
+// Nor is the last sequence read again as deliveries come: under steady presence writes a sequence
+// read after each delivery stays ahead of a lagging durable, and the check would never end. While a
+// check waits, the reader resets its durable past the last presence it took after each pull of one
+// delivery that ends with none (reader.run), so a delivery lost on its way, which the durable never
+// sends again, holds the check up only until the pull after that reset.
 type PresenceReader struct {
 	r          *reader
 	partitions uint32
@@ -463,8 +475,8 @@ func (p *PresenceReader) checkWaits() bool {
 
 // restart takes the reader's reset to from under identity, after a restore seen while the owner
 // runs: a check of absence waiting for a sequence of the stream before it ends without weighing
-// anything. The presences read before it stay to be applied: the core keeps each session's later
-// time (protocol.Partition.Presence).
+// anything. The entries read before it stay to be applied: the core keeps each session's later
+// time (protocol.Partition.Presence) and newest put.
 func (p *PresenceReader) restart(identity string, from uint64, _ bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -476,20 +488,21 @@ func (p *PresenceReader) restart(identity string, from uint64, _ bool) {
 	}
 }
 
-// take keeps m where it is a presence of a session of the reader's partition, and ends the wait
-// of a check whose last sequence m reaches.
+// take keeps m where it is an entry of a session of the reader's partition, a marker as an entry
+// that removes its key, and ends the wait of a check whose last sequence m reaches.
 func (p *PresenceReader) take(m readMessage) {
 	owner := p.r.owner
 	var presence *Presence
-	if sid, _, ok := strings.Cut(m.key, "."); ok && !m.removes && native.FanoutPartition(sid, p.partitions) == owner.cfg.Partition {
-		decoded, err := native.DecodePresence(m.data)
-		switch {
-		case err != nil:
+	if sid, _, ok := strings.Cut(m.key, "."); ok && native.FanoutPartition(sid, p.partitions) == owner.cfg.Partition {
+		entry := Presence{Key: m.key, Rev: m.seq, At: m.storedAt, Removed: m.removes}
+		if m.removes {
+			presence = &entry
+		} else if decoded, err := native.DecodePresence(m.data); err != nil {
 			owner.log.Warn("the presence reader passed over a value that is no presence", "key", m.key, "seq", m.seq, "error", err)
-		case decoded.SessionID != sid:
+		} else if decoded.SessionID != sid {
 			owner.log.Warn("the presence reader passed over a presence of another session than its key's", "key", m.key, "seq", m.seq, "session", decoded.SessionID)
-		default:
-			presence = &Presence{Session: sid, At: m.storedAt}
+		} else {
+			presence = &entry
 		}
 	}
 	p.mu.Lock()
@@ -507,8 +520,12 @@ func (p *PresenceReader) take(m readMessage) {
 // Stop stops the reader; the owner's stop stops it too.
 func (p *PresenceReader) Stop() { p.r.end() }
 
-// Apply applies to core each presence the reader read since the last Apply, in the order read
-// (protocol.Partition.Presence), and moves the reader's applied position (Applied) to the last
+// MaxAge is envoy_presence's max age as the reader's activation read it at the stream's leader, 0
+// for no age limit.
+func (p *PresenceReader) MaxAge() time.Duration { return p.r.maxAge }
+
+// Apply hands core each entry the reader read since the last Apply, in the order read
+// (protocol.Partition.PresenceEntry), and moves the reader's applied position (Applied) to the last
 // sequence it took, under the identity it reads.
 func (p *PresenceReader) Apply(core *protocol.Partition) {
 	p.mu.Lock()
@@ -516,7 +533,7 @@ func (p *PresenceReader) Apply(core *protocol.Partition) {
 	p.read = nil
 	p.mu.Unlock()
 	for _, presence := range read {
-		core.Presence(presence.Session, presence.At)
+		core.PresenceEntry(protocol.PresenceEntry{Key: presence.Key, Rev: presence.Rev, At: presence.At, Removed: presence.Removed})
 	}
 	p.applied = applied
 }

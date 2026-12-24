@@ -431,6 +431,8 @@ export function envoyNativeFamilies(): string[] {
     ENVOY_CATCHUP_VISIBILITY_SUBJECT,
     ENVOY_CATCHUP_WITNESS_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
+    `${ENVOY_MARK_OWNER_PREFIX}>`,
+    `${ENVOY_OWNER_WAKE_PREFIX}>`,
   ];
 }
 

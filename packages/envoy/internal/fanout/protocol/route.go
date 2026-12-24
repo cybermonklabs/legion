@@ -33,6 +33,8 @@ func (p *Partition) step(src Source) (Result, error) {
 	switch cls.Class {
 	case ClassContextRecord:
 		return p.applyContext(src, cls, result)
+	case ClassMark:
+		return p.mark(src, cls, result), nil
 	case ClassGitHub, ClassMergeState:
 		return p.github(src, cls, result)
 	case ClassAuthorityChange:
@@ -289,7 +291,7 @@ func wakeProjects(project string, st ContextState) []string {
 // copies are the writes recipients owe for src, in recipient order: each copy with its session's
 // contexts the source is copied to, then markers, the source's other mailbox writes, then one wake
 // of each session that has had no presence for WakeAfter, on the lanes of the projects its copies
-// carry.
+// carry, then one copy wake of each marked session a copy goes to, on its owner's lane.
 func (p *Partition) copies(src Source, recipients []recipient, markers []Write) ([]Write, error) {
 	if len(recipients) == 0 {
 		return markers, nil
@@ -323,7 +325,7 @@ func (p *Partition) copies(src Source, recipients []recipient, markers []Write) 
 	for _, sid := range woken {
 		writes = append(writes, Write{Kind: WriteWake, Session: sid, Source: src.Position(), Projects: slices.Compact(slices.Sorted(slices.Values(wakes[sid])))})
 	}
-	return writes, nil
+	return append(writes, p.copyWakes(writes, func(Write) Source { return src }, src.StoredAt)...), nil
 }
 
 // absent reports whether session sid has had no presence for WakeAfter at src's stored time.

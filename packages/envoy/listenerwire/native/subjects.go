@@ -322,6 +322,8 @@ func Families() []string {
 		CatchupVisibilitySubject,
 		CatchupWitnessSubject,
 		RetirePrefix + ">",
+		MarkOwnerPrefix + ">",
+		OwnerWakePrefix + ">",
 	}
 }
 
