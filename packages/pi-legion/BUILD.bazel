@@ -369,7 +369,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _PLUGIN_SOURCES + _COMPILED + glob([
@@ -480,11 +481,6 @@ with_tools_test(
 all_files()
 
 workspace_sources(name = "tree")
-
-workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
 
 exports_files(
     ["ARCHITECTURE.md"],
