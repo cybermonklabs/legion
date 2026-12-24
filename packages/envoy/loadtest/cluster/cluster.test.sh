@@ -78,6 +78,7 @@ readonly -a cluster_test_parts_run=(
   replay-mix-window-pods
   disturbed-pods
   apply-render-refusals
+  apply-render-refusal-fleet
   render
   ci-lane
   ci-lane-backfill-pod
@@ -6420,7 +6421,7 @@ pass "replay-mix records, after the window's end listing and before Dispatch is 
 
 part_apply_render_refusals() {
 
-local mark sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+local mark
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 local refuse_one='eval "$(declare -f valid | sed "1s/^valid /valid_real /")"; valid() { [ "$1:$2" != "$CLUSTER_TEST_REFUSE" ] || return 1; valid_real "$@"; }'
 
@@ -6447,6 +6448,14 @@ CLUSTER_TEST_REFUSE=pod:dispatch-rank run_cluster_override "$refuse_one" copy --
   fail "copy's stop does not name the render refusal of dispatch-rank: $(cat "$tmp/out")"
 ! grep -qF 'copy: applying dispatch-rank (the ranking Dispatch) failed' "$tmp/out" || fail "copy reported the render refusal of dispatch-rank as an apply failure"
 [ ! -s "$fake/applied.yaml" ] || fail "copy applied something from a dispatch-rank render it refused: $(grep -E '^  name:' "$fake/applied.yaml")"
+pass "a render refusal of a manifest apply_manifest applies or of the ranking Dispatch stops the run naming the render, with nothing of it applied and no kubectl failure reported"
+}
+
+part_apply_render_refusal_fleet() {
+
+local mark sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+local refuse_one='eval "$(declare -f valid | sed "1s/^valid /valid_real /")"; valid() { [ "$1:$2" != "$CLUSTER_TEST_REFUSE" ] || return 1; valid_real "$@"; }'
 
 replay_mix_setup "$tmp/root-apply-render-refusal-fleet"
 CLUSTER_TEST_REFUSE=pod:dispatch-aaaaaaaaaaaa run_cluster_override "$refuse_one" replay-mix --namespace "$ns" rf --mix "$replay_mix_file" \
@@ -6459,7 +6468,7 @@ CLUSTER_TEST_REFUSE=pod:dispatch-aaaaaaaaaaaa run_cluster_override "$refuse_one"
 ! grep -q '^  name: dispatch-aaaaaaaaaaaa$' "$fake/applied.yaml" || fail "replay-mix applied the fleet build from a render it refused"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused fleet render exited $RC: $(cat "$tmp/out")"
-pass "a render refusal of a manifest apply_manifest applies, of the ranking Dispatch or of a --fleet build stops the run naming the render, with nothing of it applied and no kubectl failure reported"
+pass "a render refusal of a --fleet build stops the run naming the render, with nothing of it applied and no kubectl failure reported"
 }
 
 part_hub_store() {
@@ -6554,8 +6563,8 @@ mkdir -p "$hub_df"
   hub_store_watch "$readings" &
   watch=$!
   # shellcheck disable=SC2329 # wait_for calls it by name
-  hub_stopped() { [ -s "$hub_dir/$HUB_STORE_STOP" ] && ! kill -0 "$stopped" 2>/dev/null; }
-  wait_for "the store watch to stop the run once nats-1's claim passed 80%" hub_stopped
+  hub_stopped() { [ -s "$hub_dir/$HUB_STORE_STOP" ] && ! kill -0 "$stopped" 2>/dev/null && (($(sort -u "$fake/runner-stops" 2>/dev/null | wc -l) >= 2)); }
+  wait_for "the store watch to stop the run once nats-1's claim passed 80%, and each runner job still running with it" hub_stopped
   rc=0
   wait "$stopped" || rc=$?
   ((rc == 143)) || fail "the command the store watch stopped exited $rc, not 143"

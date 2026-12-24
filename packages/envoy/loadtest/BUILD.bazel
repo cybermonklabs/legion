@@ -1426,7 +1426,7 @@ tool_harness_test(
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts=run",
-    shard_count = 34,
+    shard_count = 35,
     tags = ["x86_64"],
     tools = [
         "helm",
