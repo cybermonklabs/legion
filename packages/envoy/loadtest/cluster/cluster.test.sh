@@ -672,6 +672,7 @@ case $verb in
       jq '{items: [{metadata, spec: (.spec + {nodeName: "node-4"}),
         status: {phase: "Running", containerStatuses: [{name: "envoy-dispatch", restartCount: 0, lastState: {}}]}}]}' <<<"$input" >"$FAKE_DIR/pods.role.ci-backfill.json"
       printf 'create %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/ci-backfill-pod.log"
+    else
       # Every other create is the runner Job's (apply_manifest runner.yaml create -f -), kept as an
       # apply's render is kept in applied.yaml.
       printf '%s\n---\n' "$input" >>"$FAKE_DIR/created.yaml"

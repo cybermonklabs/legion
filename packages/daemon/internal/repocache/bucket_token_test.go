@@ -14,8 +14,6 @@ import (
 // The probe here runs with no GCE_METADATA_HOST and a context already ended, so it answers false
 // wherever the test runs, and the bucket then opens and lists through the metadata server that
 // GCE_METADATA_HOST names from then on.
-//
-//nolint:paralleltest // it sets GCE_METADATA_HOST for the whole process (t.Setenv).
 func TestABucketTakesTokensAfterTheProcesssFirstMetadataProbeFoundNone(t *testing.T) {
 	t.Setenv("GCE_METADATA_HOST", "")
 	probe, cancel := context.WithCancel(context.Background())
