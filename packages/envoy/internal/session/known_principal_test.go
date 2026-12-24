@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -68,13 +67,6 @@ func TestRegistrationRechecksBeforeClearingAnotherPrincipal(t *testing.T) {
 		}
 	})
 }
-
-func openKnownHeld(t *testing.T, now func() time.Time) *KnownSessions {
-	t.Helper()
-	conn := bustest.Fixture(bustest.HeldClient(t, testnats.URL(t)).Connection())
-	return openKnownOn(t, conn, now, WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
-}
-
 func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	const (
@@ -83,7 +75,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 		service   = "example-fleet"
 	)
 	clock := &knownClock{at: time.Now()}
-	known := openKnownHeld(t, clock.Now)
+	known := openKnown(t, clock.Now)
 	ctx := context.Background()
 	requirePrincipal := func(t *testing.T, after, want string) {
 		t.Helper()
@@ -168,7 +160,7 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		service = "example-fleet"
 	)
 	clock := time.Now()
-	known := openKnownHeld(t, func() time.Time { return clock })
+	known := openKnown(t, func() time.Time { return clock })
 	ctx := context.Background()
 	read := func(t *testing.T, sessionID string) (KnownSession, bool) {
 		t.Helper()

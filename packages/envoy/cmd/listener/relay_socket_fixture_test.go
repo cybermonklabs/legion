@@ -19,9 +19,12 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -43,7 +46,7 @@ type relaySocketRig struct {
 	server   *httptest.Server
 	dispatch *relayTestDispatch
 	logs     *cmdtest.LockedBuffer
-	proxy *testnats.Proxy
+	proxy    *testnats.Proxy
 }
 
 type relaySocketRigOption func(*relaySocketRigConfig)
@@ -54,12 +57,14 @@ type relaySocketRigConfig struct {
 	checkEvery                time.Duration
 	maxSockets                int
 	pendingMsgs, pendingBytes int
-	budget, callerBudget int64
-	closeGrace time.Duration
-	writeWait time.Duration
-	held *heldWrites
-	connectOptions []bus.ConnectOption
-	now            func() time.Time
+	budget, callerBudget      int64
+	closeGrace                time.Duration
+	writeWait                 time.Duration
+	held                      *heldWrites
+	newExpiryTimer            func(time.Duration) clock.Timer
+	connectOptions            []bus.ConnectOption
+	now                       func() time.Time
+	clock                     *clocktest.Fake
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -76,6 +81,10 @@ func withCheckEvery(every time.Duration) relaySocketRigOption {
 
 func withSocketNow(now func() time.Time) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.now = now }
+}
+
+func withSocketClock(clock *clocktest.Fake) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.clock = clock }
 }
 
 func withMaxSockets(n int) relaySocketRigOption {
@@ -104,6 +113,10 @@ func withWriteWait(wait time.Duration) relaySocketRigOption {
 
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
+}
+
+func withExpiryTimer(newTimer func(time.Duration) clock.Timer) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.newExpiryTimer = newTimer }
 }
 
 func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySocketRig {
@@ -144,7 +157,11 @@ func newRelaySocketReplica(t *testing.T, url string, sessions *session.SessionRe
 	t.Cleanup(client.Close)
 
 	dispatch := newRelayTestDispatch(t)
-	tokens := agenttoken.New(agenttoken.Options{DispatchURL: dispatch.server.URL, HTTPClient: dispatch.server.Client()})
+	admission := agenttoken.Options{DispatchURL: dispatch.server.URL, HTTPClient: dispatch.server.Client()}
+	if config.clock != nil {
+		admission.Clock = config.clock
+	}
+	tokens := agenttoken.New(admission)
 
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
@@ -170,11 +187,17 @@ func newRelaySocketReplica(t *testing.T, url string, sessions *session.SessionRe
 	if config.closeGrace > 0 {
 		sockets.closeGrace = config.closeGrace
 	}
+	if config.newExpiryTimer != nil {
+		sockets.newExpiryTimer = config.newExpiryTimer
+	}
 	if config.writeWait > 0 {
 		sockets.writeWait = config.writeWait
 	}
 	if config.now != nil {
 		sockets.now = config.now
+	}
+	if config.clock != nil {
+		sockets.now, sockets.newExpiryTimer = config.clock.Now, config.clock.NewTimer
 	}
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
@@ -360,6 +383,23 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 		}
 	}()
 	return client
+}
+
+func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
+	t.Helper()
+	if frame.Op != "msg" {
+		t.Fatalf("the socket sent %s, want a msg", frame.raw)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame.data(t), &item); err != nil {
+		t.Fatalf("the frame %s carries no envelope: %v", frame.raw, err)
+	}
+	return item
+}
+
+func answer(client *relaySocketClient, frame relayFrameRead) {
+	client.pub(frame.Reply, bus.RelayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 }
 
 func (c *relaySocketClient) send(frame map[string]any) {

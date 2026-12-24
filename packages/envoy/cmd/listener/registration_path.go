@@ -4,9 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -18,8 +19,8 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 		return
 	}
 	d.consumers.registrationWatch.Do(func() {
-		d.sessions.OnChange(func(sessionID string) {
-			d.observeRegistrationEntry(machineID, sessionID)
+		d.sessions.OnChange(func(change session.Change) {
+			d.observeRegistrationEntry(machineID, change.SessionID)
 		})
 	})
 }
@@ -38,7 +39,7 @@ func (m *sessionDelivery) bindingHeld() bool {
 	return ok && relay.owned.Load()
 }
 
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissionToken string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissionToken string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -90,13 +91,22 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissi
 	if binding == nil && (registered.entry.Edge != nil || entry.Edge != nil) {
 		return registeredSession{}, nil, nil
 	}
-	if binding != nil {
-		if !registered.entry.BoundTo(binding.Token()) || !entry.BoundTo(binding.Token()) ||
-			binding.CheckedAt() < entry.Edge.CheckedAt() {
-			return registeredSession{}, nil, nil
-		}
+	if binding != nil && (!registered.entry.BoundTo(binding.Token()) || !entry.BoundTo(binding.Token()) ||
+		binding.CheckedAt() < entry.Edge.CheckedAt()) {
+		return registeredSession{}, nil, nil
 	}
-	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, registered.entry, binding)
+	registered.delivery.floor = relayConsumerFloor{}
+	retained := registered.entry
+	retained.ToldResumeGap = entry.ToldResumeGap
+	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)
+	if registered.delivery.toldResume != nil {
+		answer := *registered.delivery.answer
+		gap := true
+		answer.Gap = &gap
+		registered.delivery.answer = &answer
+		notice.found()
+	}
+	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained, binding)
 	entry.AdmissionToken = admissionToken
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
@@ -105,8 +115,10 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissi
 		if err != nil {
 			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
+		notice.withdrawn()
 		return registeredSession{}, nil, nil
 	}
+	notice.recordedOver(registered.delivery.toldResume, retained.ToldResumeGap, written)
 	registered.registeredAt = registeredAt
 	m.registrations.written(body.SessionID, generation, written)
 	return registered, nil, nil
@@ -119,6 +131,20 @@ func (k *keptRegistration) resumesAnotherStream(body listenerwire.SubscribeReque
 	}
 	answer := k.registered.delivery.answer
 	return answer == nil || resume.StreamID != answer.StreamID
+}
+
+func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept *keptRegistration, told *session.ToldResumePoint) *session.ToldResumePoint {
+	resume := subscribeDelivery(body).Resume
+	answer := kept.registered.delivery.answer
+	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID || *resume.Seq == math.MaxUint64 {
+		return nil
+	}
+	held := m.heldStream.Load()
+	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
+	if held == nil || held.streamID != point.StreamID || point.Seq+1 >= held.firstSeq || (told != nil && *told == point) {
+		return nil
+	}
+	return &point
 }
 
 func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, plan store.InterestPlan) map[string]struct{} {

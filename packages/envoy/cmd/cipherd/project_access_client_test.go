@@ -184,7 +184,6 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 }
 
-
 func TestEndUnrecordedSignInsFollowsProjectAccess(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

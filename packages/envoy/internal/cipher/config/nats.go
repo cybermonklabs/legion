@@ -120,7 +120,6 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	return nil
 }
 
-
 func hubURLRefusal(entry string) string {
 	if !strings.Contains(entry, "://") {
 		entry = "nats://" + entry

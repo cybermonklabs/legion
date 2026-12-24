@@ -200,23 +200,6 @@ func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope 
 	return item
 }
 
-func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
-	t.Helper()
-	if frame.Op != "msg" {
-		t.Fatalf("the socket sent %s, want a msg", frame.raw)
-	}
-	var item contracts.Envelope
-	if err := json.Unmarshal(frame.data(t), &item); err != nil {
-		t.Fatalf("the frame %s carries no envelope: %v", frame.raw, err)
-	}
-	return item
-}
-
-func answer(client *relaySocketClient, frame relayFrameRead) {
-	client.pub(frame.Reply, relayReplyReceived)
-	client.pub(frame.Reply, relayReplyDone)
-}
-
 func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration, code int, reason, what string) time.Time {
 	t.Helper()
 	deadline := time.After(within)
@@ -295,7 +278,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	answer(peerClient, frame)
 	client.none(time.Second, "a frame on the other session's backend subject")
 
-	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
+	client.pub(bus.RelayReplyPrefix+"never.forwarded", bus.RelayReplyDone)
 	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub to a receipt subject never forwarded was answered %s, want err %s", frame.raw, relayErrPublishNotGranted)
 	}

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -80,7 +80,7 @@ func (c heldRegistrationClock) WithDeadline(ctx context.Context, deadline time.T
 func heldReconnectRun(t *testing.T, run int) int {
 	_, url := testnats.StartOnMemoryFilesystem(t)
 	rig, hold, _, client := heldReplyListenerOn(t, url)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

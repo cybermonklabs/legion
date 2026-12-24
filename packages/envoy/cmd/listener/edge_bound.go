@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -37,12 +37,14 @@ func (a listenerAPIAuth) admitEdge(w http.ResponseWriter, r *http.Request) (agen
 	case errors.As(err, &unavailable):
 		wait := max(unavailable.RetryAfter, time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
-		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+		a.refusals.writeJSON(w, r, refusedTokenCheckFailed, http.StatusServiceUnavailable, listenerwire.APIError{
 			Code: "agent_token_unanswered", Error: "Dispatch could not check the agent token; try again shortly",
 		})
 	case errors.Is(err, agenttoken.ErrNotAgentToken):
+		a.refusals.count(r, refusedEdgeCredential)
 		refuseEdge(http.StatusUnauthorized, "agent_token_required", "this listener requires a Dispatch personal agent token").write(w)
 	default:
+		a.refusals.count(r, refusedTokenNotAdmitted)
 		refuseEdge(http.StatusForbidden, "agent_token_refused", "Dispatch did not admit this token for any project").write(w)
 	}
 	return agenttoken.Caller{}, false

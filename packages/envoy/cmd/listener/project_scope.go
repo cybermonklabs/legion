@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -55,6 +56,11 @@ func (e *edgeRefusal) record(w http.ResponseWriter, record *requestRecord) {
 		w.Header().Set("Retry-After", strconv.Itoa(e.retryAfter))
 	}
 	record.refuseWith(w, e.status, outcomeCapabilityRefused, e.body)
+}
+
+func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause registrationRefusal) {
+	refusals.count(r, cause)
+	e.write(w)
 }
 
 type edgeHoldKey struct{}
@@ -291,13 +297,13 @@ func (h *edgeTopicHold) releasedRoleWarning(role string) string {
 
 const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's token does not list could not be released and stands, so the session is not registered here"
 
-func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err error) {
+func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if !storeAnswered(ctx, err) {
-		writeBusUnavailable(w, err)
+		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
+	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
 func (h *edgeTopicHold) holdsRole(role string) bool {
@@ -440,7 +446,7 @@ func (h *edgeTopicHold) holdPlan(plan store.InterestPlan) (store.InterestPlan, [
 	return plan, dropped, nil
 }
 
-func (h *edgeTopicHold) answerPrivateOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+func (h *edgeTopicHold) answerPrivateOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
 	h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
 		slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	registry.RecordRenewalFailures(h.sessionID, err)
@@ -453,7 +459,7 @@ func (h *edgeTopicHold) answerPrivateOutage(ctx context.Context, w http.Response
 		h.logger.Warn("listener could not renew the session's entry through the outage of a read its registration needs",
 			slog.String("session_id", h.sessionID), slog.String("error", err.Error()))
 	}
-	privateProjectsUnknownRefusal().write(w)
+	privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 }
 
 func (h *edgeTopicHold) followed() string {

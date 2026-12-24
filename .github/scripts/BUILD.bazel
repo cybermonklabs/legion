@@ -102,6 +102,7 @@ filegroup(
     srcs = [
         "dispatch-browser-runtime-inputs.sh",
         "dispatch-browser-shard-suite.sh",
+        "repo-paths.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -124,6 +125,8 @@ exports_files(
         "ci-graph.sh",
         "ci-log-guard.sh",
         "ci-log-templates.txt",
+        "ci-targets/gate.py",
+        "ci-targets/pr-state.sh",
         "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
@@ -151,7 +154,6 @@ exports_files(
         "postgres-service-settings.sh",
         "proof-sdk-offline.sh",
         "repo-paths.sh",
-        "test-intake-receiver-image.sh",
         "test-lib.sh",
         "with-legion-base.sh",
         "workflow_expressions.py",
@@ -160,7 +162,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+# This package's all_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
 # This BUILD file and the family files it loads, which the Bun report reader reads to tell a

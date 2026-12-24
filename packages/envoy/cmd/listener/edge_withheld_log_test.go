@@ -109,6 +109,9 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReason(t *testing.T) {
 				socket.forward(1, frame(tc.data))
 
 				requireWithheldLine(t, logs.String(), "listener: the relay socket withheld a frame from its session", own, tc.reason)
+				if line := edgeLogLines(logs.String(), "INFO", "listener: the relay socket withheld a frame from its session"); len(line) == 1 && line[0]["answer"] != bus.RelayReplyDone {
+					t.Errorf("the socket answered %v, want %s: a withheld frame is acknowledged undelivered", line[0]["answer"], bus.RelayReplyDone)
+				}
 				reply, err := answer.NextMsgWithContext(testwait.Context(t))
 				if err != nil || string(reply.Data) != "done" || reply.Header.Get("Envoy-Relay-Withheld") != "true" {
 					t.Fatalf("withheld receipt = %+v (%v), want done marked withheld", reply, err)
@@ -118,8 +121,8 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReason(t *testing.T) {
 				gap.Header.Set(bus.RelayHeaderGapReason, string(bus.RelayGapRetention))
 				socket.forward(1, gap)
 				reply, err = answer.NextMsgWithContext(testwait.Context(t))
-				if err != nil || string(reply.Data) != "nak" || reply.Header.Get("Envoy-Relay-Withheld") != "" {
-					t.Errorf("withheld retention-gap receipt = %+v (%v), want nak without a withheld mark", reply, err)
+				if err != nil || string(reply.Data) != "nak" || reply.Header.Get("Envoy-Relay-Withheld") != "true" {
+					t.Errorf("withheld retention-gap receipt = %+v (%v), want nak marked withheld", reply, err)
 				}
 			})
 		}

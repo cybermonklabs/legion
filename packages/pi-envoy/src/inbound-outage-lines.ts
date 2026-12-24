@@ -1,8 +1,8 @@
-import type { InboundOutageKind } from "@legion/envoy-client/inbound-outage";
+import { type InboundOutageKind, UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage";
 
 interface OutageLines {
   readonly log: (why: string) => string;
-  readonly pane: (why: string) => string;
+  readonly pane: (why: string, retrying?: string) => string;
 }
 
 const RECEIVES_NOTHING: OutageLines = {
@@ -28,6 +28,11 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
     pane: (why) => `envoy: registration deferred (${why}); registering again every heartbeat`,
   },
   refused: RECEIVES_NOTHING,
+  unreached: {
+    log: RECEIVES_NOTHING.log,
+    pane: (why, retrying = UNREACHED_RETRY_TEXT) =>
+      `envoy: inbound messages are unavailable (${why}); ${retrying}`,
+  },
   no_relay: RECEIVES_NOTHING,
 };
 
@@ -55,5 +60,6 @@ export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = 
     pane: "envoy: registration accepted",
   },
   refused: RECEIVES_AGAIN,
+  unreached: RECEIVES_AGAIN,
   no_relay: RECEIVES_AGAIN,
 };

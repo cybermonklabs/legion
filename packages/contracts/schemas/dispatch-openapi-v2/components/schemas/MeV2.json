@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "admin": {
+      "type": "boolean"
+    },
     "cut": {
       "type": [
         "null",
@@ -89,7 +92,8 @@
     "scopes",
     "cut",
     "member_kind",
-    "sign_in_required"
+    "sign_in_required",
+    "admin"
   ],
   "type": "object"
 }

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -146,7 +146,7 @@ func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySock
 	if frame.Op != "msg" || json.Unmarshal(frame.data(t), &item) != nil || item.EventID != marker.EventID {
 		t.Fatalf("the socket sent %.300s before the marker %s, want nothing before it", frame.raw, marker.EventID)
 	}
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 	return seq
 }
 
@@ -276,7 +276,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 					const prefix = "listener: the relay socket withheld a frame"
-					if lines := edgeSessionLogLines(rig.socket.logs.String(), "INFO", prefix, session); len(lines) != 1 || lines[0]["reason"] != row.reason || lines[0]["answer"] != relayReplyDone {
+					if lines := edgeSessionLogLines(rig.socket.logs.String(), "INFO", prefix, session); len(lines) != 1 || lines[0]["reason"] != row.reason || lines[0]["answer"] != bus.RelayReplyDone {
 						t.Errorf("the socket logged %v, want one refusal naming %s and done", lines, row.reason)
 					}
 				})
@@ -292,8 +292,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if floor := ackFloorOf(t, rig.owner.consumers, session); floor >= seq {
 						t.Errorf("before the client answered the notice the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, seq)
 					}
-					client.pub(frame.Reply, relayReplyReceived)
-					client.pub(frame.Reply, relayReplyDone)
+					client.pub(frame.Reply, bus.RelayReplyReceived)
+					client.pub(frame.Reply, bus.RelayReplyDone)
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})
@@ -355,8 +355,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if lines := edgeSessionLogLines(rig.socket.logs.String(), "WARN", "listener: the relay socket held a notice", session); len(lines) != 1 || lines[0]["reason"] != withheldNoticeNotCanonical {
 						t.Errorf("the socket logged %v for the altered replacement, want one WARN naming %s", lines, withheldNoticeNotCanonical)
 					}
-					client.pub(frame.Reply, relayReplyReceived)
-					client.pub(frame.Reply, relayReplyDone)
+					client.pub(frame.Reply, bus.RelayReplyReceived)
+					client.pub(frame.Reply, bus.RelayReplyDone)
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})

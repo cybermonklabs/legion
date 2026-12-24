@@ -23,7 +23,7 @@ import (
 type builtSQL string
 
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
 
 var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
@@ -412,7 +412,7 @@ var podKeepSQL = builtSQL(`select i.phase, coalesce(i.held_from, ''), ` + pods.R
 
 func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.StepStanding, error) {
 	var keep pods.StepStanding
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var issuePhase, heldFrom string
 		var running []byte
 		err := tx.QueryRow(ctx, string(podKeepSQL), issue, project).Scan(&issuePhase, &heldFrom, &running)

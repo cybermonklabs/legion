@@ -13,10 +13,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -93,9 +93,18 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
-	infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelInfo()
-	if _, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID); err != nil {
+	read := func() error {
+		infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelInfo()
+		_, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID)
+		return err
+	}
+	err = read()
+	for bus.RequestUnsent(err) && bus.Reconnected(testwait.Context(t), err) {
+		t.Logf("the premise read was refused unsent while the session-consumer connection reconnected; making it again: %v", err)
+		err = read()
+	}
+	if err != nil {
 		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
 	}
 	if client.Connection().IsConnected() {
@@ -199,7 +208,7 @@ func TestAnEdgeRelayWithholdsAFrameWhenItsDispatchAnswerExpiresDuringPublish(t *
 				testwait.Eventually(t, "the relay connection to enter reconnect", client.Connection().IsReconnecting)
 				done := make(chan error, 1)
 				go func() {
-					done <- relays.sendFrame(ctx, run, msg, "stream", false, bus.RelayGapRetention, "_INBOX.relay.expiry", binding)
+					done <- relays.sendFrame(ctx, run, msg, &relayFrame{streamID: "stream", gapReason: bus.RelayGapRetention, reply: "_INBOX.relay.expiry"}, binding)
 				}()
 				busClock.AwaitArmedAt(t, "the relay publish's reconnect recheck", start.Add(time.Second))
 				return done

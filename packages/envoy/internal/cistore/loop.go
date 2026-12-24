@@ -454,7 +454,7 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 	for _, line := range owed {
 		st, err := z.store.storedAt(line.key, line.row.Revision)
 		if err == nil {
-			logHeld(logger, line, st)
+			logHeld(logger, line, st, z.store.verdictApp)
 			continue
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -482,7 +482,7 @@ func (line owedLine) headFields() []slog.Attr {
 	}
 }
 
-func logHeld(logger *logging.Logger, line owedLine, st State) {
+func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
 		switch classify(check) {
@@ -518,12 +518,18 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 	if everyCheckFinished {
 		level = slog.LevelWarn
 	}
+	gaps := suiteGaps(st, verdictApp)
+	held := make([]string, len(gaps))
+	for i, gap := range gaps {
+		held[i] = gap.suite + " " + string(gap.reason)
+	}
 	logger.LogEvent(level, "checks held a head", append(line.headFields(),
 		slog.Int("checks", len(st.Checks)),
 		slog.Bool("every_check_finished", everyCheckFinished),
 		slog.Any("running", running),
 		slog.Int("running_count", runningCount),
 		slog.Any("suites", suites),
+		slog.Any("held", held),
 		slog.Bool("no_run_id", !hasCheckRunID(st)),
 	)...)
 }

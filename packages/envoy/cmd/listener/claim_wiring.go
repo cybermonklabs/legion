@@ -29,6 +29,9 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 		entry.Delivery = session.DeliveryConsumer
 		entry.Epoch = delivery.epoch
 		entry.ConsumerStart = delivery.answer.ConsumerStart
+		if delivery.toldResume != nil {
+			entry.ToldResumeGap = delivery.toldResume
+		}
 	}
 	return entry
 }

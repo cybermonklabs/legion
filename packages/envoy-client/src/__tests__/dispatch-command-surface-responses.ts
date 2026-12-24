@@ -262,6 +262,7 @@ export function issueResultsBody() {
         sha256: CHECK_SHA256,
         compared_with: [checkBasisBody()],
         pass_stands: { answer: "yes", roles: ["implementer"] },
+        repo: "acme/widgets",
         results: [
           checkResultBody({
             commit_stands: { answer: "at_basis", basis: checkBasisBody() },

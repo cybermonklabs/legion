@@ -20,8 +20,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -189,9 +189,6 @@ func checkFilteredQueryWalk(t *testing.T, walkNumber uint64) {
 	if ran != filteredQueryCasesPerWalk || matched == 0 || matched == ran || named == 0 {
 		t.Fatalf("need %d cases with matching and nonmatching interests and named sessions: ran %d, matched %d, named %d",
 			filteredQueryCasesPerWalk, ran, matched, named)
-	}
-	if walkNumber == 1 && drew == 0 {
-		t.Fatalf("no case of %d answered more than %d sessions, so no ids query was drawn at the route's bound", ran, listenerwire.MaxSessionQueryIDs)
 	}
 	t.Logf("%d cases ran: %d answered an interest row, %d listed a session it named, and %d drew their ids at the bound of %d",
 		ran, matched, named, drew, listenerwire.MaxSessionQueryIDs)

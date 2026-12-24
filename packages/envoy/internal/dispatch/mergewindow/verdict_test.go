@@ -3,6 +3,8 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -12,20 +14,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// verdictRig is the window end to end (mergewindowtest.Harness) with the merge bot's view of it in
-// stage mode over the harness's database (mergebot.View over mergebotstore), as Dispatch runs it
-// for a repository whose bot mode is not off: each issue's design gate open, and each issue's
-// results read and passing until a case fails them (issueResults).
 type verdictRig struct {
 	h       *mergewindowtest.Harness
 	store   *mergebotstore.Store
@@ -37,9 +37,6 @@ type verdictRig struct {
 	snapshots   []mergewindow.Snapshot
 }
 
-// issueResults stands in for the bot's read of an issue's results (api.GateReader.ResultsAt): each
-// issue's read passes unless failing names it, or rejected names it, whose acceptance:owner run
-// did not pass, or unread names it, whose results could not be read.
 type issueResults struct {
 	mu       sync.Mutex
 	failing  map[string]bool
@@ -47,7 +44,7 @@ type issueResults struct {
 	unread   map[string]bool
 }
 
-func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.unread[issue] {
@@ -102,7 +99,6 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	return r
 }
 
-// issue writes issue key of project at priority and board rank, its design gate published open.
 func (r *verdictRig) issue(key, project string, priority int, rank string) {
 	r.h.Issue(key, project, priority, rank)
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ($1, now(), true, true)
@@ -124,9 +120,6 @@ func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project
 	}
 }
 
-// open opens pull request n of issue on main at a new commit that writes each of files, with its
-// checks settled clean and GitHub answering it mergeable, and approves it at that head where
-// approved says so. It answers the head.
 func (r *verdictRig) open(n int, issue string, approved bool, files ...string) string {
 	change := map[string]string{}
 	for _, f := range files {
@@ -146,7 +139,6 @@ func (r *verdictRig) open(n int, issue string, approved bool, files ...string) s
 	return head
 }
 
-// pass reads GitHub once (Reconcile) where read says so, and runs one pass of the evaluator.
 func (r *verdictRig) pass(read bool) {
 	if read {
 		r.h.Reconcile()
@@ -154,7 +146,6 @@ func (r *verdictRig) pass(read bool) {
 	r.h.Pass()
 }
 
-// last is the evaluation and snapshot of the last pass that judged the repository.
 func (r *verdictRig) last(t *testing.T) (mergewindow.Evaluation, mergewindow.Snapshot) {
 	t.Helper()
 	r.mu.Lock()
@@ -165,14 +156,12 @@ func (r *verdictRig) last(t *testing.T) (mergewindow.Evaluation, mergewindow.Sna
 	return r.evaluations[len(r.evaluations)-1], r.snapshots[len(r.snapshots)-1]
 }
 
-// judgements counts the passes that judged the repository.
 func (r *verdictRig) judgements() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.evaluations)
 }
 
-// verdict is pull request n's verdict in the last judged evaluation, and whether it has one.
 func (r *verdictRig) verdict(t *testing.T, n int) (mergewindow.PullRequestVerdict, bool) {
 	t.Helper()
 	e, _ := r.last(t)
@@ -195,7 +184,6 @@ func holderNumbers(v mergewindow.PullRequestVerdict) []int {
 	return numbers
 }
 
-// requireHeld fails the test unless pull request n is held by exactly holders.
 func (r *verdictRig) requireHeld(t *testing.T, step string, n int, holders ...int) {
 	t.Helper()
 	v, ok := r.verdict(t, n)
@@ -204,7 +192,6 @@ func (r *verdictRig) requireHeld(t *testing.T, step string, n int, holders ...in
 	}
 }
 
-// requireFree fails the test unless pull request n's verdict is free.
 func (r *verdictRig) requireFree(t *testing.T, step string, n int) {
 	t.Helper()
 	if v, ok := r.verdict(t, n); !ok || v.Kind != mergewindow.Free {
@@ -212,8 +199,6 @@ func (r *verdictRig) requireFree(t *testing.T, step string, n int) {
 	}
 }
 
-// startStaging starts a staging of the bot of members, as the bot's staging step does, and
-// answers its id.
 func (r *verdictRig) startStaging(t *testing.T, members ...mergebot.Member) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
@@ -224,7 +209,6 @@ func (r *verdictRig) startStaging(t *testing.T, members ...mergebot.Member) uuid
 	return id
 }
 
-// endStaging ends staging id with verdict, each of left leaving it.
 func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.StagingVerdict, left ...mergebot.StagingLeft) {
 	t.Helper()
 	for i := range left {
@@ -233,6 +217,121 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 	ended, err := r.store.EndStaging(t.Context(), mergewindowtest.Repo, id, 0, 0, verdict, left, nil, mergebot.ModeStage)
 	if err != nil || !ended {
 		t.Fatalf("end staging %s with %s: ended %t, %v", id, verdict, ended, err)
+	}
+}
+
+func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unread_head", "unread_head_journal", "pending_mergeable", "expired", "worker_crosses_bound", "subject_refused", "real_holder"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newVerdictRig(t)
+			r.h.Clock = clocktest.New(r.h.Clock.Now().UTC().Truncate(time.Microsecond))
+			r.h.Evaluator.Clock = r.h.Clock
+			r.issue("ACME-1", "ACME", 2, "0035")
+			r.issue("ACME-2", "ACME", 1, "0020")
+			subject := r.open(1, "ACME-1", true, "s.txt")
+			peer := r.open(2, "ACME-2", true, "other.txt")
+			r.pass(true)
+			before, ok := r.h.GitHub.LatestCheckRun(subject)
+			if !ok || before.Conclusion != "success" {
+				t.Fatalf("initial verdict: %+v, present %t", before, ok)
+			}
+
+			if name == "subject_refused" {
+				r.results.reject("ACME-1")
+			}
+			next := r.h.Commit(peer, "peer now edits the subject's file", map[string]string{"s.txt": "peer\n"})
+			if name == "unread_head" || name == "unread_head_journal" {
+				r.h.PushUnread(2, next)
+				r.pass(false)
+			} else {
+				r.h.Push(2, next)
+				r.h.Settle(2, next)
+				r.h.Approve(2, next)
+				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) {
+					p.Mergeable = mergewindow.MergeableUnknown
+					if name == "real_holder" {
+						p.Mergeable = mergewindow.MergeableYes
+					}
+				})
+				r.pass(true)
+			}
+			if name == "expired" || name == "worker_crosses_bound" {
+				kept, _ := r.h.GitHub.LatestCheckRun(subject)
+				if kept.ID != before.ID {
+					t.Errorf("the check flipped before the bound: %+v", kept)
+				}
+				if name == "worker_crosses_bound" {
+					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
+					load := r.h.Evaluator.Load
+					r.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+						s, err := load(ctx, repo, now)
+						s.BaseSHA = newBase
+						return s, err
+					}
+					worker := conflicts.NewHandler(t.TempDir(), r.h.Origin.URL(), 4)
+					var crossed sync.Once
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						crossed.Do(func() { r.h.Clock.Advance(2 * time.Second) })
+						worker.ServeHTTP(w, req)
+					}))
+					t.Cleanup(server.Close)
+					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+				} else {
+					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+				}
+				r.pass(false)
+			}
+			e, _ := r.last(t)
+			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+				return a.Number == 1 && a.Kind == mergewindow.Free
+			}) {
+				t.Fatal("the subject entered admission despite the conflicting peer")
+			}
+			after, ok := r.h.GitHub.LatestCheckRun(subject)
+			if !ok {
+				t.Fatal("the subject lost its published check")
+			}
+			switch name {
+			case "real_holder":
+				r.requireHeld(t, "read peer", 1, 2)
+				if after.Conclusion != "failure" {
+					t.Fatalf("confirmed hold did not replace success: %+v", after)
+				}
+			case "expired", "worker_crosses_bound", "subject_refused":
+				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+					t.Fatalf("expired peer read did not replace success: %+v", after)
+				}
+				if name == "subject_refused" {
+					v, _ := r.verdict(t, 1)
+					if !v.PeerReadUntil.IsZero() {
+						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
+					}
+				}
+			default:
+				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
+					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
+				}
+				if name == "unread_head_journal" {
+					var got time.Time
+					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
+						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
+						mergewindowtest.Repo, subject).Scan(&got)
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
+					}
+				}
+				r.h.Settle(2, next)
+				r.h.Approve(2, next)
+				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+				r.pass(true)
+				r.requireHeld(t, "peer recovered as a confirmed holder", 1, 2)
+			}
+		})
 	}
 }
 
@@ -479,7 +578,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r.open(1, "", true, "s.txt")
 		r.open(2, "", false, "t.txt")
 		r.h.Reconcile()
-		// No read has decided either pull request's issue link, so neither rank was read.
 		r.h.Exec(`update pull_request_heads set checked_at = null where repo = $1`, mergewindowtest.Repo)
 		r.pass(false)
 		e, s := r.last(t)
@@ -500,10 +598,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		}
 	})
 
-	// R11: a person who wants a held pull request merged moves its issue to position 0 of the
-	// board. The move alone, with no read of GitHub, makes the next pass decide again, and no ready
-	// pull request outranks position 0, so the hold of #1 (ACME-1, A) on #2 (ACME-2, M) ends, and #2
-	// holds #1 in turn.
 	t.Run("a held pull request whose issue moves to position 0 is free at the next decision", func(t *testing.T) {
 		t.Parallel()
 		r := newVerdictRig(t)
@@ -520,9 +614,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
 	})
 
-	// R11 and R12: a member of a group in flight holds at any rank. #1 (ACME-1, B) is one, above #2
-	// (ACME-2, M), and the ready #3 (ACME-3, A) also holds #2. Once ACME-2 moves to position 0, #3's
-	// hold ends, and #1, now below #2, still holds it.
 	t.Run("a held pull request whose issue moves to position 0 stays held by a member of a group in flight", func(t *testing.T) {
 		t.Parallel()
 		r := newVerdictRig(t)
@@ -541,13 +632,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
 	})
 
-	// INFRA-6648's R3 (dispatch://INFRA-6648/spec#b-r-merge): an unfinished prerequisite inherits
-	// the effective rank of each issue it blocks, and a hold by rank compares effective ranks alone,
-	// so outside a group in flight an issue at position 0 and its unfinished prerequisite share one
-	// rank and hold nothing for each other. #1 (ACME-1, B), an unfinished prerequisite of ACME-2 and
-	// in no group, holds #2 (ACME-2, M) by its own rank, and the ready #3 (ACME-3, A) holds #2 too.
-	// Once ACME-2 moves to position 0, #1 inherits that rank: neither of #1 and #2 holds the other,
-	// and #2 holds #3.
 	t.Run("a pull request whose issue moves to position 0 and one of an unfinished prerequisite of its issue hold nothing for each other", func(t *testing.T) {
 		t.Parallel()
 		r := newVerdictRig(t)
@@ -568,11 +652,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
 	})
 
-	// R11 and R12: an issue at position 0 and its unfinished prerequisite hold nothing for each
-	// other only outside a group in flight; a member of one holds at any rank, a shared one
-	// included. #1 (ACME-1, B), an unfinished prerequisite of ACME-2, is a member of a group in
-	// flight and holds #2 (ACME-2, M). Once ACME-2 moves to position 0, #1 inherits that rank and
-	// still holds #2.
 	t.Run("a pull request whose issue moves to position 0 stays held by a member of a group in flight of an unfinished prerequisite of its issue", func(t *testing.T) {
 		t.Parallel()
 		r := newVerdictRig(t)
@@ -598,7 +677,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 // finds the input unchanged and judges nothing.
 func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing.T) {
 	t.Parallel()
-	// holderAndHeld is #1 (ACME-1, P1) ready, holding #2 (ACME-2, P2) after a completed pass.
 	holderAndHeld := func(t *testing.T) (*verdictRig, string) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 1, "A")
@@ -611,7 +689,6 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		requireCompleted(t, r)
 		return r, holder
 	}
-	// lowerInGroup is #1 (ACME-1, P2) and #2 (ACME-2, P1), ready, after a completed pass.
 	lowerInGroup := func(t *testing.T) (*verdictRig, string) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 2, "M")
@@ -673,8 +750,6 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		requireJournalled(t, r, "result", plan, 1)
 	})
 
-	// A control: an event of the issue's conversation moves no input of the verdict, so the pass
-	// judges nothing and #1 still holds #2.
 	t.Run("a comment changes no input", func(t *testing.T) {
 		t.Parallel()
 		r, _ := holderAndHeld(t)
@@ -724,8 +799,6 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 	})
 }
 
-// requireCompleted fails the test unless the repository's last pass completed its input, so a pass
-// of the same input judges nothing.
 func requireCompleted(t *testing.T, r *verdictRig) {
 	t.Helper()
 	var completed string
@@ -734,8 +807,6 @@ func requireCompleted(t *testing.T, r *verdictRig) {
 	}
 }
 
-// appendIssueEvent appends an event of kind to issue's events, as a write of it does, and answers
-// its id.
 func appendIssueEvent(t *testing.T, r *verdictRig, issue, kind string) int64 {
 	t.Helper()
 	var id int64
@@ -747,14 +818,9 @@ func appendIssueEvent(t *testing.T, r *verdictRig, issue, kind string) int64 {
 	return id
 }
 
-// moveToTop moves issue to position 0 of the board, as a person's board move does (R11). In one
-// transaction it writes the issue a board rank below every other issue's in byte order, the order
-// the delivery rank compares (deliveryrank.Compare), and appends the issue.updated event that names
-// its rank as changed, which journals a rank change for each pull request of the issue. It answers
-// the event's id.
 func moveToTop(t *testing.T, r *verdictRig, issue string) int64 {
 	t.Helper()
-	const top = "0" // below each board rank the cases write, which starts with a capital letter
+	const top = "0"
 	var id int64
 	if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
 		moved, err := tx.Exec(t.Context(), `update issues set rank = $2 where key = $1`, issue, top)
@@ -812,8 +878,6 @@ func TestMergeWindowJournalsOnlyTheExplicitIssueClaim(t *testing.T) {
 	}
 }
 
-// requireJournalled fails the test unless the decision journal holds a Dispatch row of kind with
-// sourceID for pull request number, decided by the last pass.
 func requireJournalled(t *testing.T, r *verdictRig, kind, sourceID string, number int) {
 	t.Helper()
 	var verdict string

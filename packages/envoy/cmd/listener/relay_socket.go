@@ -16,8 +16,10 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -88,6 +90,7 @@ type relaySockets struct {
 	budget, callerBudget      int64
 	buffered                  atomic.Int64
 	now                       func() time.Time
+	newExpiryTimer            func(time.Duration) clock.Timer
 
 	mu      sync.Mutex
 	open    map[string]map[*relaySocket]struct{}
@@ -116,6 +119,7 @@ func newRelaySockets(client *bus.Client, tokens *agenttoken.Admission, sessions 
 		budget:                relaySocketReplicaPendingBytes,
 		callerBudget:          relaySocketCallerPendingBytes,
 		now:                   time.Now,
+		newExpiryTimer:        clock.Real().NewTimer,
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}
@@ -409,7 +413,9 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 func (socket *relaySocket) publish(frame relayClientFrame) {
-	if !socket.liveAnswer() || !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
+	_, first := relayFirstHandling(frame.Data)
+	if !socket.liveAnswer() || (first && !relayProofOf(frame.Subject, socket.session)) ||
+		(!first && (!socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data))) {
 		socket.refuse(nil, relayErrPublishNotGranted)
 		return
 	}
@@ -425,7 +431,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 		return true
 	}
 	if _, summary := parseRelayRefusalSummary(data); summary {
@@ -455,13 +461,18 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
+	if verdict.projected != nil {
+		projected := *msg
+		projected.Data = verdict.data(msg.Data)
+		msg = &projected
+	}
 	socket.enqueue(sid, msg)
 }
 
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
-	answer := relayReplyDone
+	answer := bus.RelayReplyDone
 	if verdict.action == frameHold || msg.Header.Get(bus.RelayHeaderGap) == "true" {
-		answer = relayReplyNak
+		answer = bus.RelayReplyNak
 	}
 	if verdict.action == frameHold {
 		socket.logNoticeHold(msg, subject, verdict.reason, answer, cause)
@@ -469,12 +480,11 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
-	reply := nats.NewMsg(msg.Reply)
-	reply.Data = []byte(answer)
-	if answer == relayReplyDone {
-		reply.Header.Set(relayHeaderWithheld, "true")
-	}
-	if err := socket.sockets.client.Connection().PublishMsg(reply); err != nil {
+	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
+	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	marked.Header.Set(relayHeaderWithheld, "true")
+	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}
@@ -486,7 +496,21 @@ func relayReceiptOf(reply, session string) bool {
 		return false
 	}
 	tokens := strings.Split(rest, ".")
-	return len(tokens) == 4 && !slices.Contains(tokens, "") && tokens[2] == session
+	if len(tokens) == 4 {
+		return !slices.Contains(tokens, "") && tokens[2] == session
+	}
+	return len(tokens) == 5 && !slices.Contains(tokens, "") && tokens[2] == session &&
+		bus.FirstHandlingToken(tokens[3]) && bus.FirstHandlingToken(tokens[4])
+}
+
+func relayProofOf(subject, session string) bool {
+	rest, ok := strings.CutPrefix(subject, bus.RelayReplyPrefix)
+	if !ok {
+		return false
+	}
+	tokens := strings.Split(rest, ".")
+	return len(tokens) == 5 && natsgrant.SessionToken(tokens[0]) && natsgrant.SessionToken(tokens[1]) && tokens[2] == session &&
+		tokens[3] == "first" && bus.FirstHandlingToken(tokens[4])
 }
 
 func (socket *relaySocket) endSlowConsumer(why string) {
@@ -659,14 +683,14 @@ func (socket *relaySocket) end(code int, reason string) {
 func (socket *relaySocket) watch() {
 	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
 	defer ticker.Stop()
-	expiry := time.NewTimer(socket.answerRemaining())
+	expiry := socket.sockets.newExpiryTimer(socket.answerRemaining())
 	defer expiry.Stop()
 	for {
 		select {
 		case <-socket.done:
 			return
 		case <-ticker.C:
-		case <-expiry.C:
+		case <-expiry.C():
 			if !socket.liveAnswer() {
 				socket.end(websocket.CloseTryAgainLater, relaySocketReasonUnanswered)
 				return
