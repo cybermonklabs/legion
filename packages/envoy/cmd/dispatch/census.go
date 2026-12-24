@@ -7,8 +7,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -93,8 +91,11 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 }
 
 // kept for one release: decisions-documents-fn
+const decisionsCensusApplicationName = "envoy-dispatch census --store"
+
+// kept for one release: decisions-documents-fn
 func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.DecisionsCensus, error) {
-	conn, err := pgx.Connect(ctx, databaseURL)
+	conn, err := store.Connect(ctx, databaseURL, decisionsCensusApplicationName)
 	if err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("connect for the decisions census: %w", err)
 	}
@@ -104,6 +105,9 @@ func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.D
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("open the decisions census snapshot: %w", err)
 	}
 	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return graphcensus.DecisionsCensus{}, fmt.Errorf("turn statement_timeout off for the decisions census snapshot: %w", err)
+	}
 	return docs.ReadDecisionsCensus(ctx, tx)
 }
 

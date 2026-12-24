@@ -71,14 +71,18 @@ const (
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
 // publishes them, and none for a delivery it publishes nowhere.
 //
-// A workflow_run that names a pull request is published nowhere, since the pull request's checks
-// settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
-// a CI-results run from its workflow_run event, and a push run of a branch that an open pull
-// request of the repository's own has as its head names that pull request.
+// Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
+// own default branch also need the workflow envelope, even when GitHub associates an open
+// pull request with the run.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
-	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
-		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
-		return nil
+	var defaultBranchEvent string
+	if input.Event == "workflow_run" {
+		defaultBranchEvent = githubDefaultBranchWorkflowEvent(input.Body)
+		if len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
+			!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) &&
+			(defaultBranchEvent == "" || defaultBranchEvent == "pull_request" || defaultBranchEvent == "pull_request_target") {
+			return nil
+		}
 	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
 		return []Envelope{GithubEnvelope(input)}
@@ -97,7 +101,7 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
 		}
 	}
-	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
+	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {
 		return []Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
@@ -122,19 +126,21 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	return append(mentions, item)
 }
 
-func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (Envelope, bool) {
-	if input.Event != "workflow_run" {
+func githubDefaultBranchWorkflowEvent(body map[string]any) string {
+	headBranch := nestedString(body, "workflow_run", "head_branch")
+	headRepository := nestedString(body, "workflow_run", "head_repository", "full_name")
+	if headBranch == "" || headRepository == "" || headBranch != nestedString(body, "repository", "default_branch") ||
+		!strings.EqualFold(headRepository, nestedString(body, "repository", "full_name")) {
+		return ""
+	}
+	return nestedString(body, "workflow_run", "event")
+}
+
+func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope, event string) (Envelope, bool) {
+	if event == "" {
 		return Envelope{}, false
 	}
 	body := input.Body
-	event := nestedString(body, "workflow_run", "event")
-	headBranch := nestedString(body, "workflow_run", "head_branch")
-	defaultBranch := nestedString(body, "repository", "default_branch")
-	headRepository := nestedString(body, "workflow_run", "head_repository", "full_name")
-	if event == "" || headBranch == "" || defaultBranch == "" || headRepository == "" ||
-		headBranch != defaultBranch || !strings.EqualFold(headRepository, nestedString(body, "repository", "full_name")) {
-		return Envelope{}, false
-	}
 	owner, repo := githubRepo(body)
 	filename := githubWorkflowFilename(body)
 	topic := GithubDefaultBranchWorkflowSubject(owner, repo, filename, stringValue(body["action"]), event)

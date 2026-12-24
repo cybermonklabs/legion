@@ -254,6 +254,10 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
 }
 
+func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
+}
+
 type repositoryToken struct {
 	value   string
 	expires time.Time

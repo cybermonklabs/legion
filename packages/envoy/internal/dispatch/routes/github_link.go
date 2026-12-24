@@ -396,11 +396,7 @@ func (r *router) readBrowserPrincipal(req *http.Request) (string, auth.Principal
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
-	principals, ok := r.ctx.Identity.(identity.PrincipalIdentity)
-	if !ok {
-		return email, auth.Principal{}, false, nil
-	}
-	principal, found, err := principals.Principal(req, email)
+	principal, found, err := r.principalOf(req, email)
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
@@ -425,6 +421,14 @@ func (r *router) resolveWriteMountPrincipal(next http.HandlerFunc) http.HandlerF
 		}
 		next(w, req)
 	}
+}
+
+func (r *router) principalOf(req *http.Request, email string) (auth.Principal, bool, error) {
+	principals, ok := r.ctx.Identity.(identity.PrincipalIdentity)
+	if !ok {
+		return auth.Principal{}, false, nil
+	}
+	return principals.Principal(req, email)
 }
 
 func (r *router) sourceGeneration(req *http.Request) *int64 {

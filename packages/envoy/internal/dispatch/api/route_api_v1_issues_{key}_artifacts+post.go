@@ -66,8 +66,9 @@ var _ = declareRoute(routeDecl{
 	Recovery: func(s *server) recoveryRoute {
 		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadArtifact, s.replayUpload(s.replayedUploadV1), nil)
 	},
-	Successor:  successorIs(http.MethodPost, "/issues/{key}/artifacts"),
-	WriteClass: scopeProject,
+	Successor:     successorIs(http.MethodPost, "/issues/{key}/artifacts"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
 		Request: jsonArtifactUpload{}, Multipart: true, Advice: writeAdvice{},
