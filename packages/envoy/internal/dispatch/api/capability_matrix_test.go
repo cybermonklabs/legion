@@ -81,7 +81,6 @@ var capabilityMatrixClasses = []string{
 	"project-scoped-unseen", "project-scoped-restricted",
 }
 
-// want where it is not person-broker's, delegated the delegated class's where it is not the
 type capabilityMatrixCase struct {
 	tool       string
 	state      string

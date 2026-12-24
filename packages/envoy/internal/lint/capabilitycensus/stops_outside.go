@@ -382,7 +382,11 @@ var goldmarkChanges = []string{
 	"parser.Context.Set", "parser.NewContext", "parser.WithContext", "text.NewReader",
 	"text.Reader.ResetPosition", "text.Reader.LineOffset", "text.Reader.SetPosition", "text.Reader.SetPadding", "text.Reader.Advance",
 	"text.Reader.AdvanceAndSetPadding", "text.Reader.AdvanceToEOL", "text.Reader.AdvanceLine", "text.Reader.SkipSpaces",
-	"text.Reader.SkipBlankLines", "text.Reader.Match", "text.Reader.FindSubMatch", "text.Reader.FindClosure",
+	"text.Reader.SkipBlankLines", "text.Reader.Match", "text.Reader.FindSubMatch", "text.Reader.FindClosure", "ast.Node.AppendChild",
+	"ast.BaseNode.RemoveChildren", "ast.MergeOrAppendTextSegment", "ast.MergeOrReplaceTextSegment", "ast.NewAutoLink", "ast.NewEmphasis",
+	"ast.NewRawHTML", "ast.NewTextSegment", "ast.Text.SetHardLineBreak", "ast.Text.SetSoftLineBreak", "extension/ast.NewFootnoteLink",
+	"extension/ast.NewStrikethrough", "extension/ast.NewTaskCheckBox", "parser.Context.IsInLinkLabel", "parser.Delimiter.ConsumeCharacters",
+	"parser.NewDelimiter", "text.NewBlockReader", "text.NewSegment", "text.Segments.Append",
 }
 
 var ygoReads = []string{
@@ -399,7 +403,24 @@ var goldmarkParse = map[string]ThirdPartyRead{
 			goldmarkModule + "/parser.BlockParser", goldmarkModule + "/parser.InlineParser", goldmarkModule + "/parser.ASTTransformer",
 			goldmarkModule + "/parser.ParagraphTransformer",
 		}},
+	goldmarkModule + "/parser.InlineParser.Parse": {Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "the module calls it only on the goldmark parser a wrapper of its own holds: goldmark's raw-HTML parser (pmdoc's inlineRawHTMLParser, " +
+			"emphasis.go, and rawHTMLParser, render_inline.go) and link parser (pmdoc's imageNesting, emphasis.go; mentions' rangedLinkParser, runes.go). " +
+			"Each reads the reader it is handed, moving only it, builds its node, and changes only the parser context and the tree under the parent " +
+			"(raw_html.go, link.go); the link parser's ProcessDelimiters runs the processors of the delimiters the context holds, which only goldmark's " +
+			"own emphasis parser pushes there (emphasis.go), pmdoc's keeping its delimiters in a list of its own (delimiters.go)"},
+	goldmarkModule + "/parser.ScanDelimiter": {Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "it reads the line it is handed, asks the processor it is handed whether its first byte is a delimiter (IsDelimiter), and answers a " +
+			"new delimiter that keeps the processor (delimiter.go); the module hands it pmdoc's tildeDelimiters alone (emphasis.go), whose methods the " +
+			"walk enters as a handed value's"},
+	goldmarkModule + "/parser.DelimiterProcessor.CanOpenCloser": {Module: goldmarkModule, Version: goldmarkVersion, Reason: goldmarkProcessorReason},
+	goldmarkModule + "/parser.DelimiterProcessor.OnMatch":       {Module: goldmarkModule, Version: goldmarkVersion, Reason: goldmarkProcessorReason},
 }
+
+const goldmarkProcessorReason = "the module calls it only on a delimiter of pmdoc's own list (delimiterList.advance, delimiters.go), which pmdoc's " +
+	"emphasis and tilde parsers made with processors of its own (emphasisDelimiters, tildeDelimiters, emphasis.go), whose methods the walk enters " +
+	"where parser.NewDelimiter and parser.ScanDelimiter are handed them; goldmark's own processors compare the two delimiters' characters, or " +
+	"answer a new emphasis or strikethrough node (emphasis.go, strikethrough.go)"
 
 var goldmarkReads = []string{
 	"ast.Node.Kind", "ast.Node.Type", "ast.Node.Parent", "ast.Node.FirstChild", "ast.Node.LastChild", "ast.Node.NextSibling",
@@ -410,6 +431,7 @@ var goldmarkReads = []string{
 	"ast.Text.Value", "ast.AutoLink.Label", "ast.FencedCodeBlock.Language", "ast.HTMLBlock.HasClosure", "ast.List.IsOrdered",
 	"ast.NodeKind.String", "extension/ast.Alignment.String", "text.Segment.IsEmpty", "text.Segment.Value", "text.Segment.WithStart",
 	"text.Segment.WithStop", "text.Segments.At", "text.Segments.Len", "util.FindClosure", "util.FindEmailIndex", "util.FindURLIndex",
+	"parser.Delimiter.CalcComsumption",
 	"util.IsBlank", "util.IsPunct", "util.IsPunctRune", "util.IsSpace", "util.IsSpaceRune", "util.ToRune",
 	"text.Reader.Source", "text.Reader.Peek", "text.Reader.PeekLine", "text.Reader.PrecendingCharacter", "text.Reader.Value",
 	"text.Reader.Position",

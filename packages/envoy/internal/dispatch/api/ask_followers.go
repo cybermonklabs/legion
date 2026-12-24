@@ -94,7 +94,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID, ok := followerPathSession(w, r, follow)
+	sessionID, ok := s.followerPathSession(w, r, follow)
 	if !ok {
 		return
 	}
@@ -108,19 +108,26 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
+func (s *server) followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
 	sent := r.PathValue("session_id")
 	warnOfALoneCR(r, "session_id", sent)
-	sessionID := strings.TrimSpace(sent)
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
-		return "", false
-	}
-	if follow && !native.ValidSubjectToken(sessionID) {
-		writeError(w, r, apicode.FollowerInput, "follower session id must be one literal notification address token")
+	sessionID, err := followerSessionOf(sent, follow)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return "", false
 	}
 	return sessionID, true
+}
+
+func followerSessionOf(sent string, follow bool) (string, error) {
+	sessionID := strings.TrimSpace(sent)
+	if sessionID == "" {
+		return "", errorf(apicode.FollowerInput, "follower session id is required")
+	}
+	if follow && !native.ValidSubjectToken(sessionID) {
+		return "", errorf(apicode.FollowerInput, "follower session id must be one literal notification address token")
+	}
+	return sessionID, nil
 }
 
 func (s *server) askFollowerActor(

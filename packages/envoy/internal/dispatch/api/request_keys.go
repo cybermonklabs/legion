@@ -206,12 +206,16 @@ type resolvedCaller struct {
 	err   error
 }
 
-func resolvedCredential(ctx context.Context) *model.Credential {
+func resolvedActor(ctx context.Context) model.Actor {
 	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if caller.err != nil {
-		return nil
+		return model.Actor{}
 	}
-	return caller.actor.Credential
+	return caller.actor
+}
+
+func resolvedCredential(ctx context.Context) *model.Credential {
+	return resolvedActor(ctx).Credential
 }
 
 // The read-only gate (refuseLimitedToken) and a results read (newComparisonReader) both read the

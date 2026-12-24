@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -665,5 +666,44 @@ func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
 		keyed(rig.caller.presenting(t, http.MethodPatch, issue, unlisted, rename))); takenRan != 1 {
 		t.Errorf("the same rename with its viewer read answered: ran the handler %d times and answered %d %s; want the handler once, by its list",
 			takenRan, taken.Code, strings.TrimSpace(taken.Body.String()))
+	}
+}
+
+type sightRowReads struct{ statements []string }
+
+func (reads *sightRowReads) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	reads.statements = append(reads.statements, sql)
+	return seenSightRow{}
+}
+
+func (*sightRowReads) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("a sight row is read by one row")
+}
+
+func (*sightRowReads) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return unreadTargetBatch{}
+}
+
+type seenSightRow struct{}
+
+func (seenSightRow) Scan(dest ...any) error {
+	*dest[0].(*bool) = true
+	return nil
+}
+
+func TestEverySightRowKindReadsItsOwnStatement(t *testing.T) {
+	t.Parallel()
+	read := map[string]string{}
+	for of, row := range sightStatements {
+		reads := &sightRowReads{}
+		found, sees, err := readSightRow(context.Background(), reads, of, stepPath{row.value: "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e"}, model.Viewer{})
+		if err != nil || !found || !sees || len(reads.statements) != 1 {
+			t.Errorf("the %s row: read %v, found %t, sees %t, error %v; want one statement read, found and seen", row.noun, reads.statements, found, sees, err)
+			continue
+		}
+		if other, shared := read[reads.statements[0]]; shared {
+			t.Errorf("the %s row reads the statement the %s row reads: %s", row.noun, other, reads.statements[0])
+		}
+		read[reads.statements[0]] = row.noun
 	}
 }

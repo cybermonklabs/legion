@@ -562,7 +562,7 @@ func (state migrationState) writeRuns(statement string) string {
 			case (removes == pg_query.ObjectType_OBJECT_TABLE || removes == pg_query.ObjectType_OBJECT_FOREIGN_TABLE) && len(names) >= 1:
 				state.dropTable(qualifiedName(names))
 			case removes == pg_query.ObjectType_OBJECT_FUNCTION || removes == pg_query.ObjectType_OBJECT_PROCEDURE || removes == pg_query.ObjectType_OBJECT_ROUTINE:
-				state.dropRoutine(object.GetObjectWithArgs())
+				state.dropRoutine(object.GetObjectWithArgs(), removes)
 			}
 		}
 	case *pg_query.Node_RenameStmt:
@@ -592,7 +592,7 @@ func (state migrationState) writeRuns(statement string) string {
 		case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
 			state.renameTable(table, tableName(renamed.GetRelation().GetSchemaname(), renamed.GetNewname()))
 		case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
-			state.renameRoutine(renamed.GetObject().GetObjectWithArgs(), renamed.GetNewname())
+			state.renameRoutine(renamed.GetObject().GetObjectWithArgs(), renamed.GetRenameType(), renamed.GetNewname())
 		}
 	case *pg_query.Node_DoStmt:
 		language, source := bodyOf(node.DoStmt.GetArgs(), "plpgsql")
@@ -616,7 +616,7 @@ func (state migrationState) writeRuns(statement string) string {
 		if fault := state.bodyRuns(texts); fault != "" {
 			return fault
 		}
-		state.keepRoutine(routineKey(lastName(created.GetFuncname()), parameterTypes(created.GetParameters())), attachments)
+		state.keepRoutine(createdRoutine(created, attachments))
 	}
 	return ""
 }

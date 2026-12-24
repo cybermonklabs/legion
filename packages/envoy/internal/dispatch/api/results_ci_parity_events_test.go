@@ -258,6 +258,46 @@ func (c ciParityCase) requireMeaning(t *testing.T, what, check string) {
 	}
 }
 
+func (c ciParityCase) runLink() string {
+	if c.result == "" || len(c.runs) != 1 {
+		return ""
+	}
+	link, _ := c.runs[0]["html_url"].(string)
+	return link
+}
+
+func ciParityWithoutLinks(t *testing.T, what, check string) (string, []string) {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(check))
+	decoder.UseNumber()
+	var block map[string]any
+	if err := decoder.Decode(&block); err != nil {
+		t.Fatalf("%s: decode c1 %s: %v", what, check, err)
+	}
+	var links []string
+	take := func(value any) {
+		ci, held := value.(map[string]any)
+		if !held {
+			return
+		}
+		link, _ := ci["url"].(string)
+		links = append(links, link)
+		delete(ci, "url")
+	}
+	take(block["ci"])
+	stands, _ := block["pass_stands"].(map[string]any)
+	subjects, _ := stands["subjects"].([]any)
+	for _, subject := range subjects {
+		fields, _ := subject.(map[string]any)
+		take(fields["ci"])
+	}
+	encoded, err := json.Marshal(block)
+	if err != nil {
+		t.Fatalf("%s: encode c1: %v", what, err)
+	}
+	return string(encoded), links
+}
+
 func ciParityReadGolden(t *testing.T, golden *ciParityGolden) {
 	t.Helper()
 	raw, err := os.ReadFile(ciParityGoldenPath)
@@ -273,20 +313,6 @@ func ciParityReadGolden(t *testing.T, golden *ciParityGolden) {
 	}
 }
 
-// TestAResultDerivedFromTheRecordEqualsTodaysAnswer: for each case of ciParityCases, both results
-// routes answer c1 byte for byte as the base answered it (ciParityGoldenPath, recorded at
-// ciParityBase by ciParityRecorder), when the same runs reach Dispatch's CI record as GitHub's
-// deliveries (deliverCIRuns) in place of GitHub's listing: a pass, a fail with its output, an
-// output past the 2,000 runes a result shows, neutral, skipped, cancelled, a run in progress, a name
-// the head holds no run of, timed_out, a conclusion GitHub's list does not name, a run of another
-// App that the CI checks map gives the name, and a result made of two mapped runs. Only the
-// Verification document's id and each basis's learned_at.at are masked (ciParityCheckOf); actor.id
-// is compared as answered, the App's slug. The golden's answer of each case must also mean what the
-// case says by hand (requireMeaning), so a golden that recorded another answer fails by name, and
-// its runs and CI checks map must be the ones this test writes, so the two tables cannot drift.
-// GitHub is asked for no CI. Mutants: actor.id the numeric App id (each derived result differs;
-// fails); the run's output left out of the record (the fail with its output differs; fails); the
-// output cut by the record to another bound (the output past the bound differs; fails).
 func TestAResultDerivedFromTheRecordEqualsTodaysAnswer(t *testing.T) {
 	t.Parallel()
 	var golden ciParityGolden
@@ -335,9 +361,14 @@ func TestAResultDerivedFromTheRecordEqualsTodaysAnswer(t *testing.T) {
 				continue
 			}
 			c.requireMeaning(t, ciParityGoldenPath+"'s "+route, want)
-			if got[route] != want {
+			answer, links := ciParityWithoutLinks(t, route, got[route])
+			if link := c.runLink(); len(links) == 0 || slices.ContainsFunc(links, func(held string) bool { return held != link }) {
+				t.Errorf("case %q, %s: c1's ci members name the links %q, want %q in each, the html_url of the one run that decides c1, or none",
+					c.name, route, links, link)
+			}
+			if answer != want {
 				t.Errorf("case %q, %s: the answer from Dispatch's CI record differs from the base's at %s: %s",
-					c.name, route, golden.BaseCommit, bodyDifference(got[route], want))
+					c.name, route, golden.BaseCommit, bodyDifference(answer, want))
 			}
 		}
 	}
@@ -397,6 +428,17 @@ func (l *ciParityListener) PublishEachWithin(_ context.Context, item contracts.E
 		published(item.Topic, false, false)
 	}
 	return nil
+}
+
+func (l *ciParityListener) PublishStoredEachWithin(_ context.Context, item contracts.Envelope, _ time.Duration, published func(topic string, duplicate, resent bool)) (uint64, error) {
+	l.mu.Lock()
+	l.copies = append(l.copies, item)
+	sequence := uint64(len(l.copies))
+	l.mu.Unlock()
+	if published != nil {
+		published(item.Topic, false, false)
+	}
+	return sequence, nil
 }
 
 type ciParityDelivery struct {

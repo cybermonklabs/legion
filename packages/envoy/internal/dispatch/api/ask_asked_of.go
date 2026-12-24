@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -35,6 +36,16 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
 }
 
+func askProjectUnlessHidden(ctx context.Context, q queryer, id string) func() (string, error) {
+	return func() (string, error) {
+		if hidesID(ctx, id) {
+			return "", nil
+		}
+		project, _, err := askProject(ctx, q, id)
+		return project, err
+	}
+}
+
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
 	if err := personPodDecisionRefusal(personPodRequest(r), "handing the ask to another person"); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -44,13 +55,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, func() (string, error) {
-		if hidesID(r.Context(), askID) {
-			return "", nil
-		}
-		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
-		return project, err
-	})
+	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, askProjectUnlessHidden(r.Context(), s.deps.Store.Pool, askID))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

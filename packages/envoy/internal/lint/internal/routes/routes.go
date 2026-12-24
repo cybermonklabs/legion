@@ -370,13 +370,14 @@ type Result struct {
 
 // Declared is one declaration of the pass's own files.
 type Declared struct {
-	Declaration *Declaration
-	Call        *ast.CallExpr
-	File        string
-	Fields      map[string]ast.Expr
-	Handler     *types.Func
-	Query       types.Type
-	Request     types.Type
+	Declaration  *Declaration
+	Call         *ast.CallExpr
+	File         string
+	Fields       map[string]ast.Expr
+	Handler      *types.Func
+	Query        types.Type
+	Request      types.Type
+	Alternatives Alternatives
 }
 
 func run(pass *analysis.Pass) (any, error) {

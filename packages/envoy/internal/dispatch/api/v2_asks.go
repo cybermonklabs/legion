@@ -875,7 +875,7 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID, ok := followerPathSession(w, r, follow)
+	sessionID, ok := s.followerPathSession(w, r, follow)
 	if !ok {
 		return false
 	}

@@ -262,7 +262,9 @@ type Census struct {
 	RequestScoped map[string]string
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
-	// its write writes, or no table for a statement that writes none.
+	// its write writes, or no table for a statement that writes none, and each lock, notify,
+	// locking function and transaction control its text takes. A text that calls a function
+	// provenCall cannot prove passes under no entry.
 	Resolution []ResolutionWrite
 	// Triggers name what the migrations leave that runs where a write of a table an entry of
 	// Resolution writes runs, which the entry's table and columns do not show (Trigger): a
@@ -347,6 +349,11 @@ type Census struct {
 	// one, and its ordinal among the function's defer statements of that form), each with why,
 	// and the code it pins (CarryEntry).
 	Rewrites map[SiteKey]CarryEntry
+	// ControllerBinding is what the site stop of recheckAdmittedController's OAUTH_SCOPE_REQUIRED
+	// leans on: the functions that may write project_controllers, the tables and functions of the
+	// migrations through which a statement can write it, and the statements the census cannot read
+	// that cannot write it, each with why (controller_binding.go).
+	ControllerBinding ControllerBinding
 }
 
 // Translation is an entry of Census.Translations. Reason says why the judge carries the site's
@@ -459,11 +466,17 @@ type Call struct {
 }
 
 // ResolutionWrite is one statement site of the caller resolution's list (Census.Resolution): the
-// table and the columns, sorted, its write writes, or no table for a statement that writes none.
+// table and the columns, sorted, its write writes, or no table for a statement that writes none;
+// and Takes, sorted, what its text takes beside: each locking clause, lock or notify statement and
+// transaction control by its words ("for update", "notify", "commit"), and each call of a function
+// of lockingFunctions by its name, with the schema the text names it in ("public.owner_lock"), as
+// often as the text takes it. An entry admits a text only where its table, its columns and its
+// Takes are all the text's.
 type ResolutionWrite struct {
 	Site    SiteKey
 	Table   string
 	Columns []string
+	Takes   []string
 }
 
 // Trigger is an entry of Census.Triggers: Reason, what the trigger, the rule or the child table
@@ -636,6 +649,8 @@ var Stops = Census{
 	DepsFields:     depsFields,
 	MainHashes:     mainHashes,
 	Implementers:   implementers,
+
+	ControllerBinding: controllerBinding,
 }
 
 //go:embed stops_held.txt

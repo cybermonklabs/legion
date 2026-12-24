@@ -575,8 +575,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	applyApproval()
-	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
-		artifact.Approval != nil && artifact.Approval.State == "approved")
+	settled, err := approvalRequestSettled(r.Context(), tx, documents, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -587,18 +586,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			Coverage:       coverage,
 			CoverageUnread: coverageUnread}, true
 	}
-	named := make([]string, 0, len(documents))
-	for _, document := range documents {
-		named = append(named, document.ArtifactID)
-	}
-	open, err := docs.OpenApprovalAskForDocuments(r.Context(), tx, named)
+	open, judged, err := openApprovalOver(r.Context(), tx, documents)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	judged := documents
-	if open != nil {
-		judged = renewedApprovalDocuments(open.Approval.Documents, documents)
 	}
 	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest)
 	if err != nil {
@@ -894,6 +885,22 @@ func (s *server) renewApprovalAsk(
 		return nil, err
 	}
 	return appended, nil
+}
+
+func approvalRequestSettled(ctx context.Context, q queryer, documents []model.AskApprovalDocument, artifact model.Artifact) (bool, error) {
+	return docs.NamedDocumentsApproved(ctx, q, documents, artifact.ID, artifact.Approval != nil && artifact.Approval.State == "approved")
+}
+
+func openApprovalOver(ctx context.Context, q queryer, documents []model.AskApprovalDocument) (*model.Ask, []model.AskApprovalDocument, error) {
+	named := make([]string, 0, len(documents))
+	for _, document := range documents {
+		named = append(named, document.ArtifactID)
+	}
+	open, err := docs.OpenApprovalAskForDocuments(ctx, q, named)
+	if err != nil || open == nil {
+		return open, documents, err
+	}
+	return open, renewedApprovalDocuments(open.Approval.Documents, documents), nil
 }
 
 func renewedApprovalDocuments(open, requested []model.AskApprovalDocument) []model.AskApprovalDocument {

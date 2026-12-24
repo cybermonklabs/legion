@@ -405,11 +405,11 @@ func (state migrationState) taken(before migrationState) string {
 		return link.taken()
 	}
 	for _, routine := range slices.Sorted(maps.Keys(before.routines)) {
-		links, ok := state.routines[routine]
+		kept, ok := state.routines[routine]
 		switch {
 		case !ok:
 			return "drops or renames the routine " + routine
-		case !slices.Equal(before.routines[routine], links):
+		case !slices.Equal(before.routines[routine].links, kept.links):
 			return "replaces the routine " + routine
 		}
 	}
@@ -466,10 +466,53 @@ func childLinks(children map[string]migrationChild) []childLink {
 	return links
 }
 
-func (state migrationState) keepRoutine(routine string, links []childLink) {
-	delete(state.routines, routine)
-	if len(links) > 0 {
-		state.routines[routine] = links
+type migrationRoutine struct {
+	name, inputs, parameters string
+	kind                     pg_query.ObjectType
+	links                    []childLink
+}
+
+func createdRoutine(created *pg_query.CreateFunctionStmt, links []childLink) migrationRoutine {
+	routine := migrationRoutine{name: lastName(created.GetFuncname()), kind: pg_query.ObjectType_OBJECT_FUNCTION, links: links}
+	if created.GetIsProcedure() {
+		routine.kind = pg_query.ObjectType_OBJECT_PROCEDURE
+	}
+	var inputs, parameters []*pg_query.TypeName
+	for _, each := range created.GetParameters() {
+		parameter := each.GetFunctionParameter()
+		parameters = append(parameters, parameter.GetArgType())
+		switch parameter.GetMode() {
+		case pg_query.FunctionParameterMode_FUNC_PARAM_OUT, pg_query.FunctionParameterMode_FUNC_PARAM_TABLE:
+		default:
+			inputs = append(inputs, parameter.GetArgType())
+		}
+	}
+	routine.inputs, routine.parameters = typeList(inputs), typeList(parameters)
+	return routine
+}
+
+func (routine migrationRoutine) key() string {
+	return routine.name + "(" + routine.inputs + ")"
+}
+
+func (routine migrationRoutine) named(object *pg_query.ObjectWithArgs, kind pg_query.ObjectType) bool {
+	if routine.name != lastName(object.GetObjname()) || kind != pg_query.ObjectType_OBJECT_ROUTINE && kind != routine.kind {
+		return false
+	}
+	if object.GetArgsUnspecified() {
+		return true
+	}
+	arguments := typeList(argumentTypes(object.GetObjargs()))
+	return arguments == routine.inputs || kind != pg_query.ObjectType_OBJECT_FUNCTION && arguments == routine.parameters &&
+		!slices.ContainsFunc(object.GetObjfuncargs(), func(each *pg_query.Node) bool {
+			return each.GetFunctionParameter().GetMode() != pg_query.FunctionParameterMode_FUNC_PARAM_DEFAULT
+		})
+}
+
+func (state migrationState) keepRoutine(routine migrationRoutine) {
+	delete(state.routines, routine.key())
+	if len(routine.links) > 0 {
+		state.routines[routine.key()] = routine
 	}
 }
 
@@ -483,27 +526,24 @@ func missingLinks(before, after []childLink) []childLink {
 	return missing
 }
 
-func (state migrationState) dropRoutine(dropped *pg_query.ObjectWithArgs) {
-	name := lastName(dropped.GetObjname())
-	if dropped.GetArgsUnspecified() {
-		maps.DeleteFunc(state.routines, func(routine string, _ []childLink) bool { return strings.HasPrefix(routine, name+"(") })
-		return
-	}
-	delete(state.routines, routineKey(name, argumentTypes(dropped.GetObjargs())))
+func (state migrationState) dropRoutine(dropped *pg_query.ObjectWithArgs, kind pg_query.ObjectType) {
+	maps.DeleteFunc(state.routines, func(_ string, routine migrationRoutine) bool { return routine.named(dropped, kind) })
 }
 
-func (state migrationState) renameRoutine(renamed *pg_query.ObjectWithArgs, to string) {
-	types := argumentTypes(renamed.GetObjargs())
-	if links, ok := state.routines[routineKey(lastName(renamed.GetObjname()), types)]; ok {
-		delete(state.routines, routineKey(lastName(renamed.GetObjname()), types))
-		state.routines[routineKey(to, types)] = links
+func (state migrationState) renameRoutine(renamed *pg_query.ObjectWithArgs, kind pg_query.ObjectType, to string) {
+	for _, key := range slices.Sorted(maps.Keys(state.routines)) {
+		if routine := state.routines[key]; routine.named(renamed, kind) {
+			delete(state.routines, key)
+			routine.name = to
+			state.routines[routine.key()] = routine
+		}
 	}
 }
 
 func (state migrationState) routineTakes(before []childLink) string {
 	for _, link := range missingLinks(before, childLinks(state.children)) {
 		for _, routine := range slices.Sorted(maps.Keys(state.routines)) {
-			if slices.Contains(state.routines[routine], link) {
+			if slices.Contains(state.routines[routine].links, link) {
 				return link.taken() + ", which the routine " + routine + " the migrations leave adds again where something calls it, so the census " +
 					"cannot tell it is gone: drop the routine first"
 			}
@@ -512,29 +552,17 @@ func (state migrationState) routineTakes(before []childLink) string {
 	return ""
 }
 
-func routineKey(name string, types []*pg_query.TypeName) string {
+func typeList(types []*pg_query.TypeName) string {
 	words := make([]string, 0, len(types))
 	for _, each := range types {
 		words = append(words, lastName(each.GetNames())+strings.Repeat("[]", len(each.GetArrayBounds())))
 	}
-	return name + "(" + strings.Join(words, ", ") + ")"
+	return strings.Join(words, ", ")
 }
 
 func lastName(names []*pg_query.Node) string {
 	parts := nodeNames(names)
 	return parts[len(parts)-1]
-}
-
-func parameterTypes(parameters []*pg_query.Node) []*pg_query.TypeName {
-	var types []*pg_query.TypeName
-	for _, each := range parameters {
-		switch parameter := each.GetFunctionParameter(); parameter.GetMode() {
-		case pg_query.FunctionParameterMode_FUNC_PARAM_OUT, pg_query.FunctionParameterMode_FUNC_PARAM_TABLE:
-		default:
-			types = append(types, parameter.GetArgType())
-		}
-	}
-	return types
 }
 
 func argumentTypes(arguments []*pg_query.Node) []*pg_query.TypeName {

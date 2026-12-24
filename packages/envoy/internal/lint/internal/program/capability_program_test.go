@@ -151,6 +151,11 @@ func TestEachFieldAndMapATextTakesIsKept(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), fieldTexts, "github.com/sjawhar/envoy/internal/fields")
 }
 
+func TestEachRunTimePartATextTakesIsKeptAsWhatItCanBe(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), fieldTexts, "github.com/sjawhar/envoy/internal/runtimeparts")
+}
+
 var fieldTexts = &analysis.Analyzer{
 	Name:     "fieldtexts",
 	Doc:      "reports the fields and maps the summary of the pass's package keeps",
@@ -267,11 +272,12 @@ func textKinds(text program.Text) string {
 	name := map[program.TextKind]string{
 		program.TextConst: "const", program.TextDecl: "decl", program.TextCall: "call", program.TextParam: "param", program.TextPure: "pure",
 		program.TextAll: "all", program.TextJoin: "join", program.TextCycle: "cycle", program.TextOther: "other", program.TextField: "field", program.TextElem: "elem",
+		program.TextNumber: "number", program.TextIdent: "ident",
 	}[text.Kind]
 	switch text.Kind {
 	case program.TextField, program.TextElem:
 		return name + ":" + text.Name[strings.LastIndex(text.Name, "/")+1:]
-	case program.TextCall, program.TextPure, program.TextAll, program.TextJoin:
+	case program.TextCall, program.TextPure, program.TextAll, program.TextJoin, program.TextNumber, program.TextIdent:
 	default:
 		return name
 	}

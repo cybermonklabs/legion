@@ -1073,14 +1073,12 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
+	body.Reason = retractionReason(body.Reason)
 	if err := retractionReasonRefusal(body.Reason); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, func(standing model.CheckResultRetracted) bool {
-		return retractionChangesNothing(body, actor, standing)
-	}); !ok {
+	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, retractionUnchangedBy(body, actor)); !ok {
 		return
 	}
 	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(),

@@ -75,7 +75,7 @@ func (table corpusTable) census(pins string) Census {
 	for _, write := range table.resolution {
 		census.Resolution = append(census.Resolution, ResolutionWrite{
 			Site:  SiteKey{Function: write.site.function, Form: write.site.form, Ordinal: write.site.ordinal},
-			Table: write.table, Columns: write.columns,
+			Table: write.table, Columns: write.columns, Takes: write.takes,
 		})
 	}
 	for site, read := range table.builtReads {

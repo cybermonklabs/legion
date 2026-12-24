@@ -240,6 +240,13 @@ type editCommentInput struct {
 	Blocks       []itemblocks.Carried `json:"blocks"`
 }
 
+func (input editCommentInput) carriedEdit() *refs.CarriedEdit {
+	if input.Blocks == nil {
+		return nil
+	}
+	return &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
+}
+
 func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
@@ -291,10 +298,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
-	var carried *refs.CarriedEdit
-	if input.Blocks != nil {
-		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
-	}
+	carried := input.carriedEdit()
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {

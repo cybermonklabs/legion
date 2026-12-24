@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,7 +34,7 @@ func readController(ctx context.Context, q queryer) error {
 	return q.Exec(ctx, `select session from project_controllers where project_key = 'project' for share`)
 }
 
-func refreshSettings(ctx context.Context, tx *store.Tx) error {
+func refreshSettings(ctx context.Context, tx pgx.Tx) error {
 	return tx.Exec(ctx, `update project_settings set enabled = true where project_key = 'project'`)
 }
 
@@ -42,6 +44,6 @@ func (s *server) withEarlierCommit(r *http.Request) *http.Request {
 
 func alternateRows() []authorityRule { return nil }
 
-func recheckController(ctx context.Context, tx *store.Tx) error {
+func recheckController(ctx context.Context, tx pgx.Tx) error {
 	return readController(ctx, tx)
 }

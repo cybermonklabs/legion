@@ -32,11 +32,63 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMeInboxSharesTheGateViewer(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestExpertPressStatementCounts(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
-	seedSmallExpertPress(t, rig, unshownText(expertPressStoredComment))
+	issueKey, askID := seedSmallExpertPress(t, rig, unshownText(expertPressStoredComment))
 
+	body := unshownText("A **second** top-level comment for the statement count.")
+	response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+		"body":  body,
+		"actor": map[string]string{"kind": "session", "id": expertPressSession},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create second comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	forgetExpertPressCommentTree(t, rig.database, body)
+	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
+	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
+
+	rig.wantStatements = map[string]int{
+		"cookie-get-ask":             13,
+		"bearer-get-ask":             11,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
+		"cookie-post-answer":         37,
+		"cookie-post-comment":        35,
+		expertPressSendName:          26,
+		expertPressBlockAnswer:       51,
+		expertPressBlockAnswerChange: 57,
+		expertPressAskReply:          37,
+		meInboxCookieList:            10,
+		meInboxCookieListNoTrees:     10,
+		meInboxCookieCounts:          4,
+		meInboxCookieCountsNoTrees:   4,
+	}
+	rig.wantRoundTrips = map[string]int{
+		"cookie-get-ask":             11,
+		"bearer-get-ask":             9,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
+		"cookie-post-answer":         13,
+		"cookie-post-comment":        11,
+		expertPressSendName:          12,
+		expertPressBlockAnswer:       18,
+		expertPressBlockAnswerChange: 22,
+		expertPressAskReply:          12,
+		meInboxCookieList:            10,
+		meInboxCookieListNoTrees:     10,
+		meInboxCookieCounts:          4,
+		meInboxCookieCountsNoTrees:   4,
+	}
+	reads, writes := smallExpertPressCases(issueKey, askID)
+	for _, cases := range [][]expertPressCase{reads, writes} {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
+		}
+	}
+	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 	t.Run("me inbox", func(t *testing.T) {
 		for _, tc := range []expertPressCase{
 			{name: meInboxCookieList, method: http.MethodGet, path: "/api/v2/me/inbox", status: http.StatusOK, importFirst: true},
@@ -60,6 +112,15 @@ func TestMeInboxSharesTheGateViewer(t *testing.T) {
 			})
 		}
 	})
+	rig.runPreparedWrites(t, issueKey, nil)
+	response = sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+		"body":  unshownText("A **kept** list's new comment for the statement count."),
+		"actor": map[string]string{"kind": "session", "id": expertPressSession},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the kept list's new comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
 }
 
 const (
@@ -242,6 +303,9 @@ type expertPressRig struct {
 	cookie    *http.Cookie
 	sends     *broadcastListener
 	sendTrace expertPressRequestTrace
+
+	wantStatements map[string]int
+	wantRoundTrips map[string]int
 }
 
 func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string) *expertPressRig {
@@ -345,6 +409,24 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	if response.Code != tc.status {
 		snippet := body[:min(512, len(body))]
 		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)
+	}
+	if rig.wantStatements != nil {
+		want, ok := rig.wantStatements[tc.name]
+		if !ok {
+			t.Fatalf("no expected statement count for %s", tc.name)
+		}
+		if statements != want {
+			t.Errorf("statement count = %d, want %d", statements, want)
+		}
+	}
+	if rig.wantRoundTrips != nil {
+		want, ok := rig.wantRoundTrips[tc.name]
+		if !ok {
+			t.Fatalf("no expected round-trip count for %s", tc.name)
+		}
+		if roundTrips != want {
+			t.Errorf("round-trip count = %d, want %d", roundTrips, want)
+		}
 	}
 	return response, trace
 }

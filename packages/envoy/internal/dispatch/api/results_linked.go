@@ -24,15 +24,30 @@ import (
 // GitHub (refuseUnknownCommit, linkedRepositoryHolds). Each read is a GitHub call the record
 const linkedPullRequestReads = 10
 
+type resultCommitLookup struct {
+	asksGitHub bool
+	linked     *string
+	heads      []delivery.AttributedHead
+}
+
+func (s *server) lookUpResultCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (resultCommitLookup, error) {
+	if repo == nil {
+		return resultCommitLookup{}, nil
+	}
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{})
+	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
+		return resultCommitLookup{linked: headRepositoryOther(heads[at], *repo)}, nil
+	}
+	return resultCommitLookup{asksGitHub: true, heads: heads}, err
+}
+
 // refuseUnknownCommit resolves a result's repository before its transaction opens.
 func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (*string, error) {
-	if repo == nil {
-		return nil, nil
+	lookup, headsErr := s.lookUpResultCommit(ctx, q, issueKey, repo, sha)
+	if !lookup.asksGitHub {
+		return lookup.linked, nil
 	}
-	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{})
-	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
-		return headRepositoryOther(heads[at], *repo), nil
-	}
+	heads := lookup.heads
 	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
 	if err == nil && held {
 		return nil, nil

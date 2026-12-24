@@ -191,13 +191,28 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 	})
 }
 
+func askLineFed(options []model.AskOption) []model.AskOption {
+	lined := make([]model.AskOption, len(options))
+	for index, option := range options {
+		lined[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+	}
+	return lined
+}
+
+func askOwnerProject(ctx context.Context, q queryer, path pathValues, owner owner) func() (string, error) {
+	return func() (string, error) {
+		if hidesPathTarget(ctx, path) {
+			return "", nil
+		}
+		project, _, err := graphstore.ScopeOf(ctx, q, owner.IssueKey, owner.ArtifactID)
+		return project, err
+	}
+}
+
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
-	for index := range input.Options {
-		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
-		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
-	}
+	input.Options = askLineFed(input.Options)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false
@@ -215,9 +230,6 @@ func (s *server) openAsk(
 	if err := validateAskQuestion(input.Question); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
-	}
-	if input.Options == nil {
-		input.Options = []model.AskOption{}
 	}
 	if err := validateAskOptions(input.Options); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -238,13 +250,7 @@ func (s *server) openAsk(
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
-		canonical, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, *input.AskedOf, func() (string, error) {
-			if hidesPathTarget(r.Context(), r) {
-				return "", nil
-			}
-			project, _, err := graphstore.ScopeOf(r.Context(), s.deps.Store.Pool, owner.IssueKey, owner.ArtifactID)
-			return project, err
-		})
+		canonical, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, *input.AskedOf, askOwnerProject(r.Context(), s.deps.Store.Pool, r, owner))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -436,6 +442,26 @@ type editAskInput struct {
 	Actor    *model.Actor       `json:"actor"`
 }
 
+func (input editAskInput) lineFed() editAskInput {
+	if input.Question != nil {
+		question := pmdoc.LineFeeds(*input.Question)
+		input.Question = &question
+	}
+	if input.Options != nil {
+		options := askLineFed(*input.Options)
+		input.Options = &options
+	}
+	return input
+}
+
+func (input editAskInput) wording(urgency string) askWording {
+	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
+	if input.Urgency != nil {
+		wording.Urgency = &urgency
+	}
+	return wording
+}
+
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -457,17 +483,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if input.Question != nil {
-		question := pmdoc.LineFeeds(*input.Question)
-		input.Question = &question
-	}
-	if input.Options != nil {
-		options := make([]model.AskOption, len(*input.Options))
-		for index, option := range *input.Options {
-			options[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
-		}
-		input.Options = &options
-	}
+	input = input.lineFed()
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, false
@@ -539,10 +555,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		return model.Ask{}, false
 	}
 
-	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
-	if input.Urgency != nil {
-		wording.Urgency = &requestedUrgency
-	}
+	wording := input.wording(requestedUrgency)
 	edited := wording.applyTo(ask)
 	if err := validateAskWording(edited.Question, edited.Options); err != nil {
 		s.writeHandlerError(w, r, err)

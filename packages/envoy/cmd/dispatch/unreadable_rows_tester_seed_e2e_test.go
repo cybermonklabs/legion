@@ -161,6 +161,7 @@ type unreadableLater struct {
 	keptPersonal, keptBrowser                                                                          []unreadableRow
 	keptBrowserStatus                                                                                  []int
 	keptRetracted, keptReply                                                                           string
+	shortPublicApproval, shortPrivateApproval, privateApproval                                         string
 }
 
 func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCaller) unreadableLater {
@@ -232,9 +233,12 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 		later.unmade["direct"] = unreadableUnmade(direct)
 	}
 	for at := range later.approvals {
-		_, spec := p.issue(t, unreadablePrivate, "", "A spec whose approval an approve-only token answers, "+strconv.Itoa(at), false)
+		_, spec := p.issue(t, unreadablePrivate, "", "A private spec whose approval request an approve-only token answers as missing, "+strconv.Itoa(at), false)
 		later.approvals[at], later.approvalAnswers[at] = p.approval(t, spec)
 	}
+	_, privateSpec := p.issue(t, unreadablePrivate, "", "A private spec whose approval request the approve-only token sends in read order", false)
+	later.privateApproval, later.unmade["private-approval"] = p.approval(t, privateSpec)
+	later.shortPublicApproval, later.shortPrivateApproval, later.unmade["short-approval"] = p.shortApprovals(t)
 	_, later.keptPersonal = p.seedIssue(t, unreadableKept, unreadablePublic, "Rows the personal token keys while public")
 	_, later.keptBrowser = p.seedIssue(t, unreadableKept, unreadablePublic, "Rows the browser keys while public")
 	for index, route := range unreadableRoutes {
@@ -431,6 +435,27 @@ func (p *unreadableProof) approval(t *testing.T, spec string) (string, string) {
 		return "", unreadableUnmade(answer)
 	}
 	return made.Ask.ID, ""
+}
+
+func (p *unreadableProof) shortApprovals(t *testing.T) (public, private, unmade string) {
+	t.Helper()
+	_, publicSpec := p.issue(t, unreadablePublic, "", "A public spec whose approval request shares a short id with a private one", false)
+	_, privateSpec := p.issue(t, unreadablePrivate, "", "A private spec whose approval request shares a short id with a public one", false)
+	if public, unmade = p.approval(t, publicSpec); public == "" {
+		return "", "", unmade
+	}
+	requested, unmade := p.approval(t, privateSpec)
+	if requested == "" {
+		return "", "", unmade
+	}
+	private = unreadablePrefixed(t, public)
+	if err := unreadableTryExec(t, p.server, unreadableStatement{
+		`insert into asks select (jsonb_populate_record(null::asks, to_jsonb(a) || jsonb_build_object('id', $2::text))).* from asks a where a.id = $1::uuid`,
+		[]any{requested, private},
+	}); err != nil {
+		return "", "", "the copy " + private + " of the private approval request " + requested + ": " + err.Error()
+	}
+	return public, private, ""
 }
 
 func unreadableUnmade(answer serviceDescReply) string {

@@ -84,6 +84,12 @@ type createProjectInput struct {
 	Actor           *model.Actor `json:"actor"`
 }
 
+func (input createProjectInput) trimmed() createProjectInput {
+	input.Key = strings.TrimSpace(input.Key)
+	input.Name = strings.TrimSpace(input.Name)
+	return input
+}
+
 type createdProject struct {
 	model.Project
 	DefaultAssignee string `json:"default_assignee"`
@@ -110,8 +116,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return createdProject{}, false
 	}
-	input.Key = strings.TrimSpace(input.Key)
-	input.Name = strings.TrimSpace(input.Name)
+	input = input.trimmed()
 	if err := projectKeyRefusal(input.Key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false

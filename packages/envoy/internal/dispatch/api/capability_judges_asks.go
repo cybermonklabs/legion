@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -25,14 +23,6 @@ var (
 	_ = declareCapabilityJudge("PUT /api/v2/asks/{id}/followers/{session_id}", (*server).judgeAskFollower)
 	_ = declareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", (*server).judgeAskFollower)
 )
-
-func askLineFed(options []model.AskOption) []model.AskOption {
-	lined := make([]model.AskOption, len(options))
-	for index, option := range options {
-		lined[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
-	}
-	return lined
-}
 
 func (s *server) judgeAskCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createAskInput)
@@ -74,13 +64,7 @@ func (s *server) judgeAskCreate(ctx context.Context, q queryer, caller ruleCalle
 		return nil, err
 	}
 	if input.AskedOf != nil {
-		if _, err := allowedProjectLogin(ctx, q, *input.AskedOf, func() (string, error) {
-			if hidesPathTarget(ctx, step.path) {
-				return "", nil
-			}
-			project, _, err := graphstore.ScopeOf(ctx, q, own.IssueKey, own.ArtifactID)
-			return project, err
-		}); err != nil {
+		if _, err := allowedProjectLogin(ctx, q, *input.AskedOf, askOwnerProject(ctx, q, step.path, own)); err != nil {
 			return nil, err
 		}
 	}
@@ -117,13 +101,7 @@ func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCalle
 	if err := askedOfRefusal(named); err != nil {
 		return err
 	}
-	if _, err := allowedProjectLogin(ctx, q, named, func() (string, error) {
-		if hidesID(ctx, id) {
-			return "", nil
-		}
-		project, _, err := askProject(ctx, q, id)
-		return project, err
-	}); err != nil {
+	if _, err := allowedProjectLogin(ctx, q, named, askProjectUnlessHidden(ctx, q, id)); err != nil {
 		return err
 	}
 	unlocked, err := s.loadAsk(ctx, q, id)
@@ -144,31 +122,26 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 	if err := rewordInputRefusal(input); err != nil {
 		return nil, err
 	}
+	input = input.lineFed()
 	writer, err := issueWriterOf(caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
-	wording := askWording{Multiple: input.Multiple}
 	if input.Question != nil {
-		question := pmdoc.LineFeeds(*input.Question)
-		if err := validateAskQuestion(question); err != nil {
+		if err := validateAskQuestion(*input.Question); err != nil {
 			return nil, err
 		}
-		wording.Question = &question
 	}
 	if input.Options != nil {
-		options := askLineFed(*input.Options)
-		if err := validateAskOptions(options); err != nil {
+		if err := validateAskOptions(*input.Options); err != nil {
 			return nil, err
 		}
-		wording.Options = &options
 	}
+	var urgency string
 	if input.Urgency != nil {
-		urgency, err := normalizeAskUrgency(*input.Urgency)
-		if err != nil {
+		if urgency, err = normalizeAskUrgency(*input.Urgency); err != nil {
 			return nil, err
 		}
-		wording.Urgency = &urgency
 	}
 	var asThePerson *model.Actor
 	if caller.credential.Holds(model.ScopePerson) && !caller.personPod() {
@@ -192,7 +165,7 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 	if _, err := rewordRefusal(ask, writer.actor, caller.credential.Holds(model.ScopePerson), asThePerson); err != nil {
 		return nil, err
 	}
-	edited := wording.applyTo(ask)
+	edited := input.wording(urgency).applyTo(ask)
 	if err := validateAskWording(edited.Question, edited.Options); err != nil {
 		return nil, err
 	}
@@ -272,7 +245,7 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 		}
 	}
 	if reasonSent {
-		if err := resolutionInputRefusal(body.State, strings.TrimSpace(pmdoc.LineFeeds(body.Reason))); err != nil {
+		if err := resolutionInputRefusal(resolutionInput(body.State, body.Reason)); err != nil {
 			return nil, err
 		}
 	}
@@ -334,10 +307,8 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 	if _, err := actSessionOf(person, body.Actor); err != nil {
 		return nil, err
 	}
-	if body.Reason != nil {
-		if err := askEventBodyRefusal("note", strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))); err != nil {
-			return nil, err
-		}
+	if err := askEventBodyRefusal("note", declineNote(body.Reason)); err != nil {
+		return nil, err
 	}
 	locked, err := s.judgeAskTransition(ctx, q, ask, "ask.resolved", nil)
 	if err != nil {
@@ -372,13 +343,9 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 	if person, err = actSessionOf(person, body.Actor); err != nil {
 		return nil, err
 	}
-	text := body.Text
-	if text != nil {
-		lined := pmdoc.LineFeeds(*text)
-		if err := askEventBodyRefusal("text", lined); err != nil {
-			return nil, err
-		}
-		text = &lined
+	text, err := answerTextOf(body.Text)
+	if err != nil {
+		return nil, err
 	}
 	editedAt, replacesAnswer, err := answerPreconditions(body.answerAskInput)
 	if err != nil {
@@ -397,10 +364,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 	if err := answerRefusal(locked, person, body.Selected, text, &answerRevision{EditedAt: editedAt}, replacesAnswer); err != nil {
 		return nil, err
 	}
-	var named commentParties
-	if text != nil && !approveOnly {
-		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*text, s.deps.Origins))
-	}
+	named := answerPartiesOf(text, approveOnly, s.deps.Origins)
 	if _, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: locked.IssueKey, ArtifactID: locked.ArtifactID}, named.people, nil); err != nil {
 		return nil, err
 	}
@@ -425,7 +389,11 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 }
 
 func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	askID, sessionID := step.path.PathValue("id"), strings.TrimSpace(step.path.PathValue("session_id"))
+	askID := step.path.PathValue("id")
+	sessionID, refusal := followerSessionOf(step.path.PathValue("session_id"), step.route.Method != http.MethodDelete)
+	if refusal != nil {
+		return nil, refusal
+	}
 	if !caller.human {
 		input, _ := step.decoded.body.(actorInput)
 		named := input.Actor

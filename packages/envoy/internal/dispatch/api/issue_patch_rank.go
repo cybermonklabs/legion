@@ -20,8 +20,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if move == nil {
 		return s.writeIssueAttempt(ctx, call)
 	}
-	trimRankNeighbours(move)
-	if move.After != nil || move.Before != nil {
+	if rankMoveNamesNeighbour(move) {
 		viewer, err := s.viewerAt(ctx, call.writer.caller)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -49,6 +48,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return written, err
 		}
 	}
+}
+
+func rankMoveNamesNeighbour(move *rankInput) bool {
+	trimRankNeighbours(move)
+	return move.After != nil || move.Before != nil
 }
 
 func trimRankNeighbours(move *rankInput) {

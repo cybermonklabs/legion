@@ -72,6 +72,13 @@ type createIssueInput struct {
 	Actor      *model.Actor    `json:"actor"`
 }
 
+func (input createIssueInput) seededSpec() string {
+	if input.Spec == nil || strings.TrimSpace(*input.Spec) == "" {
+		return ""
+	}
+	return *input.Spec
+}
+
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -307,10 +314,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var markdown string
-	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		markdown = *input.Spec
-	}
+	markdown := input.seededSpec()
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer discardLedger(ledger)
 	// The issue's row and its spec's artifacts row are both written below, after the document
@@ -558,7 +562,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
-	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
+	if advice != nil && input.seededSpec() != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its

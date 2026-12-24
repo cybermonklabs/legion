@@ -146,7 +146,8 @@ func (s *server) judgeBodyDrain(_ context.Context, _ queryer, _ ruleCaller, step
 }
 
 func (s *server) judgeLimitedToken(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	return layerJudgement{refusal: limitedTokenRefusal(caller.credential, limitedTokenFactsOf(step.route), s.limitedTokenMessages())}, nil
+	return layerJudgement{refusal: limitedCallerRefusal(limitedGateActor(caller), limitedTokenFactsOf(step.route), s.limitedTokenMessages(),
+		step.route.Method, step.path)}, nil
 }
 
 func (*server) judgeProjectSettings(_ context.Context, _ queryer, caller ruleCaller, _ *ruleStep, _ []byte) (layerJudgement, error) {
@@ -244,7 +245,7 @@ func (s *server) judgeClosedOwner(ctx context.Context, q queryer, caller ruleCal
 }
 
 func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	readable, err := s.approveOnlyAskAnswerRefusal(ctx, q, caller.actor, false, step.route, step.path)
+	readable, err := s.approveOnlyAskAnswerRefusal(ctx, q, caller.credential, caller.readsProjects, false, step.route, step.path)
 	if err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
@@ -275,10 +276,6 @@ func (s *server) judgeStepTargets(ctx context.Context, q queryer, caller ruleCal
 }
 
 func (*server) judgeSeenTarget(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	viewer, err := caller.rowViewer(ctx, q)
-	if err != nil {
-		return layerJudgement{}, err
-	}
-	marked, err := seenStepTarget(ctx, q, step.route, step.path, viewer)
+	marked, err := seenStepTarget(ctx, q, step.route, step.path, caller.viewer)
 	return layerJudgement{marked: marked}, err
 }

@@ -240,6 +240,13 @@ func handoffPhaseError(phase string) *apiError {
 	return errorf(apicode.HandoffInput, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
 }
 
+func handoffPhaseRefusal(phase string) error {
+	if !handoffPhasePattern.MatchString(phase) {
+		return handoffPhaseError(phase)
+	}
+	return nil
+}
+
 func scanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {
 	var handoff model.HandoffSummary
 	var author []byte

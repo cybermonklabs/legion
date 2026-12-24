@@ -200,8 +200,8 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 		}
 		key := keyer.Key(variable.Origin())
 		name := variable.Pkg().Name() + "." + strings.TrimPrefix(key, variable.Pkg().Path()+".")
-		if rest, ok := strings.CutPrefix(name, "api.DepsInput."); ok && variable.Pkg().Path() == apiPath {
-			name = "api." + depsType + "." + rest
+		if canonical, ok := depsFieldOfInput(name); ok && variable.Pkg().Path() == apiPath {
+			name = canonical
 		}
 		if entry, ok := copied[key]; ok {
 			name = entry
@@ -261,7 +261,7 @@ func depsFieldKeys(prog *program.Program, name string) []string {
 		}
 		keys = append(keys, pkg.Path+"."+rest)
 		if field, deps := strings.CutPrefix(rest, depsType+"."); deps && pkg.Path == apiPath {
-			keys = append(keys, pkg.Path+".DepsInput."+field)
+			keys = append(keys, pkg.Path+"."+depsInputType+"."+field)
 		}
 	}
 	return keys

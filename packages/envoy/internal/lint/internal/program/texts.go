@@ -51,6 +51,13 @@ const (
 	// the census admits while its literal holds only constants and no function writes it or hands
 	// it on (Package.Maps, Package.MapWrites).
 	TextElem
+	// TextNumber is an integer Of written in digits of the base Value: the result of
+	// strconv.FormatInt or strconv.FormatUint where its base is a constant from 2 to 10, or an
+	// argument of an integer type that fmt.Sprintf formats.
+	TextNumber
+	// TextIdent is the quoted identifier the Sanitize of pgx.Identifier makes, Of the text of each
+	// of its names: each element of its composite literal, or else one value no hash of code holds.
+	TextIdent
 )
 
 // Text is where a value that feeds a statement's text comes from, as the summary keeps it, for
@@ -180,6 +187,9 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 		defer delete(seen, object)
 		held := s.assignmentsOf(object)
 		if held.unread {
+			if appended, ok := s.appendedText(object, ident, seen); ok {
+				return appended
+			}
 			return Text{Kind: TextOther, Name: "the local " + object.Name() + ", which the body assigns as the census cannot follow"}
 		}
 		all := Text{Kind: TextAll}
@@ -243,7 +253,13 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 		}
 		return called
 	}
+	if identifier, ok := s.identifierText(c, fn, seen); ok {
+		return identifier
+	}
 	name := fn.Pkg().Path() + "." + fn.Name()
+	if number, ok := s.numberText(c, name, seen); ok {
+		return number
+	}
 	if !slices.Contains(pureTextFunctions, name) || fn.Signature().Recv() != nil {
 		return Text{Kind: TextOther, Name: "the call " + types.ExprString(c.Fun)}
 	}
@@ -255,6 +271,9 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 	if name == "strings.Join" && len(arguments) == 2 {
 		elements, ok := s.literalElements(arguments[0])
 		if !ok {
+			if joined, ok := s.joinedText(arguments[0], s.text(arguments[1], seen), seen); ok {
+				return joined
+			}
 			return Text{Kind: TextOther, Name: "strings.Join of a slice that is no literal"}
 		}
 		arguments = append(slices.Clone(elements), arguments[1])
@@ -262,10 +281,338 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 	if c.Ellipsis.IsValid() {
 		return Text{Kind: TextOther, Name: "a call of " + name + " that spreads a slice"}
 	}
-	for _, argument := range arguments {
-		pure.Of = append(pure.Of, s.text(argument, seen))
+	for index, argument := range arguments {
+		text := s.text(argument, seen)
+		if name == "fmt.Sprintf" && index > 0 && integerType(s.info.TypeOf(argument)) {
+			text = Text{Kind: TextNumber, Value: 10, Of: []Text{text}}
+		}
+		pure.Of = append(pure.Of, text)
 	}
 	return pure
+}
+
+func integerType(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsInteger != 0
+}
+
+func (s *Sink) numberText(c *ast.CallExpr, name string, seen map[*types.Var]bool) (Text, bool) {
+	if name != "strconv.FormatInt" && name != "strconv.FormatUint" || len(c.Args) != 2 {
+		return Text{}, false
+	}
+	base := s.info.Types[c.Args[1]].Value
+	if base == nil {
+		return Text{}, false
+	}
+	digits, exact := constant.Int64Val(constant.ToInt(base))
+	if !exact || digits < 2 || digits > 10 {
+		return Text{}, false
+	}
+	return Text{Kind: TextNumber, Value: int(digits), Of: []Text{s.text(c.Args[0], seen)}}, true
+}
+
+func (s *Sink) identifierText(c *ast.CallExpr, fn *types.Func, seen map[*types.Var]bool) (Text, bool) {
+	receiver := fn.Signature().Recv()
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok || receiver == nil || fn.Name() != "Sanitize" || len(c.Args) != 0 || namedName(receiver.Type()) != "github.com/jackc/pgx/v5.Identifier" {
+		return Text{}, false
+	}
+	elements, literal := s.literalElements(selector.X)
+	if !literal {
+		return Text{Kind: TextIdent, Of: []Text{{Kind: TextOther, Name: "the identifier " + types.ExprString(selector.X)}}}, true
+	}
+	identifier := Text{Kind: TextIdent}
+	for _, element := range elements {
+		identifier.Of = append(identifier.Of, s.text(element, seen))
+	}
+	return identifier, true
+}
+
+type localWrite struct {
+	at    ast.Node
+	path  []ast.Node
+	tok   token.Token
+	value ast.Expr
+}
+
+func (s *Sink) localUses(variable *types.Var) (writes []localWrite, reads [][]ast.Node) {
+	var stack []ast.Node
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		if visited == nil {
+			stack = stack[:len(stack)-1]
+			return false
+		}
+		ident, isIdent := visited.(*ast.Ident)
+		if !isIdent {
+			stack = append(stack, visited)
+			return true
+		}
+		if s.info.ObjectOf(ident) != variable {
+			return false
+		}
+		path := slices.Clone(stack)
+		switch parent := path[len(path)-1].(type) {
+		case *ast.AssignStmt:
+			if at := slices.Index(parent.Lhs, ast.Expr(ident)); at >= 0 {
+				write := localWrite{at: parent, path: path, tok: parent.Tok}
+				if len(parent.Lhs) == len(parent.Rhs) {
+					write.value = parent.Rhs[at]
+				}
+				writes = append(writes, write)
+				return false
+			}
+		case *ast.ValueSpec:
+			if at := slices.Index(parent.Names, ident); at >= 0 {
+				write := localWrite{at: parent, path: path, tok: token.VAR}
+				switch len(parent.Values) {
+				case 0:
+				case len(parent.Names):
+					write.value = parent.Values[at]
+				default:
+					write.tok = token.ILLEGAL
+				}
+				writes = append(writes, write)
+				return false
+			}
+		}
+		reads = append(reads, append(path, ident))
+		return false
+	})
+	return writes, reads
+}
+
+func loopOrLiteral(path []ast.Node) bool {
+	return slices.ContainsFunc(path, func(node ast.Node) bool {
+		switch node.(type) {
+		case *ast.ForStmt, *ast.RangeStmt, *ast.FuncLit:
+			return true
+		}
+		return false
+	})
+}
+
+func (s *Sink) holds(write localWrite, read []ast.Node) bool {
+	for index := len(write.path) - 1; index >= 0; index-- {
+		switch write.path[index].(type) {
+		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+			return slices.Contains(read, write.path[index])
+		}
+	}
+	return false
+}
+
+func (s *Sink) appendedText(variable *types.Var, read *ast.Ident, seen map[*types.Var]bool) (Text, bool) {
+	if !isString(variable.Type()) || s.jumping() {
+		return Text{}, false
+	}
+	writes, reads := s.localUses(variable)
+	for _, each := range reads {
+		switch parent := each[len(each)-2].(type) {
+		case *ast.UnaryExpr:
+			if parent.Op == token.AND {
+				return Text{}, false
+			}
+		case *ast.RangeStmt:
+			if parent.Key == each[len(each)-1] || parent.Value == each[len(each)-1] {
+				return Text{}, false
+			}
+		}
+		if inLiteral(each) {
+			return Text{}, false
+		}
+	}
+	reading := s.pathTo(read)
+	delete(seen, variable)
+	defer func() { seen[variable] = true }()
+	var value *Text
+	for _, write := range writes {
+		if loopOrLiteral(write.path) || write.tok == token.ILLEGAL || write.value == nil && write.tok != token.VAR {
+			return Text{}, false
+		}
+		if write.at.End() > read.Pos() {
+			continue
+		}
+		next := zeroText(variable.Type())
+		if write.value != nil {
+			next = s.text(write.value, seen)
+		}
+		switch write.tok {
+		case token.ADD_ASSIGN:
+			if value == nil {
+				return Text{}, false
+			}
+			if !s.holds(write, reading) {
+				next = Text{Kind: TextAll, Of: []Text{{Kind: TextConst}, next}}
+			}
+			next = Text{Kind: TextJoin, Of: []Text{*value, next}}
+		case token.DEFINE, token.ASSIGN, token.VAR:
+			if value != nil && !s.holds(write, reading) {
+				next = Text{Kind: TextAll, Of: []Text{*value, next}}
+			}
+		default:
+			return Text{}, false
+		}
+		value = &next
+	}
+	if value == nil {
+		return Text{}, false
+	}
+	return *value, true
+}
+
+const maxJoinedChoices = 8
+
+func (s *Sink) joinedText(slice ast.Expr, separator Text, seen map[*types.Var]bool) (Text, bool) {
+	ident, ok := ast.Unparen(slice).(*ast.Ident)
+	if !ok {
+		return Text{}, false
+	}
+	variable, _ := s.info.Uses[ident].(*types.Var)
+	if variable == nil || packageLevel(variable) || slices.Contains(s.params, variable) || s.jumping() {
+		return Text{}, false
+	}
+	if elements, ok := variable.Type().Underlying().(*types.Slice); !ok || !isString(elements.Elem()) {
+		return Text{}, false
+	}
+	builtin := func(expression ast.Expr, names ...string) bool {
+		called, ok := s.info.Uses[namedIdent(expression)].(*types.Builtin)
+		return ok && slices.Contains(names, called.Name())
+	}
+	appending := func(value ast.Expr) *ast.CallExpr {
+		c, ok := ast.Unparen(value).(*ast.CallExpr)
+		if !ok || !builtin(c.Fun, "append") || c.Ellipsis.IsValid() || len(c.Args) == 0 {
+			return nil
+		}
+		if first, ok := ast.Unparen(c.Args[0]).(*ast.Ident); !ok || s.info.Uses[first] != variable {
+			return nil
+		}
+		return c
+	}
+	writes, reads := s.localUses(variable)
+	for _, each := range reads {
+		if inLiteral(each) {
+			return Text{}, false
+		}
+		switch parent := each[len(each)-2].(type) {
+		case *ast.CallExpr:
+			if builtin(parent.Fun, "len", "cap") || appending(parent) != nil && parent.Args[0] == each[len(each)-1] {
+				continue
+			}
+			if fn := calledFunc(s.info, parent); fn != nil && fn.Pkg() != nil && fn.Pkg().Path()+"."+fn.Name() == "strings.Join" && parent.Args[0] == each[len(each)-1] {
+				continue
+			}
+		case *ast.IndexExpr:
+			switch holder := each[len(each)-3].(type) {
+			case *ast.AssignStmt:
+				if !slices.Contains(holder.Lhs, ast.Expr(parent)) {
+					continue
+				}
+			case *ast.UnaryExpr:
+				if holder.Op != token.AND {
+					continue
+				}
+			default:
+				continue
+			}
+		case *ast.RangeStmt:
+			if parent.X == each[len(each)-1] {
+				continue
+			}
+		}
+		return Text{}, false
+	}
+	reading := s.pathTo(ident)
+	var fixed []Text
+	type choice struct {
+		elements []Text
+		optional bool
+	}
+	var choices []choice
+	for index, write := range writes {
+		if loopOrLiteral(write.path) || write.tok == token.ILLEGAL || write.tok == token.ADD_ASSIGN {
+			return Text{}, false
+		}
+		if index == 0 {
+			switch {
+			case write.value == nil && write.tok == token.VAR, write.value != nil && s.emptySlice(write.value):
+			case write.value != nil:
+				elements, ok := s.literalElements(write.value)
+				if !ok {
+					return Text{}, false
+				}
+				for _, element := range elements {
+					fixed = append(fixed, s.text(element, seen))
+				}
+			default:
+				return Text{}, false
+			}
+			continue
+		}
+		added := appending(write.value)
+		if added == nil || write.tok != token.ASSIGN {
+			return Text{}, false
+		}
+		if write.at.End() > ident.Pos() {
+			continue
+		}
+		var elements []Text
+		for _, element := range added.Args[1:] {
+			elements = append(elements, s.text(element, seen))
+		}
+		choices = append(choices, choice{elements: elements, optional: !s.holds(write, reading)})
+	}
+	if len(writes) == 0 {
+		return Text{}, false
+	}
+	optional := 0
+	for _, each := range choices {
+		if each.optional {
+			optional++
+		}
+	}
+	if optional > maxJoinedChoices {
+		return Text{}, false
+	}
+	all := Text{Kind: TextAll}
+	for mask := range 1 << optional {
+		joined := Text{Kind: TextPure, Name: "strings.Join", Of: slices.Clone(fixed)}
+		bit := 0
+		for _, each := range choices {
+			if each.optional {
+				bit++
+				if mask&(1<<(bit-1)) == 0 {
+					continue
+				}
+			}
+			joined.Of = append(joined.Of, each.elements...)
+		}
+		joined.Of = append(joined.Of, separator)
+		all.Of = append(all.Of, joined)
+	}
+	if len(all.Of) == 1 {
+		return all.Of[0], true
+	}
+	return all, true
+}
+
+func (s *Sink) emptySlice(value ast.Expr) bool {
+	switch x := ast.Unparen(value).(type) {
+	case *ast.Ident:
+		return s.info.Types[x].IsNil()
+	case *ast.CallExpr:
+		called, ok := s.info.Uses[namedIdent(x.Fun)].(*types.Builtin)
+		if !ok || called.Name() != "make" || len(x.Args) < 2 {
+			return false
+		}
+		length := s.info.Types[x.Args[1]].Value
+		return length != nil && constant.Sign(length) == 0
+	}
+	return false
+}
+
+func namedIdent(expression ast.Expr) *ast.Ident {
+	ident, _ := ast.Unparen(expression).(*ast.Ident)
+	return ident
 }
 
 func (s *Sink) resultText(c *ast.CallExpr, index int, unread Text, seen map[*types.Var]bool) Text {

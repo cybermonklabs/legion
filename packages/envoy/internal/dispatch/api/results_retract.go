@@ -40,7 +40,7 @@ func (s *server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
+	reason := retractionReason(input.Reason)
 	if err := retractionReasonRefusal(reason); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -154,6 +154,16 @@ func retractionChangesNothing(body retractResultStateInput, actor model.Actor, s
 	present := body
 	present.Reason = pmdoc.LineFeeds(standing.Reason)
 	return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
+}
+
+func retractionReason(raw string) string {
+	return strings.TrimSpace(pmdoc.LineFeeds(raw))
+}
+
+func retractionUnchangedBy(body retractResultStateInput, actor model.Actor) func(model.CheckResultRetracted) bool {
+	return func(standing model.CheckResultRetracted) bool {
+		return retractionChangesNothing(body, actor, standing)
+	}
 }
 
 // refuseRetractionBy refuses every caller but the three a retraction belongs to:

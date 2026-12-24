@@ -141,12 +141,9 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 	if err != nil {
 		return nil, err
 	}
-	intentNamesActor := false
-	if attempt.SessionID == "" && attempt.State == model.DeliveryStatePending {
-		intentNamesActor, err = messageIntentNamesSession(ctx, q, message, input.Attempt, actor.ID)
-		if err != nil {
-			return nil, err
-		}
+	intentNamesActor, err := pendingIntentNamesSession(ctx, q, message, attempt, input.Attempt, actor.ID)
+	if err != nil {
+		return nil, err
 	}
 	if !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor {
 		return ruleAtCallOf(apicode.ReplyForbidden,

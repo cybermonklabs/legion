@@ -150,7 +150,7 @@ func (r *reader) attributable(key paramKey, seen map[paramKey]bool) bool {
 		passed := r.funcsOf(each.fn, r.paramArgument(each.fn, each.call, key.fn, key.param, key.param), false, true, map[any]bool{})
 		held = !passed.unread
 		for _, param := range passed.params {
-			held = held && r.attributable(paramKey{each.fn, param}, seen)
+			held = held && (each.fn.literal() || r.attributable(paramKey{each.fn, param}, seen))
 		}
 		for _, other := range append(slices.Clone(passed.held), passed.captured...) {
 			held = held && r.attributable(other, seen)
