@@ -1111,13 +1111,24 @@ func closeWaitTime(at time.Time) string {
 	return at.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
-func (r *doneByChecksRig) daemonMessages(issue string) int {
-	r.t.Helper()
-	var messages []json.RawMessage
-	if err := r.personRead("/api/v1/issues/"+issue+"/messages", &messages); err != nil {
-		r.t.Fatalf("read the messages of %s: %v", issue, err)
+func (r *doneByChecksRig) daemonNotices(issue string) ([]string, error) {
+	var comments []struct {
+		Author struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"author"`
+		Body string `json:"body"`
 	}
-	return len(messages)
+	if err := r.personRead("/api/v1/issues/"+issue+"/comments", &comments); err != nil {
+		return nil, fmt.Errorf("read the comments of %s: %w", issue, err)
+	}
+	var bodies []string
+	for _, comment := range comments {
+		if comment.Author.Kind == "session" && strings.HasPrefix(comment.Author.ID, dispatch.DaemonSessionPrefix) {
+			bodies = append(bodies, comment.Body)
+		}
+	}
+	return bodies, nil
 }
 
 func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {

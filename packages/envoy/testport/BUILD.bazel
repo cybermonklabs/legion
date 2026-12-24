@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testport",
@@ -13,4 +13,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/testport",
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "testport_test",
+    srcs = ["loopback_test.go"],
+    embed = [":testport"],
 )

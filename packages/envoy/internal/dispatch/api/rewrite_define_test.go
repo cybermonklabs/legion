@@ -281,6 +281,7 @@ type rewriteRigOptions struct {
 	logger      *slog.Logger
 	buildCommit string
 	kind        agentloop.Kind
+	testHooks   bool
 }
 
 func newRewriteRig(t *testing.T, capabilities []string, rules ...modeltest.Rule) *rewriteRig {
@@ -317,6 +318,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
 		logger: options.logger, buildCommit: options.buildCommit,
+		testHooks: options.testHooks,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -1771,7 +1773,7 @@ func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testin
 		select block_artifact_id::text from asks where id = $1::uuid`, id).Scan(&document); err != nil {
 		t.Fatalf("read the decision block's document: %v", err)
 	}
-	if err := rig.served.deps.Docs.(*docs.Service).InjectUnknownElementForTest(context.Background(), document); err != nil {
+	if err := routedDocuments(t, rig.served).InjectUnknownElementForTest(context.Background(), document); err != nil {
 		t.Fatalf("write an element this build does not know: %v", err)
 	}
 	rig.rewrite(id)

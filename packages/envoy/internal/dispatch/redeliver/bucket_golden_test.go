@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -58,11 +59,10 @@ const (
 var goldenStart = time.Date(2026, time.January, 15, 10, 0, 30, 0, time.UTC)
 
 type goldenState struct {
-	name            string
-	guid            string
-	holds           []string
-	lacks           []string
-	namesNoDelivery bool
+	name  string
+	guid  string
+	holds []string
+	lacks []string
 }
 
 var goldenStates = []goldenState{
@@ -72,9 +72,8 @@ var goldenStates = []goldenState{
 	{name: "delivered", guid: goldenDeliveredGUID, holds: []string{"delivery", "delivered"}, lacks: []string{"pending", "in_flight", "expired"}},
 	{name: "expired", guid: goldenExpiredGUID, holds: []string{"delivery", "expired", "expired_reason"}, lacks: []string{"pending", "in_flight", "delivered"}},
 	{
-		name: "first claim undone", guid: goldenUndoneGUID, holds: []string{"delivery", "pending"},
-		lacks:           []string{"next_attempt_at", "last_attempt_at", "first_delivered_at", "in_flight", "claimed_at", "delivered", "expired"},
-		namesNoDelivery: true,
+		name: "first claim undone", guid: goldenUndoneGUID, holds: []string{"delivery", "pending", "first_delivered_at"},
+		lacks: []string{"next_attempt_at", "last_attempt_at", "in_flight", "claimed_at", "delivered", "expired"},
 	},
 }
 
@@ -114,7 +113,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		goldenOpenGUID:      redeliver.ClaimedElsewhere,
 		goldenBackoffGUID:   redeliver.Waiting,
 		goldenClaimedGUID:   redeliver.ClaimedElsewhere,
-		goldenDeliveredGUID: redeliver.Delivered,
+		goldenDeliveredGUID: redeliver.Closed,
 		goldenExpiredGUID:   redeliver.Closed,
 	})
 	if !report.Complete {
@@ -134,20 +133,39 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h.clock.Set(goldenStart.Add(claimDeadline + 20*time.Second))
 	h.fail(goldenUndoneGUID, http.StatusServiceUnavailable, 5*time.Second)
 	if slices.Contains(h.keys(), "guid."+goldenUndoneGUID) {
-		t.Fatalf("the bucket holds a record of %s before its first claim", goldenUndoneGUID)
+		t.Fatalf("the bucket holds a record of %s before discovery", goldenUndoneGUID)
 	}
 	ratelimittest.PassLimits(t, h.database)
 	report = h.sweep(redeliver.Options{})
 	requireGoldenOutcomes(t, "the sweep at 10:01:50", report, map[string]redeliver.Outcome{
-		goldenUndoneGUID: redeliver.RateLimited,
+		goldenDeliveredGUID: redeliver.Closed,
+		goldenUndoneGUID:    redeliver.RateLimited,
 	})
-	if len(report.Decisions) != 1 {
-		t.Fatalf("the sweep at 10:01:50 decided %d deliveries, want the undone claim's alone: %+v", len(report.Decisions), report.Decisions)
+	if len(report.Decisions) != 2 {
+		t.Fatalf("the sweep at 10:01:50 decided %d deliveries, want the closed delivery and the undone claim: %+v", len(report.Decisions), report.Decisions)
+	}
+
+	ratelimittest.PassLimits(t, h.database)
+	for range 2 {
+		h.clock.Advance(redeliver.Interval)
+		now := h.clock.Now()
+		h.deliverEvenly(101, "check_suite", now.Add(-time.Minute), now)
+		h.webhook.FailListingAfter(1, http.StatusBadGateway)
+		sweeper := h.sweeper()
+		sweeper.Hook = "backlog"
+		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		var status *githubapp.StatusError
+		if !errors.As(err, &status) || status.Status != http.StatusBadGateway || report.ListingRequests != 2 {
+			t.Fatalf("the backlog sweep must stop at its second page: %+v, %v", report, err)
+		}
 	}
 
 	held := h.bucketValues()
 	got := make(map[string]any, len(held))
 	for key, value := range held {
+		if key == "backlog.listing" {
+			value = bytes.ReplaceAll(value, []byte(h.webhook.URL()), []byte("https://api.github.com"))
+		}
 		got[key] = goldenValue(value)
 	}
 	h.requireGoldenStates(got)
@@ -183,8 +201,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		t.Error(diff)
 	}
 	if len(diffs) > 0 {
-		t.Errorf("the bucket is not %s. Envoy intake reads that format; when the change is meant, "+
-			"change intake and the package comment (doc.go) with it and rewrite the golden: %s", bucketGolden, rewriteBucketGolden)
+		t.Errorf("the bucket is not %s; for an intentional change update doc.go and rewrite the golden: %s", bucketGolden, rewriteBucketGolden)
 	}
 }
 
@@ -215,9 +232,10 @@ func (h *harness) bucketValues() map[string][]byte {
 
 func (h *harness) requireGoldenStates(got map[string]any) {
 	h.t.Helper()
-	zeroDelivery, err := json.Marshal(githubapp.Delivery{})
-	if err != nil {
-		h.t.Fatalf("encode the zero delivery: %v", err)
+	listing, _ := got["backlog.listing"].(map[string]any)
+	owed, _ := listing["owed"].([]any)
+	if len(owed) != 2 || listing["older_first"] != true {
+		h.t.Errorf("the backlog listing %s should hold two unfinished stretches and give the older one the next turn", shownGolden(listing))
 	}
 	named := map[string]bool{}
 	for _, state := range goldenStates {
@@ -237,10 +255,9 @@ func (h *harness) requireGoldenStates(got map[string]any) {
 				h.t.Errorf("the %s record %s holds %s %s, which a record in that state lacks", state.name, key, member, shownGolden(value))
 			}
 		}
-		if state.namesNoDelivery {
-			for _, diff := range valueDiffs(key, "$.delivery", goldenValue(zeroDelivery), record["delivery"]) {
-				h.t.Errorf("the %s record's delivery is not the zero githubapp.Delivery: %s", state.name, diff)
-			}
+		delivery, _ := record["delivery"].(map[string]any)
+		if delivery["guid"] != state.guid {
+			h.t.Errorf("the %s record's delivery GUID is %v, want %s", state.name, delivery["guid"], state.guid)
 		}
 		value, names := record["pending"]
 		if !names {

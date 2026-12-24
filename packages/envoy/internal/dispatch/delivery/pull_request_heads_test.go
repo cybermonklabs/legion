@@ -24,6 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+	return in.pullRequestWriter().recordPullRequestHead(ctx, payload, number)
+}
+
 func seedHeadIssue(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
 	t.Helper()
 	key := fmt.Sprintf("HEAD-%d", number)

@@ -2,89 +2,247 @@ package main
 
 import (
 	"bytes"
-	"crypto"
+	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testport"
 )
 
-type broker struct {
+const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
+
+type armedAtCall struct {
+	fake    *clocktest.Fake
 	mu      sync.Mutex
-	bound   map[string]oauthwire.Introspection
-	formErr error
-	server  *httptest.Server
-	now     clock.Clock
+	decided []time.Time
 }
 
-func newBroker(t *testing.T, now clock.Clock) *broker {
-	t.Helper()
-	b := &broker{bound: map[string]oauthwire.Introspection{}, now: now}
-	b.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header, _, _ := strings.Cut(r.Header.Get("DPoP"), ".")
-		raw, err := base64.RawURLEncoding.DecodeString(header)
-		if err != nil {
-			http.Error(w, "no proof", http.StatusBadRequest)
-			return
-		}
-		var fields struct {
-			JWK jose.JSONWebKey `json:"jwk"`
-		}
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			http.Error(w, "no key", http.StatusBadRequest)
-			return
-		}
-		sum, err := fields.JWK.Thumbprint(crypto.SHA256)
-		if err != nil {
-			http.Error(w, "no thumbprint", http.StatusBadRequest)
-			return
-		}
-		if err := r.ParseForm(); err != nil {
-			b.mu.Lock()
-			b.formErr = errors.Join(b.formErr, err)
-			b.mu.Unlock()
-			http.Error(w, "no form", http.StatusBadRequest)
-			return
-		}
-		b.mu.Lock()
-		token := fmt.Sprintf("tok-%d", len(b.bound)+1)
-		b.bound[token] = oauthwire.Introspection{
-			Active: true, Session: r.PostForm.Get(oauthwire.FormSession), Person: "person@example.com",
-			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
-			Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: b.now.Now().Add(time.Hour).Unix(),
-			ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
-		}
-		b.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": token, "token_type": "DPoP", "expires_in": 3600})
-	}))
-	t.Cleanup(func() {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		assert.NoError(t, b.formErr, "the stub broker could not read a trade's form")
-	})
-	t.Cleanup(b.server.Close)
-	return b
+func (a *armedAtCall) record() {
+	if a.fake == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.decided = a.fake.Armed()
+}
+
+func (a *armedAtCall) lastDecision() []time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.decided
+}
+
+type introspection struct {
+	armedAtCall
+	broker *ciphertokentest.TradeBroker
+}
+
+func (i *introspection) introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+	i.record()
+	return i.broker.Introspect(ctx, token)
+}
+
+func platformToken(account string, at time.Time, life time.Duration) string {
+	encode := func(v any) string {
+		raw, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	return encode(map[string]string{"alg": "none"}) + "." +
+		encode(map[string]any{"sub": account, "iat": at.Unix(), "exp": at.Add(life).Unix()}) + ".unsigned"
+}
+
+type serviceTokens struct{ armedAtCall }
+
+func (s *serviceTokens) read(ctx context.Context, raw string) (identity.Caller, error) {
+	s.record()
+	return serviceToken(ctx, raw)
+}
+
+func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
+	parts := strings.Split(raw, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	var claims struct {
+		Sub      string
+		Iat, Exp int64
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return identity.Caller{}, err
+	}
+	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+}
+
+// The probe says what the hub answered: a session's own channel served, another session's refused
+// in the server's own words, a connection with no credential not admitted, and a service's grant
+// served.
+//
+// The service's clocktest.Fake holds the stub broker's and service token's stamps, the auth
+// service's checks of them (Deps.Now), and each request's decision budget and the heartbeat
+// (Deps.Clock). It starts five minutes behind the wall clock's present, read once, which is outside
+// the auth service's one-minute proof tolerance, so a proof signed on the wall clock is refused,
+// and inside every life of an hour, which the hub's own check of a user's expiry reads on the wall
+// clock. Each invocation gets a separate probe fake at the service fake's present for its session's
+// connection proof (signed at its client's Now) and --wait. Neither fake moves until the
+// connection was admitted and its subscribe flushed, so a session's issuance, signing and both
+// checks read one moment, and then each moves only to --wait's moment, 1 s, so no request's budget
+// ends while its decision runs.
+//
+// A served row reads, through the probe's flushed hook, that the connection had recorded no error
+// when its subscribe was flushed (nats.go records a refusal on its read loop before the PONG that
+// ends the flush), awaits --wait armed on the probe fake, moves both fakes there and reads served.
+// A refused row receives the probe's answer with the probe fake never moved, so the refusal came
+// through the error handler, not at the wait's end. The session and service-grant rows also read,
+// from the auth service's stubs, that each request's budget was armed on the service fake at the
+// variant's start plus decideBudget's 1.5 s. Each served variant moves the service fake on by
+// --wait once its probe's wait is armed, so each budget-checked variant after the first starts
+// after the moment the service started: a budget armed from that moment, a stale reading of the
+// service's clock, fails the check from the second served variant on. The auth service's check that
+// the hub has given up on a request reads this fake too, carrying a reading of the hub's clock
+// forward on it, so from the first request to the last the fake must move less than the hub's
+// authorization timeout and hubWholeSeconds add up to, 4 s, or the auth service can drop a later
+// request and the probe report it not admitted: with --wait at 1 s, the served variants before the
+// last request move it 3 s. Each row runs with the hook and again without it, since the hook
+// decides nothing and runs before the probe arms --wait.
+func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
+	at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	fake := clocktest.New(at)
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	stub := ciphertokentest.NewTradeBroker(t, fake)
+	introspections := &introspection{armedAtCall{fake: fake}, stub}
+	tokens := &serviceTokens{armedAtCall{fake: fake}}
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+		return path
+	}
+	services, err := config.ParseNATSServices("daemon/-/*="+daemonAccount, boot.Settings{})
+	require.NoError(t, err)
+	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
+		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
+	}, natscallout.Deps{Introspect: introspections.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.DiscardHandler)})
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	require.NoError(t, service.Ready(testwait.Context(t)))
+
+	environment := map[string]string{
+		cipherclient.BrokerURLVar:        stub.Server.URL,
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: write("pod-token", "pod-token"),
+		cipherclient.SessionVar:          "ses_a",
+	}
+	getenv := func(name string) string { return environment[name] }
+	serviceFile := write("service-token", platformToken(daemonAccount, at, time.Hour))
+	const wait = time.Second
+	for _, row := range []struct {
+		name    string
+		args    []string
+		exit    int
+		output  []string
+		decided func() []time.Time
+	}{
+		{"a session's own channel", []string{"--subscribe", "notifications.envoy.deliver.ses_a"}, exitServed,
+			[]string{"connected as session/ses_a", "served notifications.envoy.deliver.ses_a"}, introspections.lastDecision},
+		{"another session's channel", []string{"--subscribe", "notifications.envoy.deliver.ses_b"}, exitRefused,
+			[]string{"connected as session/ses_a", `refused: Permissions Violation for Subscription to "notifications.envoy.deliver.ses_b"`}, nil},
+		{"no credential", []string{"--no-credential", "--subscribe", "notifications.envoy.deliver.ses_a"}, exitNotAdmitted,
+			[]string{"not admitted: Authorization Violation"}, nil},
+		{"a service's grant", []string{"--service-token-file", serviceFile, "--subscribe", "_INBOX.probe"}, exitServed,
+			[]string{"connected as service " + daemonAccount, "served _INBOX.probe"}, tokens.lastDecision},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, variant := range []struct {
+				name   string
+				hooked bool
+			}{{"with the flush hook", true}, {"with no hook", false}} {
+				hooked := variant.hooked
+				t.Run(variant.name, func(t *testing.T) {
+					start := fake.Now()
+					probeFake := clocktest.New(start)
+					flushedErr := make(chan error, 1)
+					var flushed func(error)
+					if hooked {
+						flushed = func(err error) { flushedErr <- err }
+					}
+					var stdout, stderr bytes.Buffer
+					done := make(chan int, 1)
+					go func() {
+						done <- run(probeFake, flushed, append([]string{"--servers", url, "--wait", wait.String()}, row.args...), getenv, &stdout, &stderr)
+					}()
+					exit, exited := 0, false
+					if row.exit == exitServed {
+						waitAt := start.Add(wait)
+						testwait.Until(t, "the probe's --wait armed for "+waitAt.Format(time.RFC3339Nano)+", or its exit", func() (string, bool) {
+							select {
+							case exit = <-done:
+								exited = true
+								return "the probe exited", true
+							default:
+							}
+							armed := probeFake.Armed()
+							return fmt.Sprintf("the probe fake holds timers due at %v", armed), slices.ContainsFunc(armed, waitAt.Equal)
+						})
+						if !exited {
+							if hooked {
+								require.NoError(t, testwait.Receive(t, "the probe's flush of its subscribe", flushedErr),
+									"the connection had recorded an error when its subscribe was flushed")
+							}
+							probeFake.Set(waitAt)
+							fake.Set(waitAt)
+						}
+					}
+					if !exited {
+						exit = testwait.Receive(t, "the probe's exit", done)
+					}
+					require.Equal(t, row.exit, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+					if row.exit != exitServed {
+						require.Equal(t, start, probeFake.Now(), "the probe's clock moved, so the answer may have come at the wait's end")
+					}
+					for _, line := range row.output {
+						require.Contains(t, stdout.String(), line)
+					}
+					require.NotContains(t, stdout.String()+stderr.String(), "tok-")
+					if row.decided != nil {
+						budget := start.Add(1500 * time.Millisecond)
+						require.True(t, slices.ContainsFunc(row.decided(), budget.Equal),
+							"the auth service's clock held %v during the decision, want the request's budget armed at %s", row.decided(), budget)
+					}
+				})
+			}
+		})
+	}
 }
 
 // A hub that sends no nonce, as this plain one does, gives the probe nothing to sign a session's
@@ -92,17 +250,17 @@ func newBroker(t *testing.T, now clock.Clock) *broker {
 // refused nothing. The control is the probe printing cipherclient's error without that hint.
 func TestNatsprobeNamesTheCredentialsAHubWithNoAuthServiceTakes(t *testing.T) {
 	_, url := testnats.Start(t)
-	stub := newBroker(t, clock.Real())
+	stub := ciphertokentest.NewTradeBroker(t, clock.Real())
 	pod := filepath.Join(t.TempDir(), "pod-token")
 	require.NoError(t, os.WriteFile(pod, []byte("pod-token"), 0o600))
 	environment := map[string]string{
-		cipherclient.BrokerURLVar:        stub.server.URL,
+		cipherclient.BrokerURLVar:        stub.Server.URL,
 		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: pod,
 		cipherclient.SessionVar:          "ses_a",
 	}
 	var stdout, stderr bytes.Buffer
-	exit := run(clock.Real(), []string{"--servers", url, "--wait", "1s", "--subscribe", "notifications.envoy.deliver.ses_a"},
+	exit := run(clock.Real(), nil, []string{"--servers", url, "--wait", "1s", "--subscribe", "notifications.envoy.deliver.ses_a"},
 		func(name string) string { return environment[name] }, &stdout, &stderr)
 	require.Equal(t, exitFailed, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	require.Empty(t, stdout.String(), "the probe reported an answer of a hub it never sent a CONNECT")
@@ -126,7 +284,7 @@ func TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential(t *testing.T) {
 	split := "nats://127.0.0.1:" + digits + ",nats://madeUpProbeTail@" + "127.0.0.1:99999"
 	for range 10 {
 		var stdout, stderr bytes.Buffer
-		exit := run(clock.Real(), []string{"--servers", split, "--wait", "1s", "--no-credential",
+		exit := run(clock.Real(), nil, []string{"--servers", split, "--wait", "1s", "--no-credential",
 			"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
 		printed := stdout.String() + stderr.String()
 		for i := 0; i+10 <= len(digits); i++ {
@@ -144,7 +302,7 @@ func TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential(t *testing.T) {
 func TestTheProbeRefusesAServerURLItCannotReadPrintingNoneOfIt(t *testing.T) {
 	const madeUp = "madeUpProbePassword"
 	var stdout, stderr bytes.Buffer
-	exit := run(clock.Real(), []string{"--servers", "nats://" + testport.Refused(t) + ",nats://legion:" + madeUp + "/rest@127.0.0.1:1", "--wait", "1s", "--no-credential",
+	exit := run(clock.Real(), nil, []string{"--servers", "nats://" + testport.Refused(t) + ",nats://legion:" + madeUp + "/rest@127.0.0.1:1", "--wait", "1s", "--no-credential",
 		"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
 	require.Equal(t, exitUsage, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	require.Empty(t, stdout.String())
@@ -164,7 +322,7 @@ func TestTheProbeRefusesAWebsocketListsLaterURLAfterAnEmptyEntry(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
 	var stdout, stderr bytes.Buffer
-	exit := run(clock.Real(), []string{"--servers", ",ws://127.0.0.1:1," + listener.Addr().String() + "/%25zz?token=" + madeUp, "--wait", "1s", "--no-credential",
+	exit := run(clock.Real(), nil, []string{"--servers", ",ws://127.0.0.1:1," + listener.Addr().String() + "/%25zz?token=" + madeUp, "--wait", "1s", "--no-credential",
 		"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
 	require.Equal(t, exitUsage, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	require.Contains(t, stderr.String(), "natsprobe: --servers: NATS server URL 3 of 3 cannot be read: its path does not parse once decoded")

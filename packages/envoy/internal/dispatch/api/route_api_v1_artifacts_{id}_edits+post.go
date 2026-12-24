@@ -27,10 +27,11 @@ var _ = declareRoute(routeDecl{
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
 		routeDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
 		editDecodeCapDescription + ". Each refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
-	Handler:    (*server).editArtifact,
-	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/edits"),
-	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Handler:       (*server).editArtifact,
+	Successor:     successorIs(http.MethodPost, "/artifacts/{id}/edits"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
+	ID:            &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{}, Advice: writeAdvice{},
 		Refusals: []routeAnswer{

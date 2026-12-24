@@ -58,9 +58,11 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "decision",
     "reading",
     "plan_role",
+    "component",
+    "conclusion",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(22);
+  expect(version).toBe(23);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -119,7 +121,9 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
       ]),
     ]),
   ].map((element) => versionsOf(element).creatable);
-  expect(creatableVersions.filter((creates) => creates > version)).toEqual([24, 23, 24]);
+  expect(creatableVersions.filter((creates) => creates > version)).toEqual(
+    Array.from({ length: 28 }, () => 24)
+  );
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -228,17 +232,15 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(
     schemaCreatable(compiledBlockSchema)
   );
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(
-    versionsOf(task.attributes.pull_request ?? {}).since
-  );
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
 });
 
-test("the task's pull_request raises the page's creation version at 23, its attests and workspace at 24", () => {
+test("the reader release keeps earlier task fields staged for version 24", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
     since: 20,
-    creatable_since: 23,
+    creatable_since: 24,
   });
   expect(task?.attributes.attests).toMatchObject({
     kind: "block[]",
@@ -255,8 +257,26 @@ test("the task's pull_request raises the page's creation version at 23, its atte
   });
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(20);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 24 })).toBe(22);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 24 })).toBe(23);
+});
+
+test("the reader release stages the change request types and attributes", () => {
+  const changeRequest = {
+    check: ["statement", "procedure", "runner", "selector", "job", "time_limit", "base", "removes"],
+    component: ["name", "kind", "under", "joins", "base", "removes"],
+    conclusion: ["statement", "difference", "no_statement"],
+    requirement: ["kind", "under", "supports", "about", "base", "removes"],
+  };
+  for (const [name, attributes] of Object.entries(changeRequest)) {
+    const type = compiledBlockSchema.types.find(({ name: candidate }) => candidate === name);
+    if (name === "component" || name === "conclusion") {
+      expect(type).toMatchObject({ since: 23, creatable_since: 24 });
+    }
+    for (const attribute of attributes) {
+      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 24 });
+    }
+  }
 });
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
   expect(schemaCreatable(withFutureBlock(true))).toBe(compiledBlockSchema.version + 1);

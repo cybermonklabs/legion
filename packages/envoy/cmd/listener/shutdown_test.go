@@ -16,9 +16,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testport"
@@ -325,61 +325,21 @@ type listenerProcess struct {
 
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
-	provisionListenerServer(t, uri, env)
-	return startListenerProcessAsIs(t, binary, uri, machineID, env...)
+	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env})
+	return &listenerProcess{Process: listener.Process, port: listener.Port}
 }
 
 func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
-	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(binary)
-	cmd.Env = append([]string{
-		"PORT=" + strconv.Itoa(held.Port),
-		"ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=" + machineID,
-		"NATS_URLS=" + uri,
-		"ENVOY_API_TOKEN=" + listenerTestToken,
-	}, env...)
-	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	return &listenerProcess{Process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
-}
-
-func provisionListenerServer(t *testing.T, uri string, env []string) {
-	t.Helper()
-	replicas := 1
-	var seed string
-	for _, setting := range env {
-		name, value, _ := strings.Cut(setting, "=")
-		switch name {
-		case bus.ReplicasEnvVar:
-			n, err := bus.ParseNATSReplicas(value)
-			if err != nil {
-				t.Fatalf("%s: %v", setting, err)
-			}
-			replicas = n
-		case bus.NkeySeedEnvVar:
-			seed = value
-		}
-	}
-	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas)
-		return
-	}
-	conn, err := testnats.ConnectSeed(t, uri, seed)
-	if err != nil {
-		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
-	}
-	defer conn.Close()
-	if err := bustest.Provision(conn, replicas); err != nil {
-		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
-	}
+	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env, Unprovisioned: true})
+	return &listenerProcess{Process: listener.Process, port: listener.Port}
 }
 
 func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T) {
 	t.Parallel()
 	held := cmdtest.HoldPort(t)
 	uri := testnats.URL(t)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=listen-fd-unset-address",
@@ -394,7 +354,7 @@ func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"PORT=0",

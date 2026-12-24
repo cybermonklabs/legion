@@ -60,10 +60,10 @@ const (
 const connectTimeout = 20 * time.Second
 
 func main() {
-	os.Exit(run(clock.Real(), os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+	os.Exit(run(clock.Real(), nil, os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
-func run(c clock.Clock, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+func run(c clock.Clock, flushed func(error), args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("natsprobe", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma separated")
@@ -141,6 +141,9 @@ func run(c clock.Clock, args []string, getenv func(string) string, stdout, stder
 	if err != nil {
 		say(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(err))
 		return exitFailed
+	}
+	if flushed != nil {
+		flushed(nc.LastError())
 	}
 	select {
 	case refused := <-refusals:

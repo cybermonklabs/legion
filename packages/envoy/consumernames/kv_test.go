@@ -38,12 +38,12 @@ func (f jsFamily) Info(ctx context.Context, name string) (*jetstream.ConsumerInf
 	return consumer.CachedInfo(), nil
 }
 
-func (f jsFamily) Delete(ctx context.Context, name string) error {
+func (f jsFamily) Delete(ctx context.Context, name string) (bool, error) {
 	err := f.js.DeleteConsumer(ctx, testStream, name)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func (f jsFamily) create(logical string) CreateFunc {
@@ -342,6 +342,23 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	spyConn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(spyConn.Close)
 	spy := spyOnConsumerCalls(t, spyConn)
+
+	control := live.family.create("ses-control")
+	for range 2 {
+		if _, err := control(ctx, "s-ses-control", Start{Seq: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := live.family.Delete(ctx, "s-ses-control"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spy.awaitCreates(t, 2)
+	if repeated, fixed := spy.twice(); repeated != "s-ses-control" || len(fixed) != 2 {
+		t.Fatalf("the control's same-name re-creation was seen as repeated %q, fixed %v; the spy is blind", repeated, fixed)
+	}
+	spy.mu.Lock()
+	spy.creates = nil
+	spy.mu.Unlock()
 
 	names := live.names("p1")
 	create := live.family.create("ses-1")

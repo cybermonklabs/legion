@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/testport"
@@ -334,12 +335,8 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 			require.True(t, found, "session connection not found")
 			violation := func(subject string) {
 				t.Helper()
-				select {
-				case err := <-errs:
-					require.Contains(t, err.Error(), subject)
-				case <-time.After(5 * time.Second):
-					t.Fatalf("the server did not refuse %s", subject)
-				}
+				err := testwait.Receive(t, "the server's refusal of "+subject, errs)
+				require.Contains(t, err.Error(), subject)
 			}
 			for _, subject := range []string{bus.DeliverSubject("ses_wss"), contracts.AgentStreamControlSubject("ses_wss")} {
 				sub, err := conn.SubscribeSync(subject)
@@ -544,11 +541,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
-	select {
-	case <-reconnected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the WSS client did not reconnect after the first backend stopped")
-	}
+	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", <-dialer.attempts)
 	require.NoError(t, conn.Flush())

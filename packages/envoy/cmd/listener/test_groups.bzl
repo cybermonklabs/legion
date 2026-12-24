@@ -408,6 +408,7 @@ GROUPS = [
         "TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas",
         "TestMessageHandlersRejectPresentEmptyOptionalFields",
         "TestMessageHandlersUseFirstNonEmptyLine",
+        "TestMetrics",
         "TestOIDCAccountsLimitTheProjectedTokenBranch",
         "TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget",
         "TestPublishHandlerRefusesATopicOutsideNotifications",

@@ -1651,12 +1651,31 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 	}
 }
 
-func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestHasNeither(t *testing.T) {
+// An associated pull request does not turn a scheduled default-branch run into PR checks.
+func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
 	t.Parallel()
-	body := githubFixture(t, "workflow-run-default-branch-schedule")
-	mapValue(body["workflow_run"])["pull_requests"] = []any{map[string]any{"number": float64(7)}}
-	if items := workflowRunEnvelopes(body); len(items) != 0 {
-		t.Fatalf("a run that names a pull request published on %q, want nothing", envelopeTopics(items))
+	for _, row := range []struct {
+		event, branch, head string
+		want                []string
+	}{
+		{"schedule", "main", "CYBERMONKLABS/LEGION", []string{
+			"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+			"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
+		}},
+		{"pull_request", "main", "cybermonklabs/legion", nil},
+		{"pull_request_target", "main", "cybermonklabs/legion", nil},
+		{"push", "feature", "cybermonklabs/legion", nil},
+		{"push", "main", "acme/fork", nil},
+	} {
+		t.Run(row.event+" "+row.branch+" "+row.head, func(t *testing.T) {
+			body := githubFixture(t, "workflow-run-default-branch-schedule")
+			run := mapValue(body["workflow_run"])
+			run["pull_requests"] = []any{map[string]any{"number": float64(7)}}
+			run["event"], run["head_branch"], run["head_repository"] = row.event, row.branch, map[string]any{"full_name": row.head}
+			if got := envelopeTopics(workflowRunEnvelopes(body)); !slices.Equal(got, row.want) {
+				t.Fatalf("topics = %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 

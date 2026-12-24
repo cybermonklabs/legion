@@ -634,10 +634,11 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	staged := []struct{ element, name, content string }{
-		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
-		{`attribute "workspace" of typed block "plan_task"`, "placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
-		{`attribute "pull_request" of typed block "plan_task"`, "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
+	staged := []struct{ element, name, content, kept string }{
+		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n", ":::plan_role{#prober"},
+		{`attribute "workspace" of typed block "plan_task"`, "placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n", `workspace="worktree"`},
+		{`attribute "pull_request" of typed block "plan_task"`, "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n", `pull_request="acme/widgets#41"`},
+		{`attribute "kind" of typed block "requirement"`, "change.md", ":::requirement{#rule kind=\"behavior\"}\nThe build signs the release.\n:::\n", `kind="behavior"`},
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
@@ -653,6 +654,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		refuses bool
 	}{
 		{env: nil, status: http.StatusBadRequest, refuses: true},
+		{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 	} {
 		database := storetest.Open(t)
 		stageThePlanRoleInTheStore(t, database)
@@ -676,7 +678,10 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			}
 			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
 			var written struct {
-				Error string `json:"error"`
+				Error    string `json:"error"`
+				Artifact struct {
+					ID string `json:"id"`
+				} `json:"artifact"`
 			}
 			refusal := ""
 			if run.refuses {
@@ -684,6 +689,12 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			}
 			if err := json.Unmarshal(answer.body, &written); err != nil || answer.status != run.status || !strings.Contains(written.Error, refusal) {
 				t.Errorf("%v: the post of a document holding %s, which this build stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+				continue
+			}
+			if !run.refuses {
+				if text := process.documentText(t, written.Artifact.ID); !strings.Contains(text, staged.kept) {
+					t.Errorf("%v: the document the staged write of %s stored reads %q, want it to keep %q", run.env, staged.element, text, staged.kept)
+				}
 			}
 		}
 	}

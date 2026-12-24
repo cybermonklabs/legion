@@ -191,7 +191,7 @@ func (rig *sweepRig) startRelays(t *testing.T, machineID string) *sessionRelays 
 	t.Helper()
 	config := rig.harness.config
 	config.machineID = machineID
-	relays, err := startSessionRelays(rig.deps.consumers, config)
+	relays, err := startSessionRelays(rig.deps.consumers, config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -709,10 +709,10 @@ func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 			})
 		}
 		ended := make(chan string, 16)
-		stop := rig.harness.sessions.OnChange(func(sessionID string) {
-			if _, state := rig.harness.sessions.Lookup(sessionID); state == session.Gone {
+		stop := rig.harness.sessions.OnChange(func(change session.Change) {
+			if _, state := rig.harness.sessions.Lookup(change.SessionID); state == session.Gone {
 				select {
-				case ended <- sessionID:
+				case ended <- change.SessionID:
 				default:
 				}
 			}
@@ -798,10 +798,10 @@ func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.
 	observing.deps.consumers.consumers.SetDeleteSendFault(refused)
 	t.Cleanup(observing.harness.sessions.OnDelete(observing.deps.consumers.keepObserved))
 	ended := make(chan string, 16)
-	t.Cleanup(observing.harness.sessions.OnChange(func(sessionID string) {
-		if _, state := observing.harness.sessions.Lookup(sessionID); state == session.Gone {
+	t.Cleanup(observing.harness.sessions.OnChange(func(change session.Change) {
+		if _, state := observing.harness.sessions.Lookup(change.SessionID); state == session.Gone {
 			select {
-			case ended <- sessionID:
+			case ended <- change.SessionID:
 			default:
 			}
 		}

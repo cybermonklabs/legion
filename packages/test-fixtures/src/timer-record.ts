@@ -67,7 +67,9 @@ const FRAME_PATTERNS = {
   pathStart: /\/[^?]/,
 } as const;
 
-function frameLocation(frame: string): { readonly file: string; readonly at: string } | undefined {
+export function frameLocation(
+  frame: string
+): { readonly file: string; readonly at: string } | undefined {
   const tail = FRAME_PATTERNS.tail.exec(frame);
   const line = tail?.[1];
   if (tail === null || line === undefined) return undefined;
