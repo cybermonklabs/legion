@@ -290,6 +290,8 @@ var checkKinds = map[string]checkClass{
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
+	"embeddings_write_counts.embeddings_write_counts_class_check":                     onlySQL("the write counts' trigger function writes the class literals; Go folds and sums the stored classes, and the fold's group budget is tied to this check by TestAFoldPastManySingleRowGroupsStillFolds"),
+	"embeddings_write_counts.embeddings_write_counts_n_check":                         numericInvariant,
 	"event_horizon.event_horizon_id_check":                                            singleton,
 	"events.events_one_owner":                                                         rowInvariant,
 	"github_connections.github_connections_check":                                     rowInvariant,

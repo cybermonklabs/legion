@@ -285,9 +285,12 @@ type rig struct {
 	ask        map[string]any
 	thread     map[string]any
 	unreadable map[string]bool
+	noRoute    map[string]int
 	held       bool
 	holder     string
 	unknown    map[string]bool
+	waits      []time.Duration
+	factor     float64
 	tick       atomic.Int64
 }
 
@@ -324,6 +327,19 @@ func newRig(t *testing.T) *rig {
 		var body []byte
 		r.mu.Lock()
 		switch {
+		case req.Method == http.MethodPost && r.noRoute[req.Path] != 0:
+			if r.noRoute[req.Path] > 0 {
+				r.noRoute[req.Path]--
+			}
+			r.mu.Unlock()
+			code := "NOT_FOUND"
+			if strings.HasPrefix(req.Path, "/api/v2/") {
+				code = "NO_ROUTE"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"` + code + `","error":"no route for POST ` + req.Path + `"}`))
+			return
 		case req.Method == http.MethodGet && r.unreadable[req.Path]:
 			r.mu.Unlock()
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -395,6 +411,17 @@ func newRig(t *testing.T) *rig {
 			return answerFn(req)
 		},
 		Now: func() time.Time { return testNow.Add(time.Duration(r.tick.Add(1)) * time.Millisecond) },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.waits = append(r.waits, d)
+			return nil
+		},
+		Rand: func() float64 {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.factor
+		},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	r.restart()

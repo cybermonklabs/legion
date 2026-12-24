@@ -243,15 +243,15 @@ func (st *settlement) abandon(err error) settleOutcome {
 }
 
 func endsOnRefusal(err error) bool {
-	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal)
+	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal) || errors.Is(err, errSocketProjectAccess)
 }
 
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
 	instance := s.instanceOf(st.doc)
-	if instance != nil && instance.cursor.droppedRefusal() && !instance.issueCloseStarted.Load() {
-		s.log().Info("dispatch: document settlement ended on a room update the store will never hold: its document's delete or its issue's close refused it, or ygo logged it unobserved; the room closes and the document settles from the store",
+	if instance != nil && instance.cursor.droppedRefusal() && instance.refusedAppendClose.Load() != appendCloseIssue {
+		s.log().Info("dispatch: document settlement ended on a room update the store will never hold; the room closes and the document settles from the store",
 			"room", st.room)
 		return settleOutcome{}
 	}
@@ -263,7 +263,7 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 
 func (st *settlement) roomRefusedUpdate() bool {
 	instance := st.service.instanceOf(st.doc)
-	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
+	return instance != nil && (instance.refusedAppendClose.Load() == appendCloseIssue || instance.cursor.droppedRefusal())
 }
 
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
