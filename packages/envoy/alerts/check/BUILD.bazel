@@ -11,3 +11,11 @@ filegroup(
     visibility = ["//packages/envoy/alerts:__pkg__"],
 )
 
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["@go_module_proxy_alerts_check//:__pkg__"],
+)
+

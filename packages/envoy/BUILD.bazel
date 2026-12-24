@@ -58,6 +58,7 @@ exports_files(
         "//:__pkg__",
         "//packages/envoy:__subpackages__",
         "//tools/models/internal/manifest:__pkg__",
+        "@go_module_proxy_alerts_check//:__pkg__",
     ],
 )
 
@@ -67,6 +68,7 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__",
+        "@go_module_proxy_alerts_check//:__pkg__",
     ],
 )
 
