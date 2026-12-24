@@ -3,8 +3,11 @@ package toolwrap
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -38,14 +41,60 @@ func waitToolLeader(pid int) error {
 // enterToolDirectory resolves and enters the directory under the held child's own
 // credentials. Neither a symlink swap nor a rename can redirect the descriptor.
 func enterToolDirectory(dir string) error {
-	fd, err := unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
-		Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
-	})
+	fd, err := openToolDirectory(dir)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
 	return unix.Fchdir(fd)
+}
+
+func openToolDirectory(dir string) (int, error) {
+	return unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
+		Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+}
+
+func forkDirectory(fd int) string {
+	return "/proc/self/fd/" + strconv.Itoa(fd)
+}
+
+// startInToolDirectory uses the fork's chdir error reply when the supervisor and
+// child use the same non-root identity. The descriptor stays open through the
+// fork's chdir, then closes on exec. Neither a rename nor a symlink swap
+// redirects it. A changed name is resolved anew on the next call.
+func startInToolDirectory(dir string, fork func(string) (*exec.Cmd, error)) (*exec.Cmd, bool, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	head := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	if unix.Geteuid() == 0 || unix.Capget(&head, &caps[0]) != nil ||
+		caps[0].Effective != caps[0].Permitted || caps[1].Effective|caps[1].Permitted != 0 {
+		return nil, false, nil
+	}
+	// A private namespace's PID 1 needs only SYS_ADMIN to mount its procfs.
+	// That capability does not bypass directory access checks, and the fork
+	// clears the ambient set so it cannot survive the child's exec.
+	if caps[0].Effective != 0 && (os.Getpid() != 1 || caps[0].Effective != 1<<unix.CAP_SYS_ADMIN) {
+		return nil, false, nil
+	}
+	var proc unix.Statfs_t
+	if err := unix.Statfs("/proc/self/fd", &proc); err != nil || proc.Type != unix.PROC_SUPER_MAGIC {
+		return nil, true, nil
+	}
+	dirFD, err := openToolDirectory(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unix.Close(dirFD)
+	cmd, err := fork(forkDirectory(dirFD))
+	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+		// No child runs if the fork's chdir or exec fails. Some runtimes may
+		// have /proc but not resolve the inherited fd there before exec.
+		return nil, true, nil
+	}
+	return cmd, false, err
 }
 
 func adoptToolChildren() error {

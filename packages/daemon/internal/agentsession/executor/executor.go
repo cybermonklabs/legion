@@ -189,6 +189,8 @@ type Executor struct {
 	wg           sync.WaitGroup
 	incarnation  string // set before publishing the executor; required by Postgres for every start
 
+	directoryFallback sync.Once
+
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*session
 	watching map[callKey]bool // true when this executor removed the watched record
@@ -668,6 +670,11 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 		return nil, err
 	}
 	sup.pid = r.PID
+	if r.DirectoryFallback {
+		e.directoryFallback.Do(func() {
+			e.cfg.Logf("executor: cannot enter a pinned directory through /proc/self/fd at fork; checking it in the held child")
+		})
+	}
 	return sup, nil
 }
 

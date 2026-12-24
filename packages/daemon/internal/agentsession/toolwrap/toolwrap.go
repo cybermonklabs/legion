@@ -54,6 +54,8 @@ type Ready struct {
 	PID     int    `json:"pid,omitempty"`
 	Running bool   `json:"running,omitempty"`
 	Error   string `json:"error,omitempty"`
+
+	DirectoryFallback bool `json:"directory_fallback,omitempty"`
 }
 
 // GoLine is the line the executor sends toolwrap once tool_started has committed. Standard input
@@ -106,7 +108,7 @@ func Main(in io.Reader, out io.Writer) int {
 		answer(Ready{Error: err.Error()})
 		return 2
 	}
-	answer(Ready{PID: w.cmd.Process.Pid})
+	answer(Ready{PID: w.cmd.Process.Pid, DirectoryFallback: w.directoryFallback})
 	if line, err := lines.ReadString('\n'); err != nil || line != GoLine {
 		w.abort()
 		return 3
@@ -146,6 +148,8 @@ type wrapped struct {
 	gate       *os.File
 	rec        Record
 	releasedAt time.Time
+
+	directoryFallback bool
 }
 
 // startHeld starts the held child and writes the starting record that names its process group.
@@ -170,51 +174,61 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		return nil, fmt.Errorf("toolwrap: gate: %w", err)
 	}
 	defer held.Close()
-	ready, report, err := os.Pipe()
-	if err != nil {
-		_ = gate.Close()
-		return nil, fmt.Errorf("toolwrap: directory handshake: %w", err)
-	}
-	defer ready.Close()
 	mode, argv := ModeExec, spec.Argv
 	if spec.File != "" {
 		mode, argv = ModeFile, []string{spec.File}
 	}
-	args := make([]string, 1, 3+len(argv))
-	args[0] = mode
-	if spec.User != nil {
-		args = append(args, FlagUnprivileged)
+	fork := func(cwd string, report *os.File) (*exec.Cmd, error) {
+		args := make([]string, 1, 3+len(argv))
+		args[0] = mode
+		if spec.User != nil {
+			args = append(args, FlagUnprivileged)
+		}
+		dir := spec.Dir
+		if cwd != "" {
+			dir = inheritedToolDirectory
+		}
+		// Use the supervisor's running image even if its executable was replaced.
+		cmd := exec.Command("/proc/self/exe", append(append(args, dir), argv...)...)
+		cmd.Args[0] = "legion-toolwrap"
+		cmd.Dir, cmd.Env = cwd, spec.Env
+		if cwd != "" && cmd.Env == nil {
+			// Keep the inherited environment, but not os/exec's synthetic PWD.
+			cmd.Env = os.Environ()
+		}
+		cmd.Stdout, cmd.Stderr = output, output
+		if stdin != nil {
+			cmd.Stdin = stdin
+		}
+		if report == nil {
+			cmd.ExtraFiles = []*os.File{held}
+		} else {
+			cmd.ExtraFiles = []*os.File{held, report}
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if spec.User != nil {
+			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: spec.User.UID, Gid: spec.User.GID, Groups: spec.User.Groups}
+		}
+		if err := startDroppingAmbient(cmd); err != nil {
+			return nil, err
+		}
+		return cmd, nil
 	}
-	// Use the supervisor's running image even if its executable has been replaced on disk.
-	args = append(args, spec.Dir)
-	cmd := exec.Command("/proc/self/exe", append(args, argv...)...)
-	cmd.Args[0] = "legion-toolwrap"
-	cmd.Env = spec.Env
-	cmd.Stdout, cmd.Stderr = output, output
-	if stdin != nil {
-		cmd.Stdin = stdin
+	var cmd *exec.Cmd
+	var fallback bool
+	if spec.User == nil && spec.Dir != "" {
+		cmd, fallback, err = startInToolDirectory(spec.Dir, func(cwd string) (*exec.Cmd, error) {
+			return fork(cwd, nil)
+		})
 	}
-	cmd.ExtraFiles = []*os.File{held, report}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if spec.User != nil {
-		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: spec.User.UID, Gid: spec.User.GID, Groups: spec.User.Groups}
+	if err == nil && cmd == nil {
+		cmd, err = startWithDirectoryHandshake(fork, gate)
 	}
-	err = startDroppingAmbient(cmd)
-	_ = report.Close()
 	if err != nil {
 		_ = gate.Close()
-		return nil, fmt.Errorf("toolwrap: start: %w", err)
+		return nil, fmt.Errorf("toolwrap: enter directory %q: %w", spec.Dir, err)
 	}
-	answer, err := bufio.NewReader(ready).ReadString('\n')
-	if err != nil || answer != "\n" {
-		_ = gate.Close()
-		_ = cmd.Wait()
-		if err != nil {
-			return nil, fmt.Errorf("toolwrap: enter directory %q: %w", spec.Dir, err)
-		}
-		return nil, fmt.Errorf("toolwrap: enter directory %s", strings.TrimSuffix(answer, "\n"))
-	}
-	w := &wrapped{spec: spec, cmd: cmd, gate: gate}
+	w := &wrapped{spec: spec, cmd: cmd, gate: gate, directoryFallback: fallback}
 	self, _ := StartTime(os.Getpid())
 	start, _ := StartTime(cmd.Process.Pid)
 	w.rec = Record{
@@ -227,6 +241,31 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		return nil, err
 	}
 	return w, nil
+}
+
+// startWithDirectoryHandshake lets the child resolve the recorded name under
+// its own credentials, without depending on a procfs descriptor path.
+func startWithDirectoryHandshake(fork func(string, *os.File) (*exec.Cmd, error), gate *os.File) (*exec.Cmd, error) {
+	ready, report, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("directory handshake: %w", err)
+	}
+	defer ready.Close()
+	cmd, err := fork("", report)
+	_ = report.Close()
+	if err != nil {
+		return nil, err
+	}
+	answer, err := bufio.NewReader(ready).ReadString('\n')
+	if err != nil || answer != "\n" {
+		_ = gate.Close()
+		_ = cmd.Wait()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("child refused %s", strings.TrimSuffix(answer, "\n"))
+	}
+	return cmd, nil
 }
 
 // abort ends a tool that never got the go line: closing the gate makes its read fail.

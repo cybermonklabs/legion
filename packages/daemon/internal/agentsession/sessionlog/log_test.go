@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,6 +232,71 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	}
 	if got := actorHead(t, l, sid); got.HeadSeq != 4 || len(got.OpenCalls) != 0 {
 		t.Fatalf("head after the tool step: seq %d, open calls %v", got.HeadSeq, got.OpenCalls)
+	}
+}
+
+type startBudgetTrace struct {
+	appendTrace
+	received *atomic.Int64
+	openedAt int64
+}
+
+func (t *startBudgetTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {
+	t.openedAt = t.received.Load()
+}
+
+// The driver reads the saved reply and plan once; the executor then commits the
+// fenced start. Count warm exchanges and the response bytes after BEGIN: the
+// opening batch's decimal transaction ID has a variable width.
+func TestToolStartWireBudget(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.PlainDatabase(t, "legion_tool_start_wire")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "wire-executor")
+	epoch := acquire(t, l, sid, "wire-driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+
+	counted, received := testdb.Counted(t, dsn)
+	trace := &startBudgetTrace{received: received}
+	cfg, err := pg.PoolConfig(counted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = trace
+	cfg.MaxConns = 1
+	cfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := &PG{pool: pg.Wrap(raw)}
+	t.Cleanup(wire.Close)
+
+	head := int64(1)
+	for i, call := range []string{"warm", "test"} {
+		reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i + 1, RequestSeq: head, Model: "m"})
+		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: call, Turn: 1, Placement: event.PlacementExecutor})
+		mustWrite(t, l, sid, epoch, reply, plan)
+		trace.queries = trace.queries[:0]
+		events, err := wire.Range(ctx, sid, head+1, head+2)
+		if err != nil || len(events) != 2 || events[0].Kind != event.KindModelReply || events[1].Kind != event.KindToolPlanned {
+			t.Fatalf("read committed reply and plan: %v, %v", events, err)
+		}
+		started.CallID = call
+		ev := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, started)
+		seqs, err := wire.Write(ctx, sid, epoch, ev)
+		if err != nil || !slices.Equal(seqs, []int64{head + 3}) {
+			t.Fatalf("start committed at %v, %v; want %d", seqs, err, head+3)
+		}
+		wireBytes := received.Load() - trace.openedAt
+		head += 3
+		if i == 0 {
+			continue
+		}
+		if len(trace.queries) != 4 || wireBytes != 62 {
+			t.Fatalf("warm tool start: %d exchanges and %d PostgreSQL response bytes after BEGIN; want 4 and 62; SQL: %q", len(trace.queries), wireBytes, trace.queries)
+		}
 	}
 }
 
