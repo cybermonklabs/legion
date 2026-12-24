@@ -124,6 +124,26 @@ func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 	})
 }
 
+func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
+	r, m, out, _ := linkedLeanFixture(t)
+	capture := r.Capture
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		got := capture(ctx, c)
+		if slices.Equal(c.Args, []string{"lake", "build"}) {
+			file(t, c.Dir, ".lake/build/cgo/libzz.a", "!<arch>\nbad")
+		}
+		return got
+	}
+	m.GoTests = append(slices.Clone(m.GoTests), manifest.GoTest{Name: "again", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}})
+	m.Properties = append(slices.Clone(m.Properties), manifest.Property{Name: "againAgrees", GoTest: "again"})
+	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+	for _, property := range []string{"agrees", "againAgrees"} {
+		if !strings.Contains(out.String(), "NORESULT airlock "+property+" go-tests: hand Lake's cgo output") {
+			t.Errorf("%s: want NORESULT naming the failed hand-off\n%s", property, out)
+		}
+	}
+}
+
 func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 	r, m, out, _ := linkedLeanFixture(t)
 	t.Run("fast fault cannot see deep inputs", func(t *testing.T) {

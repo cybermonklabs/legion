@@ -71,6 +71,7 @@ go_test(
     args = [
         "-test.skip",
         anchored([
+            "TestAFailedCgoHandOffFailsEveryEntryOfItsTree",
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
@@ -160,6 +161,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestAFailedCgoHandOffFailsEveryEntryOfItsTree",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
             "TestLeanGoCheckCompilesAgainstLakeOutput",

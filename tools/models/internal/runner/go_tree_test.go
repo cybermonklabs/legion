@@ -2,9 +2,13 @@ package runner
 
 import (
 	"context"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -12,6 +16,35 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
+
+func TestDeclaredExecutableEntriesOfOnePackageRunSideBySide(t *testing.T) {
+	s, m, _ := fixture(t)
+	s.options.Jobs = 2
+	m.GoTests = []manifest.GoTest{
+		{Name: "first", Module: "mod", Package: "./checks", Run: "^TestFirst$"},
+		{Name: "second", Module: "mod", Package: "./checks", Run: "^TestSecond$"},
+	}
+	m.Properties = []manifest.Property{{Name: "firstAgrees", Kind: "hold", GoTest: "first"}, {Name: "secondAgrees", Kind: "hold", GoTest: "second"}}
+	s.env["TEST_SRCDIR"] = s.work
+	s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`
+	var mu sync.Mutex
+	started := map[string]time.Duration{}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			name := strings.Trim(strings.TrimPrefix(c.Args[len(c.Args)-1], "-test.run="), "^$")
+			mu.Lock()
+			started[name] = time.Since(start)
+			mu.Unlock()
+			<-time.After(2 * time.Minute)
+			return checker.Output{Text: goEvents(name, "pass")}
+		}
+		s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+	})
+	if want := map[string]time.Duration{"TestFirst": 0, "TestSecond": 0}; !maps.Equal(started, want) {
+		t.Errorf("declared executables started at %v, want %v", started, want)
+	}
+}
 
 func TestEntriesOfOnePackageShareOneScratchTree(t *testing.T) {
 	s, m, _ := fixture(t)
