@@ -1,33 +1,34 @@
--- A of one past day, with the bounds beside it: C's overcount, the shortfall where the live
--- gauge holds more interests than C, and each listener pod's start (cmd/fanout-pastday).
+-- A of one past day, with the bounds beside it (cmd/fanout-pastday).
 --
--- Parameters: window_start and window_end, the day; candidacies, lines, epochs and matches, what
--- `fanout-pastday prepare` wrote; lifetime, the log read's lines a listener process writes at its
--- start; entries, each listener pod's lines a minute, by Cloud Logging's count; gauge, the gauge
--- read's files of envoy_active_sessions and envoy_active_interests; stream, the stream copy.
--- C(m) is the candidates at the minute m, as pastday_fanout.sql reads them. S72(m) is the
--- sessions with a subscribe, unsubscribe or reaper line in the 72 hours before m.
--- A(m) = |S72(m) ∪ C(m)| - the smallest of the pods' envoy_active_sessions points in m; a minute
--- with no point gives no value. A is the largest A(m) over the minutes no mask covers.
+-- Parameters: window_start and window_end, the day; lines, epochs and matches, what
+-- `fanout-pastday prepare` wrote; lifetime, the log read's start lines of the listener pods;
+-- entries, each listener pod's lines a minute, by Cloud Logging's count; gauge, the gauge read's
+-- files of envoy_active_sessions and envoy_active_interests; stream, the stream copy.
+-- Candidates and S(t) are pastday_fanout.sql's, read at each minute from 72 hours before the day
+-- to its end: a session is a candidate at the minute m when its newest subscribe or refusal line
+-- at or before m is at or after S(m), and no reaper line after it is at or before m.
+-- A(m) is the sessions that were candidates at any minute of the 72 hours before m, less those of
+-- them with a subscribe or refusal line in the 300 seconds before m. It is read at the minutes no
+-- mask covers, and A is its largest value. Beside it, as a diagnostic, the same count less the
+-- smallest of the pods' envoy_active_sessions points in m.
 -- A pod counts at a minute while it runs: its first minute with lines in the day is at or before
 -- the minute and its last at or after it, or it has a gauge point in the minute. A minute masks
 -- where a pod that counts then wrote no line (no count, or 0); the reaper writes a line each minute
 -- it runs.
 -- Parts: inputs, the rows each input holds; minute, each minute's counts; masked, each masked
--- minute and its pod; a, A and its minute; overcount, the largest and the 99th percentile of
--- |C(m)| over the largest envoy_active_interests point in m, beside the gone horizon and reap
--- interval that bound how long a session whose end line was lost could have been live in C;
--- shortfall, the minutes where that point is above |C(m)|, each session beyond C counted as holding
--- the day's most recipient-heavy topic set (the one whose filter matches the most of the day's
--- messages), with the copies and bytes it adds; pod, each listener pod that served on the day and
--- its first start line in the log read; oldest_pod, the oldest of those and whether every pod's
--- start lies inside the read. Where no envoy_active_interests point exists, overcount and shortfall read
--- envoy_active_sessions' largest point and say they are an estimate.
+-- minute and its pod; a, A and its minute; live, the largest and the 99th percentile of the
+-- candidates over the largest envoy_active_sessions point, beside the gone horizon and reap
+-- interval that bound how long a session whose reaper line was lost could have been live;
+-- shortfall, the minutes where the largest envoy_active_interests point is above the candidates,
+-- each session beyond them counted as holding the day's most recipient-heavy topic set, with the
+-- copies and bytes it adds (an estimate on envoy_active_sessions where no interests point exists);
+-- start_spacing, each pod start that is S(m) at a minute of the day, and the seconds since the one
+-- before; pod, each listener pod that served on the day and its first start line in the log read;
+-- oldest_pod, the oldest of those and whether every pod's start lies inside the read.
 --
 -- Cannot see:
--- a session whose last subscribe line is older than the log read, unless it has an unsubscribe or
--- reaper line in the 72 hours;
--- a session whose end line was lost, which stays in C;
+-- a session whose newest subscribe or refusal line is older than the log read;
+-- a session whose reaper line was lost, which stays a candidate;
 -- a gauge point of a pod whose scrape was missed: the other pods' points stand for it;
 -- the start of a pod that started before the log read, which has no start line in it;
 -- a minute where every listener pod's lines were lost, which masks nothing.
@@ -41,51 +42,97 @@ window_bounds AS (
         coalesce(getvariable('window_end')::TIMESTAMPTZ, error('window_end is not set')) AS window_end
 ),
 
-minutes AS (
+grid AS (
     SELECT minute
     FROM window_bounds,
-        generate_series(window_start, window_end - INTERVAL 1 MINUTE, INTERVAL 1 MINUTE) AS m(minute)
+        generate_series(window_start - INTERVAL 72 HOUR, window_end - INTERVAL 1 MINUTE, INTERVAL 1 MINUTE) AS m(minute)
 ),
 
-candidacies AS (
-    SELECT session_id, since, coalesce(until, TIMESTAMPTZ 'infinity') AS until
-    FROM read_json(
-        getvariable('candidacies'),
-        format = 'newline_delimited',
-        columns = {session_id: 'VARCHAR', since: 'TIMESTAMPTZ', until: 'TIMESTAMPTZ', epoch: 'BIGINT'}
-    )
-),
-
-candidates AS (
-    SELECT DISTINCT m.minute, c.session_id
-    FROM minutes m
-    JOIN candidacies c ON c.since <= m.minute AND m.minute < c.until
+minutes AS (
+    SELECT minute FROM grid, window_bounds WHERE minute >= window_start
 ),
 
 lines AS (
-    SELECT timestamp AS ts, session_id
+    SELECT timestamp AS ts, session_id, kind
     FROM read_json(getvariable('lines'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR', kind: 'VARCHAR'})
 ),
 
--- Each line keeps its session seen for 72 hours; lines less than 72 hours apart make one span.
-seen_spans AS (
-    SELECT session_id, min(ts) AS since, max(ts) + INTERVAL 72 HOUR AS until
-    FROM (
-        SELECT *, sum(CASE WHEN gap > INTERVAL 72 HOUR THEN 1 ELSE 0 END) OVER (PARTITION BY session_id ORDER BY ts) AS span
-        FROM (SELECT *, ts - lag(ts) OVER (PARTITION BY session_id ORDER BY ts) AS gap FROM lines)
-    )
-    GROUP BY session_id, span
+marks AS (
+    SELECT ts, session_id FROM lines WHERE kind IN ('subscribe', 'refusal')
 ),
 
-seen AS (
-    SELECT DISTINCT m.minute, s.session_id
-    FROM minutes m
-    JOIN seen_spans s ON s.since <= m.minute AND s.until >= m.minute
+reaps AS (
+    SELECT ts, session_id FROM lines WHERE kind = 'reaped'
+),
+
+starts AS (
+    SELECT pod, min(timestamp) AS started
+    FROM read_json(getvariable('lifetime'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', pod: 'VARCHAR'})
+    GROUP BY pod
 ),
 
 gauge AS (
     SELECT gauge, time, value, pod
     FROM read_json(getvariable('gauge'), format = 'newline_delimited', columns = {gauge: 'VARCHAR', time: 'TIMESTAMPTZ', value: 'DOUBLE', pod: 'VARCHAR'})
+),
+
+entries AS (
+    SELECT minute, pod, lines
+    FROM read_json(getvariable('entries'), format = 'newline_delimited', columns = {minute: 'TIMESTAMPTZ', pod: 'VARCHAR', lines: 'DOUBLE'})
+),
+
+ran AS (
+    SELECT DISTINCT date_trunc('minute', time) AS minute, pod FROM gauge
+    UNION
+    SELECT minute, pod FROM entries WHERE lines > 0
+),
+
+bound AS (
+    SELECT g.minute, min(coalesce(s.started, TIMESTAMPTZ '-infinity')) AS since
+    FROM grid g
+    JOIN ran r ON r.minute >= g.minute - INTERVAL 300 SECOND AND r.minute <= g.minute
+    LEFT JOIN starts s USING (pod)
+    GROUP BY g.minute
+),
+
+-- Each subscribe or refusal line is a session's newest from its time until its next such line or
+-- the first reaper line after it.
+spans AS (
+    SELECT k.session_id, k.ts AS mark_ts, least(k.next_ts, coalesce(r.ts, TIMESTAMPTZ 'infinity')) AS until
+    FROM (
+        SELECT session_id, ts, coalesce(lead(ts) OVER (PARTITION BY session_id ORDER BY ts), TIMESTAMPTZ 'infinity') AS next_ts
+        FROM marks
+    ) k
+    ASOF LEFT JOIN reaps r ON r.session_id = k.session_id AND r.ts > k.ts
+),
+
+candidate_minutes AS (
+    SELECT DISTINCT g.minute, s.session_id
+    FROM grid g
+    JOIN spans s ON s.mark_ts <= g.minute AND g.minute < s.until
+    LEFT JOIN bound b USING (minute)
+    WHERE s.mark_ts >= coalesce(b.since, TIMESTAMPTZ '-infinity')
+),
+
+candidate_spans AS (
+    SELECT session_id, min(minute) AS since, max(minute) AS until
+    FROM (
+        SELECT *, minute - to_minutes(row_number() OVER (PARTITION BY session_id ORDER BY minute)) AS island
+        FROM candidate_minutes
+    )
+    GROUP BY session_id, island
+),
+
+within_72 AS (
+    SELECT DISTINCT m.minute, c.session_id
+    FROM minutes m
+    JOIN candidate_spans c ON c.since <= m.minute AND c.until >= m.minute - INTERVAL 72 HOUR
+),
+
+recent AS (
+    SELECT DISTINCT m.minute, k.session_id
+    FROM minutes m
+    JOIN marks k ON k.ts > m.minute - INTERVAL 300 SECOND AND k.ts <= m.minute
 ),
 
 gauge_minutes AS (
@@ -100,11 +147,6 @@ gauge_minutes AS (
 
 interests_read AS (
     SELECT count(*) FILTER (WHERE gauge = 'envoy_active_interests') > 0 AS has_points FROM gauge
-),
-
-entries AS (
-    SELECT minute, pod, lines
-    FROM read_json(getvariable('entries'), format = 'newline_delimited', columns = {minute: 'TIMESTAMPTZ', pod: 'VARCHAR', lines: 'DOUBLE'})
 ),
 
 written AS (
@@ -132,10 +174,11 @@ masked AS (
 per_minute AS (
     SELECT
         m.minute,
-        (SELECT count(*) FROM seen s WHERE s.minute = m.minute) AS seen,
-        (SELECT count(*) FROM candidates c WHERE c.minute = m.minute) AS candidates,
-        (SELECT count(*) FROM (SELECT session_id FROM seen s WHERE s.minute = m.minute UNION SELECT session_id FROM candidates c WHERE c.minute = m.minute)) AS seen_or_candidate,
+        (SELECT count(*) FROM within_72 w WHERE w.minute = m.minute) AS candidates_72h,
+        (SELECT count(*) FROM within_72 w JOIN recent r USING (minute, session_id) WHERE w.minute = m.minute) AS recent,
+        (SELECT count(*) FROM candidate_minutes c WHERE c.minute = m.minute) AS candidates,
         g.sessions_least,
+        g.sessions_most,
         CASE WHEN (SELECT has_points FROM interests_read) THEN g.interests_most ELSE g.sessions_most END AS interests,
         m.minute IN (SELECT minute FROM masked) AS masked
     FROM minutes m
@@ -152,37 +195,22 @@ stored AS (
     WHERE s.time >= window_start AND s.time < window_end
 ),
 
-epochs AS (
-    SELECT epoch, array_to_string(list_sort(topics), ' ') AS topic_set
-    FROM read_json(getvariable('epochs'), format = 'newline_delimited', columns = {epoch: 'BIGINT', topics: 'VARCHAR[]', in_effect: 'BOOLEAN'})
-    WHERE in_effect
+heavy AS (
+    SELECT min(epoch) AS epoch, any_value(array_to_string(topics, ' ')) AS topic_set
+    FROM read_json(getvariable('epochs'), format = 'newline_delimited', columns = {epoch: 'BIGINT', topics: 'VARCHAR[]', heavy: 'BOOLEAN', refusal_only: 'BOOLEAN'})
+    WHERE heavy AND NOT refusal_only
 ),
 
--- A topic set's matches leave out the session's own agent subject, which a session beyond C would
--- not share.
-set_matches AS (
-    SELECT r.topic_set, x.subject
-    FROM (SELECT topic_set, min(epoch) AS epoch FROM epochs GROUP BY topic_set) r
+-- The heavy set's matches leave out its session's own agent subject, which a session beyond the
+-- candidates would not share.
+heavy_minutes AS (
+    SELECT date_trunc('minute', s.time) AS minute, count(*) AS messages, sum(s.data_bytes) AS bytes
+    FROM heavy h
     JOIN read_json(
         getvariable('matches'),
         format = 'newline_delimited',
         columns = {subject: 'VARCHAR', epoch: 'BIGINT', own: 'BOOLEAN', lane: 'BOOLEAN', topic: 'BOOLEAN'}
-    ) AS x ON x.epoch = r.epoch AND (x.topic OR x.lane)
-),
-
-heavy AS (
-    SELECT topic_set
-    FROM set_matches
-    JOIN stored USING (subject)
-    GROUP BY topic_set
-    ORDER BY count(*) DESC, sum(data_bytes) DESC, topic_set
-    LIMIT 1
-),
-
-heavy_minutes AS (
-    SELECT date_trunc('minute', s.time) AS minute, count(*) AS messages, sum(s.data_bytes) AS bytes
-    FROM heavy
-    JOIN set_matches USING (topic_set)
+    ) AS x ON x.epoch = h.epoch AND (x.topic OR x.lane)
     JOIN stored s USING (subject)
     GROUP BY 1
 ),
@@ -196,15 +224,20 @@ shortfall AS (
     WHERE p.interests > p.candidates
 ),
 
-lifetime AS (
-    SELECT timestamp AS ts, pod
-    FROM read_json(getvariable('lifetime'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', pod: 'VARCHAR'})
+spacing AS (
+    SELECT since, pod, epoch(since - lag(since) OVER (ORDER BY since)) AS seconds
+    FROM (
+        SELECT DISTINCT b.since, s.pod
+        FROM bound b
+        JOIN starts s ON s.started = b.since, window_bounds
+        WHERE b.minute >= window_start
+    )
 ),
 
 served AS (
     SELECT s.pod, l.started
     FROM (SELECT DISTINCT pod FROM running) s
-    LEFT JOIN (SELECT pod, min(ts) AS started FROM lifetime GROUP BY pod) l USING (pod)
+    LEFT JOIN starts l USING (pod)
 ),
 
 estimate AS (
@@ -212,45 +245,49 @@ estimate AS (
     FROM interests_read
 )
 
-SELECT 'inputs' AS part, NULL::TIMESTAMPTZ AS minute, input AS pod, rows AS seen, NULL::BIGINT AS candidates,
-    NULL::BIGINT AS seen_or_candidate, NULL::DOUBLE AS live, NULL::DOUBLE AS absent,
+SELECT 'inputs' AS part, NULL::TIMESTAMPTZ AS minute, input AS pod, rows AS candidates_72h, NULL::BIGINT AS recent,
+    NULL::BIGINT AS candidates, NULL::DOUBLE AS absent, NULL::DOUBLE AS live, NULL::DOUBLE AS diagnostic,
     NULL::BOOLEAN AS masked, NULL::DOUBLE AS ratio, NULL::VARCHAR AS note
 FROM (
-    SELECT 'candidacies' AS input, count(*) AS rows FROM candidacies
-    UNION ALL SELECT 'lines', count(*) FROM lines
+    SELECT 'lines' AS input, count(*) AS rows FROM lines
+    UNION ALL SELECT 'starts', count(*) FROM starts
     UNION ALL SELECT 'entries', count(*) FROM entries
-    UNION ALL SELECT 'lifetime', count(*) FROM lifetime
     UNION ALL SELECT 'gauge', count(*) FROM gauge
     UNION ALL SELECT 'stream', count(*) FROM stored
 )
 UNION ALL
-SELECT 'minute', minute, NULL, seen, candidates, seen_or_candidate, sessions_least, seen_or_candidate - sessions_least, masked, interests, NULL
+SELECT 'minute', minute, NULL, candidates_72h, recent, candidates, candidates_72h - recent, sessions_least,
+    candidates_72h - sessions_least, masked, interests, NULL
 FROM per_minute
 UNION ALL
-SELECT 'masked', minute, pod, NULL, NULL, NULL, NULL, NULL, true, NULL, NULL
+SELECT 'masked', minute, pod, NULL, NULL, NULL, NULL, NULL, NULL, true, NULL, NULL
 FROM masked
 UNION ALL
-SELECT 'a', arg_max(minute, seen_or_candidate - sessions_least), NULL, NULL, NULL, NULL, NULL,
-    max(seen_or_candidate - sessions_least), false, NULL,
-    count(*)::VARCHAR || ' unmasked minutes with an envoy_active_sessions point'
+SELECT 'a', arg_max(minute, candidates_72h - recent), NULL, NULL, NULL, NULL, max(candidates_72h - recent), NULL,
+    max(candidates_72h - sessions_least), false, NULL,
+    count(*)::VARCHAR || ' unmasked minutes; diagnostic is the largest count less the smallest envoy_active_sessions point'
 FROM per_minute
-WHERE NOT masked AND sessions_least IS NOT NULL
+WHERE NOT masked
 UNION ALL
-SELECT 'overcount', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, max(ratio),
-    (SELECT note FROM estimate) || 'p99 ' || coalesce(quantile_disc(ratio, 0.99)::VARCHAR, 'none') || ' over ' || count(*)::VARCHAR
-        || ' minutes; gone horizon 1h0m0s plus a reap interval of 1m0s'
-FROM (SELECT candidates / interests AS ratio FROM per_minute WHERE interests > 0)
+SELECT 'live', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, max(ratio),
+    'candidates over the largest envoy_active_sessions point: p99 ' || coalesce(quantile_disc(ratio, 0.99)::VARCHAR, 'none')
+        || ' over ' || count(*)::VARCHAR || ' minutes; gone horizon 1h0m0s plus a reap interval of 1m0s'
+FROM (SELECT candidates / sessions_most AS ratio FROM per_minute WHERE sessions_most > 0)
 UNION ALL
-SELECT 'shortfall', NULL, (SELECT topic_set FROM heavy), count(*), sum(excess)::BIGINT, sum(copies)::BIGINT, NULL, NULL, NULL, sum(bytes),
+SELECT 'shortfall', NULL, (SELECT topic_set FROM heavy), count(*), sum(excess)::BIGINT, sum(copies)::BIGINT, NULL, NULL, NULL, NULL, sum(bytes),
     (SELECT note FROM estimate) || count(*)::VARCHAR
-        || ' minutes above |C|; pod holds the heaviest topic set, candidates the sessions beyond C summed over those minutes, seen_or_candidate the copies and ratio the bytes they add'
+        || ' minutes above the candidates; pod holds the heaviest topic set, recent the sessions beyond the candidates summed over those minutes, candidates the copies and ratio the bytes they add'
 FROM shortfall
 UNION ALL
-SELECT 'pod', started, pod, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+SELECT 'start_spacing', since, pod, NULL, NULL, NULL, NULL, NULL, NULL, NULL, seconds,
+    'a pod start that is S at a minute of the day; ratio is the seconds since the one before'
+FROM spacing
+UNION ALL
+SELECT 'pod', started, pod, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     CASE WHEN started IS NULL THEN 'no start line in the log read: it started before the read' END
 FROM served
 UNION ALL
-SELECT 'oldest_pod', min(s.started), arg_min(s.pod, s.started), NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+SELECT 'oldest_pod', min(s.started), arg_min(s.pod, s.started), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
     CASE WHEN bool_and(s.started IS NOT NULL) AND min(s.started) >= any_value(window_end) - INTERVAL 30 DAY
         THEN 'every pod started inside the 30 days the log keeps'
         ELSE 'NOT every pod started inside the 30 days the log keeps'

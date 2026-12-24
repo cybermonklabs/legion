@@ -95,7 +95,6 @@ func (run queryRun) variables(empty string, stderr io.Writer) (map[string]string
 		{"stream", filepath.Join(run.stream, "stream-*.jsonl")},
 		{"entries", filepath.Join(run.gauge, "entries-*.jsonl")},
 		{"gauge", filepath.Join(run.gauge, "gauge-*.jsonl")},
-		{"candidacies", filepath.Join(run.prepared, "candidacies.jsonl")},
 		{"lines", filepath.Join(run.prepared, "lines.jsonl")},
 		{"lifetime", filepath.Join(run.logs, "lifetime-*.jsonl")},
 		{"epochs", filepath.Join(run.prepared, "epochs.jsonl")},

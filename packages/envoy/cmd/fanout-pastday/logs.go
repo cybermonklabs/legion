@@ -23,15 +23,19 @@ type logRead struct {
 	msg  string
 }
 
-// logReads are the reads: a registration the listener answered 200 on its full path (an
-// unchanged heartbeat's line is at DEBUG, below what the log keeps), a session's removal of
-// topics, the reaper's delete of a session that reached the gone horizon without a clean stop,
-// and the line a listener process writes once at its start, which dates each pod.
+// logReads are the reads, each by the whole message, which a filter's `=` matches: a registration
+// the listener answered 200 on its full path (an unchanged heartbeat's line is at DEBUG, below
+// what the log keeps), a session's removal of topics, the reaper's delete of a session that
+// reached the gone horizon without a clean stop, the two refusals answerRegistration logs after
+// registerSession stored the session's record, and the line a listener process writes once at its
+// start, which dates each pod.
 var logReads = []logRead{
 	{name: "subscribe", msg: "listener subscribe"},
 	{name: "unsubscribe", msg: "listener unsubscribe"},
 	{name: "reaped", msg: "session reaper deleted the record of a session that reached the gone horizon with no clean stop"},
-	{name: "lifetime", msg: "session record lifetime resolved"},
+	{name: "refused-principal", msg: "listener known-session record not written; the record may name another principal"},
+	{name: "refused-store", msg: "listener known-session record not written; the registration is refused with the store's answer"},
+	{name: "lifetime", msg: "session record lifetime resolved; a session record is dropped this long after its last write"},
 }
 
 // logRow is the whole of what the read keeps of one entry. Topics is kept for a subscribe line and
@@ -80,7 +84,7 @@ func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&cfg.project, "project", "", "the project whose logs hold the listener's lines (required)")
 	flags.StringVar(&cfg.out, "out", "", "the directory the files go in (required)")
 	flags.StringVar(&containers, "containers", "", "the listener workloads' containers, each <namespace>/<container>, comma-separated (required)")
-	flags.StringVar(&reads, "reads", "subscribe,unsubscribe,reaped,lifetime", "the reads to make, of subscribe, unsubscribe, reaped and lifetime")
+	flags.StringVar(&reads, "reads", "subscribe,unsubscribe,reaped,refused-principal,refused-store,lifetime", "the reads to make, comma-separated")
 	flags.StringVar(&cfg.credentialFile, "credential-file", "", "a credential file gcloud uses in place of its active account")
 	flags.StringVar(&cfg.gcloud, "gcloud", "gcloud", "the gcloud program")
 	flags.StringVar(&from, "from", "2026-11-24T00:00:00Z", "the start of the reads, RFC 3339")

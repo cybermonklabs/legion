@@ -54,12 +54,15 @@ The day's messages are deleted from the stream 72 hours after they were stored, 
 ```
 
 `-containers` names each listener workload that serves the shared session registry by its namespace and container, since a container elsewhere (a test's) writes the same lines.
-The read runs `gcloud logging read` on their standard error, one call for each `-split` (1 hour) of each read, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z):
+The read runs `gcloud logging read` on their standard error, one call for each `-split` (1 hour) of each read, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z).
+
+Each read names its line's whole message, since a filter's `=` on `jsonPayload.msg` matches the whole of it:
 
 - `subscribe`: `listener subscribe`, a registration answered 200 on its full path; an unchanged heartbeat writes its line at DEBUG, which the log does not keep;
-- `unsubscribe`: `listener unsubscribe`, a removal of the topics it names, of every topic where it names none;
+- `unsubscribe`: `listener unsubscribe`, written before the topics it names are removed;
 - `reaped`: `session reaper deleted the record of a session that reached the gone horizon with no clean stop`;
-- `lifetime`: `session record lifetime resolved`, which a listener process writes at its start, so it dates each pod.
+- `refused-principal` and `refused-store`: the two refusals the registration route logs after it stored the session's record, `listener known-session record not written; the record may name another principal` and `listener known-session record not written; the registration is refused with the store's answer`;
+- `lifetime`: `session record lifetime resolved; a session record is dropped this long after its last write`, which a listener process writes at its start, so it dates each pod.
 
 Each keeps an entry's `timestamp`, `namespace`, `pod` and `container`, the `session_id` of a session line, and the topics of a subscribe or unsubscribe line, in `<read>-<span start>.jsonl`.
 A span whose file exists is read already, so a read started again goes on from the first span it lacks; a failed call is made again after `-retry-pause`, doubled each time, up to `-attempts`.
@@ -93,8 +96,9 @@ It keeps each pod's lines in each minute, the 60 seconds that end at the point's
 <bin>/fanout-pastday query -stream <stream> -logs <logs> -gauge <gauge> -prepared <prepared> -duckdb <duckdb>
 ```
 
-`prepare` turns each session's lines into its candidacies: a session is a candidate from its first subscribe line, its topics are the union of its subscribe lines' topics since then less the topics later unsubscribe lines name (`store.Merge`, `store.Remove`), and an unsubscribe that leaves no topic, or a reaper line, ends it.
-For each topic set a candidacy holds in the day, it builds the filter the listener builds (`bus.SessionTopicFilter`, then `bus.SessionConsumerReduction`), keeping each controller notice lane named, since no copy holds role claims, and matches it to each subject of the day's stream copy with nats-server's own subject list.
+`prepare` gives each session its topics, the union of all its subscribe lines in the log read (`store.Merge`), which an unsubscribe does not narrow, and a session with a refusal line and no subscribe line the day's most recipient-heavy topic set.
+For each session that can be a candidate in the day, it builds the filter the listener builds (`bus.SessionTopicFilter`, then `bus.SessionConsumerReduction`), keeping each controller notice lane named, since no copy holds role claims, and matches it to each subject of the day's stream copy with nats-server's own subject list.
+It keeps each subscribe, refusal and reaper line from 72 hours before the day on, and each session's newest older ones, which the queries read candidacy from: a session is a candidate at a time when its newest subscribe or refusal line is at or after S, the earliest start of the pods then running, and no reaper line after it has come.
 
-`query` runs `docs/queries/pastday_fanout.sql` (κ_f and β_f), `pastday_absent.sql` (A, the mask, the overcount, the shortfall and the pods' starts) and `pastday_registrations.sql`, and prints, for each, its SQL, the files of each input, its rows (the `inputs` part counts each input's rows) and what it cannot see.
+`query` runs `docs/queries/pastday_fanout.sql` (κ_f and β_f), `pastday_absent.sql` (A and its diagnostic, the mask, the candidates against the live count, the shortfall, the spacing of the pod starts behind S, and the pods' starts) and `pastday_registrations.sql`, and prints, for each, its SQL, the files of each input, its rows (the `inputs` part counts each input's rows) and what it cannot see.
 An input with no file is read as empty, which the run says on stderr.

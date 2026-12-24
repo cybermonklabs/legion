@@ -61,13 +61,8 @@ func runPrepare(_ context.Context, args []string, stderr io.Writer) int {
 		}
 		return 2
 	}
-	var err error
-	if run.from, err = time.Parse(time.RFC3339, from); err != nil {
-		fmt.Fprintf(stderr, "fanout-pastday prepare: -from: %v\n", err)
-		return 2
-	}
-	if run.to, err = time.Parse(time.RFC3339, to); err != nil {
-		fmt.Fprintf(stderr, "fanout-pastday prepare: -to: %v\n", err)
+	var ok bool
+	if run.from, run.to, ok = parseBounds("prepare", from, to, stderr); !ok {
 		return 2
 	}
 	if run.stream == "" || run.logs == "" || run.out == "" || !run.from.Before(run.to) {
@@ -82,14 +77,22 @@ func runPrepare(_ context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-// The kinds of session line, in the order lines of one instant are applied.
+// The kinds of session line, in the order lines of one instant are applied, and the reads of the
+// log read each comes from.
 const (
 	subscribeKind = iota
-	unsubscribeKind
+	refusalKind
 	reapedKind
 )
 
-var kindNames = []string{"subscribe", "unsubscribe", "reaped"}
+var kindNames = []string{"subscribe", "refusal", "reaped"}
+
+var kindReads = map[string]int{
+	"subscribe":         subscribeKind,
+	"refused-principal": refusalKind,
+	"refused-store":     refusalKind,
+	"reaped":            reapedKind,
+}
 
 // sessionLine is one session line of the log read.
 type sessionLine struct {
@@ -99,109 +102,17 @@ type sessionLine struct {
 	topics  []string
 }
 
-// epoch is one session's one topic set.
+// epoch is one session's topic set: the union of the topics of all its subscribe lines, or, for a
+// session with a refusal line and no subscribe line, the day's most recipient-heavy topic set.
 type epoch struct {
-	ID         int      `json:"epoch"`
-	SessionID  string   `json:"session_id"`
-	Topics     []string `json:"topics"`
-	LaneTopics []string `json:"lane_topics"`
-	Filters    []string `json:"filters"`
-	LeftOut    []string `json:"left_out"`
-	InEffect   bool     `json:"in_effect"`
-}
-
-// candidacy is a span in which a session is a candidate with one topic set: from since, and
-// until the line that changed its topics or ended it, nil while neither came.
-type candidacy struct {
-	SessionID string     `json:"session_id"`
-	Since     time.Time  `json:"since"`
-	Until     *time.Time `json:"until"`
-	Epoch     int        `json:"epoch"`
-}
-
-// candidates turns a session's lines, in time order, into its candidacies. A session becomes a
-// candidate at a subscribe line; its topics are the union of the topics of its subscribe lines
-// since then (store.Merge, as the stored row only grows), less the topics later unsubscribe lines
-// name (store.Remove, every form of each); an unsubscribe that leaves no topic, and a reaper line,
-// end the candidacy. A change of topics takes effect from its own line.
-type candidates struct {
-	open   map[string]*candidacy
-	topics map[string][]string
-	epochs []*epoch
-	ids    map[[2]string]int
-	spans  []candidacy
-}
-
-func newCandidates() *candidates {
-	return &candidates{open: map[string]*candidacy{}, topics: map[string][]string{}, ids: map[[2]string]int{}}
-}
-
-func (c *candidates) epochOf(session string, topics []string) int {
-	key := [2]string{session, strings.Join(topics, "\n")}
-	if id, ok := c.ids[key]; ok {
-		return id
-	}
-	e := &epoch{ID: len(c.epochs), SessionID: session, Topics: topics, LaneTopics: []string{}, Filters: []string{}, LeftOut: []string{}}
-	for _, topic := range topics {
-		// Read with no role claims, the private rule (store.LaneHolders.Keeps) holds each
-		// controller notice lane the session named as private to its holder.
-		if bus.ReachesPrivateStreamSubject(session, topic, nil) {
-			e.LaneTopics = append(e.LaneTopics, topic)
-		}
-	}
-	c.ids[key] = e.ID
-	c.epochs = append(c.epochs, e)
-	return e.ID
-}
-
-func (c *candidates) close(session string, at time.Time) {
-	span := c.open[session]
-	until := at
-	span.Until = &until
-	c.spans = append(c.spans, *span)
-	delete(c.open, session)
-}
-
-func (c *candidates) start(session string, at time.Time, topics []string) {
-	c.topics[session] = topics
-	c.open[session] = &candidacy{SessionID: session, Since: at, Epoch: c.epochOf(session, topics)}
-}
-
-func (c *candidates) apply(line sessionLine) {
-	_, open := c.open[line.session]
-	switch line.kind {
-	case subscribeKind:
-		var current []string
-		if open {
-			current = c.topics[line.session]
-		}
-		merged := store.Merge(store.Interest{Topics: current}, line.topics).Topics
-		slices.Sort(merged)
-		if open && slices.Equal(merged, current) {
-			return
-		}
-		if open {
-			c.close(line.session, line.at)
-		}
-		c.start(line.session, line.at, merged)
-	case unsubscribeKind:
-		if !open {
-			return
-		}
-		current := c.topics[line.session]
-		left := store.Remove(store.Interest{Topics: slices.Clone(current)}, line.topics).Topics
-		if slices.Equal(left, current) {
-			return
-		}
-		c.close(line.session, line.at)
-		if len(left) > 0 {
-			c.start(line.session, line.at, left)
-		}
-	case reapedKind:
-		if open {
-			c.close(line.session, line.at)
-		}
-	}
+	ID          int      `json:"epoch"`
+	SessionID   string   `json:"session_id"`
+	Topics      []string `json:"topics"`
+	LaneTopics  []string `json:"lane_topics"`
+	Filters     []string `json:"filters"`
+	LeftOut     []string `json:"left_out"`
+	RefusalOnly bool     `json:"refusal_only"`
+	Heavy       bool     `json:"heavy"`
 }
 
 // filterClass is what fed one of an epoch's filters: the session's own agent subject, a kept
@@ -220,45 +131,88 @@ type match struct {
 	class filterClass
 }
 
+// sessionRead is what prepare keeps of one session while it reads the log: its topics' union, its
+// newest subscribe or refusal line and newest reaper line before the cutoff, and what decides
+// whether it can be a candidate in the day.
+type sessionRead struct {
+	topics        []string
+	subscribed    bool
+	newestBefore  *sessionLine
+	reapedBefore  *sessionLine
+	lastBeforeDay time.Time
+	reapBeforeDay time.Time
+	lineInDay     bool
+}
+
 // prepare writes, from the copies:
 //
-//   - candidacies.jsonl: each session's candidacies over the log read (candidates);
-//   - epochs.jsonl: each topic set a candidacy held, with the filter the listener builds for it;
-//   - lines.jsonl: each session line from 72 hours before the day on, with its kind;
+//   - lines.jsonl: each subscribe, refusal and reaper line from 72 hours before the day on, and,
+//     for each session, its newest subscribe or refusal line and its newest reaper line before
+//     then, which are all a candidacy from 72 hours before the day on reads;
+//   - epochs.jsonl: each session that can be a candidate in the day, its topics and the filter the
+//     listener builds for them;
 //   - subjects.jsonl: each subject the day's stream copy holds, with its family;
-//   - matches.jsonl: for each such subject, each epoch a candidacy in the day holds whose filter
-//     matches it, matched by nats-server's own subject list (gsl), and the classes of the filters
-//     that do.
+//   - matches.jsonl: for each such subject, each epoch whose filter matches it, matched by
+//     nats-server's own subject list (gsl), and the classes of the filters that do.
 func prepare(run prepareRun, stderr io.Writer) error {
 	if err := os.MkdirAll(run.out, 0o755); err != nil {
 		return err
 	}
 	cutoff := run.from.Add(-72 * time.Hour)
-	c := newCandidates()
-	var recent []any
+	sessions := map[string]*sessionRead{}
+	var lines []any
 	read := 0
-	err := eachSpan(run.logs, func(lines []sessionLine) {
-		for _, line := range lines {
+	keep := func(line sessionLine) {
+		lines = append(lines, map[string]any{"timestamp": line.at, "session_id": line.session, "kind": kindNames[line.kind]})
+	}
+	err := eachSpan(run.logs, func(span []sessionLine) {
+		for _, line := range span {
 			read++
-			c.apply(line)
+			s := sessions[line.session]
+			if s == nil {
+				s = &sessionRead{}
+				sessions[line.session] = s
+			}
+			if line.kind == subscribeKind {
+				s.subscribed = true
+				s.topics = store.Merge(store.Interest{Topics: s.topics}, line.topics).Topics
+			}
+			switch {
+			case !line.at.Before(run.from) && line.at.Before(run.to):
+				s.lineInDay = s.lineInDay || line.kind != reapedKind
+			case line.at.Before(run.from) && line.kind == reapedKind:
+				s.reapBeforeDay = line.at
+			case line.at.Before(run.from):
+				s.lastBeforeDay = line.at
+			}
 			if !line.at.Before(cutoff) {
-				recent = append(recent, map[string]any{"timestamp": line.at, "session_id": line.session, "kind": kindNames[line.kind]})
+				keep(line)
+				continue
+			}
+			copied := line
+			if line.kind == reapedKind {
+				s.reapedBefore = &copied
+			} else {
+				s.newestBefore = &copied
 			}
 		}
 	})
 	if err != nil {
 		return err
 	}
-	spans := slices.Clone(c.spans)
-	for _, span := range c.open {
-		spans = append(spans, *span)
-	}
-	slices.SortFunc(spans, func(a, b candidacy) int {
-		return cmp.Or(strings.Compare(a.SessionID, b.SessionID), a.Since.Compare(b.Since))
+	ids := slices.Sorted(func(yield func(string) bool) {
+		for id := range sessions {
+			if !yield(id) {
+				return
+			}
+		}
 	})
-	for _, span := range spans {
-		if span.Since.Before(run.to) && (span.Until == nil || span.Until.After(run.from)) {
-			c.epochs[span.Epoch].InEffect = true
+	for _, id := range ids {
+		s := sessions[id]
+		for _, line := range []*sessionLine{s.newestBefore, s.reapedBefore} {
+			if line != nil {
+				keep(*line)
+			}
 		}
 	}
 
@@ -266,15 +220,105 @@ func prepare(run prepareRun, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var epochs []*epoch
+	var refusalOnly []string
+	for _, id := range ids {
+		s := sessions[id]
+		inDay := s.lineInDay || (!s.lastBeforeDay.IsZero() && !s.reapBeforeDay.After(s.lastBeforeDay))
+		switch {
+		case !inDay:
+		case s.subscribed:
+			topics := slices.Clone(s.topics)
+			slices.Sort(topics)
+			epochs = append(epochs, newEpoch(len(epochs), id, topics, false))
+		default:
+			refusalOnly = append(refusalOnly, id)
+		}
+	}
+	classes := matchEpochs(run, epochs, subjects)
+	heavy := heaviest(epochs, classes, subjects)
+	for _, e := range epochs {
+		e.Heavy = heavy != nil && slices.Equal(e.Topics, heavy)
+	}
+	first := len(epochs)
+	for _, id := range refusalOnly {
+		e := newEpoch(len(epochs), id, slices.Clone(heavy), true)
+		e.Heavy = heavy != nil
+		epochs = append(epochs, e)
+	}
+	for subject, more := range matchEpochs(run, epochs[first:], subjects) {
+		maps := classes[subject]
+		if maps == nil {
+			maps = map[int]filterClass{}
+			classes[subject] = maps
+		}
+		for id, class := range more {
+			maps[id] = class
+		}
+	}
+
+	var subjectRows, matchRows []any
+	for _, subject := range slices.Sorted(func(yield func(string) bool) {
+		for subject := range subjects {
+			if !yield(subject) {
+				return
+			}
+		}
+	}) {
+		subjectRows = append(subjectRows, map[string]any{"subject": subject, "family": eventline.SubjectFamily(subject)})
+		matched := classes[subject]
+		for _, id := range slices.Sorted(func(yield func(int) bool) {
+			for id := range matched {
+				if !yield(id) {
+					return
+				}
+			}
+		}) {
+			class := matched[id]
+			matchRows = append(matchRows, map[string]any{
+				"subject": subject, "epoch": id, "session_id": epochs[id].SessionID,
+				"own": class&byOwnAgent != 0, "lane": class&byLane != 0, "topic": class&byTopic != 0,
+			})
+		}
+	}
+	epochRows := make([]any, len(epochs))
+	for i, e := range epochs {
+		epochRows[i] = e
+	}
+	for name, rows := range map[string][]any{"lines.jsonl": lines, "epochs.jsonl": epochRows, "subjects.jsonl": subjectRows, "matches.jsonl": matchRows} {
+		if err := writeRows(filepath.Join(run.out, name), rows); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(stderr, "fanout-pastday prepare: %d session lines, %d sessions, %d epochs (%d refusal only), %d subjects, %d matches\n",
+		read, len(sessions), len(epochs), len(refusalOnly), len(subjects), len(matchRows))
+	return nil
+}
+
+func newEpoch(id int, session string, topics []string, refusalOnly bool) *epoch {
+	e := &epoch{ID: id, SessionID: session, Topics: topics, LaneTopics: []string{}, Filters: []string{}, LeftOut: []string{}, RefusalOnly: refusalOnly}
+	if e.Topics == nil {
+		e.Topics = []string{}
+	}
+	for _, topic := range e.Topics {
+		// Read with no role claims, the private rule (store.LaneHolders.Keeps) holds each
+		// controller notice lane the session named as private to its holder.
+		if bus.ReachesPrivateStreamSubject(session, topic, nil) {
+			e.LaneTopics = append(e.LaneTopics, topic)
+		}
+	}
+	_, leftOut := bus.SessionTopicFilter(session, e.Topics)
+	for _, left := range leftOut {
+		e.LeftOut = append(e.LeftOut, left.Topic)
+	}
+	return e
+}
+
+// matchEpochs matches each subject to each of epochs' filters and returns, by subject and epoch,
+// the classes of the filters that match.
+func matchEpochs(run prepareRun, epochs []*epoch, subjects map[string]subjectLoad) map[string]map[int]filterClass {
 	list := gsl.NewSublist[match]()
-	for _, e := range c.epochs {
-		if !e.InEffect {
-			continue
-		}
-		_, leftOut := bus.SessionTopicFilter(e.SessionID, e.Topics)
-		for _, left := range leftOut {
-			e.LeftOut = append(e.LeftOut, left.Topic)
-		}
+	for _, e := range epochs {
 		own := contracts.LegacyAgentSubject(e.SessionID)
 		for _, reduced := range bus.SessionConsumerReduction(run.filterOf(e.SessionID, e.Topics)) {
 			var class filterClass
@@ -288,50 +332,58 @@ func prepare(run prepareRun, stderr io.Writer) error {
 					class |= byTopic
 				}
 			}
-			if err := list.Insert(reduced.Subject, match{epoch: e.ID, class: class}); err != nil {
-				return fmt.Errorf("epoch %d's filter %q: %w", e.ID, reduced.Subject, err)
+			if list.Insert(reduced.Subject, match{epoch: e.ID, class: class}) == nil {
+				e.Filters = append(e.Filters, reduced.Subject)
 			}
-			e.Filters = append(e.Filters, reduced.Subject)
 		}
 	}
+	classes := map[string]map[int]filterClass{}
+	for subject := range subjects {
+		list.Match(subject, func(m match) {
+			if classes[subject] == nil {
+				classes[subject] = map[int]filterClass{}
+			}
+			classes[subject][m.epoch] |= m.class
+		})
+	}
+	return classes
+}
 
-	var subjectRows, matchRows []any
-	for _, subject := range subjects {
-		subjectRows = append(subjectRows, map[string]any{"subject": subject, "family": eventline.SubjectFamily(subject)})
-		classes := map[int]filterClass{}
-		list.Match(subject, func(m match) { classes[m.epoch] |= m.class })
-		ids := make([]int, 0, len(classes))
-		for id := range classes {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
-		for _, id := range ids {
-			class := classes[id]
-			matchRows = append(matchRows, map[string]any{
-				"subject": subject, "epoch": id, "session_id": c.epochs[id].SessionID,
-				"own": class&byOwnAgent != 0, "lane": class&byLane != 0, "topic": class&byTopic != 0,
-			})
-		}
-	}
-	spanRows := make([]any, len(spans))
-	for i, span := range spans {
-		spanRows[i] = span
-	}
-	epochRows := make([]any, len(c.epochs))
-	for i, e := range c.epochs {
-		epochRows[i] = e
-	}
-	for name, rows := range map[string][]any{
-		"candidacies.jsonl": spanRows, "epochs.jsonl": epochRows, "lines.jsonl": recent,
-		"subjects.jsonl": subjectRows, "matches.jsonl": matchRows,
-	} {
-		if err := writeRows(filepath.Join(run.out, name), rows); err != nil {
-			return err
+// heaviest is the topic set of epochs whose filters, leaving out the session's own agent subject,
+// match the most of the day's messages, then the most bytes; nil where no epoch matches one.
+func heaviest(epochs []*epoch, classes map[string]map[int]filterClass, subjects map[string]subjectLoad) []string {
+	loads := map[string]subjectLoad{}
+	sets := map[string][]string{}
+	for subject, matched := range classes {
+		seen := map[string]bool{}
+		for id, class := range matched {
+			if class&(byTopic|byLane) == 0 {
+				continue
+			}
+			key := strings.Join(epochs[id].Topics, " ")
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			sets[key] = epochs[id].Topics
+			load := loads[key]
+			load.messages += subjects[subject].messages
+			load.bytes += subjects[subject].bytes
+			loads[key] = load
 		}
 	}
-	fmt.Fprintf(stderr, "fanout-pastday prepare: %d session lines, %d candidacies, %d epochs, %d subjects, %d matches\n",
-		read, len(spans), len(c.epochs), len(subjects), len(matchRows))
-	return nil
+	var best string
+	found := false
+	for key, load := range loads {
+		top := loads[best]
+		if !found || load.messages > top.messages || (load.messages == top.messages && (load.bytes > top.bytes || (load.bytes == top.bytes && key < best))) {
+			best, found = key, true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return sets[best]
 }
 
 func writeRows(path string, rows []any) error {
@@ -378,39 +430,41 @@ func eachLine(path string, each func(line []byte) error) error {
 	return nil
 }
 
-// eachSpan hands each span of the log read to each, in time order: the span's subscribe,
-// unsubscribe and reaper lines in order of time and kind, each line once however often the read
-// repeated it. The three reads share their spans (`fanout-pastday logs`), so the lines of one span
-// all lie in it.
+// eachSpan hands each span of the log read to each, in time order: the span's subscribe, refusal
+// and reaper lines in order of time and kind, each line once however often the read repeated it.
+// The reads share their spans (`fanout-pastday logs`), so the lines of one span all lie in it.
 func eachSpan(logs string, each func([]sessionLine)) error {
-	files := map[string][]string{}
-	for kind, name := range kindNames {
+	files := map[string]map[string]int{}
+	for name, kind := range kindReads {
 		paths, err := filepath.Glob(filepath.Join(logs, name+"-*.jsonl"))
 		if err != nil {
 			return err
 		}
 		for _, path := range paths {
 			span := strings.TrimPrefix(filepath.Base(path), name+"-")
-			for len(files[span]) <= kind {
-				files[span] = append(files[span], "")
+			if files[span] == nil {
+				files[span] = map[string]int{}
 			}
-			files[span][kind] = path
+			files[span][path] = kind
 		}
 	}
-	spans := slices.Sorted(func(yield func(string) bool) {
+	for _, span := range slices.Sorted(func(yield func(string) bool) {
 		for span := range files {
 			if !yield(span) {
 				return
 			}
 		}
-	})
-	for _, span := range spans {
+	}) {
 		seen := map[string]bool{}
 		var lines []sessionLine
-		for kind, path := range files[span] {
-			if path == "" {
-				continue
+		for _, path := range slices.Sorted(func(yield func(string) bool) {
+			for path := range files[span] {
+				if !yield(path) {
+					return
+				}
 			}
+		}) {
+			kind := files[span][path]
 			err := eachLine(path, func(data []byte) error {
 				var row struct {
 					Timestamp time.Time `json:"timestamp"`
@@ -420,10 +474,11 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 				if err := json.Unmarshal(data, &row); err != nil {
 					return err
 				}
-				if seen[string(data)] {
+				key := fmt.Sprint(kind) + string(data)
+				if seen[key] {
 					return nil
 				}
-				seen[string(data)] = true
+				seen[key] = true
 				lines = append(lines, sessionLine{at: row.Timestamp, kind: kind, session: row.SessionID, topics: row.Topics})
 				return nil
 			})
@@ -437,27 +492,32 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 	return nil
 }
 
-// daySubjects is each subject of the stream copy's messages stored in [from, to), sorted.
-func daySubjects(stream string, from, to time.Time) ([]string, error) {
-	subjects := map[string]bool{}
+// subjectLoad is the messages and data bytes the day's stream copy holds on one subject.
+type subjectLoad struct{ messages, bytes int }
+
+// daySubjects is each subject of the stream copy's messages stored in [from, to), with its load.
+func daySubjects(stream string, from, to time.Time) (map[string]subjectLoad, error) {
+	subjects := map[string]subjectLoad{}
+	seqs := map[uint64]bool{}
 	err := eachRow(filepath.Join(stream, "stream-*.jsonl"), func(data []byte) error {
 		var row struct {
-			Time    time.Time `json:"time"`
-			Subject string    `json:"subject"`
+			Seq       uint64    `json:"seq"`
+			Time      time.Time `json:"time"`
+			Subject   string    `json:"subject"`
+			DataBytes int       `json:"data_bytes"`
 		}
 		if err := json.Unmarshal(data, &row); err != nil {
 			return err
 		}
-		if !row.Time.Before(from) && row.Time.Before(to) {
-			subjects[row.Subject] = true
+		if row.Time.Before(from) || !row.Time.Before(to) || seqs[row.Seq] {
+			return nil
 		}
+		seqs[row.Seq] = true
+		load := subjects[row.Subject]
+		load.messages++
+		load.bytes += row.DataBytes
+		subjects[row.Subject] = load
 		return nil
 	})
-	return slices.Sorted(func(yield func(string) bool) {
-		for subject := range subjects {
-			if !yield(subject) {
-				return
-			}
-		}
-	}), err
+	return subjects, err
 }

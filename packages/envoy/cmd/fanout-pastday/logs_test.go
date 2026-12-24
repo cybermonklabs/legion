@@ -27,7 +27,7 @@ esac
 case "$*" in
   *'jsonPayload.msg="listener subscribe"'*'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/subscribe.json" ;;
   *'jsonPayload.msg="listener unsubscribe"'*'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/unsubscribe.json" ;;
-  *'jsonPayload.msg="session record lifetime resolved"'*'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/lifetime.json" ;;
+  *'jsonPayload.msg="session record lifetime resolved; a session record is dropped this long after its last write"'*'timestamp>="2026-12-01T00:00:00Z"'*) cat "$FAKE_DIR/lifetime.json" ;;
   *) echo "[]" ;;
 esac
 `
@@ -165,6 +165,29 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 	}
 	if again := rig.calls(t); len(again) != len(calls) {
 		t.Errorf("the second read called gcloud again for spans already written: %q", again[len(calls):])
+	}
+}
+
+// A filter's `=` on jsonPayload.msg matches the whole message, so each read names its line's
+// message whole, as the listener writes it.
+func TestEachLogReadFiltersOnItsWholeMessage(t *testing.T) {
+	want := map[string]string{
+		"subscribe":         "listener subscribe",
+		"unsubscribe":       "listener unsubscribe",
+		"reaped":            "session reaper deleted the record of a session that reached the gone horizon with no clean stop",
+		"refused-principal": "listener known-session record not written; the record may name another principal",
+		"refused-store":     "listener known-session record not written; the registration is refused with the store's answer",
+		"lifetime":          "session record lifetime resolved; a session record is dropped this long after its last write",
+	}
+	if len(logReads) != len(want) {
+		t.Fatalf("the logs command makes %d reads, want %d", len(logReads), len(want))
+	}
+	cfg := logCopy{project: "example-project", containers: []container{{"ns", "listener"}}}
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, read := range logReads {
+		if filter := cfg.filter(read, day, day.Add(time.Hour)); !strings.Contains(filter, `jsonPayload.msg="`+want[read.name]+`" AND`) {
+			t.Errorf("the %s read's filter %q names no whole message %q", read.name, filter, want[read.name])
+		}
 	}
 }
 
