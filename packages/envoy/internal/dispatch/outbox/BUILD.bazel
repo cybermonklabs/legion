@@ -171,6 +171,8 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
+    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
+    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
     args = [
         "-test.skip",
         anchored(ALONE + EXPECTS_REPLY),
@@ -185,6 +187,8 @@ go_test(
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # The two shards can run in different CI legs. Time-sensitive cases still run serially in
+    # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
     shards = 2,  # keep
     deps = [
         "//packages/envoy/engineevent",

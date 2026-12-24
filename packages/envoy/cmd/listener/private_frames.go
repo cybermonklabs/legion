@@ -1,5 +1,19 @@
 package main
 
+// private_frames.go is the relay's half of the private rule (private_projects.go) on every
+// listener but an edge one: a frame of a private project reaches a session registered with a broker
+// token only where that token names the project, so a topic the session stored before the project
+// became private, a wildcard such as notifications.dispatch.issue.> among them, and a role it
+// claimed then hand it nothing of the project from that moment, not from its next registration. A
+// session registered with no broker token is a service's and is relayed every frame.
+//
+// The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
+// BrokerToken and CredentialAt), which every registration and every role claim that lands with a
+// broker token writes, never from memory of this replica: one task relays every session consumer of
+// a machine id, and the registration may have reached another replica, or this one before a
+// restart. The replica reads that entry from its session cache, so a credential another replica
+// writes takes effect here once the cache's watcher delivers it.
+
 import (
 	"encoding/json"
 	"slices"

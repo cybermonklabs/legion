@@ -292,6 +292,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	closes := input.Status != nil && status == "done"
 	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
+	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
 	if closes && held == nil {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err

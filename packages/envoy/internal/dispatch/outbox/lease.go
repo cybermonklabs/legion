@@ -956,6 +956,8 @@ func (l *lanes) statement(fn func() error) error {
 // copy the outbox held back for a mention (publishFallbackCopies), falls due, read from the
 // database's clock, and false when neither waits on one. Both are read, because the one timer
 // arms the one wake the holder's scan and its fallback pass run on. A scan that failed, or a read
+// of it that does, is retried retry.BaseDelay later. A pending delivery intent's back-off is no
+// part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentPass).
 func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
 	if failed {
 		return retry.BaseDelay, true

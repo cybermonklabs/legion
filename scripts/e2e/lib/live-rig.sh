@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2154 # root is set by the caller
+# shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
 
 # shellcheck source-path=SCRIPTDIR source=live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
