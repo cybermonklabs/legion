@@ -82,7 +82,10 @@ bun_build(
 bun_script_test(
     name = "check_go",
     size = "small",
-    data = glob(["scripts/gen-go*.ts"]) + [
+    data = glob([
+        "schemas/engine-*.schema.json",
+        "scripts/gen-go*.ts",
+    ]) + [
         "fixtures/dispatch-frame-verdicts.json",
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
