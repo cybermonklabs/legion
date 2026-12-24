@@ -227,9 +227,10 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 }
 
 // WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
-// (bus.RegisterUnreadableSubjects), which a role claim's write over no entry counts on through its
-// guard (SetRoleWithPrevious), under the writer role_claim. Open exports that series at 0. A
-// registry opened without it counts nothing.
+// (bus.RegisterUnreadableSubjects), which the guarded writes over no entry count on: a role claim's
+// (SetRoleWithPrevious), under the writer role_claim, and an interest record's head
+// (putInterestAt), under the writer interest_record. Open exports both series at 0. A registry
+// opened without it counts nothing.
 func WithUnreadableSubjects(counter *metrics.Counter) OpenOption {
 	return func(o *openOpts) { o.unreadable = counter }
 }
@@ -271,6 +272,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		subjectGuardRequests:  opts.guardRequests,
 	}
 	r.subjectGuard(roleKV).RegisterUnreadableSeries(roleClaimStream(roleKV), roleClaimWriter)
+	r.subjectGuard(kv).RegisterUnreadableSeries("KV_"+kv.Bucket(), interestRecordWriter)
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
