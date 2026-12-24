@@ -39,7 +39,6 @@ go_test(
         "rig_live_test.go",
     ],
     deadline = 600,  # keep
-    embed = [":service"],
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
@@ -49,6 +48,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        ":service",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/fanout/fanouttest",

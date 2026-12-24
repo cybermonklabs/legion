@@ -8,10 +8,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/fanout",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/fanout/deployread",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/service",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/serviceboot",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
