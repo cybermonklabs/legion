@@ -77,7 +77,7 @@ func TestARoundStuckUnderCommentReviewsNamesTheDecidingReview(t *testing.T) {
 		{"no decision", ReviewDecision{}, stuckUndecided,
 			"only an account with write access to the repository can decide the round on GitHub. A deciding review must be an approval of head h2 or a request for changes"},
 		{"a person's approval of the head the reviewer did not complete at", ReviewDecision{State: DecisionApproved, Head: "h2", Person: true},
-			stuckApprovedOtherCode, "only an account with write access to the repository can decide the round on GitHub"},
+			stuckApprovedOtherCode, "only a REQUEST_CHANGES from an account with write access to the repository ends the round"},
 	} {
 		for _, comment := range []bool{true, false} {
 			pr := PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "h2", CommentReviews: comment}

@@ -1261,7 +1261,7 @@ func (e *Engine) personApprovalUnreadReason(row record.PhaseRow, pr record.PullR
 	}
 	ends := fmt.Sprintf("only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round", pr.HeadSHA)
 	if e.cfg.CommentReviews {
-		ends = commentReviewDecider
+		ends = "only a REQUEST_CHANGES from an account with write access to the repository ends the round"
 	}
 	return fmt.Sprintf("a person approved head %s on pull request %s, and the reviewer completed its round at %s, so it has not read the approved code: %s",
 		row.Decision.Head, prName(pr.Repo, pr.Number), completedAt, ends)

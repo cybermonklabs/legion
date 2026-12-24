@@ -34,7 +34,7 @@ func personApprovalUnreadWords(completedAt, approved string, pr PullRequest) str
 	}
 	ends := fmt.Sprintf("only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round", pr.Head)
 	if pr.CommentReviews {
-		ends = commentReviewDecider
+		ends = "only a REQUEST_CHANGES from an account with write access to the repository ends the round"
 	}
 	return fmt.Sprintf("a person approved head %s on pull request %s, and the reviewer completed its round at %s, so it has not read the approved code: %s",
 		approved, prName(pr.Repo, pr.Number), completedAt, ends)

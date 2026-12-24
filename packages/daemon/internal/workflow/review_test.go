@@ -1666,8 +1666,8 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
 				}
 				want := comment && tc.decision.Person
-				if named := strings.HasSuffix(r.reason, "only an account with write access to the repository can decide the round on GitHub"); named != want {
-					t.Errorf("the stuck notice names a GitHub review by an account with write access: %t, want %t: %q", named, want, r.reason)
+				if named := strings.HasSuffix(r.reason, "only a REQUEST_CHANGES from an account with write access to the repository ends the round"); named != want {
+					t.Errorf("the stuck notice says only a request for changes by an account with write access ends the round: %t, want %t: %q", named, want, r.reason)
 				}
 				if strings.Contains(r.reason, "reviewer's verdict") {
 					t.Errorf("the stuck notice offers a handoff verdict: %q", r.reason)
