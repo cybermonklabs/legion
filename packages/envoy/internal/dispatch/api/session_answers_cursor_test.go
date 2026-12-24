@@ -395,3 +395,43 @@ func TestAnAfterReadCarriesTheAskACommentInItsThreadMadeTheSessionsOwn(t *testin
 		t.Fatalf("the after read names the person's reply as %s, want %s", got.Relation, model.SessionAnswerRelationRepliedOnYourAsk)
 	}
 }
+
+// An after read renders the week, whatever start the full read that took its cursor named, so that
+// read's cursor holds at an earlier published event the catch-up pass has not passed even where the
+// event falls before the read's own start (sessionanswers.PositionAt's since): once the pass writes
+// the event's row, the next after read names the comment, with and without a catch-up cursor.
+func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
+	t.Parallel()
+	for _, hasCursor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("catch-up-cursor=%t", hasCursor), func(t *testing.T) {
+			t.Parallel()
+			f := newAnswersFixture(t)
+			f.route(t, "session:"+answersSession)
+			comment := f.comment(t, map[string]any{"body": "The shard moved."}, "alice")
+			f.publishOutbox(t)
+			id := commentEventID(t, f.database, comment)
+			unmark(t, f.database, id)
+			earlier := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
+			seedExec(t, f.database, "date the comment and its published event two hours back",
+				`update events set created_at = $2, published_at = $2 where id = $1`, id, earlier)
+			seedExec(t, f.database, "date the comment two hours back",
+				`update comments set created_at = $2 where id = $1::uuid`, comment, earlier)
+			seedExec(t, f.database, "clear the catch-up cursor", `delete from event_recipients_catch_up`)
+			if hasCursor {
+				seedExec(t, f.database, "hold the catch-up cursor before the event",
+					`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, earlier.Add(-time.Second))
+			}
+
+			full := f.list(t, answersSession, "?since="+url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)))
+			if len(full.Items) != 0 {
+				t.Fatalf("the full read from an hour back lists %d items, want none before its start", len(full.Items))
+			}
+			f.catchUpAnswers(t)
+
+			change := f.changesAfter(t, answersSession, full.Cursor)
+			if len(change.Changed) != 1 || change.Changed[0].ID != comment {
+				t.Fatalf("the after read names %+v changed, want the comment %s whose row the catch-up pass wrote", change.Changed, comment)
+			}
+		})
+	}
+}

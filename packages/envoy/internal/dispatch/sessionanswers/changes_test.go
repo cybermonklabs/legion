@@ -457,6 +457,50 @@ func TestAnAfterReadCarriesAMentionARetryLeftPending(t *testing.T) {
 	f.requireChanged(t, answersReader, first.Changed, ref)
 }
 
+// An intent written with its message's event shares that event's created_at, and the read that
+// takes a cursor at or above that event reads the intent with it, so the walk's read of the
+// intents created after the cursor's event leaves it out: once the intent has settled and an after
+// read named the message, an idle after read names nothing, even where the cursor's event began
+// before the message's transaction and committed after it, so that the intent was created after
+// the cursor's event.
+func TestAnIdleAfterReadNamesNoIntentWrittenWithItsEventOnceItSettled(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "The shard is back.", target: &target, at: at})
+	f.messageCreated(message)
+	f.intent("message", message.ID, target, answersReader, model.IntentReasonDirect, "steer", "pending", at, nil)
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
+	`, at.Add(-time.Second))
+	f.send()
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the catch-up pass: %v", err)
+	}
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindMessage, ID: message.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the message while its intent is pending")
+	}
+	cursor := f.position(t)
+	if !cursor.CreatedAt.Before(at) {
+		t.Fatalf("the cursor's event was created at %v, want before the message's intent at %v", cursor.CreatedAt, at)
+	}
+	f.messageDelivery(message, answersReader, "steer", "sent", at)
+	f.exec(`update delivery_intents set state = 'sent', settled_at = now() where post_id = $1`, message.ID)
+	f.send()
+
+	first := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, first.Changed, ref)
+	for range 2 {
+		idle := f.changesSince(t, answersReader, first.Next)
+		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
+			t.Fatalf("an idle after read from %+v names %v changed and %v removed, want nothing", first.Next, idle.Changed, idle.Removed)
+		}
+	}
+}
+
 // Another session's intent that stays pending, as a Retry waiting out the relay's back-off does,
 // is no source of the reader's list, so it keeps no part of the reader's position unsettled: an
 // after read of the reader from its newest position, with nothing new for the reader, names
@@ -794,13 +838,13 @@ func readsTheSessionsIntentsByTheirIndex(t testing.TB, plan json.RawMessage, sub
 
 // An after read reads the session's delivery intents by that session and from a time on, never
 // the pending intents of every session: the position's read of the session's pending intents
-// (positionQuery) and the walk's read of the intents created from its floor on (touchedQuery) each
-// read delivery_intents through intentsIndex alone, by an index condition that names the target
-// and bounds created_at from below (readsTheSessionsIntentsByTheirIndex), under the generic plan
-// and under the plan for their values, both run, with sequential scans off and 400 pending intents
-// of 20 other sessions in the table. The control is a position that reads every session's pending
-// intents, through which one session's long-pending intent would widen every session's after
-// read: the same check must fail on it.
+// (positionQuery) and the walk's two reads of the intents created from their floors on
+// (touchedQuery) each read delivery_intents through intentsIndex alone, by an index condition that
+// names the target and bounds created_at from below (readsTheSessionsIntentsByTheirIndex), under
+// the generic plan and under the plan for their values, both run, with sequential scans off and
+// 400 pending intents of 20 other sessions in the table. The control is a position that reads
+// every session's pending intents, through which one session's long-pending intent would widen
+// every session's after read: the same check must fail on it.
 func TestAnAfterReadReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -835,7 +879,7 @@ func TestAnAfterReadReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 		control         bool
 	}{
 		{"the position's read", positionQuery, position, false},
-		{"the walk", touchedQuery, []any{newest, newest, since, since.Add(-time.Hour), answersReader}, false},
+		{"the walk", touchedQuery, []any{newest, newest, since, since.Add(-time.Hour), answersReader, since.Add(-time.Hour)}, false},
 		{"a position that reads every session's pending intents", everySession, position, true},
 	} {
 		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)

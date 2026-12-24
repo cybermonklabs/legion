@@ -103,12 +103,13 @@ func fromMicroseconds(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
-// positionQuery reads the position at the horizon $1 (Position) for the session $2 whose list
-// starts at $3, as the viewer $4 reads it (access.VisibilityArgument): the newest event at or
-// below the horizon, read backward along the primary key, and the oldest of the times from which
-// the sources of the session's list can still change below it. Each source is one the viewer may
-// read (readableEvent, readablePost, readableMessage): the viewer's list never holds another, and
-// its time in the cursor would tell the viewer of an item it may not see.
+// positionQuery reads the position at the horizon $1 (Position) for the session $2 whose after
+// reads render the window from $3 (Changes' since), as the viewer $4 reads it
+// (access.VisibilityArgument): the newest event at or below the horizon, read backward along the
+// primary key, and the oldest of the times from which the sources of the session's list can still
+// change below it. Each source is one the viewer may read (readableEvent, readablePost,
+// readableMessage): the viewer's list never holds another, and its time in the cursor would tell
+// the viewer of an item it may not see.
 //
 //   - A person's event of the five types at or below it that the outbox has not published, read
 //     through the outbox's own index of the events it has not published (events_outbox_owner,
@@ -118,14 +119,14 @@ func fromMicroseconds(us int64) time.Time {
 //     catch-up pass records the rows of an older build's unpublished events too.
 //   - A person's published event of the five types at or below it that the catch-up pass has not
 //     passed, marked or not: an older outbox can publish a marked event to a session its commit-time
-//     rows do not name. Both published arms stop at the later of the list's start and Window before
-//     the cursor's event, since an after read re-reads no older row. The cursored arm also bounds
-//     published_at from below through events_person_words_published; with no cursor, the oldest
-//     candidate is read through events_person_words_with_declines. Marks are not evidence that
-//     catch-up cannot add a row, and maintenance removes old marks altogether.
-//   - A delivery intent to the session that is still pending, of those the list's intent arms read
-//     (created since an hour before the list's start, pendingIntents), whose post the viewer may
-//     read as the list reads it (readablePost, readableMessage), read through
+//     rows do not name. Both published arms stop at the later of that window's start and Window
+//     before the cursor's event, since an after read re-reads no older row. The cursored arm also
+//     bounds published_at from below through events_person_words_published; with no cursor, the
+//     oldest candidate is read through events_person_words_with_declines. Marks are not evidence
+//     that catch-up cannot add a row, and maintenance removes old marks altogether.
+//   - A delivery intent to the session that is still pending, of those an after read's intent arms
+//     read (created since an hour before that window's start, pendingIntents), whose post the
+//     viewer may read as the list reads it (readablePost, readableMessage), read through
 //     delivery_intents_session_target over that range alone: the relay can settle it with no
 //     event that names its post (api's settleRelayIntent, where another sender settled its attempt
 //     first). Another session's intent is no source of this list, however long it stays pending.
@@ -189,10 +190,12 @@ func readableEvent(viewer string) string {
 }
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
-// sinceHorizon), for session's list from since as viewer reads it, as a read of the present takes
-// it before it reads the list: a row or an intent that changes after this read reached the list's
-// read, or changes from the position's Unsettled on. An after read takes its next position in its
-// own snapshot (Changes).
+// sinceHorizon), for session's list as viewer reads it, as a read of the present takes it before it
+// reads the list: a row or an intent that changes after this read reached the list's read, or
+// changes from the position's Unsettled on. since is the start of the window the cursor's after
+// reads render (Changes' since), not a full read's own start: an after read lists an item from that
+// window whatever start the read that took its cursor named. An after read takes its next position
+// in its own snapshot (Changes).
 func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, session string, since time.Time) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
@@ -252,15 +255,19 @@ const cursorCheckQuery = `
 //
 // The session's sources that can change with no event the walk reads: the session's rows of
 // event_recipients of events at or below the cursor's event, of an event_at from $3 on, the
-// cursor's Unsettled held to the window (null reads none), and the session's delivery intents
-// created from $4 on, the earlier of that time and just after the cursor's event's created_at, held
-// to the window too (readTouched). So each row an older build's event gained after the cursor's
-// read is named, as is each intent that was pending at that read and has settled since, and each
-// intent a write committed after the cursor's event with no event of its own (a Retry, the
-// outbox's adoption of an older build's attempt); so are the items of the rows and intents that
-// did not change, which the render then names as the list renders them. They are read through
-// event_recipients_session and delivery_intents_session_target, as the full read reads the
-// session's window, from $3 and $4 rather than from the window's start.
+// cursor's Unsettled held to the window (null reads none), and two reads of the session's delivery
+// intents (readTouched). The first replays those created from $4 on, an hour before that same
+// floor (null reads none), which holds each intent that was pending at the cursor's read and may
+// have settled since. The second reads those created from $6 on, just after the cursor's event's
+// created_at, that a write committed with no event of its own - a Retry, the outbox's adoption of
+// an older build's attempt - which no event the walk reads names. An intent written with its
+// post's event, which shares that event's created_at, is no such intent: an event at or below the
+// cursor was final at the read that took it, which read its intent too, and the walk names one
+// above it. So an idle after read names no settled intent again, but a Retry's intent until a
+// newer event, such as its settlement's receipt, moves the cursor past it. The rows and intents
+// that did not change are named too, which the render then names as the list renders them. They
+// are read through event_recipients_session and delivery_intents_session_target, as the full read
+// reads the session's window, from $3, $4 and $6 rather than from the window's start.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
@@ -315,6 +322,11 @@ var touchedQuery = `
 		select case when i.post_kind = '` + model.IntentPostComment + `' then 'comment' else 'message' end, i.post_id::text
 		from delivery_intents i
 		where i.target = 'session:' || $5 and i.created_at >= $4
+		union all
+		select case when i.post_kind = '` + model.IntentPostComment + `' then 'comment' else 'message' end, i.post_id::text
+		from delivery_intents i
+		where i.target = 'session:' || $5 and i.created_at >= $6
+		  and not exists (select from events e where e.id = i.event_id and e.created_at = i.created_at)
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
@@ -522,24 +534,22 @@ func (t touchedItems) empty() bool {
 
 // readTouched lists the items touchedQuery names after after, up to upTo. It re-reads the
 // session's rows from after's Unsettled, but from no earlier than since or than Window before
-// after's event, and its intents from an hour before each of those floors, as the list's intent
-// arms read an intent from an hour before the window's start: an intent's created_at is its
+// after's event, and replays its intents from an hour before each of those floors, as the list's
+// intent arms read an intent from an hour before the window's start: an intent's created_at is its
 // transaction's start, which can precede its post's own created_at. It reads the session's
-// intents created after after's event too, a microsecond after its created_at, which an intent of
-// the event's own transaction shares and the read that took after listed: an intent a write
-// commits with no event of its own after that read is created after that event, unless its
-// transaction began before the event did, and then the next read's position covers it while it is
-// pending.
+// intents with no event of their own created after after's event too, a microsecond after its
+// created_at, which an intent of the event's own transaction shares and the read that took after
+// listed: such an intent that a write commits after that read is created after that event, unless
+// its transaction began before the event did, and then the next read's position covers it while
+// it is pending.
 func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
-	var rowsFrom *time.Time
-	intentsFrom := notBefore(after.CreatedAt.Add(time.Microsecond), since.Add(-time.Hour))
+	var rowsFrom, replayFrom *time.Time
 	if !after.Unsettled.IsZero() {
 		rowsFrom = new(notBefore(after.Unsettled, since, after.CreatedAt.Add(-Window)))
-		if unsettled := notBefore(after.Unsettled, since.Add(-time.Hour), after.CreatedAt.Add(-Window-time.Hour)); unsettled.Before(intentsFrom) {
-			intentsFrom = unsettled
-		}
+		replayFrom = new(notBefore(after.Unsettled, since.Add(-time.Hour), after.CreatedAt.Add(-Window-time.Hour)))
 	}
-	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, rowsFrom, intentsFrom, session)
+	createdFrom := notBefore(after.CreatedAt.Add(time.Microsecond), since.Add(-time.Hour))
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, rowsFrom, replayFrom, session, createdFrom)
 	if err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}
