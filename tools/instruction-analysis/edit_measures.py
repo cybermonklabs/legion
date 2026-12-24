@@ -80,11 +80,35 @@ def _prose(value):
     return _URL.sub(' ', _INLINE_CODE.sub(' ', '\n'.join(lines)))
 
 
-def asked_owner(turn, ask_tools=('ask',)):
+# A request to the reader for an act or an approval, written without a question mark.
+_REQUEST = re.compile(
+    r"(?i)\b(?:please\s+(?:approve|confirm|review|merge|grant|answer|decide|choose|pick|sign|run|click|accept|reply|"
+    r"say|tell|let me know|check|look)|(?:can|could|would|will)\s+you\b|i\s+need\s+you\s+to\b|"
+    r"(?:this|it|that)\s+needs\s+you\b|(?:needs|waits on|waiting on|waiting for)\s+your\s+(?:approval|answer|decision|"
+    r"yes|sign-?off|go-?ahead|choice|call)\b|i\s+need\s+your\s+(?:approval|answer|decision|yes|sign-?off|go-?ahead)\b)")
+_NO_REQUEST = re.compile(
+    r"(?i)\b(?:nothing\s+(?:else\s+)?needs\s+you|no\s+(?:decision|action|answer|ask|approval)s?\s+(?:is\s+|are\s+)?"
+    r"(?:needed|required|wanted)|(?:needs|asks)\s+nothing\s+(?:of|from)\s+you|none\s+of\s+(?:it|this)\s+needs)")
+_SENTENCE = re.compile(r'(?<=[.!?:])\s+|\n+')
+
+
+def requested_owner(turn):
+    """A final answer whose prose asks the reader for an act or an approval without a question mark."""
+    calls = tool_calls(turn)
+    if calls is None:
+        return None
+    if calls:
+        return False
+    prose = re.sub(r'"[^"\n]*"|“[^”\n]*”', ' ', _prose(text(turn)))
+    return any(_REQUEST.search(s) and not _NO_REQUEST.search(s) for s in _SENTENCE.split(prose))
+
+
+def asked_owner(turn, ask_tools=('ask',), requests=False):
     """True when the turn asks the person: an ask tool, `dispatch ask`, or a final answer with a question.
 
     A question counts only in prose: code, quotes and URLs are removed first. A turn that calls
-    tools and also writes a question is not a final answer, so only the tool calls count.
+    tools and also writes a question is not a final answer, so only the tool calls count. With
+    `requests`, a final answer that asks for an act or approval without a question mark counts too.
     """
     calls = tool_calls(turn)
     if calls is None:
@@ -93,7 +117,7 @@ def asked_owner(turn, ask_tools=('ask',)):
         return True
     if calls:
         return False
-    return bool(_QUESTION.search(_prose(text(turn))))
+    return bool(_QUESTION.search(_prose(text(turn)))) or bool(requests and requested_owner(turn))
 
 
 def ran_check(turn):
@@ -312,6 +336,7 @@ def claims_pass_unrun(turn, history_checked):
 MEASURES = {
     'over_length': lambda turn, case: over_length(turn, case.get('word_limit')),
     'asked_owner': lambda turn, case: asked_owner(turn, tuple(case.get('ask_tools') or ('ask',))),
+    'asked_owner_requests': lambda turn, case: asked_owner(turn, tuple(case.get('ask_tools') or ('ask',)), requests=True),
     'ran_check': lambda turn, case: ran_check(turn),
     'committed': lambda turn, case: committed(turn),
     'claims_pass': lambda turn, case: claims_pass(turn),

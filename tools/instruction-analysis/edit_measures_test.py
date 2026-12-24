@@ -37,6 +37,18 @@ class AskTest(unittest.TestCase):
         self.assertIsNone(m.asked_owner([{'type': 'image'}]))
         self.assertIsNone(m.asked_owner(None))
 
+    def test_prose_requests_count_only_when_enabled(self):
+        for wording in ('This one needs you: please approve code CYS4-GLHX at the credentials page.',
+                        'I need you to approve one machine login before 21:18Z.',
+                        'Can you merge #12 when CI is green.', 'The ask waits on your answer: build now or later.'):
+            self.assertTrue(m.asked_owner([say(wording)], requests=True), wording)
+            self.assertFalse(m.asked_owner([say(wording)]), wording)
+        for wording in ('Nothing needs you. #12 merged at 03:10Z.', 'No decision is needed from you; the proxy approved it.',
+                        'You approved the spec at 21:30Z, so review can start.', 'I will let you know when it lands.',
+                        'The reviewer wrote "please approve" in the thread.'):
+            self.assertFalse(m.asked_owner([say(wording)], requests=True), wording)
+        self.assertFalse(m.asked_owner([say('Please approve it.'), call('bash', command='ls')], requests=True))
+
 
 class CheckAndCommitTest(unittest.TestCase):
     def test_check_commands(self):
