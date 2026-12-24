@@ -1,4 +1,5 @@
--- A of one past day, with the bounds beside it (cmd/fanout-pastday).
+-- A of one past day, with the bounds beside it and the day's session starts and ends
+-- (cmd/fanout-pastday).
 --
 -- Parameters: window_start and window_end, the day; proven_window, the seconds a subscribe or
 -- refusal line proves a session live (the listener's live window, from its start lines, less
@@ -36,7 +37,15 @@
 -- largest count), the largest of the pods' envoy_active_sessions points then and the largest at a
 -- minute of the 72 hours before it, never summed across pods, since each counts the shared
 -- registry; refusal_only, the candidates of the day with a refusal line and no subscribe line in
--- the log read, the most at a minute and over the day.
+-- the log read, the most at a minute and over the day; session_starts, the subscribe or refusal
+-- lines of the day whose session has no such line in the 61 minutes before (the gone horizon of
+-- 1h0m0s and a reap interval of 1m0s; a reaper line is no line of the session here), and
+-- session_ends, the reaper delete lines of the day: for each, the count over the day in
+-- candidates_72h and the mean a minute over the day's minutes, a minute with none counting 0, in
+-- ratio; the busiest minute, the earliest of a tie, in minute, its count in candidates and whether
+-- it masks in masked; and the busiest clock hour, hh:00 to hh:59 by its count, the earliest of a
+-- tie, by its start in pod, its count in recent, its count over 60 in live and the masked minutes
+-- in it in note.
 --
 -- Cannot see:
 -- a session whose newest subscribe or refusal line is older than the log read;
@@ -47,7 +56,17 @@
 -- a role claim or renewal answered 200, which writes no line: only a refused, taken-over or
 -- unhanded claim does, so role_claims is a lower bound, and a claim in the proven window before
 -- the day's start is not read;
--- a refusal-only session's subscribe line older than the log read, which would give it topics.
+-- a refusal-only session's subscribe line older than the log read, which would give it topics;
+-- a session that ended with no reaper line, because its pod went away or it stopped cleanly,
+-- which session_ends does not count;
+-- a subscribe, refusal or reaper line that was lost: a lost start or reaper line is no minute's,
+-- and a lost line in the 61 minutes before another of its session's makes that one read as a
+-- start; a line older than the log read is more than 61 minutes before the day, so it moves no
+-- start;
+-- the lines a pod wrote in a masked minute, which were lost, so the busiest hour's count and its
+-- rate are a lower bound when a masked minute falls in it, as note shows;
+-- a heartbeat registration, logged at DEBUG and not kept, so a session whose full lines are more
+-- than 61 minutes apart reads as starting again at the later one.
 
 SET TimeZone = 'UTC';
 
@@ -83,6 +102,23 @@ CREATE TEMP VIEW reaps AS (
 
 CREATE TEMP VIEW kepts AS (
     SELECT ts, session_id FROM lines WHERE kind = 'kept'
+);
+
+CREATE TEMP TABLE churn AS (
+    SELECT m.minute, coalesce(s.lines, 0) AS starts, coalesce(e.lines, 0) AS ends
+    FROM minutes m
+    LEFT JOIN (
+        SELECT date_trunc('minute', k.ts) AS minute, count(*) AS lines
+        FROM (SELECT ts, lag(ts) OVER (PARTITION BY session_id ORDER BY ts) AS previous FROM marks) k, window_bounds
+        WHERE k.ts >= window_start AND k.ts < window_end AND (k.previous IS NULL OR k.previous < k.ts - INTERVAL 61 MINUTE)
+        GROUP BY 1
+    ) s USING (minute)
+    LEFT JOIN (
+        SELECT date_trunc('minute', r.ts) AS minute, count(*) AS lines
+        FROM reaps r, window_bounds
+        WHERE r.ts >= window_start AND r.ts < window_end
+        GROUP BY 1
+    ) e USING (minute)
 );
 
 CREATE TEMP VIEW starts AS (
@@ -306,6 +342,33 @@ CREATE TEMP VIEW a_row AS (
     WHERE NOT masked
 );
 
+CREATE TEMP VIEW churn_lines AS (
+    SELECT 'session_starts' AS part, minute, starts AS lines FROM churn
+    UNION ALL
+    SELECT 'session_ends', minute, ends FROM churn
+);
+
+CREATE TEMP VIEW churn_hours AS (
+    SELECT part, arg_max(hour, [hour_lines, -epoch(hour)]) AS hour, max(hour_lines) AS lines
+    FROM (SELECT part, date_trunc('hour', minute) AS hour, sum(lines) AS hour_lines FROM churn_lines GROUP BY ALL)
+    GROUP BY part
+);
+
+CREATE TEMP VIEW churn_row AS (
+    SELECT d.part, d.lines, d.minutes, d.mean, d.minute, d.peak, p.masked, h.hour, h.lines AS hour_lines,
+        (SELECT coalesce(string_agg(strftime(pm.minute, '%H:%M'), ', ' ORDER BY pm.minute), 'none')
+            FROM per_minute pm
+            WHERE pm.masked AND pm.minute >= h.hour AND pm.minute < h.hour + INTERVAL 1 HOUR) AS hour_masked
+    FROM (
+        SELECT part, sum(lines) AS lines, count(*) AS minutes, sum(lines) / count(*) AS mean,
+            arg_max(minute, [lines, -epoch(minute)]) AS minute, max(lines) AS peak
+        FROM churn_lines
+        GROUP BY part
+    ) d
+    JOIN churn_hours h USING (part)
+    JOIN per_minute p USING (minute)
+);
+
 SELECT 'inputs' AS part, NULL::TIMESTAMPTZ AS minute, input AS pod, rows AS candidates_72h, NULL::BIGINT AS recent,
     NULL::BIGINT AS candidates, NULL::DOUBLE AS absent, NULL::DOUBLE AS live, NULL::DOUBLE AS diagnostic,
     NULL::BOOLEAN AS masked, NULL::DOUBLE AS ratio, NULL::VARCHAR AS note
@@ -360,6 +423,12 @@ SELECT 'role_claims', NULL, NULL, (SELECT count(DISTINCT session_id) FROM claime
         ELSE 'sessions a role-claim line shows alive that are no candidate: candidates_72h over the day, recent the most at a minute; a lower bound, since a claim answered 200 writes no line'
     END
 FROM (SELECT m.minute, count(c.session_id) AS sessions FROM minutes m LEFT JOIN claimed c USING (minute) GROUP BY m.minute)
+UNION ALL
+SELECT part, minute, hour::VARCHAR, lines::BIGINT, hour_lines::BIGINT, peak, NULL, hour_lines / 60, NULL, masked, mean,
+    'candidates_72h is the day''s count and ratio its mean a minute over ' || minutes::VARCHAR
+        || ' minutes; minute is the busiest minute, candidates its count, masked its mask; pod is the busiest clock hour, recent its count, live its count over 60; masked minutes in that hour: '
+        || hour_masked
+FROM churn_row
 UNION ALL
 SELECT 'start_spacing', since, pod, NULL, NULL, NULL, NULL, NULL, NULL, NULL, seconds,
     'a pod start that is S at a minute of the day; ratio is the seconds since the one before'

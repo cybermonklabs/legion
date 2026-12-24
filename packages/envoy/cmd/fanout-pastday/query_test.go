@@ -184,9 +184,10 @@ func writeCopy(t *testing.T) copyFiles {
 	return files
 }
 
-// runPastday prepares the copy with filterOf and runs each query file, with each control edit,
-// which must occur once in its file, applied; it returns each file's rows.
-func runPastday(t *testing.T, files copyFiles, filterOf func(string, []string) []string, edits map[string][2]string) map[string][]map[string]any {
+// runPastday prepares the copy of the day from dayStart to end with filterOf and runs each query
+// file, with each control edit, which must occur once in its file, applied; it returns each file's
+// rows.
+func runPastday(t *testing.T, files copyFiles, end time.Time, filterOf func(string, []string) []string, edits map[string][2]string) map[string][]map[string]any {
 	t.Helper()
 	duckdb := os.Getenv("DUCKDB")
 	if duckdb == "" {
@@ -197,10 +198,10 @@ func runPastday(t *testing.T, files copyFiles, filterOf func(string, []string) [
 		duckdb = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(duckdb))
 	}
 	prepared := t.TempDir()
-	if err := prepare(prepareRun{stream: files.stream, logs: files.logs, gauge: files.gauge, out: prepared, from: dayStart, to: dayEnd, filterOf: filterOf}, io.Discard); err != nil {
+	if err := prepare(prepareRun{stream: files.stream, logs: files.logs, gauge: files.gauge, out: prepared, from: dayStart, to: end, filterOf: filterOf}, io.Discard); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	run := queryRun{duckdb: duckdb, stream: files.stream, logs: files.logs, gauge: files.gauge, prepared: prepared, from: dayStart, to: dayEnd}
+	run := queryRun{duckdb: duckdb, stream: files.stream, logs: files.logs, gauge: files.gauge, prepared: prepared, from: dayStart, to: end}
 	variables, err := run.variables(t.TempDir(), io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -410,7 +411,7 @@ func rawTopics(_ string, topics []string) []string { return topics }
 // with one rule taken out, answers otherwise.
 func TestThePastDayQueriesAnswerTheHandKnownNumbers(t *testing.T) {
 	files := writeCopy(t)
-	if wrong := knownAnswers(runPastday(t, files, listenerFilter, nil)); len(wrong) > 0 {
+	if wrong := knownAnswers(runPastday(t, files, dayEnd, listenerFilter, nil)); len(wrong) > 0 {
 		t.Errorf("the queries differ from the known answers:\n%s", strings.Join(wrong, "\n"))
 	}
 	for _, control := range []struct {
@@ -446,7 +447,7 @@ func TestThePastDayQueriesAnswerTheHandKnownNumbers(t *testing.T) {
 			if control.file != "" {
 				edits = map[string][2]string{control.file: control.edit}
 			}
-			wrong := knownAnswers(runPastday(t, files, control.filterOf, edits))
+			wrong := knownAnswers(runPastday(t, files, dayEnd, control.filterOf, edits))
 			if len(wrong) == 0 {
 				t.Fatalf("the control answers the known numbers, so the case cannot tell the rule is there")
 			}
@@ -653,7 +654,7 @@ func TestTheAbsentQueryHoldsEachSpanToTheSOfEachMinute(t *testing.T) {
 		}
 		return wrong
 	}
-	if wrong := answers(runPastday(t, files, listenerFilter, nil)); len(wrong) > 0 {
+	if wrong := answers(runPastday(t, files, dayEnd, listenerFilter, nil)); len(wrong) > 0 {
 		t.Errorf("the absent query differs from the known answers:\n%s", strings.Join(wrong, "\n"))
 	}
 	for _, control := range []struct {
@@ -665,7 +666,152 @@ func TestTheAbsentQueryHoldsEachSpanToTheSOfEachMinute(t *testing.T) {
 		{"each span held to the least S of the grid", [2]string{"s.mark_ts >= r.since", "s.mark_ts >= (SELECT min(since) FROM s_runs)"}},
 	} {
 		t.Run("control: "+control.name, func(t *testing.T) {
-			wrong := answers(runPastday(t, files, listenerFilter, map[string][2]string{"pastday_absent.sql": control.edit}))
+			wrong := answers(runPastday(t, files, dayEnd, listenerFilter, map[string][2]string{"pastday_absent.sql": control.edit}))
+			if len(wrong) == 0 {
+				t.Fatalf("the control answers the known numbers, so the case cannot tell the rule is there")
+			}
+			t.Logf("the control fails the known answers at:\n%s", strings.Join(wrong, "\n"))
+		})
+	}
+}
+
+// The absent query counts the session starts and ends of each minute of a whole day. A subscribe
+// or refusal line starts its session when the session has no such line in the 61 minutes before
+// it, a reaper line being none of its lines, and each reaper delete line ends one. Pod 2's lines
+// were lost at 2:20, 2:21 and 3:15, which mask.
+//
+//   - ses_pre registered 30 minutes before the day and again at 0:20, which starts nothing;
+//   - ses_back registered at 0:30, was reaped at 1:36 and registered again at 2:35, a start: its
+//     line before is 125 minutes older, though its reaper line is 59;
+//   - ses_late registered at 0:35 and again at 2:05, 90 minutes later, a start;
+//   - ses_again registered at 1:40 and again at 2:10, 30 minutes later, no start;
+//   - ses_h1b to ses_h1e first registered from 1:45 to 1:58, and the reaper deleted two of them at
+//     5:20 and two at 7:10, beside a kept line at 7:10 that ends nothing;
+//   - ses_h2b, ses_h2c, ses_h2e and ses_h2f first registered from 2:10 to 2:45;
+//   - ses_m1 and ses_m2 registered and ses_m3 was refused at 3:15, and ses_n1 to ses_n3
+//     registered at 22:00.
+//
+// So 19 sessions start: 3 at 3:15, the busiest minute, which masks, and the earliest of its tie
+// with 22:00; hour 2 is the busiest hour with 6 and the masked 2:20 and 2:21, against hour 1's 5,
+// all from 1:30, and hour 3's 3, all in its one minute. Five end: 2 at 5:20, in hour 5, the
+// earliest of their ties with 7:10. Each control, a gap of 1 minute in place of 61, a reaper line
+// taken as its session's line before, each hour weighed by its busiest minute or a window of 30
+// minutes in place of the clock hour, answers otherwise.
+func TestTheAbsentQueryCountsTheSessionStartsAndEndsOfEachMinute(t *testing.T) {
+	dir := t.TempDir()
+	files := copyFiles{filepath.Join(dir, "stream"), filepath.Join(dir, "logs"), filepath.Join(dir, "gauge")}
+	for _, d := range []string{files.stream, files.logs, files.gauge} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock := func(hour, minute, second int) time.Duration {
+		return time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute + time.Duration(second)*time.Second
+	}
+	subscribe := func(offset time.Duration, session string) any {
+		return sessionRow(offset, pod1, session, "notifications.team.alpha")
+	}
+	const span = "2026-12-19T00-00-00Z.jsonl"
+	writeLines(t, filepath.Join(files.logs, "subscribe-"+span),
+		subscribe(-30*time.Minute, "ses_pre"), subscribe(clock(0, 20, 0), "ses_pre"),
+		subscribe(clock(0, 30, 0), "ses_back"), subscribe(clock(2, 35, 0), "ses_back"),
+		subscribe(clock(0, 35, 0), "ses_late"), subscribe(clock(2, 5, 0), "ses_late"),
+		subscribe(clock(1, 40, 0), "ses_again"), subscribe(clock(2, 10, 0), "ses_again"),
+		subscribe(clock(1, 45, 0), "ses_h1b"), subscribe(clock(1, 50, 0), "ses_h1c"),
+		subscribe(clock(1, 55, 0), "ses_h1d"), subscribe(clock(1, 58, 0), "ses_h1e"),
+		subscribe(clock(2, 10, 0), "ses_h2b"), subscribe(clock(2, 15, 0), "ses_h2c"),
+		subscribe(clock(2, 40, 0), "ses_h2e"), subscribe(clock(2, 45, 0), "ses_h2f"),
+		subscribe(clock(3, 15, 5), "ses_m1"), subscribe(clock(3, 15, 30), "ses_m2"),
+		subscribe(clock(22, 0, 10), "ses_n1"), subscribe(clock(22, 0, 20), "ses_n2"), subscribe(clock(22, 0, 30), "ses_n3"),
+	)
+	writeLines(t, filepath.Join(files.logs, "refused-principal-"+span), sessionRow(clock(3, 15, 50), pod1, "ses_m3"))
+	writeLines(t, filepath.Join(files.logs, "reaped-"+span),
+		sessionRow(clock(1, 36, 0), pod1, "ses_back"),
+		sessionRow(clock(5, 20, 10), pod1, "ses_h1b"), sessionRow(clock(5, 20, 40), pod1, "ses_h1c"),
+		sessionRow(clock(7, 10, 5), pod1, "ses_h1d"), sessionRow(clock(7, 10, 50), pod1, "ses_h1e"))
+	writeLines(t, filepath.Join(files.logs, "kept-"+span), sessionRow(clock(7, 10, 30), pod1, "ses_h2e"))
+	writeLines(t, filepath.Join(files.logs, "lifetime-"+span),
+		map[string]any{"timestamp": at(-2 * time.Hour), "namespace": "ns", "pod": pod1, "container": "listener", "live_window": "5m0s"},
+		map[string]any{"timestamp": at(-2 * time.Hour), "namespace": "ns", "pod": pod2, "container": "listener", "live_window": "5m0s"})
+	var entries []any
+	for minute := range 24 * 60 {
+		lines := 10.0
+		if minute == 140 || minute == 141 || minute == 195 {
+			lines = 0
+		}
+		entries = append(entries,
+			entryRow{Minute: at(time.Duration(minute) * time.Minute), Namespace: "ns", Container: "listener", Pod: pod1, Lines: 10},
+			entryRow{Minute: at(time.Duration(minute) * time.Minute), Namespace: "ns", Container: "listener", Pod: pod2, Lines: lines})
+	}
+	writeLines(t, filepath.Join(files.gauge, "entries-2026-12-23T00-00-00Z.jsonl"), entries...)
+
+	stamp := func(offset time.Duration) string { return at(offset).Format("2006-01-02 15:04:05+00") }
+	answers := func(results map[string][]map[string]any) []string {
+		var wrong []string
+		for _, want := range []struct {
+			part       string
+			lines      int
+			minute     time.Duration
+			peak       int
+			masked     bool
+			hour       time.Duration
+			hourLines  int
+			hourMasked string
+		}{
+			{"session_starts", 19, clock(3, 15, 0), 3, true, clock(2, 0, 0), 6, "02:20, 02:21"},
+			{"session_ends", 5, clock(5, 20, 0), 2, false, clock(5, 0, 0), 2, "none"},
+		} {
+			if n := len(find2(results["pastday_absent.sql"], want.part)); n != 1 {
+				wrong = append(wrong, fmt.Sprintf("%d %s rows, want 1", n, want.part))
+				continue
+			}
+			row := find2(results["pastday_absent.sql"], want.part)[0]
+			for _, field := range []struct {
+				name string
+				want any
+			}{
+				{"candidates_72h", want.lines}, {"ratio", float64(want.lines) / 1440},
+				{"minute", stamp(want.minute)}, {"candidates", want.peak}, {"masked", want.masked},
+				{"pod", stamp(want.hour)}, {"recent", want.hourLines}, {"live", float64(want.hourLines) / 60},
+				{"note", "masked minutes in that hour: " + want.hourMasked},
+			} {
+				got := row[field.name]
+				switch w := field.want.(type) {
+				case float64:
+					if g, ok := got.(float64); ok && math.Abs(g-w) < 1e-12 {
+						continue
+					}
+				case string:
+					if field.name == "note" && strings.HasSuffix(fmt.Sprint(got), w) || fmt.Sprint(got) == w {
+						continue
+					}
+				default:
+					if fmt.Sprint(got) == fmt.Sprint(w) {
+						continue
+					}
+				}
+				wrong = append(wrong, fmt.Sprintf("%s: %s = %v, want %v", want.part, field.name, got, field.want))
+			}
+		}
+		return wrong
+	}
+	end := dayStart.Add(24 * time.Hour)
+	if wrong := answers(runPastday(t, files, end, listenerFilter, nil)); len(wrong) > 0 {
+		t.Errorf("the absent query differs from the known answers:\n%s", strings.Join(wrong, "\n"))
+	}
+	for _, control := range []struct {
+		name string
+		edit [2]string
+	}{
+		{"a gap of 1 minute in place of 61", [2]string{"k.ts - INTERVAL 61 MINUTE", "k.ts - INTERVAL 1 MINUTE"}},
+		{"a reaper line taken as its session's line before", [2]string{
+			"SELECT ts, lag(ts) OVER (PARTITION BY session_id ORDER BY ts) AS previous FROM marks",
+			"SELECT ts, previous FROM (SELECT ts, kind, lag(ts) OVER (PARTITION BY session_id ORDER BY ts) AS previous FROM lines WHERE kind IN ('subscribe', 'refusal', 'reaped')) WHERE kind <> 'reaped'"}},
+		{"each hour weighed by its busiest minute", [2]string{"sum(lines) AS hour_lines", "max(lines) AS hour_lines"}},
+		{"a window of 30 minutes in place of the clock hour", [2]string{"date_trunc('hour', minute) AS hour", "time_bucket(INTERVAL 30 MINUTE, minute) AS hour"}},
+	} {
+		t.Run("control: "+control.name, func(t *testing.T) {
+			wrong := answers(runPastday(t, files, end, listenerFilter, map[string][2]string{"pastday_absent.sql": control.edit}))
 			if len(wrong) == 0 {
 				t.Fatalf("the control answers the known numbers, so the case cannot tell the rule is there")
 			}
