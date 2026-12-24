@@ -1,4 +1,4 @@
-package api
+package execution
 
 import (
 	"context"
@@ -7,16 +7,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type knownSession struct {
+type KnownSession struct {
 	SessionID string  `json:"session_id"`
 	Title     *string `json:"title"`
 }
 
-type knownSessions struct {
-	Sessions []knownSession `json:"sessions"`
+type KnownSessions struct {
+	Sessions []KnownSession `json:"sessions"`
 }
 
 const knownSessionsStatement = `
@@ -41,39 +43,39 @@ const knownSessionsStatement = `
 	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
 	order by asked.position`
 
-const knownSessionIDMax = text.MaxTargetBytes
+const KnownSessionIDMax = text.MaxTargetBytes
 
-func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+func (s *SessionLookup) ListLegacy(w http.ResponseWriter, r *http.Request) {
+	if !s.deps.RequireAuthenticated(w, r) {
 		return
 	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.deps.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, knownSessions{Sessions: sessions})
+	s.deps.WriteJSON(w, http.StatusOK, KnownSessions{Sessions: sessions})
 }
 
-func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
+func (s *SessionLookup) knownSessionsOf(ctx context.Context, asked []string) ([]KnownSession, error) {
 	switch {
 	case len(asked) == 0:
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, s.deps.Errorf(apicode.InvalidQuery,
 			"id is required: name each session id asked about in an id parameter of its own, 1 to %d of them",
 			contracts.KnownSessionsMax)
 	case len(asked) > contracts.KnownSessionsMax:
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, s.deps.Errorf(apicode.InvalidQuery,
 			"id names at most %d session ids (%d named)", contracts.KnownSessionsMax, len(asked))
 	}
 	ids := make([]string, 0, len(asked))
 	for _, id := range asked {
-		if len(id) > knownSessionIDMax {
-			return nil, errorf(apicode.InvalidQuery,
+		if len(id) > KnownSessionIDMax {
+			return nil, s.deps.Errorf(apicode.InvalidQuery,
 				"id names a session id of %d bytes, and no reference in text names one longer than %d",
-				len(id), knownSessionIDMax)
+				len(id), KnownSessionIDMax)
 		}
 		if !text.IsSessionID(id) {
-			return nil, errorf(apicode.InvalidQuery,
+			return nil, s.deps.Errorf(apicode.InvalidQuery,
 				"id %q is not a session id: one is not empty and holds no whitespace, no control "+
 					"character and none of the characters that end a reference in text", id)
 		}
@@ -87,9 +89,9 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		return nil, err
 	}
 	defer rows.Close()
-	sessions := []knownSession{}
+	sessions := []KnownSession{}
 	for rows.Next() {
-		var session knownSession
+		var session KnownSession
 		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
 			return nil, err
 		}
@@ -98,20 +100,37 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 	return sessions, rows.Err()
 }
 
-type knownSessionsV2Query struct {
-	pageQuery
-	ID []string `query:"id"`
+type KnownSessionsV2Query struct {
+	Limit  int      `query:"limit"`
+	Offset int      `query:"offset"`
+	ID     []string `query:"id"`
 }
 
-func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+func (s *SessionLookup) List(w http.ResponseWriter, r *http.Request) {
+	if !s.deps.RequireAuthenticated(w, r) {
 		return
 	}
-	query := v2Query[knownSessionsV2Query](r)
+	query := s.deps.Query(r)
 	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.deps.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(sessions, query.pageQuery))
+	s.deps.WritePage(w, sessions, query.Limit, query.Offset)
 }
+
+type KnownSessionsDeps struct {
+	Store                *store.Store
+	RequireAuthenticated apiroute.RequireAuthenticated
+	WriteHandlerError    apiroute.WriteHandlerError
+	Errorf               apiroute.Errorf
+	WriteJSON            apiroute.WriteJSON
+	Query                func(*http.Request) KnownSessionsV2Query
+	WritePage            func(http.ResponseWriter, []KnownSession, int, int)
+}
+
+type SessionLookup struct {
+	deps KnownSessionsDeps
+}
+
+func NewSessionLookup(deps KnownSessionsDeps) SessionLookup { return SessionLookup{deps: deps} }

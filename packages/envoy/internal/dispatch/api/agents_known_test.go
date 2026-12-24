@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
 )
 
 const (
@@ -105,13 +105,13 @@ func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
 
-func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []knownSession {
+func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []execution.KnownSession {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(ids...), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %v: status=%d body=%s", ids, response.Code, response.Body.String())
 	}
-	return decodeBody[knownSessions](t, response).Sessions
+	return decodeBody[execution.KnownSessions](t, response).Sessions
 }
 
 // One request carries every id a page holds, and the answer lists exactly those Dispatch holds a
@@ -126,7 +126,7 @@ func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testi
 	got := askKnownSessions(t, handler,
 		knownNever, knownFollower, knownTitled, knownActivity, knownUntitled, knownPersonOnly,
 		knownConversation, knownDelivery, knownMention, knownFile, knownTitled, knownFollower)
-	want := []knownSession{
+	want := []execution.KnownSession{
 		{SessionID: knownFollower},
 		{SessionID: knownTitled, Title: new("Planner")},
 		{SessionID: knownActivity},
@@ -210,7 +210,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %d sessions: status=%d body=%s", len(ids), response.Code, response.Body.String())
 	}
-	if got := decodeBody[knownSessions](t, response).Sessions; len(got) != 4 {
+	if got := decodeBody[execution.KnownSessions](t, response).Sessions; len(got) != 4 {
 		t.Fatalf("known sessions = %s, want the four with a record", knownSessionsText(got))
 	}
 	if len(counted) != 1 {
@@ -232,7 +232,7 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 	for index := range overBound {
 		overBound[index] = fmt.Sprintf("s-%d", index)
 	}
-	longest := strings.Repeat("s", knownSessionIDMax)
+	longest := strings.Repeat("s", execution.KnownSessionIDMax)
 	for name, path := range map[string]string{
 		"a value holding whitespace":           knownSessionsPath("s one"),
 		"a value holding a slash":              knownSessionsPath("agent/s1"),
@@ -260,23 +260,8 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 		t.Fatalf("known sessions = %.400s, want none for an unheld id at the longest", knownSessionsText(got))
 	}
 	acting := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(knownTitled)+"&session=s-acting", nil, "alice")
-	if acting.Code != http.StatusOK || len(decodeBody[knownSessions](t, acting).Sessions) != 1 {
+	if acting.Code != http.StatusOK || len(decodeBody[execution.KnownSessions](t, acting).Sessions) != 1 {
 		t.Fatalf("ask with the acting session named: status=%d body=%s, want 200 and the one session", acting.Code, acting.Body.String())
-	}
-}
-
-// The longest id the route answers for is the longest a dispatch://agent/<session id> reference
-// in text names: at it the text is a reference to that session, and one byte past it is none.
-func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
-	t.Parallel()
-	const server = "https://dispatch.test"
-	longest := strings.Repeat("s", knownSessionIDMax)
-	got := text.Extract("dispatch://agent/"+longest, text.NewOrigins(server))
-	if len(got) != 1 || got[0].Kind != "session" || got[0].ID != longest {
-		t.Fatalf("the reference to a session id of %d bytes cites %.200v, want that session", len(longest), got)
-	}
-	if got := text.Extract("dispatch://agent/"+longest+"s", text.NewOrigins(server)); len(got) != 0 {
-		t.Fatalf("the reference to a session id of %d bytes cites %.200v, want nothing", len(longest)+1, got)
 	}
 }
 
@@ -349,7 +334,7 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	}
 }
 
-func knownSessionsText(sessions []knownSession) string {
+func knownSessionsText(sessions []execution.KnownSession) string {
 	parts := make([]string, len(sessions))
 	for index, session := range sessions {
 		title := "-"

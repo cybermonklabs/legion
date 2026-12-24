@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -26,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"bytes is 400 INVALID_QUERY naming the parameter. 503 ENVOY_UNAVAILABLE where Dispatch has no listener "+
 			"configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as "+
 			"long as the listener has not answered.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
-			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
+			contracts.KnownSessionsMax, contracts.KnownSessionsMax, execution.KnownSessionIDMax),
 		Handler:  s.listAgentStates,
 		Resource: "states", Kind: kindCollection,
 		Query: agentStatesQuery{},

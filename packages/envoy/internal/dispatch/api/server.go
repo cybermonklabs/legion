@@ -939,7 +939,9 @@ type server struct {
 	inboxCounts    conversation.InboxCounts
 	ciVerification reviewresults.CIVerification
 	attestations   issues.Attestations
+	projectPipeline issues.ProjectPipeline
 	deliverySettings execution.DeliverySettings
+	sessionLookup execution.SessionLookup
 	goingRunEvents *GoingRunEventSignal
 	agentReads     http.Handler
 	goingReaders   goingRunReaders
@@ -1399,7 +1401,7 @@ func registerWithMapWalkLimit(mux RouteMux, lifetime context.Context, deps Deps,
 	s.bindSearchRoutes()
 	s.bindInboxCounts()
 	s.bindReviewResults()
-	s.bindIssueAttestations()
+	s.bindIssueRoutes()
 	s.bindExecution()
 	s.goingRunEvents = deps.GoingRunEvents
 	if s.goingRunEvents == nil {

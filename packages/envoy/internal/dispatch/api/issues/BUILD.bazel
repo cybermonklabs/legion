@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:build_tags basebuild
 
@@ -6,8 +6,10 @@ go_library(
     name = "issues",
     srcs = [
         "attestations.go",
+        "project_pipeline.go",
         "route_api_v2_issues_{key}_attestations+get.go",
         "route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go",
+        "route_api_v2_projects_{key}_pipeline+get.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues",
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
@@ -17,7 +19,34 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apiroute",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//errgroup",
     ],
+)
+
+NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
+
+go_test(
+    name = "issues_test",
+    size = "medium",  # keep
+    srcs = ["project_pipeline_test.go"],
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],  # keep
+    check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
+    deadline = 300,  # keep
+    embed = [":issues"],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GO_TEST_WRAP_TESTV": "1",
+    },  # keep
+    race = "on",  # keep
+    services = [],  # keep
+    tags = ["resources:memory:4000"],  # keep
+    deps = ["//packages/envoy/internal/dispatch/telemetry"],
 )

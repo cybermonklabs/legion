@@ -303,6 +303,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/conversation",
         "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/execution",
         "//packages/envoy/internal/dispatch/api/issuemaplayout",
         "//packages/envoy/internal/dispatch/api/issuemaplayout/layouttest",
         "//packages/envoy/internal/dispatch/api/search",

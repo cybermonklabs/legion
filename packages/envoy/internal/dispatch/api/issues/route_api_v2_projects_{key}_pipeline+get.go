@@ -1,17 +1,18 @@
-package api
+package issues
 
 import (
 	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/pipeline", Auth: authAny, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+func ProjectPipelineRoute(handler http.HandlerFunc) apiroute.Row {
+	return apiroute.Row{
+		Method: http.MethodGet, Pattern: "/projects/{key}/pipeline", Auth: apiroute.AuthAny, Versions: apiroute.OnlyV2,
+		Sight: apiroute.SightPath,
+		Read:  apiroute.ReadNoHistory,
 		Description: fmt.Sprintf("A project's Pipeline numbers over the %d UTC days ending on at's day (at RFC3339, default now; "+
 			"days lists them, YYYY-MM-DD, oldest first), each as the telemetry store's views compute it, which Dispatch "+
 			"serves as it reads it and computes none of; it picks and orders rows only. ci_runs: the workflow runs of the "+
@@ -27,16 +28,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"the note \"telemetry read failed: \" and the read's error. Every list is empty unless it is configured. "+
 			"400 INVALID_QUERY for an at that is no RFC3339 time; 404 PROJECT_NOT_FOUND for a project that does not exist "+
 			"or that the caller does not see.", projectPipelineDays, projectPipelineSlowestJobs),
-		Handler:  s.getProjectPipeline,
-		Resource: "pipeline", Kind: kindReport,
-		Query: projectPipelineQuery{},
-		Shape: routeShape{
+		Handler:  handler,
+		Resource: "pipeline", Kind: apiroute.KindReport,
+		Query: ProjectPipelineQuery{},
+		Shape: apiroute.Shape{
 			Status: http.StatusOK, Response: projectPipelineResponse{},
 			NoETag: "Its computed_at is the clock (getProjectPipeline), as its at is where the request names none.",
 		},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, projectMissingRefusal,
 			{Condition: apicode.ProjectTelemetryQueryInvalid, Code: apicode.InvalidQuery},
 		},
 	}
-})
+}

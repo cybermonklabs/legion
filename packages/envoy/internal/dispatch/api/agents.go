@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
 )
 
 type agentResponse struct {
@@ -250,10 +251,10 @@ func checkAgentStatesQuery(query agentStatesQuery) error {
 			switch {
 			case value == "":
 				return errorf(apicode.InvalidQuery, "%s holds an empty value", parameter.key)
-			case len(value) > knownSessionIDMax:
+			case len(value) > execution.KnownSessionIDMax:
 				return errorf(apicode.InvalidQuery,
 					"%s names a value of %d bytes, and no reference in text names one longer than %d",
-					parameter.key, len(value), knownSessionIDMax)
+					parameter.key, len(value), execution.KnownSessionIDMax)
 			}
 		}
 	}

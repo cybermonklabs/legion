@@ -77,7 +77,7 @@ func SessionAskCounts(rows []InboxCountRow, viewer string, now time.Time) []Sess
 		slices.Sort(counts[index].IssueKeys)
 		counts[index].IssueKeys = slices.Compact(counts[index].IssueKeys)
 	}
-	slices.SortFunc(counts, func(left, right sessionAskCount) int { return strings.Compare(left.SessionID, right.SessionID) })
+	slices.SortFunc(counts, func(left, right SessionAskCount) int { return strings.Compare(left.SessionID, right.SessionID) })
 	return counts
 }
 

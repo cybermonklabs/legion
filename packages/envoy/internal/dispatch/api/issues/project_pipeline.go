@@ -1,7 +1,8 @@
-package api
+package issues
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -19,11 +21,11 @@ const (
 	projectPipelineFailingSpan = 24 * time.Hour
 )
 
-type projectPipelineQuery struct {
+type ProjectPipelineQuery struct {
 	At *string `query:"at"`
 }
 
-func (query projectPipelineQuery) atOr(now time.Time) (time.Time, error) {
+func (query ProjectPipelineQuery) atOr(now time.Time, parseRFC3339 func(string, string) (time.Time, error)) (time.Time, error) {
 	if query.At == nil {
 		return now, nil
 	}
@@ -34,26 +36,26 @@ type projectPipelineResponse struct {
 	Project     string               `json:"project"`
 	Days        []string             `json:"days" nullable:"false"`
 	ComputedAt  time.Time            `json:"computed_at"`
-	Telemetry   telemetryStatus      `json:"telemetry"`
+	Telemetry   telemetry.TelemetryStatus `json:"telemetry"`
 	CIRuns      []telemetry.CIRun    `json:"ci_runs" nullable:"false"`
 	SlowestJobs []telemetry.CIJob    `json:"slowest_jobs" nullable:"false"`
 	FailingJobs []telemetry.CIJob    `json:"failing_jobs" nullable:"false"`
 	LeadTimes   []telemetry.LeadTime `json:"lead_times" nullable:"false"`
 }
 
-func (s *server) getProjectPipeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+func (s *ProjectPipeline) Get(w http.ResponseWriter, r *http.Request) {
+	if !s.deps.RequireAuthenticated(w, r) {
 		return
 	}
-	now := s.clock().Now().UTC()
-	at, err := v2Query[projectPipelineQuery](r).atOr(now)
+	now := s.deps.Now().UTC()
+	at, err := s.deps.Query(r).atOr(now, s.deps.ParseRFC3339)
 	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, err.Error())
+		s.deps.WriteError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	at = at.UTC()
 	key := r.PathValue("key")
-	scope, ok := s.projectTelemetryScope(w, r, key)
+	scope, ok := s.deps.ProjectTelemetryScope(w, r, key)
 	if !ok {
 		return
 	}
@@ -71,25 +73,25 @@ func (s *server) getProjectPipeline(w http.ResponseWriter, r *http.Request) {
 		answer.Days = append(answer.Days, day.Format(time.DateOnly))
 	}
 	var readErr error
-	if s.telemetry != nil {
+	if s.deps.Reader != nil {
 		var runs []telemetry.CIRun
 		var weekJobs, dayJobs []telemetry.CIJob
 		var leadTimes []telemetry.LeadTime
 		group, ctx := errgroup.WithContext(r.Context())
 		group.Go(func() (err error) {
-			runs, err = s.telemetry.CIRuns(ctx, scope, from, to)
+			runs, err = s.deps.Reader.CIRuns(ctx, scope, from, to)
 			return err
 		})
 		group.Go(func() (err error) {
-			weekJobs, err = s.telemetry.CIJobs(ctx, scope, from, to)
+			weekJobs, err = s.deps.Reader.CIJobs(ctx, scope, from, to)
 			return err
 		})
 		group.Go(func() (err error) {
-			dayJobs, err = s.telemetry.CIJobs(ctx, scope, at.Add(-projectPipelineFailingSpan), at)
+			dayJobs, err = s.deps.Reader.CIJobs(ctx, scope, at.Add(-projectPipelineFailingSpan), at)
 			return err
 		})
 		group.Go(func() (err error) {
-			leadTimes, err = s.telemetry.LeadTimes(ctx, scope, from, to)
+			leadTimes, err = s.deps.Reader.LeadTimes(ctx, scope, from, to)
 			return err
 		})
 		if readErr = group.Wait(); readErr == nil {
@@ -98,12 +100,12 @@ func (s *server) getProjectPipeline(w http.ResponseWriter, r *http.Request) {
 			answer.FailingJobs = append(answer.FailingJobs, failingJobs(dayJobs)...)
 			answer.LeadTimes = append(answer.LeadTimes, leadTimes...)
 		} else {
-			s.logTelemetryReadFailure(r.Context(), "GET /api/v2/projects/{key}/pipeline", key, readErr)
+			s.deps.LogReadFailure(r.Context(), "GET /api/v2/projects/{key}/pipeline", key, readErr)
 		}
 	}
-	answer.Telemetry = telemetryStatusOf(s.telemetry, readErr)
+	answer.Telemetry = telemetry.StatusOf(s.deps.Reader, readErr)
 	answer.ComputedAt = now
-	WriteJSON(w, http.StatusOK, answer)
+	s.deps.WriteJSON(w, http.StatusOK, answer)
 }
 
 func slowestJobs(jobs []telemetry.CIJob) []telemetry.CIJob {
@@ -129,3 +131,21 @@ func compareCIJobNames(a, b telemetry.CIJob) int {
 		strings.Compare(a.Job, b.Job),
 	)
 }
+
+type ProjectPipelineDeps struct {
+	Reader                *telemetry.Reader
+	Now                   func() time.Time
+	Query                 func(*http.Request) ProjectPipelineQuery
+	ParseRFC3339          func(string, string) (time.Time, error)
+	ProjectTelemetryScope func(http.ResponseWriter, *http.Request, string) (telemetry.Scope, bool)
+	RequireAuthenticated  apiroute.RequireAuthenticated
+	WriteError            func(http.ResponseWriter, *http.Request, apicode.Code, string)
+	WriteJSON             apiroute.WriteJSON
+	LogReadFailure        func(context.Context, string, string, error)
+}
+
+type ProjectPipeline struct {
+	deps ProjectPipelineDeps
+}
+
+func NewProjectPipeline(deps ProjectPipelineDeps) ProjectPipeline { return ProjectPipeline{deps: deps} }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/execution"
 )
 
 func TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot(t *testing.T) {
@@ -82,7 +83,7 @@ func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 	if v2.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/known-sessions: status=%d body=%s", v2.Code, v2.Body.String())
 	}
-	want, got := decodeBody[knownSessions](t, v1).Sessions, decodeBody[page[knownSession]](t, v2)
+	want, got := decodeBody[execution.KnownSessions](t, v1).Sessions, decodeBody[page[execution.KnownSession]](t, v2)
 	if len(want) != 1 || want[0].SessionID != listedSession {
 		t.Fatalf("GET /api/v1/agents/known answers %+v, want %s alone", want, listedSession)
 	}
