@@ -297,10 +297,12 @@ def contextFull (s : State) (method : String) : State × List Effect :=
   else (s, [.compactSkipped "nothing_to_compact"])
 
 /-- No compaction method produced a checkpoint: the owed Compact is dropped, and a starting or
-running turn is stopped with `context_overflow` as a cancel does; with none open the next input
-tries again. -/
-def compactFailed (s : State) : State × List Effect :=
-  stopTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow
+running turn is stopped as a cancel does, with `history_refused` when the compaction was the repair
+of a window a provider refused, else with `context_overflow`; with none open the next input tries
+again. -/
+def compactFailed (s : State) (historyRefused : Bool) : State × List Effect :=
+  stopTurn { s with compacting := false, method := "", coversTo := 0 }
+    (if historyRefused then .historyRefused else .contextOverflow)
 
 def recoverCall (s : State) (found : List String) (c : Call) : Call × List Effect :=
   match c.status with
@@ -367,7 +369,7 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .leaseLost => ({ s with lost := true }, [])
     | .recovered live exited _ => recovered s live exited
     | .contextFull m => contextFull s m
-    | .compactFailed => compactFailed s
+    | .compactFailed r => compactFailed s r
 
 /-- Runs `es` from `s` with `step`, answering the last state and every effect in order. -/
 def runWith (step : State → Event → State × List Effect) : State → List Event → State × List Effect

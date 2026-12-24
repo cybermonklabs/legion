@@ -525,8 +525,13 @@ func TestHistoryRecoveryNoticesReachConnectedClients(t *testing.T) {
 		Order: []event.Method{event.MethodShake}, Attempts: []event.Attempt{}, Reason: "no method of the order produced a checkpoint",
 		HistoryRefusalSeq: refused,
 	}))
-	r.endTurn(sid, 3, event.CodeContextOverflow, again)
-	third.wait(t)
+	// The failed repair ends its turn history_refused (the driver's TestRefusedHistoryIsNotSentByTheNextDriver):
+	// the client sees the provider's refusal as the turn's code, and no max_tokens.
+	r.endTurn(sid, 3, event.CodeHistoryRefused, again)
+	resp, end := third.wait(t)
+	if end.Code != string(event.CodeHistoryRefused) || resp.StopReason != acp.StopReasonEndTurn {
+		t.Fatalf("the failed repair's prompt ended %q with stop reason %q; want history_refused and end_turn", end.Code, resp.StopReason)
+	}
 	if got := strings.Join(c.texts(sid, "agent"), "\n"); !strings.Contains(got, "could not repair the refused context") {
 		t.Fatalf("live client got %q; want the failed repair notice", got)
 	}

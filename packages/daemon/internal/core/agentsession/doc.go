@@ -34,8 +34,9 @@
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
 // carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
 // kind as the event of the same name, compact_requested as ContextFull{Method}, and
-// compaction_failed as CompactFailed, except one whose reason is nothing_to_compact (the record of
-// a CompactSkipped), which it does not feed. The driver's own events with no log record are not
+// compaction_failed as CompactFailed (HistoryRefused when it names a refused reply, the record of
+// a failed repair of a refused history), except one whose reason is nothing_to_compact (the record
+// of a CompactSkipped), which it does not feed. The driver's own events with no log record are not
 // fed: LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
 // each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
@@ -77,7 +78,8 @@
 // the checkpoint that covers its result.
 //
 // Stopping a turn. CancelRequested (code cancelled), LimitReached (the turn reached its cost limit;
-// cost_limit) and CompactFailed (context_overflow) stop the turn starting or running when Step
+// cost_limit) and CompactFailed (context_overflow, or history_refused when the compaction was the
+// repair of a window a provider refused) stop the turn starting or running when Step
 // reads them, and are no-ops otherwise or under a standing cancel: ApplyCancel{Turn, Kill, Code}
 // writes cancel_applied with the code and lists the calls that may have a process, KillTool kills
 // each, and the turn ends with the code once no call is open. No call of that turn runs after it:
@@ -109,8 +111,9 @@
 // so every request ends in a logged outcome; while a Compact waits for its checkpoint it emits
 // nothing, as that compaction's outcome ends the request. The checkpoint's core_state is the State
 // after the event at CoversTo. CompactFailed says no method produced a checkpoint: Step drops the
-// owed Compact and stops an open turn with context_overflow (see Stopping a turn); with none open
-// it emits nothing, and the next input tries again.
+// owed Compact and stops an open turn with context_overflow, or with history_refused when the
+// compaction was the repair of a window a provider refused for good, as the window did not overflow
+// (see Stopping a turn); with none open it emits nothing, and the next input tries again.
 //
 // Sessions. A child session (Opened with a parent) ends when its first turn ends: EndSession with
 // the turn's code, then PublishChildEnd once session_ended is in. CloseRequested ends any session,

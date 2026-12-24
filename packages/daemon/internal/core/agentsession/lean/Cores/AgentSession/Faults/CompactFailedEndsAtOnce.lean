@@ -2,7 +2,8 @@ import Cores.AgentSession.Props
 
 /-! Planted fault: a failed compaction ends a running turn at
 once and kills nothing, so its started calls run on, and the next turn waits on them (the plan:
-`CompactFailed{}` → `EndTurn{context_overflow}` if a turn is open). -/
+`CompactFailed{}` → `EndTurn{context_overflow}` if a turn is open; a failed repair of a refused
+history ends it `history_refused` alike). -/
 
 namespace AgentSession.Faults.CompactFailedEndsAtOnce
 
@@ -10,10 +11,11 @@ open AgentSession
 
 def stepOldCompactFailed (s : State) (e : Event) : State × List Effect :=
   match e with
-  | .compactFailed =>
+  | .compactFailed r =>
     if s.lost then (s, [])
     else if s.phase == .running then
-      endTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow
+      endTurn { s with compacting := false, method := "", coversTo := 0 }
+        (if r then .historyRefused else .contextOverflow)
     else ({ s with compacting := false, method := "", coversTo := 0 }, [])
   | _ => step s e
 
@@ -25,15 +27,18 @@ def running : State :=
 
 theorem breaks_limitKillsRunning : ¬ LimitKillsRunning stepOldCompactFailed := by
   intro h
-  have := (h.2.1 running (by decide) (Or.inr (by decide)) (by decide)).2.1
+  have := (h.2.1 running false (by decide) (Or.inr (by decide)) (by decide)).2.1
     ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
   revert this
   decide
 
-/-- The control: the copy stops the turn and kills "a"; the fault ends it and leaves "a" running. -/
+/-- The control: the copy stops the turn with the failure's code and kills "a"; the fault ends it
+with the same code and leaves "a" running. -/
 theorem valid :
-    (step running .compactFailed).2 = [.applyCancel 1 ["a"] .contextOverflow, .killTool "a"] ∧
-      (stepOldCompactFailed running .compactFailed).2 = [.endTurn .contextOverflow [1] ""] := by
+    (step running (.compactFailed false)).2 = [.applyCancel 1 ["a"] .contextOverflow, .killTool "a"] ∧
+      (step running (.compactFailed true)).2 = [.applyCancel 1 ["a"] .historyRefused, .killTool "a"] ∧
+      (stepOldCompactFailed running (.compactFailed false)).2 = [.endTurn .contextOverflow [1] ""] ∧
+      (stepOldCompactFailed running (.compactFailed true)).2 = [.endTurn .historyRefused [1] ""] := by
   decide
 
 /--

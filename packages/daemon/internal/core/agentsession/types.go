@@ -329,8 +329,10 @@ type Recovered struct{ Live, Exited, Missing []CallID }
 // of the agent's order.
 type ContextFull struct{ Method string }
 
-// CompactFailed says no compaction method produced a checkpoint.
-type CompactFailed struct{}
+// CompactFailed says no compaction method produced a checkpoint. HistoryRefused says the compaction
+// was the repair of a window a provider refused for good (its compaction_failed names the refused
+// reply), so the turn it stops ends history_refused, not context_overflow.
+type CompactFailed struct{ HistoryRefused bool }
 
 // LimitReached says turn Turn reached its cost limit: its running calls are killed and it ends with
 // CodeCostLimit.
@@ -381,7 +383,7 @@ type RunTool struct{ Call CallID }
 type KillTool struct{ Call CallID }
 
 // ApplyCancel writes cancel_applied: Kill names the calls it kills, and Code is the code the turn
-// ends with (cancelled, cost_limit or context_overflow).
+// ends with (cancelled, cost_limit, context_overflow or history_refused).
 type ApplyCancel struct {
 	Turn int64
 	Kill []CallID

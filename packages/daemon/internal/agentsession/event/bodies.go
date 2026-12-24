@@ -170,7 +170,8 @@ type CompactionFailed struct {
 	Attempts []Attempt `json:"attempts"`
 	Usage    Usage     `json:"usage"`
 	Reason   string    `json:"reason"`
-	// HistoryRefusalSeq identifies the refused model reply this failed repair was for.
+	// HistoryRefusalSeq identifies the refused model reply this failed repair was for. The turn the
+	// failure stops ends history_refused, not context_overflow.
 	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
 }
 

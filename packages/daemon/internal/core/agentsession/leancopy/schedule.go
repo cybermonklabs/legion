@@ -15,7 +15,8 @@ import (
 // session. Each other line is an event's name, then its fields in the order of its Go struct; a
 // string is Go-quoted, a seq or turn is decimal, and an enum is the log's word for it. A Reply's
 // calls follow its fault as pairs of an id and a placement; Recovered's lists follow the words
-// live, exited and missing; a tool_planned whose call ends the turn ends with the word ends_turn.
+// live, exited and missing; a tool_planned whose call ends the turn ends with the word ends_turn,
+// and a compact_failed of a refused history's repair with the word history_refused.
 // Blank lines and lines that start with # are skipped.
 //
 //	opened ""
@@ -36,7 +37,7 @@ import (
 //	lease_lost
 //	recovered live "a" exited missing "b"
 //	context_full "shake"
-//	compact_failed
+//	compact_failed history_refused
 
 // newSession is the core_state of a new session, which a schedule names by no start line.
 var newSession = string(agentsession.EncodeState(agentsession.State{}))
@@ -121,6 +122,9 @@ func FormatEvent(e agentsession.Event) string {
 	case agentsession.ContextFull:
 		return "context_full " + q(e.Method)
 	case agentsession.CompactFailed:
+		if e.HistoryRefused {
+			return "compact_failed history_refused"
+		}
 		return "compact_failed"
 	}
 	panic(fmt.Sprintf("leancopy: no schedule line for the event %T", e))
@@ -224,7 +228,12 @@ func ParseEvent(line string) (agentsession.Event, error) {
 	case "context_full":
 		e = agentsession.ContextFull{Method: p.str()}
 	case "compact_failed":
-		e = agentsession.CompactFailed{}
+		var cf agentsession.CompactFailed
+		if p.more() {
+			p.word("history_refused")
+			cf.HistoryRefused = true
+		}
+		e = cf
 	default:
 		return nil, fmt.Errorf("no event is named %q", toks[0].text)
 	}

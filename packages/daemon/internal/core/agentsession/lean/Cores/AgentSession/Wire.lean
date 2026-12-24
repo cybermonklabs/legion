@@ -167,7 +167,7 @@ instance : Wire Event where
     | .leaseLost => tag 13 rest
     | .recovered l x m => tag 14 <| Wire.put l <| Wire.put x <| Wire.put m rest
     | .contextFull m => tag 15 <| Wire.put m rest
-    | .compactFailed => tag 16 rest
+    | .compactFailed r => tag 16 <| Wire.put r rest
     | .closeRequested q => tag 17 <| Wire.put q rest
     | .limitReached t => tag 18 <| Wire.put t rest
   get bs := match Wire.get (α := Int64) bs with
@@ -239,7 +239,9 @@ instance : Wire Event where
       else if i = 15 then do
         let (m, bs) ← Wire.get bs
         pure (.contextFull m, bs)
-      else if i = 16 then pure (.compactFailed, bs)
+      else if i = 16 then do
+        let (r, bs) ← Wire.get bs
+        pure (.compactFailed r, bs)
       else if i = 17 then do
         let (q, bs) ← Wire.get bs
         pure (.closeRequested q, bs)
@@ -400,7 +402,7 @@ instance : Mark Event where
     | .leaseLost => .leaseLost
     | .recovered l x m => .recovered (Mark.mark (p + 1) l) (Mark.mark (p + 2) x) (Mark.mark (p + 3) m)
     | .contextFull m => .contextFull (Mark.mark (p + 1) m)
-    | .compactFailed => .compactFailed
+    | .compactFailed r => .compactFailed (Mark.mark (p + 1) r)
     | .closeRequested q => .closeRequested (Mark.mark (p + 1) q)
     | .limitReached t => .limitReached (Mark.mark (p + 1) t)
 

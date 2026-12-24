@@ -16,7 +16,10 @@ go_library(
 go_test(
     name = "agentsession_test",
     size = "small",
-    srcs = ["codec_test.go"],
+    srcs = [
+        "codec_test.go",
+        "step_test.go",
+    ],
     embed = [":agentsession"],
 )
 
