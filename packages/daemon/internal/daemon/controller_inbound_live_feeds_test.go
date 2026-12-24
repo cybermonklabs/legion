@@ -18,7 +18,9 @@ import (
 
 const controllerFeedProof = "scripts/e2e/controller-feeds.sh"
 
+//nolint:paralleltest // startRig calls fixtureenv.Live, which changes the process environment.
 func TestControllerFeedsLive(t *testing.T) {
+	// Not parallel: fixtureenv.Live changes the process environment.
 	a := startControllerInboundRig(t, controllerFeedProof, "FEEDA", nil, "notifications.dispatch.issue.FEEDA.*.controller.feed")
 	b := startControllerInboundRig(t, controllerFeedProof, "FEEDB", a, "notifications.dispatch.issue.FEEDB.*.controller.feed")
 	db, err := pgxpool.New(t.Context(), a.scratch.database)

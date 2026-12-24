@@ -5,6 +5,7 @@ package daemon
 import "testing"
 
 func TestControllerInboundTranscriptSeparatesReceiptsAndTurns(t *testing.T) {
+	t.Parallel()
 	const transcript = `{"type":"title","v":1,"title":"Controller","updatedAt":"2026-11-20T00:00:00.000Z","pad":"   "}
 {"type":"session","id":"controller"}
 {"type":"custom_message","id":"a","parentId":null,"customType":"envoy-message","content":[{"type":"text","text":"first line\nsecond line"}],"details":{"event_id":"dispatch-42","dedupe_key":"one","handOver":"idle"}}
@@ -47,6 +48,7 @@ func TestControllerInboundTranscriptSeparatesReceiptsAndTurns(t *testing.T) {
 }
 
 func TestControllerInboundTranscriptDoesNotCountTwoInputsAsTwoTurns(t *testing.T) {
+	t.Parallel()
 	const transcript = `{"type":"session","id":"controller"}
 {"type":"custom_message","id":"a","customType":"envoy-message","content":"queued first"}
 {"type":"custom_message","id":"b","parentId":"a","customType":"envoy-message","content":"started the request"}
@@ -61,6 +63,7 @@ func TestControllerInboundTranscriptDoesNotCountTwoInputsAsTwoTurns(t *testing.T
 }
 
 func TestControllerInboundFeedTextReadsTheQuotedCardField(t *testing.T) {
+	t.Parallel()
 	card := "envoy:\n  dispatch:\n    type: controller.feed\n    payload:\n      write:\n        text: not the feed\n      text: \"Created BRK-3: \\\"Write the guide\\\"\\nAdded one priority\"\n"
 	want := "Created BRK-3: \"Write the guide\"\nAdded one priority"
 	if got := controllerInboundFeedText(card); got != want {

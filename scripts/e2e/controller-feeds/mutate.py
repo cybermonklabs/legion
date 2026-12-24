@@ -89,10 +89,10 @@ def change_text(source: str, message: str) -> str:
 def add_issue_route(source: str) -> str:
     return replace_once(
         source,
-        "func OwnerSubjects(event model.Event, item contracts.Envelope) []string {\n"
+        "func ownerSubjects(event model.Event, item contracts.Envelope) []string {\n"
         "\tif event.Type == model.ControllerFeedEventType {\n"
         "\t\treturn nil\n",
-        "func OwnerSubjects(event model.Event, item contracts.Envelope) []string {\n"
+        "func ownerSubjects(event model.Event, item contracts.Envelope) []string {\n"
         "\tif event.Type == model.ControllerFeedEventType {\n"
         "\t\tpayload, _ := event.Payload.(map[string]any)\n"
         "\t\tchanges, _ := payload[\"changes\"].([]any)\n"

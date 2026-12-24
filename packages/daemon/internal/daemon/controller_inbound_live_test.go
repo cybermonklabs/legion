@@ -27,7 +27,9 @@ const controllerInboundPerson = "inbound-person@example.test"
 
 var controllerInboundScenarios = map[string]func(*testing.T){}
 
+//nolint:paralleltest // startRig calls fixtureenv.Live, which changes the process environment.
 func TestControllerInboundLive(t *testing.T) {
+	// Not parallel: fixtureenv.Live changes the process environment.
 	if os.Getenv("LIVE_RIG_LISTENER") != "checkout" || os.Getenv("LEGION_E2E_RIG_DISPATCH_BINARY") == "" {
 		t.Skipf("run %s to build both checkout services", controllerInboundScript)
 	}
