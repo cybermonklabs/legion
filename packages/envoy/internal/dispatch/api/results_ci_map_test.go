@@ -545,6 +545,12 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 		t.Errorf("the read of a head whose record never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",
 			cost.mapReads, cost.asks, cost.requests)
 	}
+	if asked, other := ciReadWholeSHA(t, database, "acme/widgets", 70), ciReadWholeSHA(t, database, "acme/infra", 9); asked != ciEachHeadH1 || other != "" {
+		t.Errorf("after the read of one head whose record lacks a suite, #70 asks a whole read of %q and #9 of %q, want #70's head %s and none", asked, other, ciEachHeadH1)
+	}
+	if err := delivery.ClearCIWholeRead(t.Context(), database.Pool, "acme/widgets", 70, ciEachHeadH1); err != nil {
+		t.Fatalf("clear #70's whole-read request: %v", err)
+	}
 	github.set("acme/infra", ciEachHeadH3, completedRun(93, "go-checks", "success"), completedRun(96, "go-checks", "success"))
 	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.asks != 1 || cost.requests != 2 {
 		t.Errorf("the read of two heads whose records never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",

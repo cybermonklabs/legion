@@ -1907,10 +1907,11 @@ func (r *ciSettlementRig) awaitSettlement(t *testing.T, number int, count uint64
 // k3 CI proves, while the run of k3's job goes on, and the settler publishes k3 at H1 no for
 // not_completed. Dispatch's delivery intake runs on the NATS server of the listener's record, and
 // the marks it makes at its start are settled first. The run concludes with success in the
-// listener's record, the listener's summary loop publishes its settlement of #70, and the intake
-// leaves exactly one mark of ACME-1 (handleChecksEnvelope): the record watch leaves a write that
-// brings a settlement to it. The settle that follows publishes k3 at H1 yes, from ci, with the CI
-// case success, and leaves no mark; a settle whose transaction fails keeps the mark. A settlement of
+// listener's record before its suite completes, and the record watch marks ACME-1 for that write,
+// which leaves the record held for the suite; the suite completes, the listener's summary loop
+// publishes its settlement of #70, and the intake leaves a second mark of ACME-1
+// (handleChecksEnvelope). The settle that follows publishes k3 at H1 yes, from ci, with the CI
+// case success, and leaves no mark; a settle whose transaction fails keeps the marks. A settlement of
 // a pull request no issue holds, or of one that is not open, leaves no mark. The server's GitHub
 // stand-in logs no request. Its cases that publish a state fail at a settler that appends no
 // check.state_changed; with handleChecksEnvelope marking nothing, it fails at the settlement's mark.
