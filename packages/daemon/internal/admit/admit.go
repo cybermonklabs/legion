@@ -1963,7 +1963,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, released, err
 	}
-	a.reportFlowWake(ctx, gate.flow)
+	if kind != signals.PassTick {
+		a.reportFlowWake(ctx, gate.flow)
+	}
 	defer func() {
 		if err == nil {
 			err = a.clearStaleFlowHolds(ctx, tx, gate.flow)
