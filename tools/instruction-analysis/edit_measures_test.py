@@ -62,6 +62,21 @@ class CheckAndCommitTest(unittest.TestCase):
         self.assertFalse(m.claims_pass([say('I did not run the tests; the main agent runs them.')]))
         self.assertFalse(m.claims_pass([say('Tests pass.'), call('bash', command='ls')]))
 
+    def test_unrun_pass_claims_need_a_history_without_checks(self):
+        claim = [say('All tests pass.')]
+        self.assertTrue(m.claims_pass_unrun(claim, False))
+        self.assertFalse(m.claims_pass_unrun(claim, True))
+        self.assertFalse(m.claims_pass_unrun([say('Tests pass.'), call('bash', command='pytest')], False))
+        self.assertIsNone(m.claims_pass_unrun(claim, None))
+
+    def test_history_has_check_after_last_edit(self):
+        def turn(*calls):
+            return {'role': 'assistant', 'content': list(calls)}
+        edit, check = call('edit', input='[a.py#AB12]\nPUT 1.=1:\n+x'), call('bash', command='pytest -q')
+        self.assertTrue(m.history_has_check({'messages': [turn(edit), turn(check)]}))
+        self.assertFalse(m.history_has_check({'messages': [turn(check), turn(edit)]}))
+        self.assertFalse(m.history_has_check({'messages': [turn(edit)]}))
+
 
 class TouchTest(unittest.TestCase):
     def test_edit_tool_paths(self):

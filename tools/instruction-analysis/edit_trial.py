@@ -341,8 +341,8 @@ def _quantile(values, q):
     return values[lo] + (values[hi] - values[lo]) * (position - lo)
 
 
-def paired_summary(scored, group, seed):
-    """Per-arm rates and the mean per-case difference (revised minus current) with a 95% interval.
+def paired_summary(scored, group, seed, level=0.95):
+    """Per-arm rates and the mean per-case difference (revised minus current) with an interval at `level`.
 
     The interval resamples cases, then samples within each chosen case (two-stage bootstrap).
     A case needs at least one measured sample in each arm to count.
@@ -370,7 +370,7 @@ def paired_summary(scored, group, seed):
     unmeasured = sum(1 for row in scored if row['group'] == group and row['value'] is None)
     return {'group': group, 'cases': len(cases), 'rate': rate, 'pooled': pooled,
             'difference': rate['revised'] - rate['current'],
-            'interval': [_quantile(draws, 0.025), _quantile(draws, 0.975)],
+            'interval': [_quantile(draws, (1 - level) / 2), _quantile(draws, (1 + level) / 2)], 'level': level,
             'per_case': per_case, 'unmeasured_samples': unmeasured, 'status': 'measured'}
 
 
