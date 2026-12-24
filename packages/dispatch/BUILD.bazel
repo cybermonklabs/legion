@@ -491,6 +491,7 @@ filegroup(
         ":web_dist",
         "//.github/scripts:dispatch-browser-built-inputs.sh",
         "//:go_work",
+        "//packages/contracts:dist",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -523,8 +524,6 @@ _RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
 _RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 
 _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
-
-_HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
     "node",
@@ -792,7 +791,6 @@ _SEALED_BROWSER_ENV = _CI_IDENTITY + [
 bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -820,7 +818,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_chromium_bus",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -848,7 +845,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_firefox_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -879,7 +875,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_webkit_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -910,7 +905,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -944,7 +938,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_embedder",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -971,7 +964,6 @@ bun_script_test(
 _MULTIPROCESS_DATA = _BUILT_DATA + [
     _RUN_IDENTITY_DATA,
     ":e2e_harness_data",
-    "//packages/contracts:dist",
 ]
 
 _MULTIPROCESS_RUNFILES = {
@@ -1065,7 +1057,6 @@ test_suite(
 
 bun_script_test(
     name = "e2e_verified_github",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -1130,7 +1121,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_github_bodies",
     size = "medium",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -1179,7 +1169,6 @@ visual_runtime(
 bun_script_test(
     name = "e2e_visual",
     size = "medium",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -1226,7 +1215,6 @@ _LAYOUT_DATA = _BUILT_DATA + [
 bun_script_test(
     name = "e2e_layout_shard_1",
     size = "medium",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -1258,7 +1246,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_layout_shard_2",
     size = "medium",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
@@ -1290,7 +1277,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_layout_shard_3",
     size = "medium",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
         "../../.github/scripts/dispatch-browser-built-inputs.sh",
