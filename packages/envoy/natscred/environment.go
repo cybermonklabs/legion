@@ -92,10 +92,6 @@ func (c Credential) Option() (nats.Option, Keeper, error) {
 	return nil, nil, nil
 }
 
-// StaticUser reports whether c connects to NATS as an nkey user, a seed with no service token: a
-// user whose grant is the hub's own configuration, not the auth service's answer
-// (internal/cipher/natscallout). Such a grant holds no call the auth service alone grants, the
-// private-projects bucket's among them, so a caller that would make one asks nothing.
 func (c Credential) StaticUser() bool {
 	return c.SeedSet && !c.ServiceTokenFileSet && !c.ServiceGoogleAudienceSet
 }
