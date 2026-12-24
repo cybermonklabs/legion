@@ -55,6 +55,7 @@ config_setting(
 
 _COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
     "//packages/envoy/testwait/analyzer",
+    "//packages/daemon/internal/platform/pg/gatewalk",
 ]
 
 nogo(

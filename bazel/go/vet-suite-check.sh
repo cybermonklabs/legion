@@ -32,8 +32,8 @@ compare() {
 
 list_checkers '@@SDK_VET@@' "$tmp/cmd-vet"
 list_checkers '@@CODE_RULES@@' "$tmp/cmd-code-rules"
-printf '%s\n' testmainrun > "$tmp/deadline-rule"
-sort "$tmp/cmd-vet" "$tmp/deadline-rule" > "$tmp/common"
+printf '%s\n' testmainrun pggatewalk > "$tmp/legion-rules"
+sort "$tmp/cmd-vet" "$tmp/legion-rules" > "$tmp/common"
 sort "$tmp/common" "$tmp/cmd-code-rules" > "$tmp/full"
 
 status=0
