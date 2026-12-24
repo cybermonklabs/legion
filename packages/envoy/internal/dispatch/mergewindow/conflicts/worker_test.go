@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1041,8 +1042,8 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
-//nolint:paralleltest // it sets the package variable gitWaitDelay, and it bounds on the wall clock the span from the move to git merge-tree's return, against that wait.
-func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
+//nolint:paralleltest // it sets the package variable gitWaitDelay.
+func TestADeadlineStopsTheLazyFetchAndBoundsItsWait(t *testing.T) {
 	start := time.Now()
 	const gitWaitDelay = 100 * time.Millisecond
 	conflicts.SetGitWaitDelay(t, gitWaitDelay)
@@ -1061,9 +1062,35 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	fake := clocktest.New(workerArrival)
 	puts := make(chan pairPut, 1)
 	gitDir := t.TempDir()
-	h := conflicts.NewHandlerOn(gitDir, o.URL(), 1, fake, observePuts(puts))
+	drain := make(chan struct{})
+	releaseWork := sync.OnceFunc(func() { close(drain) })
+	h := conflicts.NewHandlerOn(gitDir, o.URL(), 1, fake, func(k int, kept bool) {
+		puts <- pairPut{k: k, kept: kept}
+		if !kept {
+			<-drain
+		}
+	})
+	var pressure atomic.Bool
+	pressureChecked := make(chan struct{}, 1)
+	cache := filepath.Join(gitDir, ".merge-window-cache")
+	marker := filepath.Join(cache, "o", "r", "old-generation")
+	conflicts.SetTestDiskUsage(h, func() (uint64, uint64, error) {
+		if pressure.Load() {
+			if _, err := os.Stat(marker); err == nil {
+				select {
+				case pressureChecked <- struct{}{}:
+				default:
+				}
+				return 64 << 30, 24 << 30, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return 0, 0, err
+			}
+		}
+		return 64 << 30, 64 << 30, nil
+	})
 	server := httptest.NewServer(h)
 	t.Cleanup(func() {
+		releaseWork()
 		server.Close()
 		conflicts.WaitForwardMerges(h)
 		conflicts.WaitMaintenance(h)
@@ -1072,7 +1099,8 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{{From: to, To: to}})
 
 	dir := t.TempDir()
-	started, ended, fifo := filepath.Join(dir, "started"), filepath.Join(dir, "ended"), filepath.Join(dir, "go-ahead")
+	started, fifo := filepath.Join(dir, "started"), filepath.Join(dir, "go-ahead")
+	lifetime, childPipe := gitChildPipe(t, dir)
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1080,14 +1108,13 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	letGo := sync.OnceFunc(func() { _ = hold.Close() })
-	t.Cleanup(letGo)
+	t.Cleanup(func() { _ = hold.Close() })
 	stub := filepath.Join(dir, "upload-pack")
-	script := fmt.Sprintf("#!/bin/sh\n: > %s\nread -r line < %s\n: > %s\nexit 1\n", shellword.Word(started), shellword.Word(fifo), shellword.Word(ended))
+	script := fmt.Sprintf("#!/bin/sh\nexec 3>%s\n: > %s\nread -r line < %s\nexit 1\n", shellword.Word(lifetime), shellword.Word(started), shellword.Word(fifo))
 	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	clone := filepath.Join(gitDir, "o", "r")
+	clone := filepath.Join(cache, "o", "r")
 	o.Git(t, clone, "config", "remote.origin.uploadpack", shellword.Word(stub))
 	mergeTrees := func() int64 {
 		st, _ := conflicts.Stats(h, "o/r")
@@ -1109,13 +1136,8 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	if put := testwait.Receive(t, "the held pair's answer, once git merge-tree returned", puts); put.k != 0 || put.kept {
 		t.Fatalf("pair %d's answer, put once git merge-tree returned, counted: %t; want pair 0's, not counted, since the move had ended the pair work's context", put.k, put.kept)
 	}
-	took := testwait.OnTimeWithin(t, meter, "git merge-tree, once the move ended its context", moved, gitWaitDelay, 20*time.Millisecond)
-	if took < gitWaitDelay {
-		t.Fatalf("git merge-tree returned %s after the move ended its context, before its %s wait for its output ran out: its wait is shorter than its bound, or nothing held that output", took, gitWaitDelay)
-	}
-	if _, err := os.Stat(ended); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the stub had ended before git merge-tree returned (%v): this test held no output", err)
-	}
+	testwait.OnTimeWithin(t, meter, "git merge-tree, once the move ended its context", moved, gitWaitDelay, 20*time.Millisecond)
+	assertGitChildGone(t, childPipe)
 	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", called)
 	if got.err != nil {
 		t.Fatalf("the request with a deadline: %v", got.err)
@@ -1124,12 +1146,36 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 		t.Fatalf("%d answers for 1 pair", len(got.res.Answers))
 	}
 	requireLateAnswer(t, got.res.Answers[0], pair, deadline)
-	letGo()
-	testwait.Until(t, "the stub, let go, to end", func() (string, bool) {
-		_, err := os.Stat(ended)
-		return fmt.Sprint(err), err == nil
-	})
 	o.Git(t, clone, "config", "--unset", "remote.origin.uploadpack")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pressure.Store(true)
+	stage := conflicts.StageRequest{Repo: "o/r", Base: base, Members: []conflicts.StageMember{{Number: 1, Head: from}}}
+	body, err := json.Marshal(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageCtx, cancelStage := context.WithCancel(t.Context())
+	defer cancelStage()
+	refused := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(stageCtx, http.MethodPost, "/v1/staging", bytes.NewReader(body)))
+		refused <- rec
+	}()
+	testwait.Receive(t, "the next request to observe disk pressure after the forward response", pressureChecked)
+	cancelStage()
+	rec := testwait.Receive(t, "the next request to stop waiting for active Git work", refused)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "waiting for active Git work") {
+		t.Fatalf("stage returned %d: %s; want a disk pressure refusal while the forward work drains", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the cache was reclaimed before the forward work drained: %v", err)
+	}
+	releaseWork()
+	testwait.Returns(t, "the forward work to drain", func() { conflicts.WaitForwardMerges(h) })
+	pressure.Store(false)
 	again := forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pair})
 	if a := again[0]; !a.ForwardMergeOnly || len(a.ConflictMerges) != 0 {
 		t.Fatalf("the pair once the stub is gone: %+v, want one that only merges the base, with no conflict merges", a)
@@ -1137,7 +1183,69 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	if n := mergeTrees() - before; n != 2 {
 		t.Fatalf("git merge-tree ran %d times, want 2: the stopped re-merge and the next request's, since the stopped one kept no verdict", n)
 	}
+	pressure.Store(true)
+	if _, err := client.Stage(t.Context(), stage); err != nil {
+		t.Fatalf("stage failed after the forward work drained: %v", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the old cache generation was not reclaimed: %v", err)
+	}
 	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+}
+
+//nolint:paralleltest // it changes PATH and gitWaitDelay.
+func TestGitWaitDelayStopsTheChildOfASuccessfulGitParent(t *testing.T) {
+	conflicts.SetGitWaitDelay(t, 100*time.Millisecond)
+	dir := t.TempDir()
+	lifetime, childPipe := gitChildPipe(t, dir)
+	ready, hold := filepath.Join(dir, "ready"), filepath.Join(dir, "hold")
+	for _, fifo := range []string{ready, hold} {
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	barrier, err := os.OpenFile(hold, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = barrier.Close() })
+	script := fmt.Sprintf("#!/bin/sh\n(exec 3>%s; echo ready >%s; read -r line <%s) &\nread -r line <%s\nexit 0\n",
+		shellword.Word(lifetime), shellword.Word(ready), shellword.Word(hold), shellword.Word(ready))
+	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := conflicts.RunTestGit(t.Context(), dir); !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("git returned %v, want the output pipe wait delay", err)
+	}
+	assertGitChildGone(t, childPipe)
+}
+
+func gitChildPipe(t *testing.T, dir string) (string, *os.File) {
+	t.Helper()
+	fifo := filepath.Join(dir, "child-lifetime")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	return fifo, reader
+}
+
+func assertGitChildGone(t *testing.T, childPipe *os.File) {
+	t.Helper()
+	closed := make(chan error, 1)
+	go func() {
+		var b [1]byte
+		_, err := childPipe.Read(b[:])
+		closed <- err
+	}()
+	if err := testwait.Receive(t, "the child to close its lifetime pipe without being let go", closed); !errors.Is(err, io.EOF) {
+		t.Fatalf("read child's lifetime pipe: %v, want EOF", err)
+	}
 }
 
 //nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).

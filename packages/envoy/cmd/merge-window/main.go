@@ -37,7 +37,17 @@ func run() error {
 	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
 	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
 	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
-	server := &http.Server{Addr: addr, Handler: conflicts.NewHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	newHandler := conflicts.NewHandler
+	if value := os.Getenv("MERGE_WINDOW_GIT_DISK_GUARD"); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return errors.New("MERGE_WINDOW_GIT_DISK_GUARD must be true or false, got " + strconv.Quote(value))
+		}
+		if enabled {
+			newHandler = conflicts.NewDiskGuardedHandler
+		}
+	}
+	server := &http.Server{Addr: addr, Handler: newHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err

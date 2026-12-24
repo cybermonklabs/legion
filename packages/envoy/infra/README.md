@@ -51,6 +51,20 @@ Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infr
 - <a name="until-the-cutover-create---break-glass"></a>[Creating a bucket with a listener credential](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="standalone-intake-receiver-permissions"></a>[Standalone intake receiver permissions](docs/nats-permissions.md#standalone-intake-receiver-permissions).
 
+### Merge-window worker storage
+
+With `mergeWindowImage` set, the worker mounts a 64 GiB generic ephemeral volume named `git` at
+`/var/lib/merge-window`. Kubernetes creates a persistent volume claim for each worker pod using
+the cluster's default StorageClass. The claim belongs to that pod, so a replacement pod starts
+with an empty Git cache. This is separate from the worker container's 1 GiB ephemeral-storage
+request and limit.
+
+The volume budgets for a roughly 20 GB Git footprint, another pack of that size while Git
+rewrites it, and space for operations already in flight. The dedicated worker deployment sets
+`MERGE_WINDOW_GIT_DISK_GUARD=true`. The worker uses the mounted filesystem's actual usage to
+evict rebuildable Git cache data and refuse new Git work under disk pressure.
+Deployment monitoring, not this component, owns the 80% volume-usage alert.
+
 ## Install
 
 - <a name="the-plugin"></a>[Install and verify the Pulumi plugin](docs/install.md#the-plugin).

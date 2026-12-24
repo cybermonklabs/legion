@@ -53,7 +53,7 @@ func TestConstructMergeWindow(t *testing.T) {
 			require.Equal(t, false, spec["automountServiceAccountToken"])
 			worker := podContainer(t, pod, "merge-window")
 			require.Equal(t, dispatchMergeWindowImage, worker["image"])
-			require.NotContains(t, worker, "env", "the worker holds no Dispatch setting or secret")
+			require.Equal(t, []any{map[string]any{"name": "MERGE_WINDOW_GIT_DISK_GUARD", "value": "true"}}, worker["env"])
 			require.NotContains(t, worker, "envFrom", "the worker holds no Dispatch setting or secret")
 			require.Equal(t, sizedResources("16", "32Gi", "1Gi"), worker["resources"])
 			for _, probe := range []string{"livenessProbe", "readinessProbe"} {
@@ -63,7 +63,7 @@ func TestConstructMergeWindow(t *testing.T) {
 			require.Equal(t, []any{map[string]any{"name": "git", "mountPath": "/var/lib/merge-window"}}, worker["volumeMounts"])
 			require.Equal(t, []any{map[string]any{"name": "git", "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
 				"accessModes": []any{"ReadWriteOnce"},
-				"resources":   map[string]any{"requests": map[string]any{"storage": "20Gi"}},
+				"resources":   map[string]any{"requests": map[string]any{"storage": "64Gi"}},
 			}}}}}, spec["volumes"])
 
 			service := m.Named(t, "kubernetes:core/v1:Service", "example-dispatch-merge-window").Inputs.Mappable()["spec"].(map[string]any)

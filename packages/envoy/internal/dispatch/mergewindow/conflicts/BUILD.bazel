@@ -4,6 +4,7 @@ go_library(
     name = "conflicts",
     srcs = [
         "client.go",
+        "disk.go",
         "gitrepo.go",
         "method.go",
         "packs.go",
@@ -20,6 +21,7 @@ go_test(
     srcs = [
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
+        "disk_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
         "main_test.go",

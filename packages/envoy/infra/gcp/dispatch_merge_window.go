@@ -153,6 +153,7 @@ func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("16", "32Gi", "1Gi"),
+			Env:           corev1.EnvVarArray{valueEnv("MERGE_WINDOW_GIT_DISK_GUARD", "true")},
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
 			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},
@@ -161,7 +162,7 @@ func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 		Volumes: corev1.VolumeArray{corev1.VolumeArgs{Name: pulumi.String("git"), Ephemeral: &corev1.EphemeralVolumeSourceArgs{
 			VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplateArgs{Spec: corev1.PersistentVolumeClaimSpecArgs{
 				AccessModes: pulumi.StringArray{pulumi.String("ReadWriteOnce")},
-				Resources:   &corev1.VolumeResourceRequirementsArgs{Requests: pulumi.StringMap{"storage": pulumi.String("20Gi")}},
+				Resources:   &corev1.VolumeResourceRequirementsArgs{Requests: pulumi.StringMap{"storage": pulumi.String("64Gi")}},
 			}},
 		}}},
 	}

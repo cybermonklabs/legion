@@ -178,6 +178,7 @@ type handler struct {
 	unchanged      bool
 	mux            *http.ServeMux
 	slots          chan struct{}
+	disk           *gitDisk
 	reposMu        sync.Mutex
 	repos          map[string]*repository
 	cacheMu        sync.Mutex
@@ -195,6 +196,12 @@ type deadlineClock interface {
 
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, false)
+}
+
+func NewDiskGuardedHandler(gitDir, origin string, parallel int) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false)
+	h.disk = &gitDisk{usage: func() (uint64, uint64, error) { return filesystemUsage(h.gitDir) }}
+	return h
 }
 
 func NewUnchangedHandler(gitDir, origin string, parallel int) http.Handler {
@@ -413,6 +420,13 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	if len(pending) == 0 {
 		return
 	}
+	if err := h.beginGit(ctx); err != nil {
+		for _, idx := range pending {
+			answers[idx] = errorAnswer(req.Questions[idx], err)
+		}
+		return
+	}
+	defer h.disk.end()
 	repo, err := h.repository(req.Repo)
 	if err != nil {
 		for _, idx := range pending {
@@ -520,6 +534,13 @@ func (h *handler) eachPrepared(ctx context.Context, name string, via remote, ent
 	if len(groups) == 0 {
 		return
 	}
+	if err := h.beginGit(ctx); err != nil {
+		for k := range groups {
+			fail(k, err)
+		}
+		return
+	}
+	defer h.disk.end()
 	repo, err := h.repository(name)
 	if err != nil {
 		for k := range groups {

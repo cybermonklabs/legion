@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -51,6 +52,7 @@ const fetchedRefs = "refs/fetched/"
 var keepFetchedRefs = 1024
 
 type repository struct {
+	disk             *gitDisk
 	fetch            sync.Mutex
 	objects          sync.RWMutex
 	work             atomic.Int64
@@ -277,15 +279,17 @@ func (h *handler) repository(repo string) (*repository, error) {
 		return r, nil
 	}
 	owner, name, _ := strings.Cut(repo, "/")
-	rel, err := filepath.Rel(h.gitDir, filepath.Join(h.gitDir, owner, name))
+	cache := h.cacheDir()
+	rel, err := filepath.Rel(cache, filepath.Join(cache, owner, name))
 	if err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
-	dir := filepath.Join(h.gitDir, rel)
+	dir := filepath.Join(cache, rel)
 	r := &repository{
+		disk:             h.disk,
 		dir:              dir,
-		scratch:          filepath.Join(h.gitDir, ".comparisons"),
-		home:             filepath.Join(h.gitDir, ".home"),
+		scratch:          filepath.Join(cache, comparisonDir),
+		home:             filepath.Join(cache, gitHomeDir),
 		url:              h.origin + "/" + repo + ".git",
 		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
 		haveCommits:      make(map[string]bool),
@@ -308,8 +312,10 @@ func (r *repository) prepareAll(ctx context.Context, via remote, groups [][]stri
 	if err == nil {
 		return errs
 	}
-	if len(groups) == 1 {
-		errs[0] = err
+	if len(groups) == 1 || errors.Is(err, errGitDiskPressure) {
+		for i := range errs {
+			errs[i] = err
+		}
 		return errs
 	}
 	for i, group := range groups {
@@ -339,6 +345,9 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	named := ""
 	for _, sha := range shas {
 		if named = objectFormatOf(sha); named != "" {
@@ -399,10 +408,16 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
+		if errors.Is(err, errGitDiskPressure) {
+			return false, err
+		}
 		for _, sha := range unknown {
 			if _, checkErr := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); checkErr != nil {
 				if ctx.Err() != nil {
 					return false, ctx.Err()
+				}
+				if errors.Is(checkErr, errGitDiskPressure) {
+					return false, checkErr
 				}
 				refspecs = append(refspecs, sha+":"+stamp+sha)
 				toFetch = append(toFetch, sha)
@@ -424,6 +439,9 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 }
 
 func (r *repository) create(ctx context.Context, named string) error {
+	if err := r.disk.check(); err != nil {
+		return err
+	}
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the worker's git directories: %w", err)
@@ -460,15 +478,7 @@ func (r *repository) create(ctx context.Context, named string) error {
 		format = r.objectFormat()
 	}
 	r.format.Store(&format)
-	clear(r.haveCommits)
-	r.landings.clear()
-	r.befores.clear()
-	r.renames.clear()
-	r.unlabelledHashes.clear()
-	r.conflictMerges.clear()
-	r.changeDiffs.clear()
-	r.protMeta.clear()
-	r.base.Store(nil)
+	r.resetObjectCache()
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
 	}
@@ -486,6 +496,18 @@ func (r *repository) create(ctx context.Context, named string) error {
 		return err
 	}
 	return nil
+}
+
+func (r *repository) resetObjectCache() {
+	clear(r.haveCommits)
+	r.landings.clear()
+	r.befores.clear()
+	r.renames.clear()
+	r.unlabelledHashes.clear()
+	r.conflictMerges.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
+	r.base.Store(nil)
 }
 
 func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
@@ -528,6 +550,13 @@ func (r *repository) startMaintenance(ctx context.Context) {
 	started := time.Now()
 	r.maintenance.Go(func() {
 		defer r.maintaining.Store(false)
+		if !r.disk.beginMaintenance() {
+			return
+		}
+		defer r.disk.end()
+		if _, err := os.Stat(r.dir); errors.Is(err, os.ErrNotExist) {
+			return
+		}
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
 		held, err := r.maintain(maintainCtx)
@@ -660,6 +689,9 @@ func (r *repository) borrowComparison(ctx context.Context) (string, error) {
 	}
 	r.compMu.Unlock()
 
+	if err := r.disk.check(); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(r.scratch, 0o700); err != nil {
 		return "", err
 	}
@@ -854,6 +886,9 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
+	if err := r.disk.check(); err != nil {
+		return "", nil, err
+	}
 	dir, err := os.MkdirTemp(r.scratch, "comparison-")
 	if err != nil {
 		return "", nil, err
@@ -998,6 +1033,16 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 	rolled = rollUp(packs)
 	if len(rolled) == 0 {
 		return nil, nil
+	}
+	if r.disk != nil {
+		var reserve uint64
+		for _, p := range rolled {
+			reserve += 2 * (uint64(p.info.Size()) + uint64(p.objects)*64)
+		}
+		if !r.disk.reserveRollUp(reserve) {
+			return nil, nil
+		}
+		defer r.disk.releaseRollUp(reserve)
 	}
 	picked := make(map[string]bool, len(rolled))
 	for _, p := range rolled {
@@ -1151,6 +1196,12 @@ func discardPackFile(path, trash string) error {
 }
 
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := g.repo.disk.check(); err != nil {
+		return nil, err
+	}
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
 		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
@@ -1161,6 +1212,8 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
 	cmd.Dir = g.dir
 	cmd.WaitDelay = gitWaitDelay
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killGitGroup(cmd.Process.Pid) }
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
@@ -1188,6 +1241,9 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	cmd.Stderr = &stderr
 	started := time.Now()
 	err := cmd.Run()
+	if cmd.Process != nil && (ctx.Err() != nil || err != nil) {
+		_ = killGitGroup(cmd.Process.Pid)
+	}
 	g.repo.recordGit(gitSubcommand(args), time.Since(started))
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1205,6 +1261,13 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		return stdout.Bytes(), &gitError{cause: err, message: message}
 	}
 	return stdout.Bytes(), nil
+}
+
+func killGitGroup(pid int) error {
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != syscall.ESRCH {
+		return err
+	}
+	return os.ErrProcessDone
 }
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {

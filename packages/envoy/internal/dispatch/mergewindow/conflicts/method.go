@@ -97,6 +97,9 @@ func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftS
 			}
 		}
 	} else {
+		if err := g.repo.disk.check(); err != nil {
+			return mergeResult{}, err
+		}
 		for _, ref := range [][2]string{{leftName, leftSHA}, {rightName, rightSHA}} {
 			if err := os.WriteFile(filepath.Join(g.dir, "refs", "heads", ref[0]), []byte(ref[1]+"\n"), 0o600); err != nil {
 				return mergeResult{}, err

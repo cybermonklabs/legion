@@ -188,9 +188,8 @@ A request with no deadline, or one already past, waits for every pair as before.
 A worker built before `deadline` was added ignores it.
 The Go client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
-The worker kills a git command when its context ends.
-After cancellation or the command's own exit, it waits at most `gitWaitDelay` for output pipes held by a descendant, such as a lazy blob fetch.
-If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
+The worker stops the Git process group when the command's context ends so a lazy fetch cannot keep writing after the request stops.
+If a descendant still holds an output pipe after the command exits, the worker waits at most `gitWaitDelay`, closes the pipe, and reports a failure rather than use incomplete output.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`.
 `files` holds the first `maxAnswerFiles` of the files git names, sorted, up to `maxAnswerFileBytes` of names, and `file_count` counts them all, so a response stays within the size the client reads.
@@ -208,13 +207,18 @@ Every git it runs ignores the system and global configuration and its HOME, so n
 After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
 The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
 A forward-merge request moves no base, since its answer reads only the base it names.
+When `MERGE_WINDOW_GIT_DISK_GUARD=true`, use a dedicated filesystem for `MERGE_WINDOW_GIT_DIR`.
+When the filesystem is half full, the worker waits for active Git work before dropping its local cache and fetching objects again as needed.
+It refuses a request if cleanup cannot make more than half the space available.
+It reserves extra space before a pack roll-up and stops starting Git commands when available space falls below one quarter of the volume, plus any reserved space.
+Cleanup does not change any remote refs.
 The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.
 The worker has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 `maxQuestions`, `shaRule`, `deadlineMargin`, `gitWaitDelay`, `maxAnswerFiles`, `maxAnswerFileBytes`, `cacheSize`, `maintainEvery` and `keepFetchedRefs` are in `internal/dispatch/mergewindow/conflicts`.
-`run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
+`run` in `cmd/merge-window/main.go` reads `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN`, `MERGE_WINDOW_PARALLEL` (the comparisons that run at once) and `MERGE_WINDOW_GIT_DISK_GUARD` (off unless enabled by the deployment).
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from `docker/merge-window.Dockerfile`.
 To build the worker image without Docker, run `bazel build //packages/envoy:merge_window_image`.

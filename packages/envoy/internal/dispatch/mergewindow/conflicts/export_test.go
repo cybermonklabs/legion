@@ -10,6 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
+func SetTestDiskUsage(h http.Handler, usage func() (total, available uint64, err error)) {
+	h.(*handler).disk = &gitDisk{usage: usage}
+}
+
+func RunTestGit(ctx context.Context, dir string) error {
+	r := &repository{home: dir, gitStats: make(map[string]GitCommandStats)}
+	_, err := (&gitRunner{repo: r, dir: dir}).local(ctx, "version")
+	return err
+}
+
 func SetMaintainEvery(t testing.TB, n int64) {
 	t.Helper()
 	old := maintainEvery
