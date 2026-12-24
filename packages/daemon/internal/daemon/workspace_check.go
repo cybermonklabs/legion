@@ -548,10 +548,12 @@ func farSideQuoted(text string) string {
 }
 
 func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
-	pod := ""
-	if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {
-		if uid, read := podRuntime.IssuePod(issue); read {
-			pod = uid
+	pod := readPod(payload, work, failed)
+	if pod == "" {
+		if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {
+			if uid, read := podRuntime.IssuePod(issue); read {
+				pod = uid
+			}
 		}
 	}
 	decline := declineOf(payload.Role, pod, readAt, work, failed)

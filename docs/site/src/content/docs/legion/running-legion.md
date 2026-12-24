@@ -2166,8 +2166,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced.
-   A new image opens no update round: an issue pod on another image keeps working, and a launch into it keeps it, until the daemon replaces it at a quiet moment, when no turn of the issue runs and no role in the pod reports work of its own still running (`docs/kubernetes/the-disk-dies-with-its-pod.md` in the repository, "The disk dies with its pod").
-   The issue's next pod, made by that quiet replacement, after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
+   A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
+   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
    A release whose daemon can no longer serve an older pod raises the floor, and the round
    that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the

@@ -780,8 +780,7 @@ test("the agents at work are the roles that hold a claim, in the role words", as
     phase: "implementing",
     roles: EVERY_CLAIM_STATE,
   });
-  // The roles in the order the issue's Legion state gives them, a retired claim among them, and
-  // each in a turn where the seed wrote it so or wrote an older daemon's `working`.
+  // The roles in the order the issue's Legion state gives them, a retired claim among them.
   const roles = (await getIssueLegion(key)).state?.roles ?? [];
   expect(roles.map((role) => role.state).sort()).toEqual(
     EVERY_CLAIM_STATE.map((role) => role.state).sort()
