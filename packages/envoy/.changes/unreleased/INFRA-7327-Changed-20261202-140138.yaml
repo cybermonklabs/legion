@@ -31,19 +31,21 @@ body: |-
   at once when the kept answer a check left has ended, and its first check at once when the answer
   its upgrade's verification kept has ended by the time its checks start. A prompt broker failure
   while an upgrade is verified is `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when
-  present, and on `/ws/live` so is one that a check meets while the viewer or build read waits.
+  present, and on either socket so is one that a check meets while the upgrade's reads wait.
   Established sockets keep their reconnect close on broker failure. Only the check's own elapsed
   deadline is treated as a check timeout.
   A check with no answer within 3 s, whatever it waits on, closes its socket for a reopen the
   same way, and a document socket's read
   of its project, once each 15 s, runs beside the checks under the same bound, so neither waits
-  for the other. A live socket's first check starts only once its upgrade has resolved its caller,
+  for the other. A socket's first check starts only once its upgrade has resolved its caller,
   so no check cuts a slow read of that caller; the upgrade's own read can still refuse it (a second
   read answered as late as the first, or a read past its 10 s bound).
-  The live socket's checks run beside the viewer gate's read and the following read of the page's build, so a
-  check that refuses while either read waits refuses the upgrade with the refusal a request gets
-  (`401 NO_IDENTITY`, `TOKEN_REVOKED`, `BROKER_TOKEN_NOT_ACTIVE` and the like), and one with no
-  answer in time (within 3 s, or by a broker check's deadline) with `500 INTERNAL`. A joined
+  The live socket's checks run beside the viewer gate's read and the following read of the page's
+  build, and a document socket's beside its viewer read and its room's project reads, so a check
+  that refuses while any of those reads waits refuses the upgrade, before any `101`, with the
+  refusal a request gets (`401 NO_IDENTITY`, `TOKEN_REVOKED`, `TOKEN_EXPIRED`,
+  `BROKER_TOKEN_NOT_ACTIVE` and the like), and one with no answer in time (within 3 s, or by a
+  broker check's deadline) with `500 INTERNAL`. A joined
   identity read whose answer comes 5 s or more after the read began is read again rather than handed on, and the caller is refused
   when that second read answers as late too, a socket's check by a close for a reopen; an answer
   that refuses the credential is handed on whatever its age. A personal token whose time left, as
