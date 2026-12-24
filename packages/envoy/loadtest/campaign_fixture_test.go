@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -919,13 +922,14 @@ const (
 const testMeaningBounds = "-bound ask_part>10000 -bound issue>=5100\n{\"commit\": \"0123456789abcdef\", \"bounds\": {\"ask_part\": {\"bound\": 10000, \"large_when\": \">\"}, \"issue\": {\"bound\": 5100, \"large_when\": \">=\"}}}\n"
 
 type testCampaign struct {
-	t       *testing.T
-	state   string
-	clock   *fakeCampaignClock
-	cluster *fakeCampaignCluster
-	tools   *fakeCampaignTools
-	start   []string
-	out     bytes.Buffer
+	t          *testing.T
+	state      string
+	clock      *fakeCampaignClock
+	cluster    *fakeCampaignCluster
+	tools      *fakeCampaignTools
+	monitoring *fakeCampaignMonitoring
+	start      []string
+	out        bytes.Buffer
 }
 
 func (tc *testCampaign) runOn(kube campaignCluster, tools campaignTools, args ...string) error {
@@ -933,7 +937,7 @@ func (tc *testCampaign) runOn(kube campaignCluster, tools campaignTools, args ..
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
 	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tools, now: tc.clock.now, sleep: tc.clock.sleep,
-		kube: func(campaignConfig) campaignCluster { return kube }})
+		kube: func(campaignConfig) campaignCluster { return kube }, monitoring: tc.monitoring.url, tokens: cloudsqlTestTokens})
 }
 
 func (tc *testCampaign) run(args ...string) error {
@@ -941,7 +945,85 @@ func (tc *testCampaign) run(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
 	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tc.tools, now: tc.clock.now, sleep: tc.clock.sleep,
-		kube: func(campaignConfig) campaignCluster { return tc.cluster }})
+		kube: func(campaignConfig) campaignCluster { return tc.cluster }, monitoring: tc.monitoring.url, tokens: cloudsqlTestTokens})
+}
+
+const (
+	testTransactionsMetric = "cloudsql.googleapis.com/database/postgresql/transaction_count"
+	testStatementsMetric   = "cloudsql.googleapis.com/database/postgresql/statements_executed_count"
+)
+
+type fakeCampaignMonitoring struct {
+	url      string
+	mu       sync.Mutex
+	series   map[string]map[string][]cloudsqlPoint
+	fails    map[string]int
+	requests []string
+}
+
+func (m *fakeCampaignMonitoring) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	q, metric := r.URL.Query(), cloudsqlMetricOf(r)
+	m.requests = append(m.requests, metric)
+	switch {
+	case r.URL.Path != "/v3/projects/example-project/timeSeries" || !strings.Contains(q.Get("filter"), `resource.labels.database_id="example-project:example-production"`):
+		http.Error(w, "no such instance: "+r.URL.String(), http.StatusNotFound)
+		return
+	case q.Get("interval.startTime") != "2026-12-20T05:00:00Z" || q.Get("interval.endTime") != "2026-12-20T06:00:00Z":
+		http.Error(w, "a window other than the hour to the snapshot: "+r.URL.String(), http.StatusBadRequest)
+		return
+	case m.fails[metric] > 0:
+		m.fails[metric]--
+		http.Error(w, "backend error", http.StatusInternalServerError)
+		return
+	}
+	names := slices.Sorted(maps.Keys(m.series[metric]))
+	page, next := names, ""
+	switch {
+	case q.Get("pageToken") == "page-2":
+		page = names[1:]
+	case len(names) > 1:
+		page, next = names[:1], "page-2"
+	}
+	series := map[string][]cloudsqlPoint{}
+	for _, name := range page {
+		series[name] = m.series[metric][name]
+	}
+	answer := cloudsqlLabeledAnswer(metric, "database", series)
+	if next != "" {
+		answer = strings.TrimSuffix(answer, "}") + `,"nextPageToken":"` + next + `"}`
+	}
+	_, _ = io.WriteString(w, answer)
+}
+
+func (m *fakeCampaignMonitoring) requested() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.requests)
+}
+
+func testHourPoints(values ...float64) []cloudsqlPoint {
+	points := make([]cloudsqlPoint, len(values))
+	for i, v := range values {
+		points[i] = cloudsqlPoint{At: testCampaignSnapshot.Add(-time.Hour + time.Duration(i+1)*time.Minute), Value: v}
+	}
+	return points
+}
+
+func testInstanceListing(t *testing.T, dir string, databases ...string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := ""
+	for _, name := range databases {
+		text += name + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "databases.txt"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func (tc *testCampaign) table() shapeTable {
@@ -994,6 +1076,13 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 			campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer, " +
 				"ADD COLUMN cross_project_dropped boolean NOT NULL DEFAULT false, ADD COLUMN cross_project_drop_reason text;\n"},
 		testFiles: map[string]map[string]string{}, unbuildable: map[string]bool{}}
+	tc.monitoring = &fakeCampaignMonitoring{fails: map[string]int{}, series: map[string]map[string][]cloudsqlPoint{}}
+	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
+		tc.monitoring.series[metric] = map[string][]cloudsqlPoint{"dispatch": testHourPoints(120, 80), "legion_infra": testHourPoints(0, 3), "legion_sandbox": testHourPoints(0, 0)}
+	}
+	srv := httptest.NewServer(tc.monitoring)
+	t.Cleanup(srv.Close)
+	tc.monitoring.url = srv.URL
 	tc.start = []string{"-state", tc.state, "-table", writeShapeTable(t, root, testShapeTable()),
 		"-dump-bucket", "example-dumps", "-dump-prefix", "dumps/2026-12-20T06:00:00Z/", "-dump-snapshot", testCampaignSnapshot.Format(time.RFC3339),
 		"-project", "example-project", "-prod-instance", "example-production", "-prod-address", "10.0.0.9",
@@ -1019,7 +1108,8 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)),
 		"-degraded-causes", testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2}),
 		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps}),
-		"-schedule", file(testScheduleName, testSchedule(46)), "-schedule-full-count", testScheduleFullCount}
+		"-schedule", file(testScheduleName, testSchedule(46)), "-schedule-full-count", testScheduleFullCount,
+		"-instance-load", testInstanceListing(t, filepath.Join(root, "instance-load"), "dispatch", "legion_infra", "legion_sandbox", "postgres")}
 	for _, name := range testCheckNames {
 		tc.start = append(tc.start, "-depth-constant", name+"=api."+name)
 	}
@@ -1044,7 +1134,7 @@ func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion, goTest 
 }
 
 func testDryRunStart(start []string) []string {
-	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps"), "-dry-run")
+	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps", "-instance-load"), "-dry-run")
 }
 
 const (

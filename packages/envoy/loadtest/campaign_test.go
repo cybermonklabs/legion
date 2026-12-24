@@ -449,6 +449,15 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		{"a window's ruling at the start", func(c *testCampaign) {
 			c.start = append(c.start, "-window-ruling", "prod-32=first:dispatch://example/comment/window")
 		}, "-window-ruling comes with -resume"},
+		{"a listing of production's databases beside -dry-run", func(c *testCampaign) {
+			c.start = append(testDryRunStart(c.start), "-instance-load", argAfter(c.start, "-instance-load"))
+		}, "-instance-load"},
+		{"a listing of production's databases that names none", func(c *testCampaign) {
+			testInstanceListing(t, argAfter(c.start, "-instance-load"))
+		}, "databases.txt"},
+		{"a ruling on legion_sandbox's load at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-sandbox-ruling", "dispatch://example/comment/sandbox")
+		}, "-sandbox-ruling comes with -resume"},
 		{"no dry run's steps", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-steps") }, "-dry-run-steps"},
 		{"a dry run's step with no end", func(c *testCampaign) {
 			b, err := json.Marshal(map[string]any{"steps": []any{map[string]any{"step": "restore", "started_at": "2026-12-18T06:10:00Z", "ended_at": ""}}})

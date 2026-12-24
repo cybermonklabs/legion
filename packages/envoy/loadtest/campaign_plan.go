@@ -26,8 +26,9 @@ func runWindow(copyReady time.Time) (start, end time.Time) {
 }
 
 const (
-	runLateForPlace = "for_place"
-	runLateOwnSteps = "own_steps"
+	runLateForPlace   = "for_place"
+	runLateOwnSteps   = "own_steps"
+	runLateForSandbox = "for_sandbox_ruling"
 )
 
 func runLate(end, cloneAt, placeAt, ownReadyAt time.Time, clone time.Duration) string {
@@ -121,6 +122,7 @@ type campaignRun struct {
 	CloneFits         bool         `json:"clone_fits"`
 	ReplayFits        bool         `json:"replay_fits"`
 	RecallWait        bool         `json:"recall_wait,omitempty"`
+	LateCause         string       `json:"late_cause,omitempty"`
 	InstanceHours     float64      `json:"instance_hours"`
 	InstanceUSD       *float64     `json:"instance_usd"`
 }
@@ -746,7 +748,9 @@ JSON fields:
   (false where it is late from its own steps), clone_fits (its clone is made and patched by
   start_by), replay_fits (its replay starts by start_by), recall_wait (only where the campaign
   marked it late from its own steps only because its case's verdicts waited on a recall check that
-  counts toward no hold), instance_hours and instance_usd (null without -price); instance_hours and
+  counts toward no hold), late_cause (for_sandbox_ruling only where the campaign marked it late
+  for the ruling on legion_sandbox's load, which counts toward no stop and no hold),
+  instance_hours and instance_usd (null without -price); instance_hours and
   instance_usd, the runs' together; copies, each with copy, runs, ready (-copy, or for n4-48's
   move -move's end) and moved (-move).`)
 	snapshotFlag := fs.String("dump-snapshot", "", "the RFC 3339 time of the dump's snapshot, the copy's source (required)")

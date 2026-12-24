@@ -532,7 +532,9 @@ func TestCampaignEndsAnUnjudgedStepForARunWaitingForAPlace(t *testing.T) {
 // and its own copy (n4-48's move) was not ready in time, it is late from its own steps. A run whose
 // copy's life ends before its clone could be made goes to the next dump with the copy gone, its
 // plan unmarked (shapes-report's -copy-died moves it, counting toward no stop and no hold); one whose
-// move is gone is late from its own steps.
+// move is gone is late from its own steps. Where legion_sandbox has load, a run whose copy was ready
+// in time is held unmade until the ruling on it, and late for that ruling (late_cause
+// for_sandbox_ruling) where the ruling had not come in time for its clone and patch.
 func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 	ready := testCampaignSnapshot.Add(3 * time.Hour)
 	after := func(d time.Duration) *time.Duration { return &d }
@@ -542,10 +544,13 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 		kind                shapeRunKind
 		now, life, moveLife time.Duration
 		move, place, queued *time.Duration
+		sandbox             string
+		ruled               *time.Duration
 		noHoldWait          bool
 		late                bool
 		copyFits, cloneFits bool
 		dead, recallWait    bool
+		lateCause           string
 	}{
 		{name: "no place freed in time", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, late: true, copyFits: true},
 		{name: "its move still under way in time", shape: "n4-48", now: 23*time.Hour + 40*time.Minute, copyFits: true, cloneFits: true},
@@ -556,6 +561,15 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 		{name: "a second run queued too late by its verdicts' wait", shape: "prod-32", kind: shapeKindSecond, now: 23*time.Hour + 55*time.Minute, queued: after(23*time.Hour + 55*time.Minute), late: true},
 		{name: "a second run queued too late by a recall check that counts toward no hold", shape: "prod-32", kind: shapeKindSecond, now: 23*time.Hour + 55*time.Minute,
 			queued: after(23*time.Hour + 55*time.Minute), noHoldWait: true, late: true, recallWait: true},
+		{name: "held in its window for the ruling on legion_sandbox's load", shape: "prod-32", now: 2 * time.Hour, sandbox: "load", copyFits: true, cloneFits: true},
+		{name: "held past its window for the ruling on legion_sandbox's load", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "load", late: true, copyFits: true,
+			lateCause: runLateForSandbox},
+		{name: "ruled on legion_sandbox's load too late for its clone", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "load", ruled: after(23*time.Hour + 52*time.Minute),
+			late: true, copyFits: true, lateCause: runLateForSandbox},
+		{name: "ruled on legion_sandbox's load in time, then no place freed in time", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "load", ruled: after(time.Hour),
+			late: true, copyFits: true},
+		{name: "held for the ruling on legion_sandbox's load, its move not ready in time", shape: "n4-48", now: 23*time.Hour + 55*time.Minute, sandbox: "load", late: true},
+		{name: "no wait where legion_sandbox is idle", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, sandbox: "idle", late: true, copyFits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testStoreCampaign(t, testShapeTable())
@@ -572,6 +586,13 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 			}
 			prepared.Recall = &campaignCopyRecall{WaitedNoHold: tc.noHoldWait}
 			c.st.Dumps = []*campaignDump{{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{prepared, move}}}
+			if tc.sandbox != "" {
+				c.st.InstanceLoad = &campaignInstanceLoad{Sandbox: tc.sandbox, Databases: []campaignDatabaseLoad{{Name: "legion_sandbox", Load: tc.sandbox}}}
+				if tc.ruled != nil {
+					at := ready.Add(*tc.ruled)
+					c.st.InstanceLoad.Ruling, c.st.InstanceLoad.RuledAt = "dispatch://example/comment/sandbox", &at
+				}
+			}
 			kind := cmp.Or(tc.kind, shapeKindFirst)
 			run := &campaignJob{Name: "c1a2c-d1-w1-r1", Role: campaignRoleShape, Dump: 1, Wave: 1, Shape: tc.shape, Kind: kind, State: jobQueued, CreatedAt: ready,
 				Planned: &campaignPlannedRun{Shape: tc.shape, Kind: kind, Job: "c1a2c-d1-w1-r1", Fits: true}}
@@ -599,9 +620,10 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 			var fits struct {
 				Waves []struct {
 					Runs []struct {
-						CopyFits   bool `json:"copy_fits"`
-						CloneFits  bool `json:"clone_fits"`
-						RecallWait bool `json:"recall_wait"`
+						CopyFits   bool   `json:"copy_fits"`
+						CloneFits  bool   `json:"clone_fits"`
+						RecallWait bool   `json:"recall_wait"`
+						LateCause  string `json:"late_cause"`
 					} `json:"runs"`
 				} `json:"waves"`
 			}
@@ -614,9 +636,10 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 			}
 			r := fits.Waves[0].Runs[0]
 			serving, _ := c.copyOf(c.st.Dumps[0], tc.shape)
-			if (run.State == jobLate) != tc.late || r.CopyFits != tc.copyFits || r.CloneFits != tc.cloneFits || (serving.Dead != "") != tc.dead || r.RecallWait != tc.recallWait {
-				t.Errorf("the run is %s (%s), copy_fits %t, clone_fits %t and recall_wait %t, its copy gone %q; want late %t, copy_fits %t, clone_fits %t, recall_wait %t, gone %t",
-					run.State, run.Late, r.CopyFits, r.CloneFits, r.RecallWait, serving.Dead, tc.late, tc.copyFits, tc.cloneFits, tc.recallWait, tc.dead)
+			if (run.State == jobLate) != tc.late || r.CopyFits != tc.copyFits || r.CloneFits != tc.cloneFits || (serving.Dead != "") != tc.dead || r.RecallWait != tc.recallWait ||
+				r.LateCause != tc.lateCause {
+				t.Errorf("the run is %s (%s), copy_fits %t, clone_fits %t, recall_wait %t and late_cause %q, its copy gone %q; want late %t, copy_fits %t, clone_fits %t, recall_wait %t, late_cause %q, gone %t",
+					run.State, run.Late, r.CopyFits, r.CloneFits, r.RecallWait, r.LateCause, serving.Dead, tc.late, tc.copyFits, tc.cloneFits, tc.recallWait, tc.lateCause, tc.dead)
 			}
 		})
 	}
@@ -674,7 +697,7 @@ func TestCampaignMovesASecondRunAndItsControlsTogether(t *testing.T) {
 		map[string]any{"name": "prod-32", "clone_fits": true, "replay_fits": true}, map[string]any{"name": "prod-32", "clone_fits": true, "replay_fits": true}}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := markPlanUnfit(path, []int{1}, true, true); err != nil {
+	if err := markPlanUnfit(path, []int{1}, runLateOwnSteps, true); err != nil {
 		t.Fatal(err)
 	}
 	plan, _, err := readStepFile[campaignPlanRead](path, "plan", "a campaign-plan output", false)
@@ -1442,6 +1465,223 @@ func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing
 			}
 			if b, err := os.ReadFile(filepath.Join(c.state, campaignResultFile)); err != nil || !strings.Contains(string(b), ruling) {
 				t.Errorf("the result does not post the database owner's ruling %s: %v\n%s", ruling, err, b)
+			}
+		})
+	}
+}
+
+func testShapeRunsMade(tc *testCampaign) int {
+	n := 0
+	for _, j := range tc.cluster.jobs {
+		if j.role == campaignRoleShape {
+			n++
+		}
+	}
+	return n
+}
+
+func testCampaignResult(t *testing.T, tc *testCampaign) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Production's databases come from INFRA's controller's pg_database listing alone: until
+// -instance-load brings it the campaign makes nothing, reads nothing from Cloud Monitoring and names
+// the listing it waits for; once it comes the campaign reads each database's load and its runs
+// start, and the listing is taken once.
+func TestCampaignStartsNoRunUntilTheListingOfProductionsDatabasesComes(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	listing := argAfter(tc.start, "-instance-load")
+	err := tc.run(dropFlags(tc.start, "-instance-load")...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-instance-load") || !strings.Contains(err.Error(), "databases.txt") ||
+		len(tc.cluster.creates) != 0 {
+		t.Fatalf("with no listing the campaign ended with %v and made %v, want it to wait for -instance-load's databases.txt before any create; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	}
+	if reads := tc.monitoring.requested(); len(reads) != 0 {
+		t.Errorf("with no listing the campaign read Cloud Monitoring's %v", reads)
+	}
+	if err := tc.run("-state", tc.state, "-resume"); !errors.As(err, &exit) || exit.status != campaignExitWaits || len(tc.cluster.creates) != 0 {
+		t.Fatalf("taken up with no listing, the campaign ended with %v and made %v, want it to wait still", err, tc.cluster.creates)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-instance-load", listing); err != nil || testShapeRunsMade(tc) == 0 {
+		t.Fatalf("with the listing the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-instance-load", listing); err == nil || !strings.Contains(err.Error(), "-instance-load") {
+		t.Errorf("a second -instance-load ended with %v, want its refusal", err)
+	}
+}
+
+// The campaign reads each listed database's transaction_count and statements_executed_count of
+// production's instance from Cloud Monitoring over exactly the hour that ends at the first dump's
+// snapshot, every page of them, and stores the pages and that window beside the listing in its
+// inputs, from which the state's listing is worked out: load where either series counts any, idle
+// where both count none, no series where neither has one.
+func TestCampaignStoresEachDatabasesSeriesOfTheHourToTheFirstSnapshot(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	dir := filepath.Join(tc.state, "inputs", "instance-load")
+	var window map[string]string
+	b, err := os.ReadFile(filepath.Join(dir, "fetch.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &window)
+	}
+	if err != nil || window["start"] != "2026-12-20T05:00:00Z" || window["end"] != "2026-12-20T06:00:00Z" {
+		t.Errorf("fetch.json reads %v (%v), want the hour from 2026-12-20T05:00:00Z to the snapshot 2026-12-20T06:00:00Z", window, err)
+	}
+	for _, name := range []string{"database-transaction_count.jsonl", "database-statements_executed_count.jsonl"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		pages := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+		if err != nil || len(pages) != 2 || !strings.Contains(pages[0], `"dispatch"`) || !strings.Contains(pages[1], `"legion_sandbox"`) {
+			t.Errorf("%s holds %d lines (%v), want Cloud Monitoring's two pages as it answered them, one a line:\n%s", name, len(pages), err, b)
+		}
+	}
+	if reads := tc.monitoring.requested(); !slices.Equal(reads, []string{testTransactionsMetric, testTransactionsMetric, testStatementsMetric, testStatementsMetric}) {
+		t.Errorf("the campaign read %v, want each series' two pages once", reads)
+	}
+	want := []campaignDatabaseLoad{{Name: "dispatch", Load: "load", Transactions: 200, Statements: 200}, {Name: "legion_infra", Load: "load", Transactions: 3, Statements: 3},
+		{Name: "legion_sandbox", Load: "idle"}, {Name: "postgres", Load: "no series"}}
+	if l := tc.stateNow().InstanceLoad; l == nil || l.Dir != dir || !slices.Equal(l.Databases, want) || l.Sandbox != "idle" {
+		t.Errorf("the state keeps the listing %+v, want %v in %s with legion_sandbox idle", l, want, dir)
+	}
+}
+
+// A read of Cloud Monitoring that fails starts no run and names the read; -resume reads both series
+// again and stores each page once.
+func TestCampaignReadsTheLoadAgainAfterAFailedReadAndStoresItOnce(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.monitoring.fails[testStatementsMetric] = 1
+	if err := tc.run(tc.start...); err == nil || !strings.Contains(err.Error(), testStatementsMetric) || len(tc.cluster.creates) != 0 {
+		t.Fatalf("with statements_executed_count answered 500 the campaign ended with %v and made %v, want the failed read named and nothing made", err, tc.cluster.creates)
+	}
+	if l := tc.stateNow().InstanceLoad; l == nil || l.Databases != nil {
+		t.Errorf("after a failed read the state keeps the listing %+v, want the listing kept and no load", l)
+	}
+	if err := tc.run("-state", tc.state, "-resume"); err != nil || testShapeRunsMade(tc) == 0 {
+		t.Fatalf("taken up after the failed read, the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	}
+	for _, name := range []string{"database-transaction_count.jsonl", "database-statements_executed_count.jsonl"} {
+		b, err := os.ReadFile(filepath.Join(tc.state, "inputs", "instance-load", name))
+		if pages := strings.Count(string(b), "\n"); err != nil || pages != 2 {
+			t.Errorf("%s holds %d pages (%v), want the two pages of the read that held, each once", name, pages, err)
+		}
+	}
+}
+
+// Where legion_sandbox has load in the hour to the first dump's snapshot, the copies are made but no
+// counted run starts until -resume -sandbox-ruling brings INFRA-7170's architect's ruling, which the
+// state keeps and the result posts beside the listing; a -resume before it reads nothing again.
+func TestCampaignStartsNoCountedRunUntilTheRulingOnLegionSandboxsLoad(t *testing.T) {
+	const ruling = "dispatch://example/comment/sandbox-ruling"
+	tc := newTestCampaign(t, nil)
+	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
+		tc.monitoring.series[metric]["legion_sandbox"] = testHourPoints(0, 4)
+	}
+	err := tc.run(tc.start...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-sandbox-ruling") || testShapeRunsMade(tc) != 0 || len(tc.cluster.creates) == 0 {
+		t.Fatalf("with legion_sandbox's load the campaign ended with %v and made %v, want its copies made, no run, and a wait for -sandbox-ruling; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	}
+	if !strings.Contains(tc.out.String(), "FOR INFRA-7170'S ARCHITECT") {
+		t.Errorf("the campaign did not post legion_sandbox's load for INFRA-7170's architect; it printed:\n%s", &tc.out)
+	}
+	if result := testCampaignResult(t, tc); !strings.Contains(result, "| legion_sandbox | load | 4 | 4 |") || !strings.Contains(result, "-sandbox-ruling") {
+		t.Errorf("the result does not post legion_sandbox's load and the wait for its ruling:\n%s", result)
+	}
+	reads := len(tc.monitoring.requested())
+	if err := tc.run("-state", tc.state, "-resume"); !errors.As(err, &exit) || exit.status != campaignExitWaits || testShapeRunsMade(tc) != 0 {
+		t.Fatalf("taken up with no ruling, the campaign ended with %v and made %v, want it to wait still", err, tc.cluster.creates)
+	}
+	if again := tc.monitoring.requested()[reads:]; len(again) != 0 {
+		t.Errorf("taken up, the campaign read Cloud Monitoring's %v again", again)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-sandbox-ruling", " "); err == nil || !strings.Contains(err.Error(), "-sandbox-ruling") {
+		t.Errorf("an empty -sandbox-ruling ended with %v, want its refusal", err)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-sandbox-ruling", ruling); err != nil || testShapeRunsMade(tc) == 0 {
+		t.Fatalf("with the ruling the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	}
+	if l := tc.stateNow().InstanceLoad; l == nil || l.Ruling != ruling || l.RuledAt == nil || l.Sandbox != "load" {
+		t.Errorf("the state keeps %+v, want legion_sandbox's load with the ruling %s", l, ruling)
+	}
+	if result := testCampaignResult(t, tc); !strings.Contains(result, ruling) || !strings.Contains(result, "| legion_sandbox | load | 4 | 4 |") || !strings.Contains(result, "| dispatch | load | 200 | 200 |") {
+		t.Errorf("the result does not post the ruling %s beside the listing:\n%s", ruling, result)
+	}
+}
+
+// Where legion_sandbox is idle, has no series or is not listed, nothing waits for a ruling: the runs
+// start, the state records legion_sandbox's state, and the result posts every listed database's
+// load; -sandbox-ruling answers no wait.
+func TestCampaignStartsItsRunsAndPostsTheListingWhereLegionSandboxHasNoLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		listed  []string
+		series  bool
+		sandbox string
+		rows    []string
+	}{
+		{"idle", []string{"dispatch", "legion_infra", "legion_sandbox", "postgres"}, true, "idle",
+			[]string{"| dispatch | load | 200 | 200 |", "| legion_infra | load | 3 | 3 |", "| legion_sandbox | idle | 0 | 0 |", "| postgres | no series | 0 | 0 |"}},
+		{"with no series", []string{"dispatch", "legion_infra", "legion_sandbox", "postgres"}, false, "no series",
+			[]string{"| dispatch | load | 200 | 200 |", "| legion_sandbox | no series | 0 | 0 |", "| postgres | no series | 0 | 0 |"}},
+		{"not listed", []string{"dispatch", "legion_infra", "postgres"}, false, "absent",
+			[]string{"| dispatch | load | 200 | 200 |", "| legion_infra | load | 3 | 3 |", "| postgres | no series | 0 | 0 |"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCampaign(t, nil)
+			testInstanceListing(t, argAfter(c.start, "-instance-load"), tc.listed...)
+			if !tc.series {
+				for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
+					delete(c.monitoring.series[metric], "legion_sandbox")
+				}
+			}
+			if err := c.run(c.start...); err != nil || testShapeRunsMade(c) == 0 {
+				t.Fatalf("the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, c.cluster.creates, &c.out)
+			}
+			if l := c.stateNow().InstanceLoad; l == nil || l.Sandbox != tc.sandbox || len(l.Databases) != len(tc.listed) {
+				t.Errorf("the state keeps %+v, want each of %v listed and legion_sandbox %s", l, tc.listed, tc.sandbox)
+			}
+			result := testCampaignResult(t, c)
+			for _, row := range tc.rows {
+				if !strings.Contains(result, row) {
+					t.Errorf("the result does not post %q:\n%s", row, result)
+				}
+			}
+			if !strings.Contains(result, "legion_sandbox") {
+				t.Errorf("the result does not say where legion_sandbox stands:\n%s", result)
+			}
+			if err := c.run("-state", c.state, "-resume", "-sandbox-ruling", "dispatch://example/comment/sandbox"); err == nil || !strings.Contains(err.Error(), "-sandbox-ruling") {
+				t.Errorf("-sandbox-ruling with no load waiting for it ended with %v, want its refusal", err)
+			}
+		})
+	}
+}
+
+// The dry run and a rehearsal start no counted run, so neither waits for production's listing or
+// reads Cloud Monitoring for it.
+func TestCampaignWaitsForNoListingInTheDryRunOrARehearsal(t *testing.T) {
+	for name, change := range map[string]func([]string) []string{
+		"the dry run": testDryRunStart,
+		"a rehearsal": func(start []string) []string {
+			return append(dropFlags(testDryRunStart(start), "-schedule", "-schedule-full-count"), "-rehearsal", "no schedule yet")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
+				tc.monitoring.series[metric]["legion_sandbox"] = testHourPoints(0, 4)
+			}
+			if err := tc.run(change(tc.start)...); err != nil || testShapeRunsMade(tc) == 0 {
+				t.Fatalf("%s ended with %v and made %v, want its runs made; it printed:\n%s", name, err, tc.cluster.creates, &tc.out)
+			}
+			if reads := tc.monitoring.requested(); len(reads) != 0 {
+				t.Errorf("%s read Cloud Monitoring's %v", name, reads)
 			}
 		})
 	}
