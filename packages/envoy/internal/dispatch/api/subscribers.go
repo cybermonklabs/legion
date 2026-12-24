@@ -49,9 +49,6 @@ func documentSubscriberBase(project, slug string) string {
 
 const subscriberSubjectSuffix = ".marker"
 
-// mergedTopics is topics with each topic of more it does not hold appended, in more's order: one
-// session's topics as the listener narrowed them for each base of a subscriber route, read once
-// for each base.
 func mergedTopics(topics, more []string) []string {
 	for _, topic := range more {
 		if !slices.Contains(topics, topic) {
@@ -159,14 +156,6 @@ func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases 
 	WriteJSON(w, http.StatusOK, subscribers)
 }
 
-// subscribersOf is every session whose Envoy interests deliver events published under any base,
-// newest heartbeat first: what the /api/v1 subscriber lists answer (writeSubscribers), and what
-// GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. It reads
-// the listener's interests of each base (GET /v1/interests/?subject=), whose rows the listener
-// narrows to the topics that deliver such an event by its rule of delivery (a form of the topic,
-// contracts.TopicForms, against the subject), and then the sessions those rows name alone
-// (envoy.Client.SessionsByID), never either whole list. It writes the listener's refusal itself
-// and answers false.
 func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
@@ -489,8 +478,6 @@ func (s *server) unsubscribeSession(
 		return
 	}
 	sessionID := r.PathValue("session_id")
-	// The session's topics that deliver an event of this owner: its record read once for each
-	// base, narrowed by the listener as the list read is (subscribersOf), and merged.
 	var matched []string
 	for _, base := range bases {
 		interest, err := s.deps.Envoy.Interest(r.Context(), sessionID, base+subscriberSubjectSuffix)
@@ -504,10 +491,6 @@ func (s *server) unsubscribeSession(
 		}
 		matched = mergedTopics(matched, interest.Topics)
 	}
-	// The merge lists the topics base by base, and the listener stores a record's topics sorted
-	// (store.MergedTopics): sorted again, they come in the record's order, which a build that reads
-	// the record whole gives too, so a refusal names the same topic and pendingSubscriptionRemoval
-	// finds the request such a build left pending.
 	slices.Sort(matched)
 	if len(matched) == 0 {
 		s.finishPendingRemoval(w, r, own, sessionID, actor)

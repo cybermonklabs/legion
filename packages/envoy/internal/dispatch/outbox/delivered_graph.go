@@ -289,9 +289,8 @@ func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) gr
 }
 
 // nodeOfSubject is the node of the store a destination's subject reaches: the session an agent
-// subject names, or the role a role topic names, the key of its claim, in either form of the name
-// (subjectnames). An owner's topic family reaches whoever subscribed to it, whom nothing records,
-// so it reaches no node.
+// subject names, or the role a role topic names. An owner's topic family reaches whoever
+// subscribed to it, whom nothing records, so it reaches no node.
 func nodeOfSubject(subject string) (kind, id string, ok bool) {
 	if session, found := subjectnames.AgentSession(subject); found {
 		return graphstore.KindSession, session, true

@@ -41,9 +41,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	var keptExpiries *envoybus.KeptExpiries
 	if natsClient != nil {
-		// The reader closes once the outbox has stopped and before outboxStopped closes, so
-		// shutdown's bounded wait for the outbox covers its close, and the shared clients still
-		// close after it.
 		var err error
 		keptExpiries, err = envoybus.ConnectKeptExpiries("dispatch-kept-expiries", startup.envoyConfig.Envoy.NatsURLs, startup.env.lookup, "")
 		if err != nil {

@@ -129,8 +129,6 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	return result, errors.Join(failures...)
 }
 
-// sessionRecipient is the write recipient a destination of no role names: the session its subject
-// names in either form (subjectnames.AgentSession), routed.
 func sessionRecipient(subject string) (model.WriteRecipient, bool) {
 	id, ok := subjectnames.AgentSession(subject)
 	return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}, ok
