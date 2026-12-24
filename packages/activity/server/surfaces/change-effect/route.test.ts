@@ -77,6 +77,7 @@ test("a configured case runs with its own windows and cutoff, whatever the reque
       {
         id: "check-speed",
         label: "Faster checks",
+        note: "Runs after the merge include unrebased pull requests.",
         input: historicalCase,
         changeNumbers: [100, 101],
       },
@@ -97,7 +98,13 @@ test("a configured case runs with its own windows and cutoff, whatever the reque
     new Request(`${url}/cases`, { headers: { "Tailscale-User-Login": "tester" } })
   );
   expect(effectCasesSchema.parse(await choices.json())).toEqual({
-    rows: [{ id: "check-speed", label: "Faster checks" }],
+    rows: [
+      {
+        id: "check-speed",
+        label: "Faster checks",
+        note: "Runs after the merge include unrebased pull requests.",
+      },
+    ],
   });
   const response = await handler(request({ case: "check-speed" }));
   expect(response.status).toBe(200);

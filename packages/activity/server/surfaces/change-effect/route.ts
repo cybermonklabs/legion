@@ -138,7 +138,7 @@ export function changeEffectRoutes(
   { evidence: read, merge }: ChangeEffectSources
 ): readonly Route[] {
   const byId = new Map(cases.map((entry) => [entry.id, entry]));
-  const choices = cases.map(({ id, label }) => ({ id, label }));
+  const choices = cases.map(({ id, label, note }) => ({ id, label, ...(note && { note }) }));
   const comparison = defineRoute({
     path: "/api/change-effect",
     method: "POST",

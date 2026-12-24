@@ -16,7 +16,7 @@ import { EffectResult } from "./result";
 type Comparison =
   | { state: "idle" }
   | { state: "pending"; request: EffectRequest; focus: boolean }
-  | { state: "ready"; result: EffectResponse; focus: boolean }
+  | { state: "ready"; result: EffectResponse; focus: boolean; caseId: string | null }
   | { state: "failed"; message: string; focus: boolean };
 
 function mergeNotice(
@@ -81,7 +81,12 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
           }));
         }
         setEditorOpen(false);
-        setComparison({ state: "ready", result, focus });
+        setComparison({
+          state: "ready",
+          result,
+          focus,
+          caseId: "case" in request ? request.case : null,
+        });
       },
       (cause: unknown) => {
         if (controller.signal.aborted) return;
@@ -114,6 +119,10 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
     setComparison({ state: "pending", request, focus: true });
   }
 
+  const caseNote =
+    comparison.state === "ready"
+      ? cases.data?.rows.find(({ id }) => id === comparison.caseId)?.note
+      : undefined;
   return (
     <main className="mx-auto grid min-w-0 max-w-7xl gap-4 px-4 py-5 sm:px-8 sm:py-7">
       <header className="min-w-0">
@@ -128,12 +137,15 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
         <section>
           <h2 className="mb-1 text-sm font-semibold">Historical cases</h2>
           <ul className="grid gap-2 sm:grid-cols-2">
-            {cases.data.rows.map(({ id, label }) => (
+            {cases.data.rows.map(({ id, label, note }) => (
               <li
                 key={id}
                 className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface p-3"
               >
-                <span className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{label}</span>
+                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <p className="font-medium">{label}</p>
+                  {note && <p className="mt-1 text-sm text-text-muted">{note}</p>}
+                </div>
                 <Button
                   aria-label={`Run case: ${label}`}
                   pending={pending}
@@ -196,7 +208,10 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
       </details>
 
       {comparison.state === "ready" && (
-        <EffectResult result={comparison.result} heading={heading} />
+        <>
+          {caseNote && <p className="text-sm text-text-muted">Case note: {caseNote}</p>}
+          <EffectResult result={comparison.result} heading={heading} />
+        </>
       )}
     </main>
   );

@@ -51,11 +51,11 @@ It does not say the change caused the difference.
 ## Configure historical cases
 
 Set `ACTIVITY_CHANGE_EFFECT_CASES` to a JSON array in the server's private environment file.
-Each entry has `id`, `label` and `input` and may have `changeNumbers` for the pull requests to show.
+Each entry has `id`, `label` and `input` and may have `changeNumbers` for the pull requests to show and a `note` that the page shows with the case, for example a known limit of its comparison.
 Keep internal repository names, revisions and evidence out of the public checkout.
 An optional `baselineArchive` or `comparisonArchive` for CI wait has `repository`, `window`, `observedAt`, `href`, `total` and `samples` in milliseconds.
 Use the original archive link and the observation time from the source, not the import time.
-The case list returns only the configured IDs and labels.
+The case list returns only the configured IDs, labels and notes.
 
 ## Check the source queries
 

@@ -150,6 +150,7 @@ export const effectCaseChoiceSchema = z.strictObject({
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
     .max(80),
   label: z.string().trim().min(1).max(120),
+  note: z.string().trim().min(1).max(400).optional(),
 });
 export const effectCasesSchema = z.strictObject({ rows: z.array(effectCaseChoiceSchema) });
 export const effectCaseRequestSchema = z.strictObject({ case: effectCaseChoiceSchema.shape.id });
