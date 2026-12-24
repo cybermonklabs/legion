@@ -424,7 +424,7 @@ func (s *microVMStage) layOut() error {
 	}
 	shared := filepath.Join(s.plan.Mount, "shared-config")
 	configHome := filepath.Join(s.cover.HomeMounts, ConfigHomeDir)
-	for _, dir := range []string{s.cover.Home, shared, configHome, s.cover.TempDir} {
+	for _, dir := range []string{s.cover.Home, shared, configHome, s.cover.TempDir, s.cover.homeLayersRoot()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}

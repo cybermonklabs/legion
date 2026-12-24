@@ -160,7 +160,7 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 		t.Fatalf("the relaunched role's task is %q, want the death's sentence %q and then the runtime's detail", task, lead)
 	}
 	note := task[start+len(lead) : end]
-	for _, name := range []string{"each role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR", "test database", "never drop"} {
+	for _, name := range []string{"a role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR", "test database", "never drop"} {
 		in := note
 		if name == "/tmp" {
 			in = strings.ReplaceAll(note, "/var/tmp", "")
