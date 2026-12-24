@@ -63,6 +63,7 @@ export function EditTokenDialog({
   offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
   onSave: (scopes: WritingTokenScope[]) => void;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
   saving: boolean;
   token: AgentToken;
@@ -115,14 +116,17 @@ export function EditTokenDialog({
       <div className="flex items-center justify-end gap-2">
         {editable ? (
           <>
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button className={secondaryButton} onClick={onCancel} type="button">
               Cancel
             </button>
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button aria-disabled={saving || undefined} className={submitButton} type="submit">
               {saving ? "Saving…" : "Save"}
             </button>
           </>
         ) : (
+          // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
           <button className={secondaryButton} onClick={onCancel} type="button">
             Close
           </button>
@@ -160,6 +164,7 @@ export function NewTokenDialog({
   onMint: (input: NewTokenInput) => void;
   projectError: boolean;
   projectKeys: readonly string[] | undefined;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
@@ -190,6 +195,7 @@ export function NewTokenDialog({
     <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
       <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
         Label
+        {/* biome-ignore lint/plugin: a native input; the shared design's migration replaces it */}
         <input
           className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
           onChange={(event) => {
@@ -240,6 +246,7 @@ export function NewTokenDialog({
               }`}
               key={id}
             >
+              {/* biome-ignore lint/plugin: a native radio input; the shared design's migration replaces it */}
               <input
                 {...heldChoice(minting, () => setChoice(id))}
                 checked={choice === id}
@@ -253,6 +260,7 @@ export function NewTokenDialog({
           ))}
         </div>
         {choice === "date" ? (
+          // biome-ignore lint/plugin: a native date input; the shared design's migration replaces it
           <input
             {...heldField(minting)}
             aria-invalid={date !== "" && expiry === undefined ? true : undefined}
@@ -276,9 +284,11 @@ export function NewTokenDialog({
       </fieldset>
       {refusal}
       <div className="flex items-center justify-end gap-2">
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
         <button className={secondaryButton} onClick={onCancel} type="button">
           Cancel
         </button>
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
         <button aria-disabled={createHeld || undefined} className={submitButton} type="submit">
           {minting ? "Creating token…" : "Create token"}
         </button>
